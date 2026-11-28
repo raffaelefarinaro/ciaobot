@@ -331,7 +331,7 @@
         <SettingsMemoryBackup @open-chat="openBackupSetupChat" />
 
         <!-- Ciaobot folder -->
-        <div v-if="routines && routines.workspace_context" class="card">
+        <div v-if="routines && routines.workspace_context" id="workspace-move" class="card">
           <div class="settings-card-header">
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
@@ -1785,6 +1785,28 @@ watch(
     if (!TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
       document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' })
+    })
+  },
+  { immediate: true },
+)
+
+// The Ciaobot folder card, and so #workspace-move, mounts only after the
+// routines read returns; its anchor waits for that read instead of the tab.
+// One scroll per visit, not one per routines refresh.
+let workspaceMoveScrolled = false
+watch(
+  [() => route.hash, currentTab, routines],
+  ([hash, tab]) => {
+    if (tab !== 'advanced' || hash !== '#workspace-move') {
+      workspaceMoveScrolled = false
+      return
+    }
+    if (workspaceMoveScrolled) return
+    void nextTick(() => {
+      const card = document.getElementById('workspace-move')
+      if (!card) return
+      workspaceMoveScrolled = true
+      card.scrollIntoView?.({ block: 'start' })
     })
   },
   { immediate: true },

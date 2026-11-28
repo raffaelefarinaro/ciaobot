@@ -87,6 +87,30 @@ def test_workspace_rename_route_moves_progress_entry(tmp_path: Path) -> None:
     assert progress.workspaces["after"] == OnboardingProgress("in_progress", "runtime")
 
 
+def test_workspace_rename_route_accepts_the_name_alone(tmp_path: Path) -> None:
+    client, _config, _ = _client(tmp_path)
+    client.app.state.project_chat_manager.evict_workspace_providers = lambda _name: []
+    runtime = tmp_path / RUNTIME_DIR_NAME
+    ensure_receipt(runtime, established_install=True)
+    created = client.post("/api/workspaces", json={"name": "before", "vault_root": "before", "color": "blue"})
+    assert created.status_code == 201
+    # The onboarding location stage sends only the new name; the rest of the
+    # workspace record must survive the rename.
+    response = client.patch("/api/workspaces/before", json={"name": "after"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["renamed"] == {"from": "before", "to": "after"}
+    names = [row["name"] for row in payload["workspaces"]]
+    assert "after" in names and "before" not in names
+    row = next(row for row in payload["workspaces"] if row["name"] == "after")
+    assert row["color"] == "blue"
+    # A relative vault root that starts with the old name follows it.
+    assert row["vault_root"] == "after/memory-vault"
+    progress = read_receipt(runtime)
+    assert progress is not None
+    assert "after" in progress.workspaces and "before" not in progress.workspaces
+
+
 def test_receipt_failure_precedes_workspace_mutation(tmp_path: Path) -> None:
     client, config, _ = _client(tmp_path)
     runtime = tmp_path / RUNTIME_DIR_NAME

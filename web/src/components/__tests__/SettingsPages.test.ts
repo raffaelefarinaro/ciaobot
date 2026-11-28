@@ -208,5 +208,19 @@ describe('Settings pages', () => {
         wrapper.unmount()
       }
     })
+
+    it('#workspace-move scrolls to the Ciaobot folder card on the advanced page', async () => {
+      const { wrapper } = await mountSettings('/settings/advanced#workspace-move', ROUTINES)
+      try {
+        await flushPromises()
+        // The onboarding location stage links here to change the install folder.
+        expect(wrapper.find('#workspace-move').exists()).toBe(true)
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        const targets = spy.mock.contexts.filter(el => (el as Element).id === 'workspace-move')
+        expect(targets).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 })

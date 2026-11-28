@@ -904,7 +904,8 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) asks w
 The bootstrap login setup offers an optional separate existing notes folder. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 `components/onboarding/` holds presentation stages that the shell composes; each receives
-`OnboardingStageProps` (`context`, `busy`) and emits only `state`. The shell owns the one sticky
+`OnboardingStageProps` (`context`, `busy`) and emits `state`, plus `renamed` from the location
+stage when it moves a workspace to a new name. The shell owns the one sticky
 footer (Back, Leave setup, Continue; Finish setup on the last step) and is the scroll container,
 because the page and body do not scroll. Stages are built from shared layout pieces that use the
 DESIGN.md spacing tokens: `OnboardingStack` (md/xl/2xl rhythm), `OnboardingField` (label, control,
@@ -915,7 +916,7 @@ A stage reports readiness; the shell, never the stage, writes progress through t
 Values the installer already set (folder, workspace name, runtime and model) are shown as set with a
 Change control rather than asked again.
 
-The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change.
+The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
 The onboarding finish stage lists only the summary rows that need attention (built from observed values), keeps the tools and video behind a Tips disclosure, and offers an optional
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.
@@ -928,6 +929,10 @@ and an unobserved runtime is never described as available.
 
 `/onboarding` composes the stage components by the receipt's recorded step and advances progress only
 through the onboarding store; `OnboardingView` never writes progress itself, and the access
-screen advances only when its stage reports ready. `HomeOnboardingResume` reads the current
+screen advances only when its stage reports ready. A completed or legacy-exempt journey is left
+alone: the page leaves for its validated return path instead of rendering a stage, and once a stage
+is open it refuses its save when the loaded receipt is no longer in progress and asks for a reload. The step write stays
+the server's authority, so a journey closed concurrently is refused there rather than by the page.
+`HomeOnboardingResume` reads the current
 receipt on Home entry and window focus and links into the journey while a target is pending — it is
 not a dismissal, and it shows nothing when the receipt cannot be read.
