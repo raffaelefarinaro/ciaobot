@@ -29,4 +29,21 @@ describe('SkeletonLoader', () => {
     expect(drawing.findAll('circle.skeleton-node').length).toBeGreaterThan(5)
     expect(drawing.findAll('line.skeleton-edge').length).toBeGreaterThan(5)
   })
+
+  it("wraps a page's own shape in one status when `custom`", () => {
+    const wrapper = mount(SkeletonLoader, {
+      props: { label: 'Loading usage', variant: 'custom' },
+      slots: { default: '<div class="page-shape"><span class="sk-line" /></div>' },
+    })
+    const root = wrapper.get('.skeleton')
+    expect(root.attributes('role')).toBe('status')
+    expect(root.attributes('aria-label')).toBe('Loading usage')
+    const shapes = root.get('.skeleton-shapes')
+    expect(shapes.attributes('aria-hidden')).toBe('true')
+    expect(shapes.find('.page-shape').exists()).toBe(true)
+    // No generic shape slipped in beside the page's own.
+    expect(root.findAll('.skeleton-row')).toHaveLength(0)
+    expect(root.findAll('.skeleton-card')).toHaveLength(0)
+    expect(root.get('.sr-only').text()).toBe('Loading usage…')
+  })
 })

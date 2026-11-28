@@ -51,6 +51,27 @@ describe('MemoryChangesPanel', () => {
     vi.restoreAllMocks()
   })
 
+  it('draws the page and rail shapes while the feed is still being read', async () => {
+    vi.spyOn(api, 'get').mockImplementation(() => new Promise(() => {}) as never)
+    const wrapper = await mountPanel()
+    expect(wrapper.find('[role="status"][aria-label="Loading changes"]').exists()).toBe(true)
+    const groups = wrapper.findAll('[data-sk-change-group]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].find('.mch-group-head .mch-group-title .sk-line').exists()).toBe(true)
+    expect(groups[0].findAll('[data-sk-change-row]')).toHaveLength(3)
+    expect(groups[1].findAll('[data-sk-change-row]')).toHaveLength(2)
+    const first = groups[0].get('[data-sk-change-row]')
+    expect(first.find('.mch-mark').exists()).toBe(true)
+    expect(first.find('.mch-body .mch-sentence .sk-line').exists()).toBe(true)
+    expect(first.find('.mch-actions .sk-btn').exists()).toBe(true)
+    expect(wrapper.find('.mch-note').exists()).toBe(false)
+
+    const rail = mount(MemoryChangesRail, { global: { plugins: [wrapper.router] } })
+    expect(rail.find('[role="status"][aria-label="Loading this week"]').exists()).toBe(true)
+    expect(rail.findAll('[data-sk-week-row]')).toHaveLength(5)
+    expect(rail.find('[data-sk-week-row] .changes-rail-value .sk-line').exists()).toBe(true)
+  })
+
   it('lists the care run and the days, newest first, each entry a sentence and a source', async () => {
     serve(changesFeed)
     const wrapper = await mountPanel()

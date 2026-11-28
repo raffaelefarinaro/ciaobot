@@ -9,6 +9,11 @@
  * tasks"). Reduced motion keeps a slow pulse rather than the sweep, so the
  * placeholder still reads as "in progress" rather than as empty boxes.
  *
+ * `custom` is the page's own shape: the page passes its real layout classes
+ * and the shared `sk-*` primitives (app.css) as the slot, so the placeholder
+ * and the loaded page share the same boxes. The slot is hidden from assistive
+ * tech as a whole; this component still owns the one status and its name.
+ *
  * Only for a first load. A refresh over data already on screen keeps the data;
  * that is each page's own load-state rule, and this component does not change it.
  */
@@ -18,9 +23,10 @@ withDefaults(
     label: string
     /**
      * `rows`: a list. `cards`: stacked cards. `board`: four columns of cards.
-     * `graph`: nodes and links, for the Memory Map's drawing.
+     * `graph`: nodes and links, for the Memory Map's drawing. `custom`: the
+     * page's own shape in the default slot.
      */
-    variant?: 'rows' | 'cards' | 'board' | 'graph'
+    variant?: 'rows' | 'cards' | 'board' | 'graph' | 'custom'
     /** How many rows or cards (per column, for `board`). */
     count?: number
   }>(),
@@ -33,7 +39,10 @@ const WIDTHS = ['92%', '74%', '86%', '61%', '80%', '68%']
 
 <template>
   <div class="skeleton" :class="`skeleton--${variant}`" role="status" aria-live="polite" :aria-label="label">
-    <template v-if="variant === 'board'">
+    <div v-if="variant === 'custom'" class="skeleton-shapes" aria-hidden="true">
+      <slot />
+    </div>
+    <template v-else-if="variant === 'board'">
       <div v-for="column in 4" :key="column" class="skeleton-column" aria-hidden="true">
         <span class="skeleton-line skeleton-line--heading"></span>
         <div v-for="i in Math.max(1, count - (column % 3))" :key="i" class="skeleton-card">
@@ -93,6 +102,10 @@ const WIDTHS = ['92%', '74%', '86%', '61%', '80%', '68%']
   gap: var(--space-2);
   padding: var(--space-3) 0;
 }
+/* The page supplies the shape: no padding of our own, so its first block
+   starts on the same edge as the loaded one. */
+.skeleton--custom { display: block; padding: 0; }
+.skeleton-shapes { min-width: 0; }
 .skeleton--board {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

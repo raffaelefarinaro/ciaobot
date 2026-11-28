@@ -265,7 +265,22 @@
               <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
             </div>
           </div>
-          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" :count="2" />
+          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" variant="custom">
+            <div class="automation-list" data-sk-automation-list>
+              <div
+                v-for="n in 2"
+                :key="n"
+                class="automation-row automation-row--skeleton"
+                data-sk-automation-row
+              >
+                <span class="automation-row-main">
+                  <span class="automation-title"><span class="sk-line" style="width: 46%"></span></span>
+                  <span class="automation-row-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></span>
+                </span>
+                <span class="automation-next"><span class="sk-line sk-line--sub" style="width: 64px"></span></span>
+              </div>
+            </div>
+          </SkeletonLoader>
           <p v-else-if="schedulesState === 'error'" class="empty-row" role="alert">
             Could not load automations.
             <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
@@ -285,7 +300,14 @@
             >{{ archiveOpen ? 'Hide archived chats' : 'Show archived chats' }}</button>
           </div>
           <div v-if="archiveOpen" :id="`${uid}-archives`" :aria-busy="archiveLoading">
-            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" :count="3" />
+            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" variant="custom">
+              <div class="chat-list" data-sk-archive-list>
+                <div v-for="n in 3" :key="n" class="chat-row archived" data-sk-archive-row>
+                  <span class="chat-row-main"><span class="sk-line" style="width: 44%"></span></span>
+                  <span class="chat-row-time"><span class="sk-line sk-line--sub" style="width: 62px"></span></span>
+                </div>
+              </div>
+            </SkeletonLoader>
             <p v-else-if="archiveError" class="empty-row" role="alert">
               {{ archiveError }}
               <button type="button" class="btn-small" @click="loadArchives">Retry</button>

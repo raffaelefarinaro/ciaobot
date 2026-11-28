@@ -63,10 +63,13 @@ async function assertFenceQuiet(canvas: Parameters<NonNullable<Story['play']>>[0
 
 export const InitialLoading: Story = {
   render: () => renderState('initial-loading'),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await assertFenceQuiet(canvas)
     expect(canvas.getByRole('status', { name: 'Loading usage' })).toBeTruthy()
     expect(canvas.queryByText('Chats opened')).toBeNull()
+    // The grid and the four panels under it, not three generic cards.
+    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(7)
+    expect(canvasElement.querySelectorAll('.usage-skeleton-panels .usage-card')).toHaveLength(4)
   },
 }
 

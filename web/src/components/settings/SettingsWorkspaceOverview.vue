@@ -1,6 +1,6 @@
 <template>
   <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
-  <div v-if="!workspacesLoaded" class="card"><SkeletonLoader label="Loading workspace" :count="3" /></div>
+  <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" />
   <div v-else-if="workspacesError" class="card"><p class="hint hint--warn">{{ workspacesError }}</p></div>
   <template v-else-if="form">
     <div class="card">
@@ -68,7 +68,7 @@
 
 <script setup lang="ts">
 import { inject } from 'vue'
-import SkeletonLoader from '../SkeletonLoader.vue'
+import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'
 import SettingsClaudeTrim from './SettingsClaudeTrim.vue'
 import SettingsWorkspaceModels from './SettingsWorkspaceModels.vue'
