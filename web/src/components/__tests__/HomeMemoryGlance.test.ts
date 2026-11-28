@@ -110,7 +110,7 @@ describe('HomeMemoryGlance', () => {
     expect(wrapper.text()).toContain('Changes')
     expect(wrapper.text()).toContain('Checking recent changes.')
     expect(wrapper.text()).not.toContain('No skill suggestions waiting.')
-    expect(wrapper.text()).not.toContain('No changes recorded.')
+    expect(wrapper.text()).not.toContain('No changes found in the records read.')
     wrapper.unmount()
   })
 
@@ -119,7 +119,7 @@ describe('HomeMemoryGlance', () => {
     const wrapper = mountGlance()
     await flushPromises()
     expect(wrapper.text()).toContain('No skill suggestions waiting.')
-    expect(wrapper.text()).toContain('Nov 27 · No changes recorded.')
+    expect(wrapper.text()).toContain('Nov 27 · No changes found in the records read.')
     wrapper.unmount()
   })
 
@@ -192,7 +192,7 @@ describe('HomeMemoryGlance', () => {
     const unreadable = mountGlance()
     await flushPromises()
     expect(unreadable.text()).toContain('Nov 27 · Could not read the undo log.')
-    expect(unreadable.text()).not.toContain('No changes recorded.')
+    expect(unreadable.text()).not.toContain('No changes found in the records read.')
     unreadable.unmount()
 
     setActivePinia(createPinia())
@@ -201,11 +201,11 @@ describe('HomeMemoryGlance', () => {
     const tail = mountGlance()
     await flushPromises()
     expect(tail.text()).toContain('Nov 27 · No changes in the newest log entries.')
-    expect(tail.text()).not.toContain('No changes recorded.')
+    expect(tail.text()).not.toContain('No changes found in the records read.')
     tail.unmount()
   })
 
-  it('announces settled memory counts in one polite status', async () => {
+  it('announces each settled source independently while its sibling is still checking', async () => {
     const skills = deferred<SkillProposalList>()
     const changes = deferred<ChangesFeed>()
     get.mockImplementation((path: string) => (
@@ -214,16 +214,25 @@ describe('HomeMemoryGlance', () => {
 
     const wrapper = mountGlance()
     await flushPromises()
-    const status = wrapper.get('[role="status"]')
-    expect(status.attributes('aria-live')).toBe('polite')
-    expect(status.attributes('aria-atomic')).toBe('true')
-    expect(status.text()).toContain('Checking memory counts.')
+    const skillStatus = wrapper.get('[data-glance-status="skills"]')
+    const changeStatus = wrapper.get('[data-glance-status="changes"]')
+    for (const status of [skillStatus, changeStatus]) {
+      expect(status.attributes('role')).toBe('status')
+      expect(status.attributes('aria-live')).toBe('polite')
+      expect(status.attributes('aria-atomic')).toBe('true')
+    }
+    expect(skillStatus.text()).toBe('Checking suggestions.')
+    expect(changeStatus.text()).toBe('Checking recent changes.')
 
     skills.resolve(suggestions(2))
+    await flushPromises()
+    expect(skillStatus.text()).toBe('2 skill suggestions waiting for a decision.')
+    // The sibling's own status is still the held state, not a settled claim.
+    expect(changeStatus.text()).toBe('Checking recent changes.')
+
     changes.resolve(feedFor())
     await flushPromises()
-    expect(status.text()).toContain('2 skill suggestions waiting for a decision.')
-    expect(status.text()).toContain('Nov 27 · 2 lines changed · 1 skill suggestion.')
+    expect(changeStatus.text()).toBe('Nov 27 · 2 lines changed · 1 skill suggestion.')
     wrapper.unmount()
   })
 

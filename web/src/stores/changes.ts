@@ -18,10 +18,11 @@ export const useChangesStore = defineStore('changes', () => {
   let seq = 0
   let inflight: { ws: string, promise: Promise<void> } | null = null
 
-  function load(ws: string): Promise<void> {
-    // A surface that mounts while another read for the same workspace is in
-    // flight joins it, rather than spending a second request on the same answer.
-    if (inflight?.ws === ws) return inflight.promise
+  function load(ws: string, force = false): Promise<void> {
+    // A passive surface that mounts while another read for the same workspace
+    // is in flight joins it; a user retry passes `force` so a read started
+    // before the retry cannot answer for it.
+    if (!force && inflight?.ws === ws) return inflight.promise
     const mine = ++seq
     const promise = (async () => {
       try {
@@ -57,8 +58,8 @@ export const useChangesStore = defineStore('changes', () => {
     void load(ws)
   }
 
-  async function refresh(): Promise<void> {
-    if (workspace.value) await load(workspace.value)
+  async function refresh(options: { force?: boolean } = {}): Promise<void> {
+    if (workspace.value) await load(workspace.value, options.force === true)
   }
 
   return { feed, workspace, settled, error, show, refresh }

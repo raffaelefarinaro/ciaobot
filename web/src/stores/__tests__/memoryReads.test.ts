@@ -3,11 +3,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { CARE_SCHEDULE_PREFIX } from '../../lib/automationWorkspace'
 import { emptyChangesFeed } from '../../lib/changesFeedFixture'
 import type { SkillProposalList } from '../../lib/skillProposals'
 import { useChangesStore } from '../changes'
 import { useSkillProposalsStore } from '../skillProposals'
+import { useTaskStore } from '../tasks'
 
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
@@ -106,6 +109,29 @@ describe('workspace read stores', () => {
       expect(store.feed?.workspace).toBe('personal')
       expect(store.feed?.today.lines_changed).toBe(7)
     })
+
+    it('a forced refresh starts a new read while a passive read is in flight and fences the old answer', async () => {
+      const initial = deferred<ReturnType<typeof changesFeedFor>>()
+      const passive = deferred<ReturnType<typeof changesFeedFor>>()
+      const forced = deferred<ReturnType<typeof changesFeedFor>>()
+      const queue = [initial.promise, passive.promise, forced.promise]
+      get.mockImplementation(() => queue.shift()! as never)
+      const store = useChangesStore()
+
+      store.show('personal')
+      initial.resolve(changesFeedFor('personal', 1))
+      await flushPromises()
+
+      const passiveRead = store.refresh()
+      const forcedRead = store.refresh({ force: true })
+      expect(get).toHaveBeenCalledTimes(3)
+
+      forced.resolve(changesFeedFor('personal', 7))
+      await forcedRead
+      passive.resolve(changesFeedFor('personal', 2))
+      await passiveRead
+      expect(store.feed?.today.lines_changed).toBe(7)
+    })
   })
 
   describe('skill proposals', () => {
@@ -181,6 +207,65 @@ describe('workspace read stores', () => {
       await flushPromises()
       expect(store.list?.workspace).toBe('personal')
       expect(store.list?.counts.waiting).toBe(7)
+    })
+
+    it('a forced refresh starts a new read while a passive read is in flight and fences the old answer', async () => {
+      const initial = deferred<SkillProposalList>()
+      const passive = deferred<SkillProposalList>()
+      const forced = deferred<SkillProposalList>()
+      const queue = [initial.promise, passive.promise, forced.promise]
+      get.mockImplementation(() => queue.shift()! as never)
+      const store = useSkillProposalsStore()
+
+      store.show('personal')
+      initial.resolve(suggestions('personal', 1))
+      await flushPromises()
+
+      const passiveRead = store.refresh()
+      const forcedRead = store.refresh({ force: true })
+      expect(get).toHaveBeenCalledTimes(3)
+
+      forced.resolve(suggestions('personal', 7))
+      await forcedRead
+      passive.resolve(suggestions('personal', 2))
+      await passiveRead
+      expect(store.list?.counts.waiting).toBe(7)
+    })
+
+    it('forces a new read when the care schedule finishes while a passive read is held', async () => {
+      const tasks = useTaskStore()
+      tasks.schedules = [{
+        schedule_id: `${CARE_SCHEDULE_PREFIX}personal`,
+        last_status: 'running',
+        last_dispatched_at: '2026-11-27T10:00:00Z',
+      }] as never
+      const initial = deferred<SkillProposalList>()
+      const passive = deferred<SkillProposalList>()
+      const finished = deferred<SkillProposalList>()
+      const queue = [initial.promise, passive.promise, finished.promise]
+      get.mockImplementation(() => queue.shift()! as never)
+      const store = useSkillProposalsStore()
+
+      store.show('personal')
+      initial.resolve(suggestions('personal', 1))
+      await flushPromises()
+      const held = store.refresh()
+
+      tasks.schedules = [{
+        schedule_id: `${CARE_SCHEDULE_PREFIX}personal`,
+        last_status: 'ok',
+        last_dispatched_at: '2026-11-27T10:00:00Z',
+      }] as never
+      await nextTick()
+      expect(get).toHaveBeenCalledTimes(3)
+
+      finished.resolve(suggestions('personal', 4))
+      await flushPromises()
+      expect(store.list?.counts.waiting).toBe(4)
+
+      passive.resolve(suggestions('personal', 1))
+      await held
+      expect(store.list?.counts.waiting).toBe(4)
     })
   })
 })

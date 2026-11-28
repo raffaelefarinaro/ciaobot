@@ -12,6 +12,9 @@ import { useTaskStore } from './tasks'
  * `status:` line (`lib/proposalDecision.ts`); the page calls `refresh` after
  * either. The list is re-read when the page opens, when the tab comes back and
  * when the care schedule's row moves, since a care run can write proposals.
+ * A passive re-read joins one already in flight; a care-completion or
+ * post-write refresh forces a new request so a read started before the write
+ * cannot answer for it.
  */
 export const useSkillProposalsStore = defineStore('skillProposals', () => {
   const tasks = useTaskStore()
@@ -23,10 +26,12 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
   let seq = 0
   let inflight: { ws: string, promise: Promise<void> } | null = null
 
-  function load(ws: string): Promise<void> {
-    // A surface that mounts while another read for the same workspace is in
-    // flight joins it, rather than spending a second request on the same answer.
-    if (inflight?.ws === ws) return inflight.promise
+  function load(ws: string, force = false): Promise<void> {
+    // A passive surface that mounts while another read for the same workspace
+    // is in flight joins it, rather than spending a second request on the same
+    // answer. A mutation or care-completion refresh passes `force`, because
+    // that read started before the write and cannot answer for it.
+    if (!force && inflight?.ws === ws) return inflight.promise
     const mine = ++seq
     loading.value = true
     const promise = (async () => {
@@ -66,8 +71,8 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
     void load(ws)
   }
 
-  async function refresh(): Promise<void> {
-    if (workspace.value) await load(workspace.value)
+  async function refresh(options: { force?: boolean } = {}): Promise<void> {
+    if (workspace.value) await load(workspace.value, options.force === true)
   }
 
   if (typeof document !== 'undefined') {
@@ -81,7 +86,7 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
       const row = tasks.schedules.find(s => s.schedule_id === `${CARE_SCHEDULE_PREFIX}${workspace.value}`)
       return row ? `${row.last_status ?? ''}|${row.last_dispatched_at ?? ''}` : ''
     },
-    (next, previous) => { if (previous && next !== previous) void refresh() },
+    (next, previous) => { if (previous && next !== previous) void refresh({ force: true }) },
   )
 
   return { list, workspace, settled, loading, error, show, refresh }

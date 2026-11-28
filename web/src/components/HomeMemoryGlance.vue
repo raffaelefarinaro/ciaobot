@@ -1,7 +1,8 @@
 <template>
   <section class="home-memory" aria-labelledby="home-memory-title">
     <h3 id="home-memory-title" class="rail-title">Memory</h3>
-    <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ liveStatus }}</p>
+    <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-glance-status="skills">{{ skillWords }}</p>
+    <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-glance-status="changes">{{ changeWords }}</p>
     <div class="home-memory-list">
       <router-link
         :to="skillsPath"
@@ -82,12 +83,6 @@ const changeWords = computed(() => {
   const feed = changeFeed.value
   if (!feed) return changes.error ? 'Could not read recent changes.' : 'Checking recent changes.'
   return withRefresh(changesDayWords(feed), changes.error)
-})
-
-/** One polite announcement when both first reads settle, not one per source. */
-const liveStatus = computed(() => {
-  if ((!skillList.value && !skills.error) || (!changeFeed.value && !changes.error)) return 'Checking memory counts.'
-  return `${skillWords.value} ${changeWords.value}`
 })
 </script>
 

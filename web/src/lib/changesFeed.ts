@@ -296,7 +296,7 @@ export function changesDayWords(feed: ChangesFeed): string {
   if (!parts.length) {
     if (feed.undo_log === 'unreadable') return `${day} · Could not read the undo log.`
     if (feed.undo_log === 'tail') return `${day} · No changes in the newest log entries.`
-    return `${day} · No changes recorded.`
+    return `${day} · No changes found in the records read.`
   }
   const notes: string[] = []
   if (feed.undo_log === 'unreadable') notes.push('undo log unreadable')

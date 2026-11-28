@@ -85,7 +85,7 @@ export const Clear: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('No skill suggestions waiting.')
-    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · No changes recorded.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · No changes found in the records read.')
   },
 }
 
@@ -118,6 +118,6 @@ export const Partial: Story = {
       .toContain('No waiting suggestions in the files read; 2 proposal files could not be read and the list is truncated.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · Could not read the undo log.')
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).not.toContain('No skill suggestions waiting.')
-    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).not.toContain('No changes recorded.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).not.toContain('No changes found in the records read.')
   },
 }
