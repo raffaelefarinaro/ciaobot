@@ -320,24 +320,23 @@ describe('ProjectSidebar memory section', () => {
     expect(nav.findAll('.sidebar-list-label').map(h => h.text())).toEqual(['Explore'])
     const items = nav.findAll('.memory-nav-item')
     expect(items.map(i => i.attributes('href'))).toEqual([
-      '/memory/unsure', '/memory/skills', '/memory/care', '/memory/map', '/memory/categories',
+      '/memory/unsure', '/memory/skills', '/memory/changes', '/memory/care', '/memory/map', '/memory/categories',
       'https://www.raffaelefarinaro.com/ciaobot/memory.html',
     ])
     expect(items[0].text()).toContain('Unsure')
     expect(items[1].text()).toContain('Skills')
-    expect(items[2].text()).toContain('Workspace care')
+    expect(items[2].text()).toContain('Changes')
+    expect(items[3].text()).toContain('Workspace care')
     // Explore holds the map, then the list of what the map is drawing.
-    expect(items[3].text()).toContain('Map')
-    expect(items[4].text()).toContain('Categories')
-    // Nothing waiting on Unsure or Skills, the care report and the category
-    // list (configuration): no count on any of them.
-    expect(items[0].find('.memory-nav-count').exists()).toBe(false)
-    expect(items[1].find('.memory-nav-count').exists()).toBe(false)
-    expect(items[2].find('.memory-nav-count').exists()).toBe(false)
-    expect(items[4].find('.memory-nav-count').exists()).toBe(false)
+    expect(items[4].text()).toContain('Map')
+    expect(items[5].text()).toContain('Categories')
+    // Nothing waiting on Unsure or Skills; the changes, the care report and the
+    // category list (configuration) never carry a count.
+    for (const i of [0, 1, 2, 3, 5]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
     expect(items[0].attributes('aria-label')).toBe('Unsure')
+    expect(items[2].attributes('aria-label')).toBe('Changes')
     // How memory works is the last row: a quiet link to the site that opens outside the app.
-    const help = items[5]
+    const help = items[6]
     expect(help.element.tagName).toBe('A')
     expect(help.text()).toContain('How memory works')
     expect(help.attributes('target')).toBe('_blank')
@@ -406,7 +405,7 @@ describe('ProjectSidebar memory section', () => {
     mm.nodes = [{ id: 'n', title: 'n', type: 'note', tags: [], aliases: [], description: '', workspace: 'work', degree: 0, mtime: 0, updated: '', stale: false, ageDays: null, x: 0, y: 0, vx: 0, vy: 0 }] as never
     mm.loadedWorkspace = 'work'
     const wrapper = await mountSidebar()
-    const map = wrapper.findAll('.memory-nav-item')[3]
+    const map = wrapper.get('a[href="/memory/map"]')
     expect(map.find('.memory-nav-count').exists()).toBe(false)
 
     mm.loadedWorkspace = 'personal'

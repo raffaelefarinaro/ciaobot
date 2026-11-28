@@ -117,6 +117,29 @@ it('lists Ciaobot folder on the rail, in page order, once its routines load', as
   }
 })
 
+it('links the Ciaobot folder rail entry to the stable card anchor onboarding also opens', async () => {
+  const { wrapper } = await mountSettings({
+    workspace_context: { workspace_root: '/srv/ciao' },
+  }, 'advanced')
+  try {
+    const entry = wrapper.findAll('.settings-toc-item').find(item => item.text() === 'Ciaobot folder')
+    expect(entry).toBeTruthy()
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    await entry!.trigger('click')
+
+    const section = document.getElementById('settings-ciaobot-folder')
+    expect(section).not.toBeNull()
+    expect(scroll.mock.contexts).toContain(section)
+    expect(document.activeElement).toBe(section)
+    // The card keeps one stable anchor; there is no second alias for the
+    // onboarding link to drift from.
+    expect(wrapper.find('#workspace-move').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('links to the feature guide and suggests asking in a chat', async () => {
   const { wrapper } = await mountSettings()
   try {

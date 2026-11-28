@@ -1101,6 +1101,8 @@ const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
     { section: 'unsure', label: 'Unsure' },
     // Skill-edit proposals waiting on the person; counted like Unsure.
     { section: 'skills', label: 'Skills' },
+    // What Ciaobot changed on its own: a record to read, not a queue, so no count.
+    { section: 'changes', label: 'Changes' },
     // The last daily care run, read from its report file: no count either.
     { section: 'care', label: 'Workspace care' },
   ] },
@@ -1120,6 +1122,7 @@ function memoryNavCount(section: MemorySection): number | null {
     case 'categories': return null
     case 'unsure': return unsureWaiting.value || null
     case 'skills': return skillsWaiting.value || null
+    case 'changes': return null
     case 'care': return null
   }
 }
