@@ -247,6 +247,25 @@ export const BootstrapSetup: Story = {
   },
 }
 
+export const BootstrapMacDesktop: Story = {
+  // The Ciaobot for Mac window: the app owns its engine, so setup has no
+  // terminal note and no product tour, and the folder starts at ~/Ciaobot.
+  parameters: {
+    fixture: {
+      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
+    },
+  },
+  render: () => renderLoginState({ label: 'Mac app setup', desktop: true }),
+  play: async ({ canvasElement }) => {
+    await wizardReady(canvasElement)
+    expect(canvasElement.querySelector('.setup-run-note')).toBeNull()
+    expect(canvasElement.querySelector('.setup-tour')).toBeNull()
+    expect(canvasElement.textContent).not.toContain('Keep the terminal')
+    expect(canvasElement.textContent).toContain('// local setup')
+    expect(setupWorkspace(canvasElement).value).toBe(LOGIN_WORKSPACE)
+  },
+}
+
 export const BootstrapDetectedWorkspaces: Story = {
   // The probe found existing workspaces: chips replace the name field, and
   // the fixture's cloud warning renders its warn note.
@@ -328,7 +347,8 @@ export const BootstrapProviderSetup: Story = {
 }
 
 export const BootstrapAdvanced: Story = {
-  // The Advanced disclosure: Port, Python Path and the .env fallback checkbox.
+  // The Advanced disclosure: Port and Python Path. The provider deferral is a
+  // plain choice beside the provider, not a hidden .env key field.
   parameters: {
     fixture: {
       routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
@@ -340,14 +360,12 @@ export const BootstrapAdvanced: Story = {
     const toggle = canvasElement.querySelector('#setup-advanced-toggle') as HTMLButtonElement
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(canvasElement.querySelector('.advanced-options')).toBeNull()
+    expect(canvasElement.querySelector('#setup-defer-provider')).toBeTruthy()
+    expect(canvasElement.querySelector('#setup-api-fallback')).toBeNull()
     await userEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect((canvasElement.querySelector('#setup-port') as HTMLInputElement).value).toBe('8443')
     expect((canvasElement.querySelector('#setup-python') as HTMLInputElement).value).toBe('')
-    const fallback = canvasElement.querySelector('#setup-api-fallback') as HTMLInputElement
-    expect(fallback.checked).toBe(false)
-    await userEvent.click(fallback)
-    expect(fallback.checked).toBe(true)
     // Still incomplete (no password): the submit stays blocked.
     expect(finishButton(canvasElement).disabled).toBe(true)
     await userEvent.click(toggle)
@@ -476,7 +494,9 @@ export const PickerError: Story = {
 
 export const Restarting: Story = {
   // The RESTARTING branch, reached the way production reaches it: the wizard
-  // completes and its finish write answers. The wizard's poll keeps running.
+  // completes and its finish write answers, then the safe restart poll checks
+  // the public setup status. The story's answer keeps bootstrap true, so the
+  // screen never claims a restart that did not happen.
   parameters: {
     fixture: {
       routes: [
@@ -499,6 +519,7 @@ export const Restarting: Story = {
     expect(canvasElement.textContent).toContain('When it comes back, log in with the password you just set.')
     expect(canvasElement.querySelector('.spinner-container .caret')).toBeTruthy()
     expect(canvasElement.querySelector('.setup-wizard')).toBeNull()
+    expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
   },
 }
 

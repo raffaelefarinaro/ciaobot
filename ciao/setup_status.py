@@ -318,6 +318,7 @@ def _provider(
     release_check: dict[str, str] | None = None,
     adapter: str = "",
     adapter_state: str = "",
+    installing: bool = False,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "name": name,
@@ -353,6 +354,8 @@ def _provider(
         row["adapter"] = adapter
     if adapter_state:
         row["adapter_state"] = adapter_state
+    if installing:
+        row["installing"] = True
     if release_check is not None:
         row["release_check"] = release_check
     return row
@@ -595,14 +598,16 @@ def codex_status_probe(
     state = adapter_install.detect(adapter_install.CODEX_ADAPTER)
     if state != "ready":
         # The CLI is present but its ACP adapter is not runnable: adapter_missing, or a Node failure.
+        installing = adapter_install.install_in_progress(adapter_install.CODEX_ADAPTER)
         return _provider(
             name="codex",
             ok=False,
             auth=adapter_row_auth(state),
             state=adapter_row_state(state),
             command=codex_install_command(),
-            detail=adapter_message(adapter_install.CODEX_ADAPTER, state, startup=False),
+            detail=adapter_message(adapter_install.CODEX_ADAPTER, state, startup=False, installing=installing),
             adapter_state=state,
+            installing=installing,
             version=version,
             install_url=CODEX_INSTALL_DOCS_URL,
             terminal_action="codex-install",
@@ -863,14 +868,16 @@ def _claude_status(
     adapter_state = adapter_install.detect(adapter_install.CLAUDE_ADAPTER) if binary else "cli_missing"
     if binary and adapter_state != "ready":
         # Claude chats run through the adapter, so a CLI without it cannot run a turn.
+        installing = adapter_install.install_in_progress(adapter_install.CLAUDE_ADAPTER)
         return _provider(
             name="claude",
             ok=False,
             auth=adapter_row_auth(adapter_state),
             state=adapter_row_state(adapter_state),
             command=adapter_install.install_command(adapter_install.CLAUDE_ADAPTER),
-            detail=adapter_message(adapter_install.CLAUDE_ADAPTER, adapter_state, startup=False),
+            detail=adapter_message(adapter_install.CLAUDE_ADAPTER, adapter_state, startup=False, installing=installing),
             adapter_state=adapter_state,
+            installing=installing,
             version=version,
             skills=claude_skills,
             cli_path=binary,

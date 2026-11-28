@@ -7,14 +7,29 @@
           <Wordmark size="md" />
           <span class="banner-meta">// ciaobot is loading config ...</span>
         </p>
-        <p class="line line--sys">
+        <p v-if="desktopClient" class="line line--sys">
+          Setup saved. Ciaobot is starting in this app.
+        </p>
+        <p v-else class="line line--sys">
           Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
         </p>
         <p class="line line--sys">
           When it comes back, log in with the password you just set.
         </p>
-        <div class="spinner-container">
+        <div v-if="!restartSlow" class="spinner-container">
           <span class="caret"></span>
+        </div>
+        <div v-if="restartSlow" class="restart-recovery" role="status">
+          <p>Ciaobot has not come back yet. It may still be starting.</p>
+          <div class="restart-actions">
+            <button
+              type="button"
+              class="restart-recheck"
+              :disabled="restartChecking"
+              @click="retryRestart"
+            >{{ restartChecking ? 'Checking…' : 'Check again' }}</button>
+            <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+          </div>
         </div>
       </div>
 
@@ -22,17 +37,17 @@
       <form v-else-if="isBootstrap" class="login-body setup-wizard" @submit.prevent="doFinish">
         <p class="line line--banner">
           <Wordmark size="md" />
-          <span class="banner-meta">// tour + local setup</span>
+          <span class="banner-meta">{{ desktopClient ? '// local setup' : '// tour + local setup' }}</span>
         </p>
 
-        <section class="setup-run-note" aria-label="First launch instructions">
+        <section v-if="!desktopClient" class="setup-run-note" aria-label="First launch instructions">
           <span class="run-note-kicker">First launch from Terminal</span>
           <p>
             Keep the terminal that started Ciaobot open while you finish this setup. When setup completes, Ciaobot moves to the background service: you can close the terminal and keep using this tab.
           </p>
         </section>
 
-        <section class="setup-tour" aria-label="Ciaobot setup tour">
+        <section v-if="!desktopClient" class="setup-tour" aria-label="Ciaobot setup tour">
           <p class="tour-title">Your coding-agent subscription, with a real interface and memory.</p>
           <ul class="tour-list">
             <li>
@@ -53,7 +68,7 @@
             </li>
             <li>
               <strong>Archive into a second brain.</strong>
-              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code and OpenCode conversations are not imported on their own — after setup, Memory → Import is where you choose which ones Ciaobot may read, and every fact waits for you to accept.</span>
+              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code and OpenCode conversations are not imported on their own; ask Ciaobot to import them when you want them filed.</span>
             </li>
             <li>
               <strong>Files, with history.</strong>
@@ -70,7 +85,7 @@
               v-model="workspace"
               type="text"
               class="form-input"
-              placeholder="~/ciaobot"
+              placeholder="~/Ciaobot"
               required
               :disabled="loading"
             />
@@ -84,9 +99,9 @@
           </div>
           <span class="hint">Type a path, or press <strong>Browse…</strong> to pick an existing folder or
             create a new one. Either a brand-new folder or the notes folder you already have works —
-            Ciaobot detects what's inside and adjusts automatically: an empty folder gets a fresh
-            second brain; existing notes are preserved, then an initial curation chat adapts clear
-            material into its structure.</span>
+            Ciaobot detects what's inside and keeps it safe: an empty folder gets a fresh second
+            brain; existing notes stay where they are and Ciaobot adapts around them. It never
+            reorganises or uploads anything.</span>
           <span
             v-if="cloudSyncWarning"
             id="setup-workspace-cloud-warning"
@@ -184,28 +199,28 @@
           <label>AI Provider Choice</label>
              <span class="hint">Pick one to get started — you can add more providers later in Settings.</span>
           <div class="provider-choices">
-            <label class="choice-label">
-              <input type="radio" v-model="provider" value="claude" :disabled="loading" /> Claude Code
-            </label>
-            <label class="choice-label">
-              <input type="radio" v-model="provider" value="opencode" :disabled="loading" /> opencode
+            <label v-for="choice in providerChoices" :key="choice.value" class="choice-label">
+              <input type="radio" v-model="provider" :value="choice.value" :disabled="loading" /> {{ choice.label }}
             </label>
           </div>
         </div>
 
-        <!-- PROVIDER STATUS INFO -->
         <div v-if="setupStatus?.providers?.[provider]" class="provider-status-card">
           <div class="status-header">
             <span
               class="badge"
-              :class="setupStatus.providers[provider].ok ? 'badge--success' : 'badge--error'"
+              :class="providerInstalling ? 'badge--progress' : setupStatus.providers[provider].ok ? 'badge--success' : 'badge--error'"
             >
               {{ providerBadgeLabel }}
             </span>
             <span class="provider-detail">{{ setupStatus.providers[provider].detail }}</span>
           </div>
 
-          <div v-if="!setupStatus.providers[provider].ok" class="command-box">
+          <p v-if="providerInstalling" class="hint">
+            Ciaobot is setting up this provider's adapter in the background. The badge turns green
+            when it is ready; this check refreshes on its own.
+          </p>
+          <div v-else-if="!setupStatus.providers[provider].ok" class="command-box">
             <p class="hint">{{ providerInstruction }}</p>
             <div class="command-row">
               <code>{{ setupStatus.providers[provider].command }}</code>
@@ -257,6 +272,22 @@
           </div>
         </div>
 
+        <div v-if="!setupStatus?.providers?.[provider]?.ok" class="form-group defer-provider">
+          <label class="choice-label">
+            <input
+              id="setup-defer-provider"
+              type="checkbox"
+              v-model="deferProvider"
+              :disabled="loading"
+            />
+            Set up a provider later in Settings
+          </label>
+          <span class="hint">
+            Ciaobot cannot answer chats until a provider is connected. Finishing now does not
+            install or sign in to one.
+          </span>
+        </div>
+
         <div class="advanced-section">
           <button
             id="setup-advanced-toggle"
@@ -293,17 +324,6 @@
                   :disabled="loading"
                 />
               </div>
-            </div>
-            <div class="checkbox-row">
-              <label class="choice-label">
-                <input
-                  id="setup-api-fallback"
-                  type="checkbox"
-                  v-model="apiFallback"
-                  :disabled="loading"
-                />
-                I will set provider keys manually in .env later
-              </label>
             </div>
           </div>
         </div>
@@ -454,6 +474,7 @@ import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
+import { isDesktopClient } from '../lib/pwaPlatform'
 import { writeClipboard } from '../lib/codeCopy'
 import HostTerminalButton from './HostTerminalButton.vue'
 
@@ -461,19 +482,20 @@ const auth = useAuthStore()
 const token = ref('')
 const error = ref('')
 const loading = ref(false)
+const desktopClient = isDesktopClient()
 
 // Setup Wizard states
 const isBootstrap = ref(false)
 const bootstrapLoading = ref(true)
 const setupStatus = ref<SetupStatus | null>(null)
-const workspace = ref('~/ciaobot')
+const workspace = ref('~/Ciaobot')
 function applySetupStatus(status: SetupStatus) {
   setupStatus.value = status
 }
 const port = ref(8443)
 const python = ref('')
 const provider = ref('claude')
-const apiFallback = ref(false)
+const deferProvider = ref(false)
 // Password protection is not optional (server-side too: /api/setup/finish
 // rejects a setup without one), so the wizard asks for it up front instead of
 // hiding a toggle under Advanced.
@@ -509,6 +531,19 @@ const passwordReady = computed(
   () => password.value.length >= minPasswordLength && passwordConfirm.value === password.value,
 )
 const isRestarting = ref(false)
+const restartSlow = ref(false)
+const restartChecking = ref(false)
+// A restart check never stacks: one bounded request at a time, and it is
+// abandoned when the screen leaves. The setup status endpoint is public and
+// same-origin, so the check survives the engine restarting under it.
+const SETUP_RESTART_POLL_MS = 2000
+const SETUP_RESTART_RECOVERY_MS = 20_000
+const SETUP_RESTART_PROBE_TIMEOUT_MS = 5000
+let restartTimer: ReturnType<typeof setTimeout> | null = null
+let restartProbe: AbortController | null = null
+let restartStartedAt = 0
+let restartActive = false
+let restartGeneration = 0
 const workspaceName = ref('personal')
 const copyStatus = ref('')
 // Which command the status belongs to: the install step can show two copy
@@ -710,8 +745,37 @@ const providerInstruction = computed(() => {
   return 'To authorize, run this command in your Terminal:'
 })
 
+// Claude Code and opencode are always offered. Codex joins them only when the
+// server reports an existing CLI (anything but `not_installed`) for it, so the
+// wizard never sends someone to install a runtime they do not have.
+const providerChoices = computed(() => {
+  const choices = [
+    { value: 'claude', label: 'Claude Code' },
+    { value: 'opencode', label: 'opencode' },
+  ]
+  const codex = setupStatus.value?.providers?.codex
+  if (codex?.state && codex.state !== 'not_installed') {
+    choices.push({ value: 'codex', label: 'Codex' })
+  }
+  return choices
+})
+
+const providerInstalling = computed(
+  () => !!setupStatus.value?.providers?.[provider.value]?.installing,
+)
+
+// A poll can report a provider that was offered a moment ago as absent. Never
+// keep a selection the current status does not describe; the wizard would
+// otherwise send a provider the server no longer reports.
+watch(providerChoices, (choices) => {
+  if (!choices.some((choice) => choice.value === provider.value)) {
+    provider.value = 'claude'
+  }
+})
+
 const providerBadgeLabel = computed(() => {
   const status = setupStatus.value?.providers?.[provider.value]
+  if (status?.installing) return '[..] Setting up'
   if (status?.ok) return '[ok] Ready'
   if (status?.auth === 'not_installed') return '[!] Not Installed'
   return '[!] Not Configured'
@@ -817,7 +881,7 @@ const canFinish = computed(() => {
   if (separateNotes.value && (!notesResolved.value || !notesIdentity.value)) return false
   const currentProvider = provider.value
   const providerOk = setupStatus.value?.providers?.[currentProvider]?.ok
-  if (!providerOk && !apiFallback.value) {
+  if (!providerOk && !deferProvider.value) {
     return false
   }
   return true
@@ -876,11 +940,108 @@ async function doFinish() {
       clearInterval(pollInterval)
       pollInterval = null
     }
+    startRestartPoll()
   } catch (e) {
     error.value = errorMessage(e, 'setup finish failed')
   } finally {
     loading.value = false
   }
+}
+
+// The finish response only says the write landed. The engine may be about to
+// restart (or may have handed off to the service), so wait for the public
+// setup status to stop reporting bootstrap. One bounded request at a time;
+// the loop stops on success, at the visible recovery, and on unmount. It never
+// posts setup again: a recovery check cannot restart the engine.
+function stopRestartPoll(): void {
+  restartActive = false
+  restartGeneration += 1
+  if (restartTimer !== null) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
+  restartProbe?.abort()
+  restartProbe = null
+  restartChecking.value = false
+}
+
+async function setupRestartReady(): Promise<boolean> {
+  const controller = new AbortController()
+  restartProbe = controller
+  const timer = setTimeout(() => controller.abort(), SETUP_RESTART_PROBE_TIMEOUT_MS)
+  try {
+    const response = await fetch('/api/setup-status', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      signal: controller.signal,
+    })
+    if (!response.ok) return false
+    const payload = await response.json() as { bootstrap?: unknown }
+    return payload?.bootstrap === false
+  } catch {
+    // A refused request, a timeout, or HTML from a proxy all mean the same
+    // thing here: setup has not answered yet.
+    return false
+  } finally {
+    clearTimeout(timer)
+    if (restartProbe === controller) restartProbe = null
+  }
+}
+
+function scheduleRestartCheck(): void {
+  if (!restartActive || restartTimer !== null) return
+  restartTimer = setTimeout(() => {
+    restartTimer = null
+    void checkSetupRestart()
+  }, SETUP_RESTART_POLL_MS)
+}
+
+async function checkSetupRestart(): Promise<void> {
+  if (!restartActive || restartChecking.value) return
+  const generation = restartGeneration
+  restartChecking.value = true
+  let ready = false
+  try {
+    ready = await setupRestartReady()
+  } finally {
+    restartChecking.value = false
+  }
+  if (!restartActive || generation !== restartGeneration) return
+  if (ready) {
+    stopRestartPoll()
+    isBootstrap.value = false
+    setupStatus.value = null
+    isRestarting.value = false
+    return
+  }
+  if (Date.now() - restartStartedAt >= SETUP_RESTART_RECOVERY_MS) {
+    stopRestartPoll()
+    restartSlow.value = true
+    return
+  }
+  scheduleRestartCheck()
+}
+
+function startRestartPoll(): void {
+  stopRestartPoll()
+  restartActive = true
+  restartSlow.value = false
+  restartStartedAt = Date.now()
+  void checkSetupRestart()
+}
+
+function retryRestart(): void {
+  if (restartChecking.value) return
+  restartSlow.value = false
+  stopRestartPoll()
+  restartActive = true
+  restartStartedAt = Date.now()
+  void checkSetupRestart()
+}
+
+function reloadPage(): void {
+  window.location.reload()
 }
 
 let pollInterval: ReturnType<typeof setInterval> | null = null
@@ -926,6 +1087,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopHostSignInPoll()
+  stopRestartPoll()
   if (pollInterval) {
     clearInterval(pollInterval)
     pollInterval = null
@@ -1539,6 +1701,11 @@ onUnmounted(() => {
   color: var(--error-text);
   border: 1px solid rgba(231, 76, 60, 0.3);
 }
+.badge--progress {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
 
 .provider-detail {
   color: var(--fg2);
@@ -1617,6 +1784,40 @@ onUnmounted(() => {
   min-height: 200px;
   text-align: center;
   gap: 16px;
+}
+.restart-recovery {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+.restart-recovery p {
+  margin: 0;
+  color: var(--fg3);
+  font-size: var(--text-sm);
+}
+.restart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.restart-actions button {
+  min-height: var(--touch, 44px);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.restart-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.restart-actions button:disabled {
+  color: var(--fg3);
+  cursor: progress;
 }
 .spinner-container {
   display: flex;

@@ -1227,6 +1227,8 @@ export interface SetupProviderStatus {
   path_command?: string
   /** Terminal action that runs the command shown for this row, when the engine offers one. */
   terminal_action?: HostTerminalAction
+  /** True while the engine is installing this provider's pinned ACP adapter. */
+  installing?: boolean
   /** Desktop app found while the CLI is missing, so setup can say which step is left. */
   app_path?: string
   /** Absolute path of the CLI binary Ciaobot would run. */
