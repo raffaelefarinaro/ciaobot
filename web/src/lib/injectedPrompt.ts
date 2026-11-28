@@ -37,7 +37,6 @@ export type InjectedPrompt =
 // Mirrors the format produced by `format_finished_runs` in ciao/background_notice.py.
 export const BACKGROUND_WAKE_RE = /^\[Ciaobot\] (\d+) background runs? finished\./
 // Chats recorded before 2.0 carry this envelope; the engine no longer sends it.
-export const CLI_TASK_WAKE_PREFIX = '[Ciaobot] Lost CLI tasks:'
 const CLI_TASK_WAKE_RE = /^\[Ciaobot\] Lost CLI tasks: (\d+) CLI tasks? /
 const RUN_HEAD_RE = /^— (.+) \(([^,()]+), (ok|CANCELLED|FAILED|exit status unknown)(?:, exit (-?\d+))?\)$/
 const CLI_TASK_RE = /^— (.+?): (.*) \(task ([A-Za-z0-9_-]+)\)$/

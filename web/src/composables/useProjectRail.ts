@@ -3,12 +3,11 @@ import { useRouter } from 'vue-router'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import { useProjectStore } from '../stores/projects'
 import { sidebarProjectOrder, type RailItem, type RailMark } from '../lib/titleRail'
-import { markRailArrival, takeRailArrival, useTitleRail, type TitleRail } from './useTitleRail'
+import { takeRailArrival, useTitleRail, type TitleRail } from './useTitleRail'
 
 const KEY = 'project'
 
 export const takeProjectRailArrival = (): -1 | 1 | 0 => takeRailArrival(KEY)
-export const markProjectRailArrival = (direction: -1 | 1 | 0): void => markRailArrival(KEY, direction)
 
 /** "N chats", or "no chats": what the rail says under a project's name. */
 export function projectRailSubtitle(chatCount: number): string {

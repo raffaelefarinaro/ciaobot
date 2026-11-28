@@ -1938,7 +1938,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write:
         dest = vault_root / "INDEX.md"
-        from ciao.config import configured_vault_index_is_ciao_owned
 
         explicit_target = args.vault_root is not None
 

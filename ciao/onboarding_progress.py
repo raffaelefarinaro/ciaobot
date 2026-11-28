@@ -9,7 +9,6 @@ from ciao.onboarding import (
     OnboardingConflictError,
     OnboardingProgress,
     OnboardingReceipt,
-    OnboardingStateError,
     Step,
     read_receipt,
     write_receipt,

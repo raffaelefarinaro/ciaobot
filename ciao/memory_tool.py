@@ -648,7 +648,6 @@ def update_region(
             if normalized_entry in entries:
                 return {"ok": True, "changed": False, "action": action, "region": canonical}
             candidate = [*entries, normalized_entry]
-            removed_texts: list[str] = []
         else:
             matches = [index for index, value in enumerate(entries) if needle.casefold() in value.casefold()]
             if not matches:
@@ -657,12 +656,9 @@ def update_region(
                 raise ValueError("the requested text matched more than one memory entry")
             candidate = list(entries)
             index = matches[0]
-            removed_texts = []
             if action == "remove":
-                removed_texts = [candidate[index]]
                 del candidate[index]
             else:
-                removed_texts = [candidate[index]]
                 candidate[index] = normalized_entry
         used = total_chars(candidate)
         over_cap = char_limit is not None and used > char_limit
