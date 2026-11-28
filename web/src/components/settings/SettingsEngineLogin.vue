@@ -22,7 +22,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!loaded" label="Checking this host" :count="1" />
+    <SettingsListSkeleton v-if="!loaded" label="Checking this host" variant="login" :count="1" />
 
     <!-- First-load failure: the error and a retry. "Could not ask the machine"
          and "the machine says no" are different answers, so neither is ever
@@ -108,7 +108,7 @@
          keeps a line on screen rather than going blank between the click and the
          answer. Last in the chain on purpose: a read over a row that is already
          there is a refresh, and that keeps the row. -->
-    <SettingsListSkeleton v-else-if="loading" label="Checking this host" :count="1" />
+    <SettingsListSkeleton v-else-if="loading" label="Checking this host" variant="login" :count="1" />
   </div>
 </template>
 

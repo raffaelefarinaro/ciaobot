@@ -6,7 +6,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!brains && !loadError" label="Checking the shared brains" :count="2" />
+    <SettingsListSkeleton v-if="!brains && !loadError" label="Checking the shared brains" variant="brains" :count="2" />
 
     <!-- First-load failure: the error and a retry, never a guessed list. -->
     <template v-else-if="!brains">

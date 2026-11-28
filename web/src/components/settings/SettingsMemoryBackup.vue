@@ -25,7 +25,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <SettingsListSkeleton v-if="!loaded" label="Checking your backup" :count="2" />
+    <SettingsListSkeleton v-if="!loaded" label="Checking your backup" variant="backup" :count="2" />
 
     <!-- First-load failure: an error and a retry, not an empty-state claim. The
          unconfigured setup actions live behind a successful read, because

@@ -786,6 +786,8 @@ async function saveDraft() {
 }
 
 .cat-row { cursor: pointer; }
+/* The placeholder rows mirror the table's boxes, not its clickability. */
+.cat-table-skeleton .cat-row { cursor: default; }
 /* A disabled category is still listed and still editable — it is quiet, not
    gone, and the switch stays legible. */
 .cat-row--off .cat-name-btn,

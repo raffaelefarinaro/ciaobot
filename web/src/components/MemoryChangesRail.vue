@@ -1,6 +1,18 @@
 <template>
   <DockedWindow class="changes-rail" title="This week" id="changes-rail-title">
-    <p v-if="!feed" class="changes-rail-text">{{ changes.error ? 'Could not read the changes.' : 'Reading…' }}</p>
+    <SkeletonLoader v-if="!feed && !changes.error" label="Loading this week" variant="custom">
+      <dl class="changes-rail-counts" data-sk-week-counts>
+        <div v-for="row in 5" :key="row" class="changes-rail-kv" data-sk-week-row>
+          <dt><span class="sk-line sk-line--sub" style="width: 96px"></span></dt>
+          <dd class="changes-rail-value"><span class="sk-line" style="width: 22px"></span></dd>
+        </div>
+      </dl>
+      <p class="changes-rail-text">
+        <span class="sk-line sk-line--sub" style="width: 88%"></span>
+        <span class="sk-line sk-line--sub" style="width: 64%"></span>
+      </p>
+    </SkeletonLoader>
+    <p v-else-if="!feed" class="changes-rail-text">Could not read the changes.</p>
     <template v-else>
       <dl class="changes-rail-counts">
         <div v-for="row in rows" :key="row.label" class="changes-rail-kv">
@@ -22,6 +34,7 @@ import { dayLabel, weekRows } from '../lib/changesFeed'
 import { useChangesStore } from '../stores/changes'
 import { useProjectStore } from '../stores/projects'
 import DockedWindow from './DockedWindow.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 
 /** Memory · Changes' docked window: the last seven days' counts, from the same feed the page shows. */
 const store = useProjectStore()

@@ -382,7 +382,7 @@
               {{ workspaceHealth?.status || (agentAssetsLoaded ? 'unknown' : 'loading') }}
             </span>
           </div>
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" variant="health" :count="3" />
           <p v-else-if="agentAssetsError" class="hint hint--warn">{{ agentAssetsError }}</p>
           <div v-else-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
             <div
@@ -777,7 +777,7 @@
             <div v-if="addSkillResult" class="action-result" :class="{ '--error': addSkillError }" role="alert">{{ addSkillResult }}</div>
           </div>
 
-          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" :count="4" />
+          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="assets" :count="4" />
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>
@@ -894,7 +894,7 @@
           </div>
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" variant="assets" :count="3" />
           <template v-else-if="agentAssetsError">
             <p class="hint hint--warn">{{ agentAssetsError }}</p>
           </template>
@@ -1012,7 +1012,7 @@
 
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" variant="assets" :count="3" />
           <template v-else-if="agentAssetsError">
             <p class="hint hint--warn">{{ agentAssetsError }}</p>
           </template>
@@ -1104,7 +1104,7 @@
       <template v-if="currentTab === 'mcp'">
         <div class="card">
           <p class="hint">Each agent manages its own MCP servers and sign-ins.</p>
-          <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" :count="3" />
+          <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" variant="mcp" :count="3" />
           <template v-else>
             <template v-for="(conn, id) in providerKeys?.connections" :key="id">
               <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />

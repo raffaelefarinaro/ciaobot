@@ -585,6 +585,9 @@ input:focus, textarea:focus, select:focus {
 .sk-line--sub { height: 8px; width: 55%; opacity: 0.85; }
 .sk-line--label { height: 9px; width: 72px; }
 .sk-pill { height: 22px; width: 64px; border-radius: var(--radius-pill); }
+/* A squared tag (a category kind, a proposal kind) is not a pill: DESIGN.md
+   keeps --radius-xs for tags that must not read as counts. */
+.sk-pill--tag { height: 18px; width: 40px; border-radius: var(--radius-xs); }
 .sk-btn { height: 28px; width: 76px; border-radius: var(--radius-sm); }
 .sk-tile { width: 30px; height: 30px; flex: 0 0 30px; border-radius: var(--radius-sm); }
 .sk-dot { width: 22px; height: 22px; border-radius: 50%; }

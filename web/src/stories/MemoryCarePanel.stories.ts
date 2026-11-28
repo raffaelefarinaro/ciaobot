@@ -96,6 +96,34 @@ export const ProposalReview: Story = {
   },
 }
 
+export const ProposalLoading: Story = {
+  ...story(careReports.needsYou, { route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes('held') }),
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading proposal' })).toBeTruthy()
+    // The review's own card and ProposalDetail boxes, with the footer's two
+    // decisions, instead of the old "Reading the proposal…" sentence.
+    const card = canvasElement.querySelector('[data-sk-proposal-card]')
+    expect(card).not.toBeNull()
+    expect(card!.querySelector('[data-sk-proposal-detail] .pd-title .sk-line')).not.toBeNull()
+    expect(card!.querySelector('.pd-meta .pd-kind')).not.toBeNull()
+    expect(card!.querySelector('.pd-change .pd-change-head')).not.toBeNull()
+    expect(card!.querySelectorAll('.pd-diff-row')).toHaveLength(4)
+    expect(card!.querySelectorAll('.cpr-actions .sk-btn')).toHaveLength(3)
+    expect(canvas.queryByText('Reading the proposal…')).toBeNull()
+    expect(canvas.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(canvas.queryByRole('button', { name: 'Reject' })).toBeNull()
+  },
+}
+
+export const ProposalLoadingNarrow: Story = {
+  ...story(careReports.needsYou, { narrow: true, route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes('held') }),
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading proposal' })).toBeTruthy()
+    const card = canvasElement.querySelector('[data-sk-proposal-card]') as HTMLElement
+    expect(card.getBoundingClientRect().width).toBeLessThanOrEqual(390)
+  },
+}
+
 export const ProposalRejected: Story = {
   ...story(careReports.needsYou, { route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes() }),
   play: async ({ canvas, userEvent }) => {

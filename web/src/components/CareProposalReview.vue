@@ -1,6 +1,53 @@
 <template>
   <section class="cpr" aria-labelledby="cpr-title">
-    <p v-if="loading" class="cpr-note">Reading the proposal…</p>
+    <SkeletonLoader v-if="loading" label="Loading proposal" variant="custom">
+      <article class="cpr-card" data-sk-proposal-card>
+        <div class="pd" data-sk-proposal-detail>
+          <p class="pd-meta">
+            <span class="pd-kind sk-pill sk-pill--tag"></span>
+            <span class="sk-line sk-line--sub" style="width: 82px"></span>
+            <span class="sk-line sk-line--sub" style="width: 116px"></span>
+            <span class="sk-line sk-line--sub" style="width: 44px"></span>
+          </p>
+          <h3 class="pd-title"><span class="sk-line sk-line--title" style="width: 56%; height: 16px"></span></h3>
+          <p class="pd-summary"><span class="sk-line sk-line--sub" style="width: 84%"></span></p>
+
+          <section class="pd-section">
+            <p class="pd-label"><span class="sk-line sk-line--sub" style="width: 40px"></span></p>
+            <p class="pd-text"><span class="sk-line" style="width: 78%"></span></p>
+          </section>
+
+          <section class="pd-section">
+            <p class="pd-label"><span class="sk-line sk-line--sub" style="width: 104px"></span></p>
+            <div class="pd-change">
+              <p class="pd-change-head">
+                <span class="pd-change-target"><span class="sk-line sk-line--sub" style="width: 124px"></span></span>
+                <span class="pd-change-count"><span class="sk-line sk-line--sub" style="width: 48px"></span></span>
+              </p>
+              <div class="pd-diff">
+                <p v-for="row in 4" :key="row" class="pd-diff-row">
+                  <span class="sk-line" :style="{ width: row === 4 ? '58%' : '84%' }"></span>
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section class="pd-section">
+            <p class="pd-label"><span class="sk-line sk-line--sub" style="width: 68px"></span></p>
+            <p class="pd-text"><span class="sk-line sk-line--sub" style="width: 72%"></span></p>
+          </section>
+        </div>
+
+        <footer class="cpr-foot">
+          <p class="cpr-how"><span class="sk-line sk-line--sub" style="width: 46%"></span></p>
+          <div class="cpr-actions">
+            <span class="sk-btn cpr-action"></span>
+            <span class="sk-btn cpr-action"></span>
+            <span class="sk-btn cpr-file" style="width: 96px"></span>
+          </div>
+        </footer>
+      </article>
+    </SkeletonLoader>
     <p v-else-if="loadError" class="cpr-note cpr-note--error" role="alert">{{ loadError }}</p>
 
     <article v-else-if="proposal" class="cpr-card">
@@ -30,6 +77,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ProposalDetail from './ProposalDetail.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import type { CareReport } from '../lib/careReport'
 import { approveProposal, readProposalFile, rejectProposal } from '../lib/proposalDecision'
 import { parseProposal, proposalIsOpen, type Proposal } from '../lib/proposalReview'
@@ -185,6 +233,43 @@ async function reject(): Promise<void> {
   text-align: left;
   text-decoration: none;
 }
+
+/* ProposalDetail's own boxes, restated over the placeholder. Scoped CSS never
+   crosses the child boundary, so the skeleton would otherwise collapse to
+   unspaced lines instead of the loaded proposal's shape. */
+.pd { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.pd-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; }
+.pd-kind { flex: 0 0 auto; }
+.pd-title {
+  margin: 0;
+  font-size: calc(var(--text-lg) * 1.25);
+  font-weight: 700;
+  line-height: 1.3;
+}
+.pd-summary { margin: -4px 0 0; max-width: 68ch; }
+.pd-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pd-label { margin: 0; }
+.pd-text { margin: 0; max-width: 68ch; }
+.pd-change {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev, var(--bg2));
+}
+.pd-change-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg3);
+}
+.pd-change-target { min-width: 0; overflow-wrap: anywhere; }
+.pd-change-count { flex: none; }
+.pd-diff { padding: 4px 0; }
+.pd-diff-row { margin: 0; padding: 1px 14px; }
 .cpr-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .cpr-foot {

@@ -110,9 +110,11 @@ generic ones). The checklist for a new loading state:
   slow pulse under `prefers-reduced-motion: reduce`;
 - no second "Loading…" line or spinner for the same read, and a refresh over
   data already on screen keeps the data;
-- a story for the loading state beside the loaded one, asserting its structural
-  count. `components/__tests__/SkeletonParity.test.ts` fails any
-  `<SkeletonLoader>` use that does not declare a `variant`.
+- a story for the loading state beside the loaded one, asserting the loaded
+  shape's structure and the placement of its parts, not only a count. A card
+  with no known shape keeps a plain status rather than inventing a tile.
+  `components/__tests__/SkeletonParity.test.ts` fails any `<SkeletonLoader>`
+  use that does not declare a `variant`.
 
 **Connected fixtures.** A story that renders an owner which transports data declares
 what it may reach; nothing else is reachable.

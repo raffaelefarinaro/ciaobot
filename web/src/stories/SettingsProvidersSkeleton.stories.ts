@@ -32,12 +32,17 @@ export const Loading: Story = {
       expect(provider.querySelector('[data-sk-overflow]')).not.toBeNull()
       expect(provider.querySelectorAll('[data-sk-default]')).toHaveLength(2)
     }
-    // OpenCode's inventory: three rows, each with Reconnect, then Connect provider.
-    expect(canvasElement.querySelectorAll('[data-sk-inventory-row]')).toHaveLength(3)
-    for (const row of canvasElement.querySelectorAll('[data-sk-inventory-row]')) {
+    // OpenCode is the second provider row; only it carries the inventory:
+    // three rows, each with Reconnect, then Connect provider.
+    expect(providers[0].querySelector('[data-sk-inventory]')).toBeNull()
+    const opencodeInventory = providers[1].querySelector('[data-sk-inventory]')
+    expect(opencodeInventory).not.toBeNull()
+    expect(providers[2].querySelector('[data-sk-inventory]')).toBeNull()
+    expect(opencodeInventory!.querySelectorAll('[data-sk-inventory-row]')).toHaveLength(3)
+    for (const row of opencodeInventory!.querySelectorAll('[data-sk-inventory-row]')) {
       expect(row.querySelector('[data-sk-reconnect]')).not.toBeNull()
     }
-    expect(canvasElement.querySelectorAll('[data-sk-connect]')).toHaveLength(1)
+    expect(opencodeInventory!.querySelectorAll('[data-sk-connect]')).toHaveLength(1)
     // The shapes are one hidden group behind the status.
     expect(canvasElement.querySelector('.skeleton-shapes')?.getAttribute('aria-hidden')).toBe('true')
   },

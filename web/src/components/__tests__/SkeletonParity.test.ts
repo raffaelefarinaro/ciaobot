@@ -12,10 +12,9 @@ const components = resolve(process.cwd(), 'src/components')
 
 /**
  * The anti-drift guards for first-load placeholders. A skeleton is only worth
- * having if it is the page's own shape, so these assertions pin the structural
- * counts of the pieces that replace content (not pixels): the provider card's
- * three rows and their controls, Settings list rows, Automation rows, and the
- * one rule a page cannot quietly skip — declare a variant.
+ * having if it is the page's own shape, so these assertions pin the loaded
+ * card's structure and the order of its parts (not pixels), and the one rule a
+ * page cannot quietly skip — declare a variant.
  */
 describe('skeleton parity', () => {
   it('every SkeletonLoader use declares its variant', () => {
@@ -32,43 +31,175 @@ describe('skeleton parity', () => {
     expect(missing).toEqual([])
   })
 
-  it('the Providers placeholder is the card and the three provider rows', () => {
+  it('the Providers placeholder is the card, and OpenCode is the second row with its inventory', () => {
     const wrapper = mount(SettingsProvidersSkeleton)
     const status = wrapper.get('[role="status"]')
     expect(status.attributes('aria-label')).toBe('Loading providers')
     expect(wrapper.get('.skeleton-shapes').attributes('aria-hidden')).toBe('true')
 
     expect(wrapper.findAll('.card')).toHaveLength(1)
-    expect(wrapper.findAll('[data-sk-provider]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-status]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-verify]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-provider-reconnect]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-overflow]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-default]')).toHaveLength(6)
+    const providers = wrapper.findAll('[data-sk-provider]')
+    expect(providers).toHaveLength(3)
+    for (const provider of providers) {
+      expect(provider.find('[data-sk-status]').exists()).toBe(true)
+      expect(provider.find('[data-sk-verify]').exists()).toBe(true)
+      expect(provider.find('[data-sk-provider-reconnect]').exists()).toBe(true)
+      expect(provider.find('[data-sk-overflow]').exists()).toBe(true)
+      expect(provider.findAll('[data-sk-default]')).toHaveLength(2)
+    }
+    // provider_registry's stable order is Claude, OpenCode, Codex: the
+    // configured-provider inventory belongs under OpenCode, the second row,
+    // and not under the first or third.
+    expect(providers[0].find('[data-sk-inventory]').exists()).toBe(false)
+    const inventory = providers[1].get('[data-sk-inventory]')
+    expect(providers[2].find('[data-sk-inventory]').exists()).toBe(false)
+    expect(inventory.findAll('[data-sk-inventory-row]')).toHaveLength(3)
+    for (const row of inventory.findAll('[data-sk-inventory-row]')) {
+      expect(row.find('[data-sk-reconnect]').exists()).toBe(true)
+    }
+    expect(inventory.findAll('[data-sk-connect]')).toHaveLength(1)
+    // The inline defaults stay under the whole provider block, after OpenCode's
+    // inventory, rather than splitting the inventory from its head.
+    expect(providers[1].element.lastElementChild?.classList.contains('provider-inline-defaults')).toBe(true)
     // One head per provider row plus one per inventory row, all in the shared
     // 52px list box.
     expect(wrapper.findAll('.set-row-head')).toHaveLength(6)
-    // OpenCode's inventory, then the Connect provider row.
-    expect(wrapper.findAll('[data-sk-inventory-row]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-reconnect]')).toHaveLength(3)
-    expect(wrapper.findAll('[data-sk-connect]')).toHaveLength(1)
   })
 
-  it('the Settings list placeholder keeps one row per item and the same parts', () => {
-    const rows = mount(SettingsListSkeleton, { props: { label: 'Loading skills', count: 4 } })
-    expect(rows.get('[role="status"]').attributes('aria-label')).toBe('Loading skills')
-    expect(rows.findAll('[data-sk-row]')).toHaveLength(4)
-    expect(rows.findAll('.set-row-head')).toHaveLength(4)
-    expect(rows.findAll('.sk-line--title')).toHaveLength(4)
-    expect(rows.findAll('.sk-line--sub')).toHaveLength(4)
-    expect(rows.findAll('.set-row-actions')).toHaveLength(4)
-
-    const fields = mount(SettingsListSkeleton, {
+  it('the Settings field stack keeps one labelled input per field', () => {
+    const wrapper = mount(SettingsListSkeleton, {
       props: { label: 'Loading access settings', variant: 'fields', count: 3 },
     })
-    expect(fields.findAll('[data-sk-fields] .settings-field')).toHaveLength(3)
-    expect(fields.findAll('.sk-input')).toHaveLength(3)
-    expect(fields.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading access settings')
+    expect(wrapper.findAll('[data-sk-fields] .settings-field')).toHaveLength(3)
+    expect(wrapper.findAll('.sk-input')).toHaveLength(3)
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings health placeholder is a dot, a title/path row and a sentence', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Scanning workspace health', variant: 'health', count: 3 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Scanning workspace health')
+    const rows = wrapper.findAll('[data-sk-health-row]')
+    expect(rows).toHaveLength(3)
+    for (const row of rows) {
+      expect(row.classes()).toContain('health-row')
+      const parts = [...row.element.children]
+      expect(parts[0].classList.contains('health-dot')).toBe(true)
+      expect(parts[1].classList.contains('health-main')).toBe(true)
+      const titleRow = row.get('.health-title-row')
+      expect(titleRow.element.firstElementChild?.classList.contains('health-title')).toBe(true)
+      expect(titleRow.element.lastElementChild?.classList.contains('health-path')).toBe(true)
+      expect(row.find('.health-main > .hint').exists()).toBe(true)
+    }
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings asset placeholder is the skill row: chevron, name, badges and description', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Loading skills', variant: 'assets', count: 4 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading skills')
+    expect(wrapper.findAll('.skill-list')).toHaveLength(1)
+    const rows = wrapper.findAll('[data-sk-asset-row]')
+    expect(rows).toHaveLength(4)
+    for (const row of rows) {
+      expect(row.classes()).toContain('skill-row')
+      const title = row.get('.skill-main > .skill-title-row')
+      expect(title.element.firstElementChild?.classList.contains('sk-chevron')).toBe(true)
+      expect(title.find('.skill-name .sk-line').exists()).toBe(true)
+      expect(title.find('.skill-badges .sk-pill--tag').exists()).toBe(true)
+      expect(row.find('.skill-description .sk-line').exists()).toBe(true)
+    }
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings login placeholder is the one key/value state row', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Checking this host', variant: 'login' },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Checking this host')
+    expect(wrapper.findAll('.login-rows')).toHaveLength(1)
+    const row = wrapper.get('[data-sk-login-row]')
+    const parts = [...row.element.children]
+    expect(parts.map(part => part.classList[0])).toEqual(['login-key', 'login-value', 'login-end'])
+    expect(row.find('.login-value > .sk-login-state > .sk-login-dot').exists()).toBe(true)
+    expect(row.find('.login-value > .sk-login-detail .sk-line').exists()).toBe(true)
+    expect(row.find('.login-end > .sk-btn').exists()).toBe(true)
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings backup placeholder is the online-copy status, not a list row', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Checking your backup', variant: 'backup' },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Checking your backup')
+    expect(wrapper.findAll('.sk-backup-status')).toHaveLength(1)
+    expect(wrapper.get('.sk-backup-status').element.firstElementChild?.classList.contains('sk-backup-state-line')).toBe(true)
+    expect(wrapper.find('.sk-backup-state-line .sk-backup-dot').exists()).toBe(true)
+    expect(wrapper.findAll('.sk-backup-detail')).toHaveLength(3)
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings shared-brains placeholder is a bordered row with the loaded fields', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Checking the shared brains', variant: 'brains', count: 2 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Checking the shared brains')
+    expect(wrapper.findAll('.shared-brain-list')).toHaveLength(1)
+    const rows = wrapper.findAll('[data-sk-brain-row]')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.classes()).toContain('shared-brain-row')
+      const head = row.get('.shared-brain-head')
+      expect(head.find('.shared-brain-name .sk-line').exists()).toBe(true)
+      expect(head.find('.shared-brain-actions').exists()).toBe(true)
+      for (const part of ['identity', 'path', 'kind', 'status']) {
+        expect(row.find(`.shared-brain-${part} .sk-line`).exists()).toBe(true)
+      }
+    }
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings archived placeholder is the archived-workspace row, with Restore on the right', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Loading archived workspaces', variant: 'archived', count: 2 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading archived workspaces')
+    expect(wrapper.findAll('.archived-list')).toHaveLength(1)
+    const rows = wrapper.findAll('[data-sk-archived-row]')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.classes()).toContain('archived-item')
+      const text = row.get('.archived-item-text')
+      expect(text.element.firstElementChild?.classList.contains('workspace-title')).toBe(true)
+      expect(text.find('.hint .sk-line').exists()).toBe(true)
+      expect(row.element.lastElementChild?.classList.contains('sk-btn')).toBe(true)
+    }
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings MCP placeholder is one launch button per provider row', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Loading MCP servers', variant: 'mcp', count: 3 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading MCP servers')
+    const rows = wrapper.findAll('[data-sk-mcp-row]')
+    expect(rows).toHaveLength(3)
+    for (const row of rows) {
+      expect(row.classes()).toContain('mcp-open')
+      expect(row.find('.sk-btn').exists()).toBe(true)
+    }
+    expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
   })
 
   it('the Automations placeholder is the section and one real row per automation', () => {

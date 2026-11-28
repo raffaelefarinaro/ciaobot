@@ -166,7 +166,7 @@
       <p class="hint hint--compact">
         Archived workspaces keep every file in <code>.archived-workspaces/</code> in the Ciaobot folder. Ciaobot does not read their notes or memory until you restore them.
       </p>
-      <SettingsListSkeleton v-if="archivedLoading && !archivedWorkspaces.length" label="Loading archived workspaces" :count="2" />
+      <SettingsListSkeleton v-if="archivedLoading && !archivedWorkspaces.length" label="Loading archived workspaces" variant="archived" :count="2" />
       <div v-else-if="archivedLoadError" class="action-result action-result--error" role="alert">
         {{ archivedLoadError }}
         <button class="btn-small" type="button" @click="fetchArchivedWorkspaces">Retry</button>

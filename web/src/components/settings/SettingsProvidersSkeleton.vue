@@ -3,11 +3,12 @@
     The Chat providers card's first-load shape: the same card, header, verify
     note and one row per provider the page will draw — each head carrying the
     name/version pair on the left and the state pill, Verify and ⋯ on the
-    right. OpenCode's row also reserves its inventory (three provider rows and
-    Connect provider) and every row reserves its inline defaults, because those
-    are the boxes that appear under them. The dimensions come from
-    settingsPanels.css (.set-row-head, .set-row-title, .set-subrow), the same
-    rules the loaded page uses.
+    right. OpenCode is the second provider row (provider_registry's stable
+    Claude, OpenCode, Codex order), so its row reserves the provider inventory
+    (three inventory rows and Connect provider) in that position; every row
+    reserves its inline defaults, because those are the boxes that appear
+    under them. The dimensions come from settingsPanels.css (.set-row-head,
+    .set-row-title, .set-subrow), the same rules the loaded page uses.
   -->
   <SkeletonLoader label="Loading providers" variant="custom">
     <div class="card providers-skeleton">
@@ -46,12 +47,13 @@
             </div>
           </div>
 
-          <!-- OpenCode reports a configured-provider inventory under its head:
-               the note, three inventory rows and the Connect provider row. -->
-          <div v-if="n === 3" class="sk-inventory">
+          <!-- OpenCode is the second provider row and reports a configured-
+               provider inventory under its head: the note, three inventory
+               rows and the Connect provider row. -->
+          <div v-if="n === 2" class="sk-inventory" data-sk-inventory>
             <p class="hint sk-inventory-note"><span class="sk-line sk-line--sub" style="width: 64%"></span></p>
             <div class="set-list">
-              <div v-for="i in 3" :key="i" class="set-row sk-inventory-row" data-sk-inventory-row>
+              <div v-for="i in 3" :key="i" class="set-row" data-sk-inventory-row>
                 <div class="set-row-head inventory-row-head">
                   <div class="set-row-main">
                     <div class="inventory-name">
@@ -64,7 +66,7 @@
                 </div>
               </div>
             </div>
-            <div class="inventory-connect sk-connect" data-sk-connect>
+            <div class="inventory-connect" data-sk-connect>
               <span class="sk-btn" style="width: 132px"></span>
             </div>
           </div>
@@ -131,6 +133,7 @@ import SkeletonLoader from '../SkeletonLoader.vue'
 .provider-connection-detail { display: block; margin-top: var(--space-1); }
 .sk-inventory { padding-block: var(--space-2); }
 .sk-inventory-note { margin-bottom: var(--space-3); }
+.provider-inline-defaults { display: block; }
 .inventory-row-head {
   flex-wrap: wrap;
   justify-content: space-between;
@@ -144,9 +147,8 @@ import SkeletonLoader from '../SkeletonLoader.vue'
   gap: var(--space-1) var(--space-2);
 }
 .inventory-name > * { overflow-wrap: anywhere; white-space: normal; }
-.sk-pill--tag { width: 40px; height: 18px; }
 .inventory-status { margin-top: var(--space-1); }
-.sk-connect { margin-top: var(--space-3); }
+.inventory-connect { margin-top: var(--space-3); }
 .sk-default-row { gap: var(--space-3); }
 .sk-default-row .set-subrow-control { max-width: 360px; }
 </style>

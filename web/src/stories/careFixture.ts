@@ -36,12 +36,12 @@ export function careRoute(report: CareReport | CareReport[] | 'held' | 'failed')
 
 export const changesPath = `/api/memory/changes?workspace=${CARE_WORKSPACE}`
 
-/** The Changes feed read, answering `feed` (the synthetic feed by default) or failing. */
-export function changesRoute(feed: ChangesFeed | 'failed' = changesFeed): FixtureRoute {
+/** The Changes feed read, answering `feed` (the synthetic feed by default), never answering, or failing. */
+export function changesRoute(feed: ChangesFeed | 'held' | 'failed' = changesFeed): FixtureRoute {
   return {
     method: 'GET',
     path: changesPath,
-    respond: () => (feed === 'failed' ? json({ error: 'Synthetic changes read failure' }, 503) : json(feed)),
+    respond: () => (feed === 'held' ? held() : feed === 'failed' ? json({ error: 'Synthetic changes read failure' }, 503) : json(feed)),
   }
 }
 
@@ -87,9 +87,15 @@ export const CARE_PROPOSAL_FILE = [
 export const careProposalFilePath = `/api/workspace-file?exact=1&path=${encodeURIComponent(`memory-vault/${CARE_WORKSPACE}/${CARE_PROPOSAL_PATH}`)}`
 
 /** The proposal's read and the file viewer's save path, which Reject uses. */
-export function careProposalRoutes(text = CARE_PROPOSAL_FILE): FixtureRoute[] {
+export function careProposalRoutes(text: string | 'held' = CARE_PROPOSAL_FILE): FixtureRoute[] {
   return [
-    { method: 'GET', path: careProposalFilePath, respond: () => new Response(text, { status: 200, headers: { 'Content-Type': 'text/markdown' } }) },
+    {
+      method: 'GET',
+      path: careProposalFilePath,
+      respond: () => (text === 'held'
+        ? held()
+        : new Response(text, { status: 200, headers: { 'Content-Type': 'text/markdown' } })),
+    },
     { method: 'POST', path: '/api/workspace-file', respond: () => json({ ok: true, snapshot: null }) },
   ]
 }
