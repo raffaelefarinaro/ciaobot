@@ -105,8 +105,8 @@ describe('parseTaskHandover', () => {
   })
 
   it('does not read a delegation-instructions tag quoted inside the standing task rules', () => {
-    // Task-Rules.md is fenced but not escaped for this tag, so a rule that
-    // spells the hand-over format out must stay guidance, not the user's words.
+    // Task-Rules.md's fence escapes only its own <task-rules> token, so a rule
+    // that spells the hand-over format out stays guidance, not the user's words.
     const prompt = [
       PROMPT,
       '',

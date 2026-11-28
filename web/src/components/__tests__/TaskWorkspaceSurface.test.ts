@@ -523,14 +523,30 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     await flushPromises()
     await nextTick()
     const sheet = await openSheet(wrapper)
-    await sheet.get('.btn-primary').trigger('click')
-    await flushPromises()
-    await nextTick()
 
-    // The user picks another chat while the arriving pane's focus policy settles.
-    window.setTimeout(() => { store.activeChatId = 'chat-elsewhere' }, 20)
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    expect(document.activeElement).not.toBe(pane.querySelector('.composer-bar'))
+    // Drive the helper's settle wait on the test clock: the landing reaches its
+    // 100ms delay only once the promises before it have resolved, and the switch
+    // lands before that delay is run, never on a wall-clock race.
+    vi.useFakeTimers()
+    try {
+      let settleScheduled = false
+      const fakeSetTimeout = window.setTimeout.bind(window)
+      vi.spyOn(window, 'setTimeout').mockImplementation((handler, timeout, ...args) => {
+        if (timeout === 100) settleScheduled = true
+        return fakeSetTimeout(handler, timeout, ...args)
+      })
+
+      await sheet.get('.btn-primary').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settleScheduled).toBe(true)
+
+      // The user picks another chat while the arriving pane's focus policy settles.
+      store.activeChatId = 'chat-elsewhere'
+      await vi.advanceTimersByTimeAsync(100)
+      expect(document.activeElement).not.toBe(pane.querySelector('.composer-bar'))
+    } finally {
+      vi.useRealTimers()
+    }
     wrapper.unmount()
   })
 

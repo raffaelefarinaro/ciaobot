@@ -13,9 +13,9 @@
  * both fence tokens inside user text (`_neutralize`), so the first instructions
  * open tag after the description's close is the real one and the first close tag
  * after it ends it. They always come before the standing task rules, which are
- * the user's own `Task-Rules.md` quoted under `<task-rules>` without escaping
- * this tag: an instructions fence inside that block is guidance, not the user's
- * hand-over.
+ * the user's own `Task-Rules.md` quoted under `<task-rules>`; that fence escapes
+ * only its own `<task-rules>` token, so an instructions fence written inside the
+ * rules is still guidance, not the user's hand-over.
  *
  * Parsed defensively: a message without both task fences is not one the engine
  * built, and the caller renders it as an ordinary message. A missing or broken
@@ -43,8 +43,8 @@ export interface TaskHandover {
  *
  * The section is the first `<task-rules>` line after the description that is not
  * inside a progress note. Those notes are quoted evidence and may spell any other
- * tag, while the engine escapes only their own, so a quoted rules line is not the
- * boundary that follows the instructions.
+ * tag, while the engine escapes only their own `<task-progress>` token, so a
+ * quoted rules line is not the boundary that follows the instructions.
  */
 function taskRulesStart(content: string, from: number): number {
   let inProgress = false
