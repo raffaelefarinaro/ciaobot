@@ -308,7 +308,8 @@ tasks catch what a spec cannot express — a layout that collapsed at this width
 a toast that fired for a quiet action, a tab that hangs, a flow that reads as
 broken. Run both. Report what the tasks found; do not fix it here.
 
-`AGENTS.md` requires visual browser inspection before *pushing*. A release is
+The [frontend QA checklist](../../web/README.md#testing) requires visual browser
+inspection before *pushing* a new feature. A release is
 the one moment where all of it is true at once, which is why these live here.
 
 **Then ask the user to test.** Say plainly what is installed, what version, and
