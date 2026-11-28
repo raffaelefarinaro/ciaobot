@@ -66,7 +66,10 @@ describe('UsageView', () => {
     const skeleton = wrapper.find('.skeleton[role="status"]')
     expect(skeleton.exists()).toBe(true)
     expect(skeleton.attributes('aria-label')).toBe('Loading usage')
-    expect(wrapper.find('.usage-kpi').exists()).toBe(false)
+    // The page's own grid and four panels, not three generic cards or dashes.
+    expect(skeleton.findAll('.usage-kpi')).toHaveLength(7)
+    expect(skeleton.findAll('.usage-card')).toHaveLength(4)
+    expect(wrapper.find('.usage-kpi-value').exists()).toBe(false)
     expect(wrapper.find('.usage-breakdown').exists()).toBe(false)
     // The range picker stays usable while the numbers load.
     expect(wrapper.findAll('[role="group"][aria-label="Range"] button')).toHaveLength(4)

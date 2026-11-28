@@ -175,8 +175,9 @@
       <div v-if="!scheduleId" class="page-grid page-grid--single automations-switcher-row">
         <AutomationsSwitcher :current="overviewPage" />
       </div>
-      <div class="page-grid page-grid--single">
-        <SkeletonLoader label="Loading automations" :variant="scheduleId ? 'cards' : 'rows'" :count="scheduleId ? 3 : 5" />
+      <AutomationsListSkeleton v-if="!scheduleId" :with-rail="overviewPage === 'schedules'" />
+      <div v-else class="page-grid page-grid--single">
+        <SkeletonLoader label="Loading automations" variant="cards" :count="3" />
       </div>
     </div>
 
@@ -656,6 +657,7 @@ import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
 import AutomationsSwitcher from './AutomationsSwitcher.vue'
+import AutomationsListSkeleton from './AutomationsListSkeleton.vue'
 import AutomationSchedulesPage from './AutomationSchedulesPage.vue'
 import AutomationLoopsPage from './AutomationLoopsPage.vue'
 import { automationsPageFor, automationsPagePath } from '../lib/automationsNav'

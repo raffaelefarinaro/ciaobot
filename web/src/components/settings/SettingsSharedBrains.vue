@@ -6,7 +6,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <div v-if="!brains && !loadError" class="hint" role="status">Checking the shared brains&hellip;</div>
+    <SettingsListSkeleton v-if="!brains && !loadError" label="Checking the shared brains" variant="brains" :count="2" />
 
     <!-- First-load failure: the error and a retry, never a guessed list. -->
     <template v-else-if="!brains">
@@ -150,6 +150,7 @@ import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
 import { MAX_SHARED_BRAINS, SHARED_BRAIN_PRIVACY, sharedBrainStatus } from '../../lib/sharedBrain'
 import { useProjectStore } from '../../stores/projects'
+import SettingsListSkeleton from './SettingsListSkeleton.vue'
 import type { SharedBrainRow, SharedBrainState, SharedBrainsResponse } from '../../lib/types'
 
 // The card owns its data: it reads the linked brains on mount and whenever the

@@ -45,11 +45,14 @@
             </div>
             <!-- Nothing to do: the status sits in the corner as a badge. -->
             <span v-else-if="upToDate" class="badge badge--success">Up to date<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
+            <!-- The first check's answer takes the badge's own corner. -->
+            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" label="Checking package status" variant="custom">
+              <span class="sk-pill" style="width: 92px"></span>
+            </SkeletonLoader>
           </div>
           <!-- Inside Ciaobot for Mac the card leads with the app's own updater. -->
           <SettingsMacUpdates v-if="desktopClient" />
-          <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking package status" :count="2" />
-          <div v-else-if="packageStatus">
+          <div v-if="packageStatus">
             <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
               Update check failed: {{ packageStatus.error }}
             </div>
@@ -210,7 +213,7 @@
               </p>
             </div>
           </div>
-          <SkeletonLoader v-if="!authSettings" label="Loading access settings" :count="2" />
+          <SettingsListSkeleton v-if="!authSettings" label="Loading access settings" variant="fields" :count="2" />
           <template v-else>
             <div class="settings-form-panel">
               <label v-if="!authSettings.on_host" class="settings-field">
@@ -379,7 +382,7 @@
               {{ workspaceHealth?.status || (agentAssetsLoaded ? 'unknown' : 'loading') }}
             </span>
           </div>
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Scanning workspace health" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" variant="health" :count="3" />
           <p v-else-if="agentAssetsError" class="hint hint--warn">{{ agentAssetsError }}</p>
           <div v-else-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
             <div
@@ -423,15 +426,7 @@
            /settings/models redirects here (router.ts). -->
       <template v-if="currentTab === 'providers'">
         <!-- Chat providers -->
-        <div v-if="!providerKeysLoaded" class="card" role="status" aria-live="polite" aria-label="Loading providers">
-          <div class="mm-loading-heading"><span class="history-loading-spinner" aria-hidden="true"></span><span>Loading providers…</span></div>
-          <div class="mm-skeleton-block" aria-hidden="true">
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 88%; height: 56px;"></span>
-          </div>
-        </div>
+        <SettingsProvidersSkeleton v-if="!providerKeysLoaded" />
         <template v-else-if="providerKeysError">
           <div class="card"><p class="hint hint--warn">{{ providerKeysError }}</p><button type="button" class="set-link" @click="fetchProviderKeys">Retry</button></div>
         </template>
@@ -782,7 +777,7 @@
             <div v-if="addSkillResult" class="action-result" :class="{ '--error': addSkillError }" role="alert">{{ addSkillResult }}</div>
           </div>
 
-          <SkeletonLoader v-if="!skillsLoaded" label="Loading skills" :count="4" />
+          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="skills" :count="4" />
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>
@@ -899,7 +894,7 @@
           </div>
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Loading subagents" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" variant="assets" :count="3" />
           <template v-else-if="agentAssetsError">
             <p class="hint hint--warn">{{ agentAssetsError }}</p>
           </template>
@@ -1017,7 +1012,7 @@
 
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Loading commands" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" variant="assets" :count="3" />
           <template v-else-if="agentAssetsError">
             <p class="hint hint--warn">{{ agentAssetsError }}</p>
           </template>
@@ -1109,10 +1104,13 @@
       <template v-if="currentTab === 'mcp'">
         <div class="card">
           <p class="hint">Each agent manages its own MCP servers and sign-ins.</p>
-          <template v-for="(conn, id) in providerKeys?.connections" :key="id">
-            <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+          <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" variant="mcp" :count="3" />
+          <template v-else>
+            <template v-for="(conn, id) in providerKeys?.connections" :key="id">
+              <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+            </template>
+            <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">Ask Ciao to add one</button>
           </template>
-          <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">Ask Ciao to add one</button>
         </div>
       </template>
       </div>
@@ -1176,6 +1174,8 @@
 <script setup lang="ts">
 import CiaoMark from './CiaoMark.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
+import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
+import SettingsProvidersSkeleton from './settings/SettingsProvidersSkeleton.vue'
 import UpdateProgressView from './UpdateProgressView.vue'
 import SettingsAllWorkspaces from './settings/SettingsAllWorkspaces.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 'vue'
@@ -3213,45 +3213,6 @@ const updatesCompact = computed(() => {
 .loading {
   color: var(--fg2);
   font-size: var(--text-base);
-}
-
-.mm-loading-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  margin-bottom: var(--space-3);
-}
-.mm-shimmer-line {
-  display: block;
-  height: 10px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
-  background-size: 200% 100%;
-  animation: title-shimmer-sweep 1.4s ease-in-out infinite;
-}
-.mm-skeleton-block { margin-top: var(--space-3); }
-.history-loading-spinner {
-  width: 9px;
-  height: 9px;
-  flex: 0 0 auto;
-  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: history-loading-spin 0.8s linear infinite;
-}
-@keyframes history-loading-spin { to { transform: rotate(360deg); } }
-@keyframes title-shimmer-sweep {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mm-shimmer-line { animation: title-shimmer-pulse 1.8s ease-in-out infinite; }
-  @keyframes title-shimmer-pulse {
-    0%, 100% { opacity: 0.6; }
-    50% { opacity: 1; }
-  }
 }
 
 .update-list {

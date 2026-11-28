@@ -15,7 +15,28 @@
       >{{ f.label }}</button>
     </div>
 
-    <p v-if="!feed && !changes.error" class="mch-note" role="status">Reading what changed…</p>
+    <SkeletonLoader v-if="!feed && !changes.error" label="Loading changes" variant="custom">
+      <template v-for="group in 2" :key="group">
+        <section class="mch-group" data-sk-change-group>
+          <div class="mch-group-head">
+            <h3 class="mch-group-title"><span class="sk-line sk-line--title" style="width: 168px"></span></h3>
+            <span class="mch-group-meta"><span class="sk-line sk-line--sub" style="width: 72px"></span></span>
+          </div>
+          <ul class="mch-list">
+            <li v-for="row in (group === 1 ? 3 : 2)" :key="row" class="mch-row" data-sk-change-row>
+              <span class="mch-mark"><span class="sk-dot" style="width: 16px; height: 16px"></span></span>
+              <div class="mch-body">
+                <p class="mch-sentence"><span class="sk-line" :style="{ width: row === 3 ? '64%' : '82%' }"></span></p>
+                <p class="mch-source"><span class="sk-line sk-line--sub" style="width: 48%"></span></p>
+              </div>
+              <div class="mch-actions">
+                <span v-if="row === 1" class="sk-btn" style="width: 54px"></span>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </template>
+    </SkeletonLoader>
     <div v-else-if="!feed" class="mch-note mch-note--error" role="alert">
       Could not read the changes: {{ changes.error }}
       <button type="button" class="btn-small mch-retry" @click="changes.refresh()">Try again</button>
@@ -91,6 +112,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import SkeletonLoader from './SkeletonLoader.vue'
 import {
   CHANGE_FILTERS, canReviewSuggestion, clipLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles, undoChatTitle, undoSeed,
   type ChangeEntry, type ChangeFilter,

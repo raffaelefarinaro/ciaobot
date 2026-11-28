@@ -23,7 +23,7 @@ function page(narrow: boolean) {
   })
 }
 
-function story(feed: ChangesFeed | 'failed', options: { narrow?: boolean } = {}) {
+function story(feed: ChangesFeed | 'held' | 'failed', options: { narrow?: boolean } = {}) {
   const owner = renderHome(page(!!options.narrow), {
     label: 'Changes workshop: one synthetic workspace and a synthetic feed.',
     workspace: CARE_WORKSPACE,
@@ -55,6 +55,45 @@ export const Loaded: Story = {
     for (const button of undo) expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
     expect(canvas.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
     await assertFenceQuiet(canvas, 1)
+  },
+}
+
+export const Loading: Story = {
+  ...story('held'),
+  play: async ({ canvas, canvasElement }) => {
+    const status = await canvas.findByRole('status', { name: 'Loading changes' })
+    expect(status).toBeTruthy()
+    expect(canvas.getByRole('status', { name: 'Loading this week' })).toBeTruthy()
+    // The page's own groups and rows, not a sentence: two groups, five rows.
+    const groups = [...canvasElement.querySelectorAll('[data-sk-change-group]')]
+    expect(groups).toHaveLength(2)
+    expect(groups[0].querySelector('.mch-group-head')).not.toBeNull()
+    expect(groups[0].querySelectorAll('[data-sk-change-row]')).toHaveLength(3)
+    expect(groups[1].querySelectorAll('[data-sk-change-row]')).toHaveLength(2)
+    const firstRow = groups[0].querySelector('[data-sk-change-row]')!
+    expect(firstRow.querySelector('.mch-mark')).not.toBeNull()
+    expect(firstRow.querySelector('.mch-body .mch-sentence .sk-line')).not.toBeNull()
+    expect(firstRow.querySelector('.mch-actions .sk-btn')).not.toBeNull()
+    // The rail is its five key/value rows and its explanation, not a spinner.
+    expect(canvasElement.querySelectorAll('[data-sk-week-row]')).toHaveLength(5)
+    expect(canvasElement.querySelector('[data-sk-week-row] .changes-rail-value .sk-line')).not.toBeNull()
+    // The real filter bar is already the loaded page's; it stays interactive.
+    expect(canvas.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.queryByText('Reading what changed…')).toBeNull()
+  },
+}
+
+export const LoadingNarrow: Story = {
+  ...story('held', { narrow: true }),
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading changes' })).toBeTruthy()
+    expect(canvas.getByRole('status', { name: 'Loading this week' })).toBeTruthy()
+    for (const row of canvasElement.querySelectorAll('[data-sk-change-row]')) {
+      expect((row as HTMLElement).getBoundingClientRect().width).toBeLessThanOrEqual(390)
+    }
+    for (const name of ['All', 'Memory', 'Notes', 'Tasks', 'Skills']) {
+      expect(canvas.getByRole('button', { name }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    }
   },
 }
 

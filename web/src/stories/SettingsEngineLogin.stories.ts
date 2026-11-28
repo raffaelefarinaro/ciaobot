@@ -78,9 +78,15 @@ const DISABLE = 'Disable at sign-in'
 // The first read never settles, so the owner stays on its pending line.
 export const Checking: Story = {
   ...loginStory([neverSettles]),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     expect(await canvas.findByText(/Checking this host/)).toBeTruthy()
     expect(canvas.queryByRole('alert')).toBeNull()
+    // The pending state is the card's own key/value row, not a sentence.
+    expect(canvas.getByRole('status', { name: 'Checking this host' })).toBeTruthy()
+    const row = canvasElement.querySelector('[data-sk-login-row]')!
+    expect([...row.children].map(child => child.classList[0])).toEqual(['login-key', 'login-value', 'login-end'])
+    expect(row.querySelector('.sk-login-state .sk-login-dot')).not.toBeNull()
+    expect(row.querySelector('.sk-login-detail .sk-line')).not.toBeNull()
   },
 }
 
