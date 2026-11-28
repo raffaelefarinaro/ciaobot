@@ -9,10 +9,13 @@
     workspace is its own row.
   -->
   <SkeletonLoader :label="label" variant="custom">
-    <div v-if="variant === 'fields'" class="settings-fields-skeleton" data-sk-fields>
-      <div v-for="n in count" :key="n" class="settings-field sk-field-row">
-        <span class="sk-line sk-line--label"></span>
+    <div v-if="variant === 'fields'" class="settings-form-panel" data-sk-fields>
+      <div v-for="n in count" :key="n" class="settings-field">
+        <span class="ws-label"><span class="sk-line sk-line--label"></span></span>
         <span class="sk-input"></span>
+      </div>
+      <div class="action-row settings-actions" data-sk-fields-actions>
+        <span class="sk-btn"></span>
       </div>
     </div>
 
@@ -41,6 +44,35 @@
             </span>
           </div>
           <p class="skill-description"><span class="sk-line sk-line--sub" style="width: 62%"></span></p>
+        </div>
+      </div>
+    </div>
+
+    <div v-else-if="variant === 'skills'" class="skills-skeleton" data-sk-skills>
+      <div
+        v-for="section in 2"
+        :key="section"
+        class="skill-section"
+        :class="{ 'skill-section--spaced': section === 2 }"
+        data-sk-skill-section
+      >
+        <p class="subsection-title subsection-title--spaced" data-sk-skill-heading>
+          <span class="sk-line sk-line--sub" style="width: 96px"></span>
+        </p>
+        <div class="skill-list skill-list--section">
+          <div v-for="n in Math.max(1, Math.ceil(count / 2))" :key="n" class="skill-row" data-sk-asset-row>
+            <div class="skill-main">
+              <div class="skill-title-row">
+                <span class="sk-chevron"></span>
+                <span class="skill-name"><span class="sk-line sk-line--title" style="width: 30%"></span></span>
+                <span class="skill-badges">
+                  <span class="sk-pill sk-pill--tag"></span>
+                  <span class="sk-line sk-line--sub" style="width: 24px"></span>
+                </span>
+              </div>
+              <p class="skill-description"><span class="sk-line sk-line--sub" style="width: 62%"></span></p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -112,12 +144,13 @@ withDefaults(defineProps<{
   /** How many rows or fields. */
   count?: number
   /**
-   * The loaded card's own shape: a form's field stack, a health list, an asset
-   * list (skills/subagents/commands), the sign-in row, the backup status, the
-   * shared-brain rows, the archived-workspace rows or the MCP buttons. Required
-   * so a new caller cannot silently inherit another card's shape.
+   * The loaded card's own shape: a form's field stack, a health list, a flat
+   * asset list (subagents/commands), the sectioned skills list, the sign-in
+   * row, the backup status, the shared-brain rows, the archived-workspace rows
+   * or the MCP buttons. Required so a new caller cannot silently inherit
+   * another card's shape.
    */
-  variant: 'fields' | 'health' | 'assets' | 'login' | 'backup' | 'brains' | 'archived' | 'mcp'
+  variant: 'fields' | 'health' | 'assets' | 'skills' | 'login' | 'backup' | 'brains' | 'archived' | 'mcp'
 }>(), { count: 3 })
 </script>
 
@@ -127,17 +160,14 @@ withDefaults(defineProps<{
 /* A placeholder row is not a control: the loaded skill row is clickable, the
    skeleton must not look as if it is. */
 .skill-row { cursor: default; }
-.settings-fields-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
-}
-.sk-field-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
+.skill-list--section { margin-bottom: var(--space-4); }
+.skill-section--spaced { margin-top: var(--space-5); }
+.subsection-title--spaced { margin-bottom: var(--space-2); }
+/* The access form's actual container: settingsPanels.css supplies the panel's
+   gap (8px), padding (12px) and outer margin (12px 0 16px). The control heights
+   match the loaded routine-input and the action row's btn-small. */
+.settings-form-panel .sk-input { height: 38px; }
+.settings-actions .sk-btn { width: 150px; height: 34px; }
 .sk-chevron {
   width: 7px;
   height: 10px;
@@ -292,11 +322,20 @@ withDefaults(defineProps<{
 .archived-item-text { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .archived-item-text p { margin: 0; }
 .workspace-title { margin: 0; color: var(--fg); font-size: var(--text-base); font-weight: 600; }
-.archived-item .sk-btn { flex: 0 0 auto; }
+.archived-item .sk-btn { flex: 0 0 auto; height: 34px; }
 @container (max-width: 720px) {
   .archived-item { flex-direction: column; align-items: stretch; }
 }
 
 /* MCP: one launch button per provider that has a command. */
 .mcp-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-3); }
+.mcp-open .sk-btn { height: 34px; }
+@media (pointer: coarse) {
+  .settings-actions .sk-btn,
+  .mcp-open .sk-btn,
+  .archived-item .sk-btn {
+    height: var(--touch);
+    min-height: var(--touch);
+  }
+}
 </style>

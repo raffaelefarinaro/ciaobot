@@ -1,5 +1,10 @@
 <template>
   <section class="cpr" aria-labelledby="cpr-title">
+    <!-- The loaded branch's ProposalDetail owns #cpr-title. While the read is
+         pending or failed there is no proposal to name the region, so this
+         hidden heading supplies the same id instead of leaving the section's
+         aria-labelledby pointing at nothing. -->
+    <h3 v-if="loading || !proposal" id="cpr-title" class="sr-only">Review proposal</h3>
     <SkeletonLoader v-if="loading" label="Loading proposal" variant="custom">
       <article class="cpr-card" data-sk-proposal-card>
         <div class="pd" data-sk-proposal-detail>
@@ -269,7 +274,9 @@ async function reject(): Promise<void> {
 .pd-change-target { min-width: 0; overflow-wrap: anywhere; }
 .pd-change-count { flex: none; }
 .pd-diff { padding: 4px 0; }
-.pd-diff-row { margin: 0; padding: 1px 14px; }
+/* ProposalDetail indents its diff text past the 16px sign column. The
+   placeholder has no sign glyph, so it starts at the same text column. */
+.pd-diff-row { margin: 0; padding: 1px 14px 1px 30px; }
 .cpr-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .cpr-foot {

@@ -213,7 +213,7 @@
               </p>
             </div>
           </div>
-          <SettingsListSkeleton v-if="!authSettings" label="Loading access settings" variant="fields" :count="3" />
+          <SettingsListSkeleton v-if="!authSettings" label="Loading access settings" variant="fields" :count="2" />
           <template v-else>
             <div class="settings-form-panel">
               <label v-if="!authSettings.on_host" class="settings-field">
@@ -777,7 +777,7 @@
             <div v-if="addSkillResult" class="action-result" :class="{ '--error': addSkillError }" role="alert">{{ addSkillResult }}</div>
           </div>
 
-          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="assets" :count="4" />
+          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="skills" :count="4" />
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>

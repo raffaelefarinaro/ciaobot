@@ -112,6 +112,14 @@ export const ProposalLoading: Story = {
     expect(canvas.queryByText('Reading the proposal…')).toBeNull()
     expect(canvas.queryByRole('button', { name: 'Approve' })).toBeNull()
     expect(canvas.queryByRole('button', { name: 'Reject' })).toBeNull()
+    // The section's aria-labelledby resolves while there is no proposal title.
+    const region = canvasElement.querySelector('section.cpr')!
+    const labelId = region.getAttribute('aria-labelledby')!
+    expect(labelId).toBe('cpr-title')
+    expect(canvasElement.querySelector(`#${labelId}`)?.textContent).toBe('Review proposal')
+    // The placeholder's diff lines start at the same column as the loaded diff.
+    const diffRow = card!.querySelector('.pd-diff-row') as HTMLElement
+    expect(getComputedStyle(diffRow).paddingLeft).toBe('30px')
   },
 }
 

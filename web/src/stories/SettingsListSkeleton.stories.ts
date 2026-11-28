@@ -4,10 +4,11 @@ import SettingsListSkeleton from '../components/settings/SettingsListSkeleton.vu
 
 /**
  * The Settings cards' first-load placeholders, each beside the loaded card it
- * mirrors: the health rows, the skill/subagent/command rows, the sign-in
- * key/value row, the backup status, the shared-brain rows, the archived
- * workspaces and the MCP launch buttons. The desktop story and the 390px one
- * are the two panes these cards are laid out in.
+ * mirrors: the access form panel and its action row, the health rows, the flat
+ * subagent/command rows, the two sectioned skill lists, the sign-in key/value
+ * row, the backup status, the shared-brain rows, the archived workspaces and
+ * the MCP launch buttons. The desktop stories and the 390px ones are the two
+ * panes these cards are laid out in.
  */
 const meta = {
   id: 'settings-list-skeleton',
@@ -36,10 +37,43 @@ export const Health: Story = {
   },
 }
 
-export const Assets: Story = {
-  args: { label: 'Loading skills', variant: 'assets', count: 4 },
+export const Fields: Story = {
+  args: { label: 'Loading access settings', variant: 'fields', count: 2 },
   play: async ({ canvas, canvasElement }) => {
-    expect(canvas.getByRole('status', { name: 'Loading skills' })).toBeTruthy()
+    expect(canvas.getByRole('status', { name: 'Loading access settings' })).toBeTruthy()
+    const panel = canvasElement.querySelector('[data-sk-fields]') as HTMLElement
+    const panelStyle = getComputedStyle(panel)
+    expect(panel.classList.contains('settings-form-panel')).toBe(true)
+    expect(panelStyle.display).toBe('flex')
+    expect(panelStyle.flexDirection).toBe('column')
+    expect(panelStyle.gap).toBe('8px')
+    expect(panelStyle.padding).toBe('12px')
+    expect(panelStyle.marginTop).toBe('12px')
+    expect(panelStyle.marginBottom).toBe('16px')
+    const fields = panel.querySelectorAll('.settings-field')
+    expect(fields).toHaveLength(2)
+    for (const field of fields) {
+      expect(field.querySelector('.ws-label .sk-line--label')).not.toBeNull()
+      expect(field.querySelector('.sk-input')).not.toBeNull()
+      expect(getComputedStyle(field).gap).toBe('4px')
+    }
+    const actions = panel.lastElementChild as HTMLElement
+    expect(actions.classList.contains('action-row')).toBe(true)
+    expect(actions.classList.contains('settings-actions')).toBe(true)
+    const actionStyle = getComputedStyle(actions)
+    expect(actionStyle.justifyContent).toBe('flex-end')
+    expect(actionStyle.gap).toBe('8px')
+    expect(actionStyle.marginTop).toBe('8px')
+    const button = actions.querySelector('.sk-btn') as HTMLElement
+    expect(button.getBoundingClientRect().width).toBeGreaterThanOrEqual(150)
+    expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(34)
+  },
+}
+
+export const Assets: Story = {
+  args: { label: 'Loading subagents', variant: 'assets', count: 4 },
+  play: async ({ canvas, canvasElement }) => {
+    expect(canvas.getByRole('status', { name: 'Loading subagents' })).toBeTruthy()
     expect(canvasElement.querySelectorAll('.skill-list')).toHaveLength(1)
     const rows = [...canvasElement.querySelectorAll('[data-sk-asset-row]')]
     expect(rows).toHaveLength(4)
@@ -50,6 +84,32 @@ export const Assets: Story = {
       expect(title.querySelector('.skill-badges .sk-pill--tag')).not.toBeNull()
       expect(row.querySelector('.skill-description .sk-line')).not.toBeNull()
     }
+    // Other assets stay flat: only Skills has section headings.
+    expect(canvasElement.querySelector('.skill-section')).toBeNull()
+    expect(canvasElement.querySelector('.subsection-title')).toBeNull()
+    expect(canvasElement.querySelector('.sk-tile')).toBeNull()
+  },
+}
+
+export const Skills: Story = {
+  args: { label: 'Loading skills', variant: 'skills', count: 4 },
+  play: async ({ canvas, canvasElement }) => {
+    expect(canvas.getByRole('status', { name: 'Loading skills' })).toBeTruthy()
+    const sections = [...canvasElement.querySelectorAll('[data-sk-skill-section]')]
+    expect(sections).toHaveLength(2)
+    for (const [index, section] of sections.entries()) {
+      expect(section.classList.contains('skill-section')).toBe(true)
+      expect(section.classList.contains('skill-section--spaced')).toBe(index === 1)
+      const heading = section.querySelector('[data-sk-skill-heading]')!
+      expect(heading.classList.contains('subsection-title')).toBe(true)
+      expect(heading.classList.contains('subsection-title--spaced')).toBe(true)
+      expect(heading.querySelector('.sk-line')).not.toBeNull()
+      expect(section.firstElementChild).toBe(heading)
+      const list = section.querySelector('.skill-list')!
+      expect(list.classList.contains('skill-list--section')).toBe(true)
+      expect(section.querySelectorAll('[data-sk-asset-row]')).toHaveLength(2)
+    }
+    expect(canvasElement.querySelectorAll('.skill-list')).toHaveLength(2)
     expect(canvasElement.querySelector('.sk-tile')).toBeNull()
   },
 }
@@ -105,7 +165,9 @@ export const Archived: Story = {
     for (const row of rows) {
       expect(row.querySelector('.archived-item-text .workspace-title .sk-line')).not.toBeNull()
       expect(row.querySelector('.archived-item-text .hint .sk-line')).not.toBeNull()
-      expect(row.lastElementChild?.classList.contains('sk-btn')).toBe(true)
+      const button = row.lastElementChild as HTMLElement
+      expect(button.classList.contains('sk-btn')).toBe(true)
+      expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(34)
     }
     expect(canvasElement.querySelector('.sk-tile')).toBeNull()
   },
@@ -117,20 +179,44 @@ export const Mcp: Story = {
     expect(canvas.getByRole('status', { name: 'Loading MCP servers' })).toBeTruthy()
     const rows = [...canvasElement.querySelectorAll('[data-sk-mcp-row]')]
     expect(rows).toHaveLength(3)
-    for (const row of rows) expect(row.querySelector('.sk-btn')).not.toBeNull()
+    for (const row of rows) {
+      const button = row.querySelector('.sk-btn') as HTMLElement
+      expect(button).not.toBeNull()
+      expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(34)
+    }
+    // A coarse pointer gets the same --touch floor as the loaded btn-small.
+    const owner = [...document.querySelectorAll('style')]
+      .map(style => style.textContent ?? '')
+      .find(text => text.includes('.mcp-open .sk-btn'))
+    expect(owner).toBeDefined()
+    expect(owner).toContain('@media (pointer: coarse)')
+    expect(owner).toContain('height: var(--touch)')
     expect(canvasElement.querySelector('.set-row')).toBeNull()
   },
 }
 
-/** The same asset rows in the phone pane: nothing spills past 390px. */
+/** The flat asset rows in the phone pane: nothing spills past 390px. */
 export const Narrow: Story = {
-  args: { label: 'Loading skills', variant: 'assets', count: 4 },
+  args: { label: 'Loading subagents', variant: 'assets', count: 4 },
   decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
   play: async ({ canvas, canvasElement }) => {
-    expect(canvas.getByRole('status', { name: 'Loading skills' })).toBeTruthy()
+    expect(canvas.getByRole('status', { name: 'Loading subagents' })).toBeTruthy()
     for (const row of canvasElement.querySelectorAll('[data-sk-asset-row]')) {
       expect((row as HTMLElement).getBoundingClientRect().width).toBeLessThanOrEqual(390)
     }
     expect(canvasElement.querySelector('.sk-tile')).toBeNull()
+  },
+}
+
+/** The sectioned skills rows in the phone pane: the headings and lists both fit. */
+export const SkillsNarrow: Story = {
+  args: { label: 'Loading skills', variant: 'skills', count: 4 },
+  decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
+  play: async ({ canvas, canvasElement }) => {
+    expect(canvas.getByRole('status', { name: 'Loading skills' })).toBeTruthy()
+    expect(canvasElement.querySelectorAll('[data-sk-skill-section]')).toHaveLength(2)
+    for (const row of canvasElement.querySelectorAll('[data-sk-asset-row]')) {
+      expect((row as HTMLElement).getBoundingClientRect().width).toBeLessThanOrEqual(390)
+    }
   },
 }

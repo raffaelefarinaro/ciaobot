@@ -66,13 +66,24 @@ describe('skeleton parity', () => {
     expect(wrapper.findAll('.set-row-head')).toHaveLength(6)
   })
 
-  it('the Settings field stack keeps one labelled input per field', () => {
+  it('the Settings field stack is the access form panel with its action row', () => {
     const wrapper = mount(SettingsListSkeleton, {
-      props: { label: 'Loading access settings', variant: 'fields', count: 3 },
+      props: { label: 'Loading access settings', variant: 'fields', count: 2 },
     })
     expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading access settings')
-    expect(wrapper.findAll('[data-sk-fields] .settings-field')).toHaveLength(3)
-    expect(wrapper.findAll('.sk-input')).toHaveLength(3)
+    const panel = wrapper.get('[data-sk-fields]')
+    expect(panel.classes()).toContain('settings-form-panel')
+    const fields = panel.findAll('.settings-field')
+    expect(fields).toHaveLength(2)
+    for (const field of fields) {
+      expect(field.find('.ws-label .sk-line--label').exists()).toBe(true)
+      expect(field.find('.sk-input').exists()).toBe(true)
+    }
+    const actions = panel.get('[data-sk-fields-actions]')
+    expect(actions.classes()).toEqual(expect.arrayContaining(['action-row', 'settings-actions']))
+    expect(actions.find('.sk-btn').exists()).toBe(true)
+    // The action row is the panel's last child, as in the loaded form.
+    expect(panel.element.lastElementChild).toBe(actions.element)
     expect(wrapper.findAll('.set-row')).toHaveLength(0)
     expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
   })
@@ -100,9 +111,9 @@ describe('skeleton parity', () => {
 
   it('the Settings asset placeholder is the skill row: chevron, name, badges and description', () => {
     const wrapper = mount(SettingsListSkeleton, {
-      props: { label: 'Loading skills', variant: 'assets', count: 4 },
+      props: { label: 'Loading subagents', variant: 'assets', count: 4 },
     })
-    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading skills')
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading subagents')
     expect(wrapper.findAll('.skill-list')).toHaveLength(1)
     const rows = wrapper.findAll('[data-sk-asset-row]')
     expect(rows).toHaveLength(4)
@@ -114,7 +125,29 @@ describe('skeleton parity', () => {
       expect(title.find('.skill-badges .sk-pill--tag').exists()).toBe(true)
       expect(row.find('.skill-description .sk-line').exists()).toBe(true)
     }
+    expect(wrapper.findAll('.skill-section')).toHaveLength(0)
+    expect(wrapper.findAll('.subsection-title')).toHaveLength(0)
     expect(wrapper.findAll('.set-row')).toHaveLength(0)
+    expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
+  })
+
+  it('the Settings skills placeholder keeps the two sectioned headings', () => {
+    const wrapper = mount(SettingsListSkeleton, {
+      props: { label: 'Loading skills', variant: 'skills', count: 4 },
+    })
+    expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('Loading skills')
+    const sections = wrapper.findAll('[data-sk-skill-section]')
+    expect(sections).toHaveLength(2)
+    for (const section of sections) {
+      expect(section.classes()).toContain('skill-section')
+      const heading = section.get('[data-sk-skill-heading]')
+      expect(heading.classes()).toEqual(expect.arrayContaining(['subsection-title', 'subsection-title--spaced']))
+      expect(heading.find('.sk-line').exists()).toBe(true)
+      const list = section.get('.skill-list')
+      expect(list.classes()).toContain('skill-list--section')
+      expect(section.findAll('[data-sk-asset-row]')).toHaveLength(2)
+    }
+    expect(wrapper.findAll('.skill-list')).toHaveLength(2)
     expect(wrapper.findAll('.sk-tile')).toHaveLength(0)
   })
 
