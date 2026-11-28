@@ -507,6 +507,55 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     wrapper.unmount()
   })
 
+  it('leaves focus alone when the user switches chats while the landing waits', async () => {
+    answerWith(BOARD, 'Write the runbook.')
+    apiPost.mockResolvedValue(delegationAnswer('chat-9'))
+    const store = useProjectStore()
+    vi.spyOn(store, 'openChatFromDeepLink').mockImplementation(async (chatId: string) => {
+      store.activeChatId = chatId
+    })
+    const pane = document.createElement('div')
+    pane.className = 'chat-panel'
+    pane.innerHTML = '<div class="composer-bar" tabindex="-1"></div>'
+    document.body.append(pane)
+
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    await nextTick()
+    const sheet = await openSheet(wrapper)
+    await sheet.get('.btn-primary').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    // The user picks another chat while the arriving pane's focus policy settles.
+    window.setTimeout(() => { store.activeChatId = 'chat-elsewhere' }, 20)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(document.activeElement).not.toBe(pane.querySelector('.composer-bar'))
+    wrapper.unmount()
+  })
+
+  it('does not call a chat unopened when the user moved to another one during the landing', async () => {
+    answerWith(BOARD, 'Body.')
+    apiPost.mockResolvedValue(delegationAnswer('chat-9'))
+    const store = useProjectStore()
+    vi.spyOn(store, 'openChatFromDeepLink').mockImplementation(async (chatId: string) => {
+      store.activeChatId = chatId
+      await Promise.resolve()
+      // The user's own switch, before the deep link settled.
+      store.activeChatId = 'chat-elsewhere'
+    })
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    await nextTick()
+    const sheet = await openSheet(wrapper)
+    await sheet.get('.btn-primary').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(store.toasts.some((toast) => toast.title === 'Chat not opened')).toBe(false)
+    wrapper.unmount()
+  })
+
   /** The delegation answer the engine gives: a running attempt in `chatId`. */
   function delegationAnswer(chatId: string) {
     return {

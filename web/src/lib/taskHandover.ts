@@ -39,6 +39,28 @@ export interface TaskHandover {
 }
 
 /**
+ * Where the standing task-rules section starts after `from`, or `-1`.
+ *
+ * The section is the first `<task-rules>` line after the description that is not
+ * inside a progress note. Those notes are quoted evidence and may spell any other
+ * tag, while the engine escapes only their own, so a quoted rules line is not the
+ * boundary that follows the instructions.
+ */
+function taskRulesStart(content: string, from: number): number {
+  let inProgress = false
+  let offset = 0
+  for (const line of content.split('\n')) {
+    if (offset >= from) {
+      if (line === '<task-progress>') inProgress = true
+      else if (line === '</task-progress>') inProgress = false
+      else if (!inProgress && line === TASK_RULES_FENCE_OPEN) return offset
+    }
+    offset += line.length + 1
+  }
+  return -1
+}
+
+/**
  * The instructions fence after `from`, which only counts when each tag stands on
  * its own line, as the engine writes it, and only before the standing task rules
  * (which follow the instructions, so a fence inside them is a quoted example). A
@@ -47,7 +69,7 @@ export interface TaskHandover {
 function readInstructions(content: string, from: number): string {
   const open = content.indexOf(`\n${INSTRUCTIONS_FENCE_OPEN}\n`, from)
   if (open < 0) return ''
-  const rules = content.indexOf(`\n${TASK_RULES_FENCE_OPEN}\n`, from)
+  const rules = taskRulesStart(content, from)
   if (rules >= 0 && open > rules) return ''
   const start = open + INSTRUCTIONS_FENCE_OPEN.length + 2
   const closeAt = content.indexOf(`\n${INSTRUCTIONS_FENCE_CLOSE}`, start - 1)

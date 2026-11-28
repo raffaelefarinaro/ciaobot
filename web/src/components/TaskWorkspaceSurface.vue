@@ -1220,6 +1220,9 @@ async function submitDelegate() {
  * another device) and then falls through to `switchChat`.
  */
 async function landOnChat(chatId: string): Promise<void> {
+  // Whichever chat the user is on now: if they move to another one while this
+  // landing resolves, that is their choice and not a failed opening.
+  const before = projectStore.activeChatId
   if (detailOpen.value) {
     await closeDetail()
     // A refused close (blank title, failed save) keeps the editor on screen: the
@@ -1232,6 +1235,7 @@ async function landOnChat(chatId: string): Promise<void> {
   if (!chatId) return
   await projectStore.openChatFromDeepLink(chatId)
   if (projectStore.activeChatId !== chatId) {
+    if (projectStore.activeChatId !== before) return
     projectStore.pushToast({
       chat_id: '',
       title: 'Chat not opened',
@@ -1240,7 +1244,7 @@ async function landOnChat(chatId: string): Promise<void> {
     })
     return
   }
-  await keepFocus()
+  await keepFocus(chatId)
 }
 
 /**
@@ -1252,18 +1256,21 @@ async function landOnChat(chatId: string): Promise<void> {
  * drawer. When that left focus on nothing (the control that held it is gone), it
  * moves to the pane's composer group, a landmark that is not a text field. The
  * search is inside the main chat pane, never the document's first composer, which
- * can belong to the beside pane.
+ * can belong to the beside pane, and it stops the moment the user switches chats:
+ * a helper that waited for this chat may not take focus from the one they chose.
  */
-async function keepFocus(): Promise<void> {
+async function keepFocus(chatId: string): Promise<void> {
   let pane: Element | null = null
   for (let attempt = 0; attempt < 30 && !pane; attempt++) {
+    if (projectStore.activeChatId !== chatId) return
     pane = [...document.querySelectorAll('.chat-panel')].find((el) => !el.closest('.chat-split-side')) ?? null
     if (!pane) await new Promise<void>((resolve) => window.setTimeout(resolve, 50))
   }
-  if (!pane) return
+  if (!pane || projectStore.activeChatId !== chatId) return
   // Let the pane's own post-mount focus run first.
   await nextTick()
   await new Promise<void>((resolve) => window.setTimeout(resolve, 100))
+  if (projectStore.activeChatId !== chatId) return
   const active = document.activeElement
   if (active && active !== document.body && active.isConnected) return
   pane.querySelector<HTMLElement>('.composer-bar')?.focus({ preventScroll: true })
