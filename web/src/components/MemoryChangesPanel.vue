@@ -98,6 +98,7 @@ import {
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { fetchWorkspaceGuide } from '../lib/workspaceGuide'
 import { useChangesStore } from '../stores/changes'
+import { memorySectionPath } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
 
 /**
@@ -151,8 +152,9 @@ async function undo(entry: ChangeEntry): Promise<void> {
   }
 }
 
+/** A skill suggestion is decided on the Skills page, which lists the open proposals. */
 function review(entry: ChangeEntry): void {
-  if (entry.path) void router.push({ path: '/memory/care', query: { proposal: entry.path } })
+  if (entry.path) void router.push(memorySectionPath('skills'))
 }
 </script>
 

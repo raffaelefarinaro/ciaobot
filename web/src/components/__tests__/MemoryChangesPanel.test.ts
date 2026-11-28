@@ -124,12 +124,12 @@ describe('MemoryChangesPanel', () => {
     expect(options.seed).toContain('Pinned beside this chat: the undo log itself')
   })
 
-  it('opens a skill suggestion in the care page review', async () => {
+  it('opens a skill suggestion on the Skills page', async () => {
     serve(changesFeed)
     const wrapper = await mountPanel()
     await wrapper.findAll('button').find(b => b.text() === 'Review')!.trigger('click')
     await flushPromises()
-    expect(wrapper.router.currentRoute.value.fullPath).toBe('/memory/care?proposal=Workspace/Proposals/shorten-weekly-summary.md')
+    expect(wrapper.router.currentRoute.value.fullPath).toBe('/memory/skills')
   })
 
   it('shows model-written text as text, never as markup', async () => {
