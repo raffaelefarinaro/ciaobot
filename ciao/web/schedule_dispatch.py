@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
@@ -30,6 +32,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 from ciao import job_runs
 from ciao import loop_wake
 from ciao import schedules as schedule_support
+from ciao.care_report import read_care_report
 from ciao.config import CiaoConfig
 from ciao.error_log import clear_error_log, tail_error_log
 from ciao.models import BridgeMode, ImageAttachment
@@ -37,7 +40,7 @@ from ciao.provider_service import ProviderService, supported_providers
 from ciao.schedule_command import CommandRun, run_schedule_command
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.web import chat_service
-from ciao.web.chat_broker import ChatStream, EventsHub
+from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub
 from ciao.web.memory_pass import (
     MemoryProjectRefused,
     is_memory_pass_chat,
@@ -50,6 +53,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 _RUN_OUTPUT_CLOSE_RE = re.compile(r"</\s*run-output", re.IGNORECASE)
+
+# How often the wait looks for the chat's next follow-up stream. A follow-up
+# turn holds its stream for at least the provider's quiet period (5 s), so a
+# poll this often sees it; a drain that replays a whole backlogged turn between
+# two polls is not seen, and the run is then graded on the turn before it.
+_FOLLOW_UP_POLL_S = 0.5
 
 # (description, expected needs_user, exact model output). Rendered into the
 # classifier prompt as <example> blocks; a test checks each output parses.
@@ -92,6 +101,73 @@ _ATTENTION_SYSTEM_PROMPT = (
     )
 )
 
+async def _consume_run_stream(
+    stream: ChatStream,
+    outcome: chat_service.ScheduleRunOutcome,
+    *,
+    stop_on_attention: bool = False,
+    still_ours: Callable[[], bool] | None = None,
+) -> bool:
+    """Fold one turn's stream into *outcome*; True when it sent a subagent to the background.
+
+    A ``tool_result`` marked ``background`` for an ``Agent`` call acknowledges
+    a launch: the subagent goes on after the turn's result. So does a top-level
+    ``Subagent`` node (``child:<session>``): a child session no call claims,
+    which is all the client sees when OpenCode's own turn launches a subagent.
+    A background shell's acknowledgement does not count. A later result replaces the final text, so
+    the last turn grades the run. With *stop_on_attention* (a follow-up turn,
+    which is attended and raises cards) a permission request or a question ends
+    the read at once: that stream waits for the owner, not for the run.
+    *still_ours* guards a foreground wake stream, which also runs any message
+    the owner queues while it streams: a result that arrives once another
+    turn has started on the chat is not the run's, so the read ends there and
+    the run is marked superseded.
+    """
+    launched = False
+    agent_calls: set[str] = set()
+    async for raw_payload in stream.subscribe():
+        if not isinstance(raw_payload, dict):
+            continue
+        payload = cast(dict[str, object], raw_payload)
+        event_type = payload.get("type")
+        if event_type == "permission_request":
+            outcome.permission_requested = True
+        elif event_type == "status" and payload.get("denied_tool"):
+            outcome.permission_denied = str(payload["denied_tool"])
+        elif event_type == "tool_use" and payload.get("tool_name") == "AskUserQuestion":
+            outcome.question_requested = True
+        elif event_type == "tool_use" and payload.get("tool_name") == "Agent":
+            agent_calls.add(str(payload.get("tool_use_id") or ""))
+        elif (
+            event_type == "tool_use"
+            and payload.get("tool_name") == "Subagent"
+            and not payload.get("parent_tool_use_id")
+            and str(payload.get("tool_use_id") or "").startswith("child:")
+        ):
+            launched = True
+        elif (
+            event_type == "tool_result"
+            and payload.get("background")
+            and str(payload.get("tool_use_id") or "") in agent_calls
+        ):
+            launched = True
+        elif event_type == "chat_retry":
+            if (payload.get("status") or "") == "pending":
+                outcome.retry_pending = True
+        elif event_type == "error":
+            outcome.stream_error = True
+        elif event_type == "result":
+            if still_ours is not None and not still_ours():
+                outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                break
+            outcome.completed = True
+            outcome.is_error = bool(payload.get("is_error"))
+            outcome.final_text = str(payload.get("text") or "")
+        if stop_on_attention and (outcome.permission_requested or outcome.question_requested):
+            break
+    return launched
+
+
 class ScheduleDispatchHost(Protocol):
     """The complete, typed manager surface used by ``ScheduleDispatcher``."""
 
@@ -99,6 +175,7 @@ class ScheduleDispatchHost(Protocol):
     _chats: dict[str, ChatInfo]
     _projects: dict[str, ProjectInfo]
     _providers: dict[str, ProviderService]
+    _broker: ChatStreamBroker
     schedule_store: ScheduleStore | None
 
     @property
@@ -159,6 +236,16 @@ class ScheduleDispatchHost(Protocol):
         *, chat_id: str = "",
     ) -> bool: ...
 
+    def _follow_up_pending(self, chat_id: str) -> bool: ...
+
+    def _stop_count(self, chat_id: str) -> int: ...
+
+    def announce_schedule_run_end(self, chat_id: str, text: str) -> None: ...
+
+    def begin_care_run(self, chat_id: str) -> None: ...
+
+    def end_care_run(self, chat_id: str) -> None: ...
+
     async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None: ...
 
     async def run_archive_postprocess(
@@ -175,6 +262,92 @@ class ScheduleDispatcher:
 
     def __init__(self, host: ScheduleDispatchHost) -> None:
         self._host = host
+
+    async def _await_follow_up_turns(
+        self,
+        chat_id: str,
+        outcome: chat_service.ScheduleRunOutcome,
+        *,
+        first: ChatStream,
+        stops: int,
+    ) -> None:
+        """Read the follow-up turns of the background subagent a run launched.
+
+        OpenCode runs every subagent in the background: its first result only
+        says the work started, and the child's completion gives the chat
+        another turn. The between-turns drain streams each such turn on the
+        chat's broker stream (a background stream), or the host starts a wake
+        turn for it (origin ``background_run``); this reads those like the
+        first turn, so the run is graded on its last result. It returns once
+        no follow-up stream is live and the host reports no background work
+        and no held or claimed shell notice (``_follow_up_pending``). *stops*
+        is the chat's Stop count taken before the run's turn started. It
+        stops early, leaving the run unclean, when a follow-up
+        asks for the owner, when the owner presses Stop on the chat, when any
+        other turn takes the chat (the owner typing, another run), or past
+        ``SCHEDULE_FOLLOW_UP_MAX_S``.
+        """
+        deadline = time.monotonic() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
+        if first.user_stopped:
+            outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
+            return
+        read: list[ChatStream] = [first]
+        try:
+            while True:
+                if self._host._stop_count(chat_id) != stops:
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
+                    return
+                if not chat_service._schedule_run_clean(outcome):
+                    return  # a follow-up asked for the owner, or failed
+                stream = self._host._broker.get(chat_id)
+                if stream is not None and any(stream is seen for seen in read):
+                    stream = None  # already read to its end
+                if stream is not None:
+                    still_ours: Callable[[], bool] | None = None
+                    if not stream.background:
+                        wake_turns = self._wake_turn_count(chat_id)
+                        if wake_turns is None:
+                            outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                            return
+                        still_ours = functools.partial(self._turn_count_is, chat_id, wake_turns)
+                    read.append(stream)
+                    try:
+                        await asyncio.wait_for(
+                            _consume_run_stream(
+                                stream, outcome, stop_on_attention=True, still_ours=still_ours
+                            ),
+                            max(deadline - time.monotonic(), 0.0),
+                        )
+                    except TimeoutError:
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_CUT_OFF
+                        return
+                    if still_ours is not None and not still_ours():
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                        return
+                    if stream.user_stopped:
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
+                        return
+                    continue
+                if not self._host._follow_up_pending(chat_id):
+                    return
+                if time.monotonic() >= deadline:
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_CUT_OFF
+                    return
+                await asyncio.sleep(_FOLLOW_UP_POLL_S)
+        finally:
+            read.clear()
+
+    def _wake_turn_count(self, chat_id: str) -> int | None:
+        """The chat's turn count when its latest turn is a wake for finished background work, else None."""
+        chat = self._host._chats.get(chat_id)
+        if chat is None or chat.user_turn_count < 1:
+            return None
+        origin = chat.user_turn_origin.get(str(chat.user_turn_count - 1))
+        return chat.user_turn_count if str(origin or "") == "background_run" else None
+
+    def _turn_count_is(self, chat_id: str, count: int) -> bool:
+        chat = self._host._chats.get(chat_id)
+        return chat is not None and chat.user_turn_count == count
 
     async def _schedule_run_needs_user(
         self, entry: ScheduleEntry, outcome: chat_service.ScheduleRunOutcome,
@@ -707,141 +880,144 @@ class ScheduleDispatcher:
         if loop_owned:
             prompt = loop_wake.loop_wake_prompt(entry, now=datetime.now(UTC))
             stream_origin = "loop"
+        # The care run is in flight from its first turn until its outcome is
+        # announced: only while it is do its own turns stay quiet
+        # (``ProjectChatManager._care_run_turn``). Any turn that ends later, an
+        # answered question, a step still running after a cut-off, is announced
+        # as an ordinary result.
+        care_run = schedule_support.is_care_schedule_id(_sched_schedule_id)
+        if care_run:
+            self._host.begin_care_run(target_id)
         try:
-            stream = self._host.start_stream(
-                target_id, prompt, unattended=True, origin=stream_origin
-            )
-            async for raw_payload in stream.subscribe():
-                if not isinstance(raw_payload, dict):
-                    continue
-                payload = cast(dict[str, object], raw_payload)
-                event_type = payload.get("type")
-                if event_type == "permission_request":
-                    outcome.permission_requested = True
-                elif event_type == "status" and payload.get("denied_tool"):
-                    outcome.permission_denied = str(payload["denied_tool"])
-                elif (
-                    event_type == "tool_use"
-                    and payload.get("tool_name") == "AskUserQuestion"
+            try:
+                # Taken before the turn starts, so a Stop during it is seen too.
+                stops = self._host._stop_count(target_id)
+                stream = self._host.start_stream(
+                    target_id, prompt, unattended=True, origin=stream_origin
+                )
+                launched_subagent = await _consume_run_stream(stream, outcome)
+                if launched_subagent and not loop_owned:
+                    # The first result may only say the subagent was launched: wait
+                    # for the turns it gives the chat before grading the run. A
+                    # loop's own chat is never archived by its run, so it does not wait.
+                    await self._await_follow_up_turns(
+                        target_id, outcome, first=stream, stops=stops
+                    )
+                # Only a trusted system routine consumed engine-wide evidence.
+                # Clear it after a clean run; a failed triage must not wipe the
+                # backlog it never processed, and a user schedule never owns this
+                # shared log, so its success never truncates it.
+                if (
+                    prompt_uses_engine_wide_diagnostics
+                    and chat_service._schedule_run_clean(outcome)
                 ):
-                    outcome.question_requested = True
-                elif event_type == "chat_retry":
-                    if (payload.get("status") or "") == "pending":
-                        outcome.retry_pending = True
-                elif event_type == "error":
-                    outcome.stream_error = True
-                elif event_type == "result":
-                    outcome.completed = True
-                    outcome.is_error = bool(payload.get("is_error"))
-                    outcome.final_text = str(payload.get("text") or "")
-            # Only a trusted system routine consumed engine-wide evidence.
-            # Clear it after a clean run; a failed triage must not wipe the
-            # backlog it never processed, and a user schedule never owns this
-            # shared log, so its success never truncates it.
+                    await asyncio.to_thread(
+                        clear_error_log, self._host._config.workspace_root
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                outcome.stream_error = True
+                logger.exception("Schedule dispatch to %s failed", target_id)
+            finally:
+                if (
+                    orig_model is not None
+                    and not interval
+                    and not web_project_id
+                    and web_chat_id
+                ):
+                    chat = self._host._chats.get(target_id)
+                    if chat:
+                        chat.model = orig_model
+
+            chat_state = self._host._chats.get(target_id)
+            network_retry = False
+            if chat_state and chat_state.retry_status == "pending":
+                outcome.retry_pending = True
+                network_retry = chat_state.retry_kind == "network"
+
+            needs_user = False
+            # A loop's own chat is never archived by its run: its archive policy is
+            # manual, and the owner decides when the chat goes.
             if (
-                prompt_uses_engine_wide_diagnostics
+                not loop_owned
+                and getattr(entry, "archive_policy", "manual") == "auto"
                 and chat_service._schedule_run_clean(outcome)
             ):
-                await asyncio.to_thread(
-                    clear_error_log, self._host._config.workspace_root
+                needs_user = await self._host._schedule_run_needs_user(
+                    entry, outcome, chat_id=target_id
                 )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            outcome.stream_error = True
-            logger.exception("Schedule dispatch to %s failed", target_id)
-        finally:
-            if (
-                orig_model is not None
-                and not interval
-                and not web_project_id
-                and web_chat_id
-            ):
-                chat = self._host._chats.get(target_id)
-                if chat:
-                    chat.model = orig_model
 
-        chat_state = self._host._chats.get(target_id)
-        network_retry = False
-        if chat_state and chat_state.retry_status == "pending":
-            outcome.retry_pending = True
-            network_retry = chat_state.retry_kind == "network"
-
-        needs_user = False
-        # A loop's own chat is never archived by its run: its archive policy is
-        # manual, and the owner decides when the chat goes.
-        if (
-            not loop_owned
-            and getattr(entry, "archive_policy", "manual") == "auto"
-            and chat_service._schedule_run_clean(outcome)
-        ):
-            needs_user = await self._host._schedule_run_needs_user(
-                entry, outcome, chat_id=target_id
-            )
-
-        if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
-            chat_meta = self._host._chats.get(target_id)
-            project_meta = (
-                self._host._projects.get(chat_meta.project_id) if chat_meta else None
-            )
-            try:
-                archive_outcome = await self._host.archive_chat(target_id)
-            except Exception:  # noqa: BLE001
-                logger.exception("Auto-archive failed for schedule chat %s", target_id)
-                archive_outcome = None
-            if archive_outcome is not None:
+            if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
+                chat_meta = self._host._chats.get(target_id)
+                project_meta = (
+                    self._host._projects.get(chat_meta.project_id) if chat_meta else None
+                )
                 try:
-                    await self._host.run_archive_postprocess(
-                        target_id, archive_outcome, chat_meta, project_meta
-                    )
+                    archive_outcome = await self._host.archive_chat(target_id)
                 except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "Auto-archive postprocess failed for schedule chat %s",
+                    logger.exception("Auto-archive failed for schedule chat %s", target_id)
+                    archive_outcome = None
+                if archive_outcome is not None:
+                    try:
+                        await self._host.run_archive_postprocess(
+                            target_id, archive_outcome, chat_meta, project_meta
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "Auto-archive postprocess failed for schedule chat %s",
+                            target_id,
+                        )
+                    outcome.archived_to = str(archive_outcome.path)
+                    result["archived_to"] = str(archive_outcome.path)
+                else:
+                    logger.warning(
+                        "Auto-archive requested but archive_chat returned None for %s",
                         target_id,
                     )
-                outcome.archived_to = str(archive_outcome.path)
-                result["archived_to"] = str(archive_outcome.path)
-            else:
-                logger.warning(
-                    "Auto-archive requested but archive_chat returned None for %s",
-                    target_id,
-                )
 
-        _sched_status, _sched_error = chat_service._schedule_dispatch_status(
-            outcome, provider=provider or "claude", model=model or ""
-        )
-        # Interval entries surface their own last_status in the UI, so hand the
-        # classification back. "skipped" (a permission prompt or a deferred
-        # retry) is not an error, but it is not a completed run either -- report
-        # it as such rather than flattening it to "ok".
-        _row_status = _sched_status
-        if network_retry:
-            # The agent could not reach an external service and armed a network
-            # retry; the retried turn settles the row (ProjectChatManager.
-            # _settle_schedule_retry). The job-run log keeps "skipped".
-            _row_status = schedule_support.RUN_STATUS_RETRYING
-        result["status"] = _row_status
-        if loop_owned and _row_status == "error":
-            # The loop stop notice names a denied tool, so the scheduler needs it.
-            result["denied_tool"] = outcome.permission_denied
-        # A failed run is stamped on the stored row, not just in the job log:
-        # without this a wall-clock entry failing every run (an archived target
-        # resuming a dead provider session, say) produced an endless string of
-        # invisible `stream error` records and nothing the operator could see
-        # anywhere (issue #407). The stamp makes the PWA sidebar flag the
-        # automation for attention on the next schedules refetch. A completed
-        # run clears it again, so a one-off failure does not brand the entry
-        # unhealthy forever — interval entries get this for free from
-        # _run_interval's write-back; wall-clock entries get it here. Re-read
-        # the row first: the run streamed for minutes and the user may have
-        # edited or retargeted it meanwhile — only the health field is ours to
-        # write.
-        #
-        # `stamp_run_outcome` decides what "ours" means when two dispatches
-        # overlap: the health field belongs to the dispatch the row still names,
-        # while a completed run credits the occurrence it was dispatched for
-        # either way (issue #490).
-        self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
+            _sched_status, _sched_error = chat_service._schedule_dispatch_status(
+                outcome, provider=provider or "claude", model=model or ""
+            )
+            # Interval entries surface their own last_status in the UI, so hand the
+            # classification back. "skipped" (a permission prompt or a deferred
+            # retry) is not an error, but it is not a completed run either -- report
+            # it as such rather than flattening it to "ok".
+            _row_status = _sched_status
+            if network_retry:
+                # The agent could not reach an external service and armed a network
+                # retry; the retried turn settles the row (ProjectChatManager.
+                # _settle_schedule_retry). The job-run log keeps "skipped".
+                _row_status = schedule_support.RUN_STATUS_RETRYING
+            result["status"] = _row_status
+            if loop_owned and _row_status == "error":
+                # The loop stop notice names a denied tool, so the scheduler needs it.
+                result["denied_tool"] = outcome.permission_denied
+            # A failed run is stamped on the stored row, not just in the job log:
+            # without this a wall-clock entry failing every run (an archived target
+            # resuming a dead provider session, say) produced an endless string of
+            # invisible `stream error` records and nothing the operator could see
+            # anywhere (issue #407). The stamp makes the PWA sidebar flag the
+            # automation for attention on the next schedules refetch. A completed
+            # run clears it again, so a one-off failure does not brand the entry
+            # unhealthy forever — interval entries get this for free from
+            # _run_interval's write-back; wall-clock entries get it here. Re-read
+            # the row first: the run streamed for minutes and the user may have
+            # edited or retargeted it meanwhile — only the health field is ours to
+            # write.
+            #
+            # `stamp_run_outcome` decides what "ours" means when two dispatches
+            # overlap: the health field belongs to the dispatch the row still names,
+            # while a completed run credits the occurrence it was dispatched for
+            # either way (issue #490).
+            self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
+            if care_run:
+                await self._announce_care_run_end(
+                    target_id, outcome, _sched_status, _sched_exec_workspace, _sched_started, _sched_error
+                )
+        finally:
+            if care_run:
+                self._host.end_care_run(target_id)
         job_runs.record_run(job_runs.JobRun(
             job="schedule_dispatch",
             label="Scheduled dispatch",
@@ -897,6 +1073,37 @@ class ScheduleDispatcher:
             # on the user) stays invisible until an unrelated refetch or reload.
             schedule_support.publish_automations_changed(self._host)
 
+    async def _announce_care_run_end(
+        self,
+        chat_id: str,
+        outcome: chat_service.ScheduleRunOutcome,
+        status: str,
+        workspace: str,
+        started: datetime,
+        error: str | None,
+    ) -> None:
+        """Raise the Workspace care run's one notification, with its outcome.
+
+        The run's own turns announce nothing (``ProjectChatManager._care_run_turn``),
+        so this is the notification for the whole run. The step count comes from
+        the care report, and only when this run wrote it.
+        """
+        counts: dict[str, int] | None = None
+        needs = 0
+        if workspace:
+            try:
+                vault = Path(self._host._config.workspace_vault_root(workspace))
+                report = await asyncio.to_thread(read_care_report, vault)
+            except Exception:  # noqa: BLE001
+                logger.warning("Care report unreadable for the run notice in %s", workspace)
+                report = {}
+            if report.get("status") == "ok" and _written_since(str(report.get("modified_at") or ""), started):
+                counts = report.get("counts") or None
+                needs = len(report.get("needs_you") or [])
+        text = care_run_end_text(outcome, status, counts=counts, needs=needs, error=error)
+        if text:
+            self._host.announce_schedule_run_end(chat_id, text)
+
     def _chat_workspace(self, chat_id: str) -> str:
         """Read-only owner lookup. Unknown ids/projects are empty, never guessed."""
         chat = self._host._chats.get(chat_id)
@@ -943,6 +1150,53 @@ class ScheduleDispatcher:
             },
         ))
         return {"status": "ok"}
+
+
+def _written_since(modified_at: str, started: datetime) -> bool:
+    try:
+        modified = datetime.fromisoformat(modified_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return modified >= started
+
+
+def care_run_end_text(
+    outcome: chat_service.ScheduleRunOutcome,
+    status: str,
+    *,
+    counts: dict[str, int] | None = None,
+    needs: int = 0,
+    error: str | None = None,
+) -> str:
+    """The Workspace care run's end notice, or "" when it raises none.
+
+    Nothing is raised when another notification already speaks for the run: a
+    question or approval request (it notified on its own), a deferred retry
+    (the retried turn reports), or a turn the person took over (they are
+    there, and their own turn is announced).
+    """
+    if outcome.retry_pending or outcome.follow_up_unfinished == chat_service.FOLLOW_UP_SUPERSEDED:
+        return ""
+    progress = ""
+    if counts and counts.get("total"):
+        progress = f"{counts.get('done', 0)} of {counts['total']} steps done"
+    if status == "error":
+        if outcome.follow_up_unfinished == chat_service.FOLLOW_UP_CUT_OFF:
+            minutes = f"{chat_service.SCHEDULE_FOLLOW_UP_MAX_S / 60:g}"
+            head = f"Workspace care was cut off: a step was still running after {minutes} min"
+            return f"{head} ({progress})." if progress else f"{head}."
+        if outcome.permission_denied and error:
+            # The denial names the tool and the setting that lets the run use it.
+            return f"Workspace care failed. {error}"
+        return "Workspace care failed. Open the chat to see why."
+    if outcome.follow_up_unfinished == chat_service.FOLLOW_UP_STOPPED:
+        return f"Workspace care was stopped: {progress}." if progress else "Workspace care was stopped."
+    if status != "ok":
+        return ""
+    parts = [progress] if progress else []
+    if needs:
+        parts.append(f"{needs} {'item needs' if needs == 1 else 'items need'} you")
+    return f"Workspace care finished: {', '.join(parts)}." if parts else "Workspace care finished."
 
 
 # Keep the shorter name available to callers that describe the lifecycle by

@@ -84,6 +84,9 @@ class ImageAttachment:
     mime_type: str
     original_filename: str
     caption: str | None = None
+    # The upload as received when ``path`` is a converted copy (a HEIC photo
+    # sent as JPEG); the prompt names both.
+    original_path: Path | None = None
 
 
 # Native thinking/reasoning levels per provider, surfaced as-is in the PWA
@@ -437,6 +440,8 @@ class ShellFinishedEvent(StreamEvent):
     ended_at: float = 0.0
     # None when the output file could not be read safely; an empty list when it had no output.
     output_tail: list[str] | None = None
+    # A background subagent ended, not a shell: ``command`` is then its description.
+    subagent: bool = False
 
 
 @dataclass(slots=True)

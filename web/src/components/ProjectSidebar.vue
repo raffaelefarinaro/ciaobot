@@ -106,7 +106,8 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'memory' }"
             title="memory"
-            aria-label="memory"
+            :data-count="memoryWaiting || undefined"
+            :aria-label="memoryWaiting ? `memory — ${memoryWaiting} waiting on Unsure and Skills` : 'memory'"
           >
             <!-- Book/tray: rectilinear like the rest of the rail, which the
                  organic-curve brain never was. -->
@@ -241,119 +242,67 @@
     <ChatSearchDialog :open="chatSearchOpen" :workspace="store.activeWorkspace" @close="chatSearchOpen = false" @select="openSearchedChat" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
-    <!-- No section title here: the nav pill above already names this view.
-         The create action sits on the Routines label, the way New sits on the
-         Projects label in the chat sidebar. -->
+    <!-- Automations: the create action on the group label (as New sits on
+         Projects), then the destination's three pages as destination-style
+         rows (the primary nav's .nav-item: 38px, 44px on a coarse pointer, the
+         accent-tinted fill on the current one, a quiet count at the end), then
+         Next up: the soonest runs as the Projects tree's own rows. -->
     <template v-if="!collapsed && (mode === 'schedules')">
-      <div class="schedules-list">
-        <SidebarListSkeleton v-if="!taskStore.schedulesLoaded && !taskStore.scheduleLoadError" label="Loading automations" :rows="3" />
-        <template v-else>
-          <template v-if="scheduleGroups.oneOffs.length">
-          <div class="schedule-group schedule-group--once">
-            <h2 class="schedule-group-header" title="One-off automations delete themselves after they run">One-offs</h2>
-            <div class="schedule-group-items">
-              <SidebarRow
-                v-for="s in scheduleGroups.oneOffs"
-                :key="s.schedule_id"
-                :to="`/schedules/${s.schedule_id}`"
-                class="schedule-item"
-                :text="scheduleTitle(s)"
-                :meta="cadenceBadge(s)"
-                :muted="!s.enabled"
-              >
-                <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /></span>
-              </SidebarRow>
-            </div>
-          </div>
-        </template>
-
-        <!-- A chat's loops: model-made, bounded, never paused. Shown only when
-             there is one; the row's title carries the full summary. -->
-        <template v-if="scheduleGroups.loops.length">
-          <div class="schedule-group schedule-group--loops">
-            <h2 class="schedule-group-header" title="Loops run inside one chat and end on their own">Loops</h2>
-            <div class="schedule-group-items">
-              <SidebarRow
-                v-for="s in scheduleGroups.loops"
-                :key="s.schedule_id"
-                :to="`/schedules/${s.schedule_id}`"
-                class="schedule-item"
-                :text="scheduleTitle(s)"
-                :meta="cadenceBadge(s)"
-                :title="loopSummary(s, Date.now())"
-              >
-                <span
-                  v-if="s.enabled && s.web_chat_id && store.isChatStreaming(s.web_chat_id)"
-                  class="schedule-mark"
-                  title="This automation is working"
-                ><ActivityGlyph kind="working" /></span>
-                <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /></span>
-              </SidebarRow>
-            </div>
-          </div>
-        </template>
-
-        <!-- Routines always shows, so its label can carry the create action
-             (it used to be a footer button); an empty workspace says so. -->
+      <div class="schedules-list automations-sidebar">
         <div class="schedule-group">
-            <div class="sidebar-label-row">
-              <h2 class="schedule-group-header">Routines</h2>
-              <button
-                type="button"
-                class="sidebar-label-link"
-                aria-label="New automation"
-                title="New automation"
-                @click="emit('new-schedule')"
-              ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>New</button>
-            </div>
-            <p v-if="!scheduleGroups.routines.length" class="sidebar-empty-note">No routines in this workspace yet.</p>
-            <div v-else class="schedule-group-items">
-              <SidebarRow
-                v-for="s in scheduleGroups.routines"
-                :key="s.schedule_id"
-                :to="`/schedules/${s.schedule_id}`"
-                class="schedule-item"
-                :text="scheduleTitle(s)"
-                :meta="cadenceBadge(s)"
-                :muted="!s.enabled"
-              >
-                <span
-                  v-if="s.enabled && s.web_chat_id && store.isChatStreaming(s.web_chat_id)"
-                  class="schedule-mark"
-                  title="This automation is working"
-                ><ActivityGlyph kind="working" /></span>
-                <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /></span>
-              </SidebarRow>
-            </div>
+          <div class="sidebar-label-row">
+            <h2 id="automations-nav-heading" class="schedule-group-header">Automations</h2>
+            <button
+              type="button"
+              class="sidebar-label-link"
+              aria-label="New automation"
+              title="New automation"
+              @click="emit('new-schedule')"
+            ><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>New</button>
+          </div>
+          <nav class="automations-subnav" aria-labelledby="automations-nav-heading">
+            <router-link
+              v-for="page in AUTOMATIONS_PAGES"
+              :key="page.id"
+              :to="page.to"
+              class="nav-item automations-subnav-item schedule-item"
+              :class="{ 'nav-item--active': automationsPage === page.id }"
+              :aria-current="automationsPage === page.id && !routeScheduleId ? 'page' : undefined"
+              :data-count="automationsCounts[page.id] || undefined"
+              :aria-label="automationsSubnavLabel(page.id, page.label)"
+              @click="emit('chat-selected')"
+            >
+              <span class="nav-item-label" aria-hidden="true">{{ page.label }}</span>
+              <span v-if="page.id === 'schedules' && schedulesNeedLook" class="nav-item-alert" aria-hidden="true"><ActivityGlyph kind="alert" /></span>
+            </router-link>
+          </nav>
         </div>
 
-        <template v-if="scheduleGroups.system.length">
-          <div class="schedule-group schedule-group--system">
-            <h2 class="schedule-group-header">System</h2>
-            <div class="schedule-group-items">
-              <SidebarRow
-                v-for="s in scheduleGroups.system"
-                :key="s.schedule_id"
-                :to="`/schedules/${s.schedule_id}`"
-                class="schedule-item"
-                :text="scheduleTitle(s)"
-                :meta="cadenceBadge(s)"
-                :muted="!s.enabled"
-              >
-                <span
-                  v-if="s.enabled && s.web_chat_id && store.isChatStreaming(s.web_chat_id)"
-                  class="schedule-mark"
-                  title="This automation is working"
-                ><ActivityGlyph kind="working" /></span>
-                <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /></span>
-              </SidebarRow>
-            </div>
+        <div class="schedule-group" role="group" aria-labelledby="automations-next-heading">
+          <h2 id="automations-next-heading" class="schedule-group-header">Next up</h2>
+          <SidebarListSkeleton v-if="!taskStore.schedulesLoaded && !taskStore.scheduleLoadError" label="Loading automations" :rows="3" />
+          <p v-else-if="!nextUp.length" class="sidebar-empty-note">Nothing scheduled.</p>
+          <div v-else class="schedule-group-items">
+            <SidebarRow
+              v-for="s in nextUp"
+              :key="s.schedule_id"
+              :to="`/schedules/${s.schedule_id}`"
+              class="schedule-item automations-next-item"
+              :text="scheduleTitle(s)"
+              :meta="untilNext(s.next_run, nowTick)"
+              :aria-current="routeScheduleId === s.schedule_id ? 'page' : undefined"
+              @click="emit('chat-selected')"
+            >
+              <span
+                v-if="nextUpWorking(s)"
+                class="schedule-mark"
+                title="This automation is working"
+              ><ActivityGlyph kind="working" /><span class="sr-only">Working</span></span>
+              <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /><span class="sr-only">Missed a run</span></span>
+            </SidebarRow>
           </div>
-        </template>
-
-        </template>
+        </div>
       </div>
-
     </template>
 
     <!-- Tasks lists the board's lanes the way Automations lists its groups:
@@ -469,6 +418,15 @@
             >{{ memoryNavCount(item.section)?.toLocaleString() }}</span>
           </SidebarRow>
         </template>
+        <!-- The explainer lives on the site, not in the app: one quiet row, last. -->
+        <SidebarRow
+          class="settings-nav-item memory-nav-item memory-nav-help"
+          text="How memory works"
+          :href="MEMORY_GUIDE_URL"
+          aria-label="How memory works, opens the website in a new tab"
+        >
+          <span class="memory-nav-count" aria-hidden="true">↗</span>
+        </SidebarRow>
       </nav>
 
       <div v-if="mm.section === 'map'" class="mm-sidebar-scroll">
@@ -644,15 +602,20 @@
                   :data-drag-primary="isReorderable(project) ? '' : undefined"
                   v-if="editingProject !== project.project_id"
                   @click="openProject(project.project_id)"
-                  title="Open project page"
+                  :title="projectRowTitle(project)"
                 >
                   <span class="project-name-text">{{ project.name }}</span>
+                  <!-- Code mode is the project's, not each chat's: one quiet glyph
+                       after the name, the repository named in text for AT. -->
+                  <CodeMark :repo="project.repo" />
+                  <span v-if="inCodeMode(project.repo)" class="sr-only">, {{ projectCodeTitle(project.repo) }}</span>
                   <span v-if="project.is_auto" class="system-chip" title="Auto-managed project">auto</span>
                   <!-- Only a collapsed project summarises its chats: expanded,
                        each chat row already carries its own signal. One static
                        dot when a chat wants the user (accent if it waits for an
-                       answer), else the working grid - never a count. A chat's
-                       background run adds the static run glyph beside either. -->
+                       answer), else the working grid - never a count. A chat
+                       whose background shells still run adds the run glyph
+                       beside either. -->
                   <template v-if="!expandedProjects.has(project.project_id)">
                     <span
                       v-if="projectAttention(project.project_id)"
@@ -669,6 +632,13 @@
                       aria-label="A chat in this project is working"
                       role="img"
                     ><ActivityGlyph kind="working" /></span>
+                    <span
+                      v-if="store.projectChats(project.project_id).some(chat => store.chatRunningShells(chat.chat_id) > 0)"
+                      class="project-working project-shells"
+                      title="Background shells are running in this project"
+                      aria-label="Background shells are running in this project"
+                      role="img"
+                    ><ActivityGlyph kind="run" /></span>
                   </template>
                 </button>
                 <input
@@ -787,13 +757,6 @@
                          qualifier also travels as text: the row title for a
                          pointer, a hidden line for a screen reader. -->
                     <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
-                    <span
-                      v-if="inCodeMode(project.repo)"
-                      class="chat-code-tag"
-                      role="img"
-                      :title="codeBadgeTitle(chat, project.repo)"
-                      :aria-label="codeBadgeTitle(chat, project.repo)"
-                    >›_</span>
                     <ChatSignals
                       :chat-id="chat.chat_id"
                       density="row"
@@ -1043,21 +1006,25 @@ import { useHousekeepingStore } from '../stores/housekeeping'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
 import { useTaskSignalsStore } from '../stores/taskSignals'
+import { useUnsureStore } from '../stores/unsure'
+import { useSkillProposalsStore } from '../stores/skillProposals'
 import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
 import ActivityGlyph from './ActivityGlyph.vue'
 import TaskGlyph from './TaskGlyph.vue'
-import { sidebarCodeBadgeTitle } from '../lib/repoLocation'
-import { inCodeMode } from '../lib/repo'
+import { chatCodeFacts } from '../lib/repoLocation'
+import { inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import BrandMark from './BrandMark.vue'
 import NotificationBell from './NotificationBell.vue'
 import ChatSearchDialog from './ChatSearchDialog.vue'
 import { isApplePlatform } from '../lib/platform'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
-import { cadenceBadge, groupSidebarSchedules, scheduleTitle } from '../lib/scheduleList'
-import { loopSummary } from '../lib/loops'
+import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, untilNext } from '../lib/scheduleList'
+import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type AutomationsPage } from '../lib/automationsNav'
+import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
@@ -1105,16 +1072,37 @@ const housekeeping = useHousekeepingStore()
 const fileViewer = useFileViewerStore()
 const mm = useMemoryMapStore()
 const taskSignals = useTaskSignalsStore()
+const unsure = useUnsureStore()
+// The Unsure list is one small file read per workspace switch (and after each
+// row action, which answers the list as written), so its count is live.
+watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
+/** Unsure lines waiting for the person in the selected workspace; 0 while unknown. */
+const unsureWaiting = computed(() => (
+  unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0
+))
+const skillProposals = useSkillProposalsStore()
+watch(() => store.activeWorkspace, ws => skillProposals.show(ws), { immediate: true })
+/** Skill suggestions waiting in the selected workspace; 0 while unknown. */
+const skillsWaiting = computed(() => (
+  skillProposals.list && skillProposals.list.workspace === store.activeWorkspace ? skillProposals.list.counts.waiting : 0
+))
+const memoryWaiting = computed(() => unsureWaiting.value + skillsWaiting.value)
 
 // Memory's sections. Scoped counts come from the stores so they use the same
 // workspace rule as each page's list — a count that disagreed with the rows
 // under it would be worse than none.
+/** The site page that explains memory; opens outside the app. */
+const MEMORY_GUIDE_URL = 'https://www.raffaelefarinaro.com/ciaobot/memory.html'
 type MemoryNavItem = { section: MemorySection; label: string }
 const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
   { items: [
-    // The list of what Ciaobot could not settle: a Markdown file, so no count —
-    // reading it for a number would put a file read on every page.
+    // The list of what Ciaobot could not settle; its count is the lines still
+    // waiting (not the approved ones the next care run applies).
     { section: 'unsure', label: 'Unsure' },
+    // Skill-edit proposals waiting on the person; counted like Unsure.
+    { section: 'skills', label: 'Skills' },
+    // What Ciaobot changed on its own: a record to read, not a queue, so no count.
+    { section: 'changes', label: 'Changes' },
     // The last daily care run, read from its report file: no count either.
     { section: 'care', label: 'Workspace care' },
   ] },
@@ -1132,7 +1120,9 @@ function memoryNavCount(section: MemorySection): number | null {
     // ask for attention no click can clear, and the map's own note count already
     // says how much of the vault there is.
     case 'categories': return null
-    case 'unsure': return null
+    case 'unsure': return unsureWaiting.value || null
+    case 'skills': return skillsWaiting.value || null
+    case 'changes': return null
     case 'care': return null
   }
 }
@@ -1140,6 +1130,7 @@ function memoryNavLabel(item: MemoryNavItem): string {
   const count = memoryNavCount(item.section)
   if (count === null) return item.label
   if (item.section === 'map') return `${item.label}, ${count} notes`
+  if (item.section === 'unsure' || item.section === 'skills') return `${item.label}, ${count} waiting`
   return `${item.label}, ${count}`
 }
 const hasBlockingHousekeeping = computed(() => housekeeping.actions.some(action => action.blocking))
@@ -1207,12 +1198,20 @@ function projectAttentionLabel(projectId: string): string {
   return parts.join(', ')
 }
 
-// The `code` badge's facts: the repository, the branch the chat works on and
-// the folder it works in. Undefined outside code mode, which is also when the
-// badge does not render.
+// A chat's code facts for its row tooltip: the repository, the branch the chat
+// works on and the folder it works in. Undefined outside code mode. The row has
+// no mark of its own: the project row carries the glyph.
 function codeBadgeTitle(chat: ChatInfo, repo: ProjectInfo['repo']): string | undefined {
   if (!inCodeMode(repo)) return undefined
-  return sidebarCodeBadgeTitle(repo, chat.repo_location)
+  return chatCodeFacts(repo, chat.repo_location)
+}
+
+// The project row's tooltip: the action, then the repository when the project's
+// chats work in code mode.
+function projectRowTitle(project: ProjectInfo): string {
+  return inCodeMode(project.repo)
+    ? `Open project page\n${projectCodeTitle(project.repo)}`
+    : 'Open project page'
 }
 
 // Which relation the task badge stands for: the board task is delegated to
@@ -1354,11 +1353,53 @@ function closeWorkspaceMenuOnOutside(event: MouseEvent): void {
   closeWorkspaceMenu(false)
 }
 
-// Schedule list split: one-offs first (sorted by datetime), then recurring.
+// The selected workspace's automations: what Automations lists and counts.
 const workspaceSchedules = useWorkspaceSchedules()
 
-// The sidebar's automation groups, in the order the open automation's title rail walks.
-const scheduleGroups = computed(() => groupSidebarSchedules(workspaceSchedules.value))
+// ── Automations: the three pages, their counts, and Next up ──────────────
+const webhookStore = useWebhookStore()
+const routeScheduleId = computed(() => (typeof route.params.scheduleId === 'string' ? route.params.scheduleId : ''))
+const automationsPage = computed<AutomationsPage>(() => automationsPageFor(
+  route.path,
+  taskStore.schedules.find(s => s.schedule_id === routeScheduleId.value),
+))
+const automationGroups = computed(() => groupAutomations(workspaceSchedules.value))
+// Counts appear once their list has answered for this workspace, never a
+// guess: the webhook count waits for the triggers' own first read.
+const automationsCounts = computed<Partial<Record<AutomationsPage, number>>>(() => {
+  const counts: Partial<Record<AutomationsPage, number>> = {}
+  if (taskStore.schedulesLoaded) {
+    counts.schedules = automationGroups.value.system.length + automationGroups.value.routines.length
+    counts.loops = automationGroups.value.loops.length
+  }
+  if (webhookStore.loadedWorkspace === store.activeWorkspace) counts.webhooks = webhookStore.triggers.length
+  return counts
+})
+// A routine that missed a run or failed puts the alert on Schedules, the page
+// whose row carries it, as the Automations destination does above.
+const schedulesNeedLook = computed(() => [...automationGroups.value.system, ...automationGroups.value.routines]
+  .some(scheduleNeedsAttention))
+function automationsSubnavLabel(page: AutomationsPage, label: string): string {
+  const count = automationsCounts.value[page]
+  const parts = [count === undefined ? label : `${label}, ${count}`]
+  if (page === 'schedules' && schedulesNeedLook.value) parts.push('attention required')
+  return parts.join(', ')
+}
+// The triggers are their own read; the sidebar asks for them once Automations is showing.
+watch(
+  () => (props.mode === 'schedules' && !props.collapsed ? store.activeWorkspace : ''),
+  workspace => { if (workspace) void webhookStore.ensureLoaded(workspace).catch(() => {}) },
+  { immediate: true },
+)
+// Next up's "in 9h" stays current while the sidebar is open.
+const nowTick = ref(Date.now())
+let nowTimer: number | undefined
+onMounted(() => { nowTimer = window.setInterval(() => { nowTick.value = Date.now() }, 60_000) })
+onBeforeUnmount(() => { if (nowTimer !== undefined) window.clearInterval(nowTimer) })
+const nextUp = computed(() => nextUpSchedules(workspaceSchedules.value))
+function nextUpWorking(s: Schedule): boolean {
+  return lastRunState(s, id => store.isChatStreaming(id)) === 'working'
+}
 
 // ── Tasks: the board's lanes, read from the board's own store ────────────
 const taskBoard = useTaskBoardStore()
@@ -1399,7 +1440,8 @@ async function selectAutomationWorkspace(workspace: string) {
   if (store.activeWorkspace !== workspace) {
     if ((await store.switchWorkspace(workspace, { transition: false })) === false) return
   }
-  if (props.mode === 'schedules') await router.push('/schedules')
+  // The list page stays; an open automation belonged to the other workspace.
+  if (props.mode === 'schedules') await router.push(automationsPagePath(automationsPage.value))
 }
 
 function missedCountFor(workspace: string): number {
@@ -1414,7 +1456,7 @@ function missedCountFor(workspace: string): number {
   ).length
 }
 
-import type { ChatInfo, ProjectInfo } from '../lib/types'
+import type { ChatInfo, ProjectInfo, Schedule } from '../lib/types'
 function openProject(projectId: string) {
   router.push(`/project/${projectId}`)
   emit('chat-selected') // collapse sidebar on mobile
@@ -2596,6 +2638,7 @@ async function confirmDeleteChat(chatId: string) {
    same 6px .badge already gives itself. Scoped here on purpose: the workspace
    pill puts the same marks in a flex row with a gap, where a margin would
    double up. */
+.project-name .code-mark,
 .project-name .rollup-needs-dot,
 .project-name .project-working {
   margin-left: var(--space-2);
@@ -2710,20 +2753,14 @@ async function confirmDeleteChat(chatId: string) {
   white-space: nowrap;
 }
 
-/* The task and code marks are glyphs (code `›_`, task checkbox); the names
-   live in title/aria. They never shrink; the title truncates first. */
-.chat-task-tag,
-.chat-code-tag {
+/* The task mark is a glyph (checkbox); its name lives in title/aria. It never
+   shrinks; the title truncates first. */
+.chat-task-tag {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
   height: 16px;
   color: var(--fg3);
-}
-
-.chat-code-tag {
-  font: 700 calc(11px * var(--font-scale))/1 var(--font-mono);
-  letter-spacing: -0.04em;
 }
 
 /* Unread is full-strength text plus the row's dot, not bold: bold chat
@@ -2971,9 +3008,9 @@ async function confirmDeleteChat(chatId: string) {
   }
   /* The button takes the place of the row's trailing marks while it shows,
      rather than half-covering them; they keep their space so nothing shifts. */
-  .chat-item:hover :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip),
-  .chat-item:focus-within :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip),
-  .chat-item:has(.chat-actions-btn[data-state='open']) :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip) {
+  .chat-item:hover :is(.chat-task-tag, .chat-signals, .remote-chip),
+  .chat-item:focus-within :is(.chat-task-tag, .chat-signals, .remote-chip),
+  .chat-item:has(.chat-actions-btn[data-state='open']) :is(.chat-task-tag, .chat-signals, .remote-chip) {
     visibility: hidden;
   }
 }
@@ -3205,6 +3242,13 @@ async function confirmDeleteChat(chatId: string) {
   gap: 12px;
 }
 
+/* Automations' three pages: the primary nav's rows, one level down. */
+.automations-subnav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* Grouped schedule sections: a sentence-case label over the sidebar's chat
    rows (SidebarRow) - title on the left, the muted time or cadence on the right. */
 .schedule-group {
@@ -3279,6 +3323,7 @@ async function confirmDeleteChat(chatId: string) {
    The fill alone marks the open section, as for chats. */
 .memory-nav-list .sidebar-list-label { margin-top: 8px; }
 .memory-nav-list .sidebar-list-label:first-child { margin-top: 0; }
+.memory-nav-help { margin-top: 8px; }
 .memory-nav-count { flex: none; padding-right: 6px; color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 
 /* Memory Map sidebar (search, categories) */

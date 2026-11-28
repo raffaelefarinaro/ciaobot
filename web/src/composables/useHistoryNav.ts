@@ -38,12 +38,15 @@ function install(router: Router): void {
 const SECTION_LABELS: Record<string, string> = {
   '/': 'Home',
   '/schedules': 'Automations',
+  '/automations/loops': 'Loops',
+  '/automations/webhooks': 'Webhooks',
   '/tasks': 'Tasks',
   '/stats': 'Usage',
   '/memory': 'Memory',
   '/memory/map': 'Memory map',
   '/memory/categories': 'Categories',
   '/memory/unsure': 'Unsure list',
+  '/memory/skills': 'Skill suggestions',
   '/settings': 'Settings',
 }
 

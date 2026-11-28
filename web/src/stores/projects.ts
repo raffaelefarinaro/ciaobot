@@ -1,8 +1,15 @@
 import { defineStore } from 'pinia'
 import { ref, computed, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
-import { postFormWithProgress, type UploadProgressHandler } from '../lib/chatAttachments'
+import {
+  parseImageUploadResults,
+  postFormWithProgress,
+  type ImageUploadResult,
+  type UploadNotice,
+  type UploadProgressHandler,
+} from '../lib/chatAttachments'
 import { buildFixPrompt } from '../lib/fixError'
+import { isCareChat } from '../lib/automationWorkspace'
 import { isPlausibleFilePath } from '../lib/filePaths'
 import { activityLines, permissionActivityLine } from '../lib/chatActivity'
 import {
@@ -25,7 +32,7 @@ import {
 import { runningWorkFrom, type RunningWork, type WorkCard } from '../lib/runningWork'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
-import { parseCompactedStatus, type CompactTokens } from '../lib/contextUsage'
+import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
 import {
   isRestartDrainMessage,
   reloadWhenServerReady,
@@ -233,7 +240,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (epoch !== workspaceRegistryEpoch) return res
       workspaceProviderOptions.value = res.provider_options?.length
         ? res.provider_options
-        : [{ value: 'claude', label: 'Claude' }]
+        : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
       claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
       if (epoch !== workspaceRegistryEpoch) return res
       const names = (bootstrap ? workspaceOptions.value : workspaces.value).map(w => w.name)
@@ -249,7 +256,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
   const workspaceProviderOptions = ref<WorkspaceProviderOption[]>([
-    { value: 'claude', label: 'Claude' },
+    { value: 'claude', label: 'Claude', short_label: 'Claude Code' },
   ])
   // The engine's Claude context-trim catalog (Settings > Overview card). Kept from the last response that carried it.
   const claudeTrimOptions = ref<ClaudeTrimOption[]>([])
@@ -1162,7 +1169,11 @@ export const useProjectStore = defineStore('projects', () => {
       if (message.subagent) history.push({ kind: 'subagent', card: message.subagent })
       else if (message.shell) history.push({ kind: 'shell', card: message.shell })
     }
-    return runningWorkFrom(live, history)
+    const work = runningWorkFrom(live, history)
+    // A shell card can still read running after the engine lost the shell (a restart, a closed
+    // session): the engine's count decides whether any shell runs, the cards only name them.
+    if (work.shells.length && chatRunningShells(chatId) === 0) return { ...work, shells: [] }
+    return work
   }
 
   /** The chat open beside the active one in ChatLayout's split, or null. Live viewing state only:
@@ -1295,6 +1306,28 @@ export const useProjectStore = defineStore('projects', () => {
 
   function isChatStreaming(chatId: string): boolean {
     return Boolean(projectStreaming.value[chatId] || streaming.value[chatId])
+  }
+
+  // Background shells each chat's live agent session runs now, from the engine only: the
+  // `/ws/events` snapshot (sparse and complete, so a chat it omits runs none) and `chat_shells`.
+  // This is the one per-chat source: the composer's shell chip and every chat row read it.
+  const runningShells = ref<Record<string, number>>({})
+
+  function chatRunningShells(chatId: string): number {
+    return runningShells.value[chatId] ?? 0
+  }
+
+  function applyRunningShells(chatId: string, count: number) {
+    if (Number.isFinite(count) && count > 0) runningShells.value[chatId] = Math.floor(count)
+    else delete runningShells.value[chatId]
+  }
+
+  /**
+   * Is this chat alive: a turn streaming, or background shells still running after it?
+   * Home's Working tier uses this; attention (`chatFailed`, needs-you) still reads chatIsWorking.
+   */
+  function chatIsRunning(chatId: string): boolean {
+    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0
   }
 
   /**
@@ -1708,6 +1741,10 @@ export const useProjectStore = defineStore('projects', () => {
     // malformed-helper fallback stays reachable but is never unread mail.
     if (chatIsMemoryPass(chatId)) return 0
     const chat = chats.value.find(c => c.chat_id === chatId)
+    // The Workspace care run's chat is not a Home chat (it has the care page and
+    // the care signal), so its finished reply is not unread mail on any badge.
+    // A run that needs the person still counts, through chatNeedsYou.
+    if (chat && isCareChat(chat)) return 0
     // Invariant: the chat the user is actively looking at is, by definition,
     // read. Suppress the badge regardless of the server's last_read_at. This
     // also closes a race in `chat_result_ready` where api.get('/api/chats')
@@ -2549,7 +2586,7 @@ export const useProjectStore = defineStore('projects', () => {
         if (epoch !== workspaceRegistryEpoch) return res
         workspaceProviderOptions.value = res.provider_options?.length
           ? res.provider_options
-          : [{ value: 'claude', label: 'Claude' }]
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
         claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
       }
       return res
@@ -2594,7 +2631,7 @@ export const useProjectStore = defineStore('projects', () => {
         if (epoch !== workspaceRegistryEpoch) return res
         workspaceProviderOptions.value = res.provider_options?.length
           ? res.provider_options
-          : [{ value: 'claude', label: 'Claude' }]
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
         claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
         if (epoch !== workspaceRegistryEpoch) return res
         if (epoch === workspaceRegistryEpoch && activeWorkspace.value && !workspaces.value.some(w => w.name === activeWorkspace.value)) {
@@ -2637,7 +2674,7 @@ export const useProjectStore = defineStore('projects', () => {
         if (epoch === workspaceRegistryEpoch) {
           workspaceProviderOptions.value = res.provider_options?.length
             ? res.provider_options
-            : [{ value: 'claude', label: 'Claude' }]
+            : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
           claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
           if (epoch === workspaceRegistryEpoch && activeWorkspace.value === name) {
             activeWorkspace.value = res.active || workspaces.value[0]?.name || 'personal'
@@ -2685,7 +2722,7 @@ export const useProjectStore = defineStore('projects', () => {
         if (epoch !== workspaceRegistryEpoch) return res
         workspaceProviderOptions.value = res.provider_options?.length
           ? res.provider_options
-          : [{ value: 'claude', label: 'Claude' }]
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
         claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
       }
       return res
@@ -4884,6 +4921,8 @@ export const useProjectStore = defineStore('projects', () => {
         // was down heals to server truth instead of writing stale browser state.
         applyChatPinsSnapshot(msg.chat_pins)
         applyChatActionsSnapshot(msg.chat_actions)
+        runningShells.value = {}
+        for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
         if (msg.restarting) {
           beginServerRestart()
         }
@@ -4914,6 +4953,9 @@ export const useProjectStore = defineStore('projects', () => {
       // overlay would otherwise stick and block a perfectly working engine.
       case 'server_restart_cancelled':
         cancelServerRestart()
+        break
+      case 'chat_shells':
+        applyRunningShells(msg.chat_id, msg.running_shells)
         break
       case 'chat_streaming_started':
         {
@@ -5690,9 +5732,11 @@ export const useProjectStore = defineStore('projects', () => {
   const compactRequests = ref<Record<string, boolean>>({})
 
   // Live compaction per chat, from the stream's status events, so an automatic
-  // compaction also shows on the Compact button. `tokens` are the
-  // compact_boundary pre/post counts once the compaction has finished.
-  const compactState = ref<Record<string, { running: boolean; tokens: CompactTokens | null }>>({})
+  // compaction also shows on the Compact button.
+  const compactState = ref<Record<string, { running: boolean }>>({})
+  // The newest context occupancy the stream reported per chat. A compaction
+  // turn leaves no reply to carry its usage, so the meter reads it from here.
+  const contextReports = ref<Record<string, LiveContextReport>>({})
   // A turn that ends mid-compaction (stop, error) must not leave the button stuck.
   function settleCompactState(chatId: string) {
     const cs = compactState.value[chatId]
@@ -6006,19 +6050,40 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Images ──────────────────────────────────────────────────────────
 
+  /** Stage uploaded images on the chat. A HEIC photo the engine could not
+   *  convert comes back as a file: it is staged as one, and the user told. */
   async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
-    const refs = await uploadImageRefs(chatId, files, onProgress)
-    addPendingImageRefs(chatId, refs)
-    return refs
+    const result = await postImages(chatId, files, onProgress)
+    addPendingImageRefs(chatId, result.refs)
+    if (result.files.length) addPendingFiles(chatId, result.files)
+    for (const notice of result.notices) pushUploadNotice(notice)
+    return result.refs
   }
 
+  /** Upload images for a comment, which takes image refs only: a HEIC photo
+   *  the engine could not convert is not attached there, and the user is told. */
   async function uploadImageRefs(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
+    const result = await postImages(chatId, files, onProgress)
+    for (const notice of result.notices) {
+      pushToast({
+        chat_id: '',
+        title: `${notice.filename} not attached`,
+        body: 'Comments take images only, and this photo could not be converted to one. Attach it to the message instead.',
+      })
+    }
+    return result.refs
+  }
+
+  async function postImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
     const form = new FormData()
     for (const f of files) form.append(f.name, f)
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     if (status < 200 || status >= 300) throw new Error('Image upload failed')
-    const results = Array.isArray(body) ? (body as { ref?: string }[]) : []
-    return results.filter(r => r.ref).map(r => r.ref!)
+    return parseImageUploadResults(body)
+  }
+
+  function pushUploadNotice(notice: UploadNotice): InAppToast {
+    return pushToast({ chat_id: '', title: `${notice.filename} attached as a file`, body: notice.message })
   }
 
   // ── Event handling ──────────────────────────────────────────────────
@@ -6738,11 +6803,12 @@ export const useProjectStore = defineStore('projects', () => {
         // the live Thinking/Working trace (one line, updated in place)
         // instead of dropping them or stacking a chat bubble per tick.
         const isCompacting = /compact/i.test(message)
-        const compacted = parseCompactedStatus(message)
-        if (compacted) {
-          compactState.value[chatId] = { running: false, tokens: compacted.tokens }
+        if (isCompactedStatus(message)) {
+          compactState.value[chatId] = { running: false }
+          // The figure before the compaction no longer holds; the turn's result brings the new one.
+          contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
         } else if (isCompacting) {
-          compactState.value[chatId] = { running: true, tokens: null }
+          compactState.value[chatId] = { running: true }
         }
         if (isCompacting) {
           _pushStatusLine(chatId, message)
@@ -6905,11 +6971,14 @@ export const useProjectStore = defineStore('projects', () => {
           const chat = chats.value.find(c => c.chat_id === chatId)
           if (chat) chat.session_id = event.session_id
         }
+        const finishedAt = event.completed_at || new Date().toISOString()
+        // A compaction turn ends with no reply, so its usage would reach no message.
+        if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
         if (text.trim() || event.is_error) {
           msgs.push({
             role: 'assistant',
             content: text.trim(),
-            timestamp: event.completed_at || new Date().toISOString(),
+            timestamp: finishedAt,
             is_error: event.is_error,
             effective_model: event.effective_model,
             usage: event.usage,
@@ -7122,7 +7191,7 @@ export const useProjectStore = defineStore('projects', () => {
     // State
     projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
-    projectStreaming, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
+    projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
     chatActions, pendingChatModeWrites,
     serverRestarting, serverRestartMessage,
     // Computed
@@ -7132,7 +7201,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, runningWorkFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving,
@@ -7149,7 +7218,7 @@ export const useProjectStore = defineStore('projects', () => {
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
-    sendMessage, stopChat, compactChat, compactRequests, compactState, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
+    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
     addPendingChatCommentImage, removePendingChatCommentImage,

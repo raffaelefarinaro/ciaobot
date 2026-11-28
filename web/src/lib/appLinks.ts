@@ -24,10 +24,14 @@ const PAGE_HREFS = [
   '/tasks',
   '/schedules',
   '/automations',
+  '/automations/loops',
+  '/automations/webhooks',
   '/memory',
   '/memory/map',
   '/memory/categories',
   '/memory/unsure',
+  '/memory/skills',
+  '/memory/changes',
   '/memory/care',
 ]
 

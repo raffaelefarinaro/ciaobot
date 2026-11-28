@@ -48,6 +48,8 @@ export type WorkspaceProvider = RuntimeProvider
 export interface WorkspaceProviderOption {
   value: WorkspaceProvider
   label: string
+  /** The CLI's short name ("Claude Code"), for chips and picker headings. */
+  short_label?: string
   runner?: RuntimeProvider
   default_model?: string
 }
@@ -618,11 +620,13 @@ export type WsEvent =
 // Global awareness events from /ws/events
 export type EventsWsMessage =
   | { type: 'keepalive' }
-  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
   | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; revision: string }
   | ({ type: 'appearance_settings_changed' } & AppearancePayload)
   | { type: 'chat_pin_changed'; chat_id: string; path: string; dismissed_paths: string[]; revision: number }
   | { type: 'chat_actions_changed'; chat_id: string; actions: ChatAction[] }
+  // How many background shells the chat's live agent session runs now; 0 clears the mark.
+  | { type: 'chat_shells'; chat_id: string; project_id: string; running_shells: number }
   | { type: 'chat_created'; chat: ChatInfo }
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
   | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }
@@ -910,7 +914,9 @@ export interface ModelsResponse {
 export interface ProviderCatalogEvidence {
   status: 'observed' | 'unknown'
   source: 'claude_initialize' | 'opencode_catalog' | null
-  models: Array<{ id: string; label: string }>
+  // `description` is the agent's own note on an entry; for Claude Code's
+  // `default` it names the concrete model that entry runs ("Opus 4.5").
+  models: Array<{ id: string; label: string; description?: string }>
   reason: 'not_observed' | 'expired' | 'invalid_response' | 'no_models_reported' | null
 }
 
@@ -932,7 +938,6 @@ export interface RoutineSettings {
   // ("" = default). The bind address and log level apply at the next start.
   pwa_host?: string
   log_level?: string
-  dev_mode?: boolean
   app_repo?: string
   // Settings → General: a chat whose turn a restart or crash cut off gets one
   // "Continue after restart" turn at the next start. Missing = on.
@@ -1063,22 +1068,12 @@ export interface LocalStatus {
   git_repo: boolean
   branch: string | null
   dirty: boolean
-  dev_mode?: boolean
   restart_only?: boolean
 }
 
 export interface DeployResult {
   ok: boolean
   steps: { step: string; ok: boolean; output?: string }[]
-}
-
-export interface DebugIssueReport {
-  error_log: string
-  error_log_records: number
-  error_log_path: string
-  failed_jobs: { job: string; label: string; ended_at: string; error: string }[]
-  has_issues: boolean
-  report_text: string
 }
 
 // ── Settings skill inventory ───────────────────────────────────────────

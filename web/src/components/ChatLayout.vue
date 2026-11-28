@@ -94,7 +94,7 @@
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
             <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
-              <div class="home-workbench">
+              <div :ref="trackHomeWorkbench" class="home-workbench">
                 <div class="home-main">
                   <HousekeepingStrip />
                   <HomeNoticeReopen />
@@ -118,6 +118,7 @@
             ref="schedulePanelRef"
             :show-new="showNewSchedule"
             @created="showNewSchedule = false"
+            @new="showNewSchedule = true"
             :class="{ 'chat-rise': scheduleRising }"
             :style="pullStyle"
             @close="showNewSchedule = false"
@@ -216,7 +217,7 @@
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
             <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
-              <div class="home-workbench">
+              <div :ref="trackHomeWorkbench" class="home-workbench">
                 <div class="home-main">
                   <HousekeepingStrip />
                   <HomeNoticeReopen />
@@ -284,6 +285,7 @@
 </template>
 
 <script setup lang="ts">
+import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
@@ -353,6 +355,7 @@ import PaneHeader from './PaneHeader.vue'
 import HomeRecentChats from './HomeRecentChats.vue'
 import HomeIntake from './HomeIntake.vue'
 import HomeReviewSummary from './HomeReviewSummary.vue'
+import { trackHomeWorkbench } from '../composables/useHomeRail'
 import HousekeepingStrip from './HousekeepingStrip.vue'
 import HomeSetupCard from './HomeSetupCard.vue'
 import HomeOnboardingResume from './HomeOnboardingResume.vue'
@@ -665,7 +668,7 @@ const chatRoutePending = computed(() => {
 const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'>(() => {
   const path = route.path
   if (path.startsWith('/settings')) return 'settings'
-  if (path.startsWith('/schedules')) return 'schedules'
+  if (isAutomationsPath(path)) return 'schedules'
   if (path.startsWith('/tasks')) return 'tasks'
   if (path.startsWith('/stats')) return 'stats'
   if (path.startsWith('/memory')) return 'memory'
@@ -756,6 +759,8 @@ const pageDocumentTitle = computed(() => {
       const schedule = taskStore.schedules.find(s => s.schedule_id === scheduleId)
       if (schedule?.title) return schedule.title
     }
+    if (route.path === '/automations/loops') return 'loops'
+    if (route.path === '/automations/webhooks') return 'webhooks'
     return 'automations'
   }
   if (viewMode.value === 'memory') return 'memory'
@@ -1064,7 +1069,7 @@ onMounted(async () => {
 })
 
 watch(() => route.path, (p) => {
-  if (!p.startsWith('/schedules')) showNewSchedule.value = false
+  if (!isAutomationsPath(p)) showNewSchedule.value = false
 })
 
 // React to route changes (e.g. clicking a chat link from ProjectView).
@@ -1276,7 +1281,7 @@ onBeforeUnmount(() => {
 // rail moves between automations sideways instead.
 const scheduleRising = ref(false)
 let scheduleRiseTimer: ReturnType<typeof setTimeout> | null = null
-watch(() => (route.path.startsWith('/schedules') ? (route.params.scheduleId as string) || '' : null), (id, was) => {
+watch(() => (isAutomationsPath(route.path) ? (route.params.scheduleId as string) || '' : null), (id, was) => {
   if (!id || was !== '') return
   if (prefersReducedMotion()) return
   scheduleRising.value = true
@@ -1311,7 +1316,11 @@ const {
   invalidate: invalidatePull,
 } = usePullToClose(
   target => {
-    if (target === 'schedule') void router.push('/schedules')
+    // Back to the page that lists it: a loop closes to Loops.
+    if (target === 'schedule') {
+      const open = taskStore.schedules.find(s => s.schedule_id === route.params.scheduleId)
+      void router.push(automationsPagePath(automationsPageFor(route.path, open)))
+    }
     else if (target === 'project') void router.push('/')
     // The open task closes through its own save; a refused one stays open.
     else if (target === 'task') void taskBoardRef.value?.closeDetailPage?.()
@@ -2145,7 +2154,9 @@ onBeforeUnmount(() => {
   top: var(--space-2);
 }
 
-/* Keyed to the pane, not the viewport: with the resizable sidebar open, a
+/* The care signal reads this query's result (useHomeRail counts the grid's
+   columns): the rail beside the column carries it, the dropped rail does not.
+   Keyed to the pane, not the viewport: with the resizable sidebar open, a
    1280px window leaves the pane well under 980px, and a viewport query kept
    the rail beside a request column too narrow for its own chips. */
 @container chat-pane (max-width: 940px) {

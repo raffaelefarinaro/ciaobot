@@ -39,7 +39,7 @@
             />
             <!-- The project name is the title. Its workspace is named once, in
                  the sidebar's workspace scope, so it is not repeated here. -->
-            <h2 v-else class="pane-title project-title" @dblclick="startEditName">{{ project.name }}</h2>
+            <h2 v-else class="pane-title project-title" @dblclick="startEditName">{{ project.name }}<template v-if="inCodeMode(project.repo)"><CodeMark :repo="project.repo" class="project-title-code" /><span class="sr-only">, {{ projectCodeTitle(project.repo) }}</span></template></h2>
           </ItemTitleRow>
         </div>
       </template>
@@ -409,6 +409,7 @@ import { api } from '../lib/api'
 import { useModalFocus } from '../composables/useModalFocus'
 import { formatRelative } from '../lib/relativeTime'
 import { chatActivityTimestamp } from '../lib/homeLanes'
+import { runningShellsLabel } from '../lib/runningWork'
 import { colorForWorkspace } from '../lib/workspaceColors'
 import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
@@ -417,7 +418,8 @@ import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeProjectRailArrival, useProjectRail } from '../composables/useProjectRail'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import RepoPickerDialog from './RepoPickerDialog.vue'
-import { branchLabel, findRepoInstructions } from '../lib/repo'
+import { branchLabel, findRepoInstructions, inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import AppIcon from './AppIcon.vue'
 import type { ChatInfo, ChatArchivePage, Schedule } from '../lib/types'
@@ -510,7 +512,10 @@ function chatActivity(chat: ChatInfo): string {
 function chatStatusPhrase(chat: ChatInfo): string {
   if (store.chatNeedsInput(chat.chat_id)) return 'waiting for you'
   if (store.chatIsWorking(chat.chat_id)) return 'agent is working'
+  // After unread, as on Home: a fresh reply files a chat under Unread there too.
   if (store.chatUnread(chat.chat_id) > 0) return 'new reply'
+  const shells = store.chatRunningShells(chat.chat_id)
+  if (shells > 0) return runningShellsLabel(shells)
   return 'no new activity'
 }
 
@@ -1118,6 +1123,10 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .project-title {
   margin: 0;
   cursor: text;
+}
+.project-title-code {
+  margin-left: 6px;
+  vertical-align: middle;
 }
 
 .title-input {

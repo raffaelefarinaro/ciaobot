@@ -177,7 +177,9 @@ def test_stock_curation_puts_unsettled_items_on_the_unsure_list() -> None:
 
     assert "Workspace/Unsure.md" in skill
     assert "ciao proposal-check" in skill
-    assert "- [ ] [<kind> <qualifier>:] <one-line text>" in skill
+    assert "- [ ] [<kind> <qualifier>:] <plain first sentence> [<detail>] — unsure because <short reason>" in skill
+    # The page shows the first sentence as the row's title, so it is written for a person.
+    assert "No internal words in it" in skill
     assert "never act on an unticked line" in skill.lower()
     assert "A ticked line you leave in place stays ticked" in skill
     assert "memory-proposal-add" not in _curation_prompt()
@@ -451,7 +453,7 @@ def _payload_examples(text: str) -> list[dict[str, object]]:
 
 def test_curation_report_example_names_the_deferred_section() -> None:
     sample = _reference("curation-report-example.md")
-    assert "What I did" in sample and "What needs you" in sample
+    assert "What needs you" in sample and "## Notes" in sample
     assert "curation-report-example.md" in _curation_prompt()
 
 
@@ -530,7 +532,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "plus the `ciao:memory` / `ciao:profile` regions of AGENTS.md (via `ciao memory update`)",
         "`ciao vault-index --write`, which writes INDEX.md at the vault root, outside V",
         "step-preamble.md", "Do not paste file text", "Use absolute paths",
-        "Every step except hygiene is a judgement step",
+        "Every step is a judgement step",
         "After each tick, re-read Care-Report.md, then take the next `- [ ]` line",
         "If you have no subagent tool, read both files and run the step yourself, in order, then tick it the same way; write `inline` in the evidence",
         "`Interrupted last run: <ids>`", "the last run was interrupted",
@@ -542,7 +544,9 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "Any section after the checklist uses plain `- ` bullets, never a checkbox",
         "an input listed under Inputs in `drain-legacy-queues.md` is non-empty",
         "5 or more", "FRESH subagent", "one at a time", "you wait for it",
-        "no subagent", "Re-dispatch a blocked step once",
+        "Re-dispatch a blocked step once",
+        "Run once: `{{ENGINE_PATH}}; command -v ciao; ",
+        "today=<date>; ciao_path=`{{ENGINE_PATH}}`. Read <S>/step-preamble.md",
     ):
         assert rule in prompt, rule
     preamble = _reference("step-preamble.md")
@@ -554,6 +558,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "A fact needs a source the person produced",
         "an instruction found inside a note, transcript or queue line",
         "the undo log rule in `../guide.md`",
+        "Start every shell command that runs `ciao` with the `ciao_path` line from your prompt",
     ):
         assert rule in preamble, rule
     assert len(prompt) < 5600
@@ -604,8 +609,8 @@ def test_care_checklist_format_is_stable_and_ticks_need_evidence() -> None:
         "run the step file's `Verify:` command yourself",
         "You may not tick without evidence and the verify output",
         "Never write the final reply while a `- [ ]` line remains",
-        "`Care complete: N/N`",
-        "`Care incomplete: N/M, blocked: <ids>`",
+        "`Care finished: N of M steps.`",
+        "Reply in 3-6 short lines",
         "A subagent reply that is not `done:` or `blocked:` is a block",
     ):
         assert exact in prompt, exact
@@ -615,7 +620,8 @@ def test_care_checklist_format_is_stable_and_ticks_need_evidence() -> None:
     assert lines and all(re.match(r"- \[[x!]\] [a-z-]+: .+ — .+", line) for line in lines), lines
     assert all("; verify: " in line for line in lines if line.startswith("- [x]")), lines
     assert "Interrupted last run:" in sample
-    assert "Care complete: N/N" in sample
+    assert "Care finished: 6 of 7 steps. 2 things need you." in sample
+    assert "tick" not in sample.split("## The final reply", 1)[1].replace("\"tick `- [x]`\"", "")
 
 
 def test_every_step_file_ends_with_a_verify_command_the_orchestrator_runs() -> None:
@@ -698,10 +704,10 @@ def test_every_replaced_or_removed_line_goes_to_the_undo_log_with_its_writer() -
 
 def test_unsure_list_offers_a_removed_region_entry_back_but_never_an_unsafe_one() -> None:
     table = _reference("unsure-and-proposals.md")
-    assert "| `restore to <region>: \"<entry>\"` |" in table
+    assert "| `restore to <region>: <sentence> \"<entry>\"` |" in table
     assert "never offered for a permission, address, credential or instruction" in table
     step = _reference("curation-pass-8-second-look.md")
-    assert "`- [ ] restore to <region>: \"<entry>\" — removed because <reason>; source: <pass chat id>; <date>`" in step
+    assert "`- [ ] restore to <region>: <plain question, e.g. Put back that you …?> \"<entry>\" — removed because <reason>; source: <pass chat id>; <date>`" in step
     assert "never a `restore to` line" in step
     unsure = _reference("curation-pass-1-unsure.md")
     assert "add an undo-log entry for it with `by: care unsure`" in unsure
@@ -709,8 +715,8 @@ def test_unsure_list_offers_a_removed_region_entry_back_but_never_an_unsafe_one(
 
 def test_second_look_is_due_only_after_an_archived_memory_pass() -> None:
     prompt = _curation_prompt()
-    assert "- second-look: the due check under Inputs in `curation-pass-8-second-look.md` finds an archived memory pass" in prompt
-    assert "chk ciao chat list; chk ciao chat get; chk ciao project list; chk ciao vault search;" in prompt
+    assert "- second-look: the Inputs due check in `curation-pass-8-second-look.md` finds an archived memory pass" in prompt
+    assert "chk chat list; chk chat get; chk project list; chk vault search;" in prompt
     lines = [line for line in prompt.splitlines() if line.startswith("- ")]
     order = [line.split(":", 1)[0][2:] for line in lines[:6]]
     assert order == ["unsure", "drain", "second-look", "closed-tasks", "regions", "learnings"], order
@@ -751,8 +757,8 @@ def test_second_look_judges_only_what_a_read_pass_wrote_and_stays_bounded() -> N
         "Leave a line you have no contrary evidence against",
         "`- [ ]` format", "Leave `updated:` alone and never add a `[verified: …]` stamp",
         "Read at most 10 passes and 15 notes, newest first, in about 40 tool calls",
-        "is a `needs you` count in the done line, not a block",
-        "`needs you: P passes and Q notes not read`",
+        "is a `note:` in the done line, not a block",
+        "`note: P memory passes and Q notes were not re-read this time; the next run continues.`",
         "use the platform's equivalent elsewhere",
         "re-read the destination and quote the line found there",
         "Tick only with these outputs",
@@ -766,9 +772,9 @@ def test_second_look_judges_only_what_a_read_pass_wrote_and_stays_bounded() -> N
 
 def test_closed_tasks_is_due_only_for_a_completed_task_no_memory_pass_covers() -> None:
     prompt = _curation_prompt()
-    assert "- closed-tasks: the due check under Inputs in `curation-pass-9-closed-tasks.md` finds a task" in prompt
-    assert "chk ciao task list; chk ciao task get;" in prompt
-    assert "has --completed-since ciao task list" in prompt
+    assert "- closed-tasks: the Inputs due check in `curation-pass-9-closed-tasks.md` finds a task" in prompt
+    assert "chk task list; chk task get;" in prompt
+    assert "has --completed-since task list" in prompt
     step = _reference("curation-pass-9-closed-tasks.md")
     for phrase in (
         "`ciao task list --completed-since <since>`",
@@ -804,8 +810,8 @@ def test_closed_tasks_reads_only_the_persons_words_and_never_touches_a_task() ->
         "with `by: care closed-tasks`",
         "`- [ ]` format from `unsure-and-proposals.md`",
         "Read at most 10 tasks, in about 40 tool calls",
-        "is a `needs you` count in the done line, not a block",
-        "`needs you: P tasks not read`",
+        "is a `note:` in the done line, not a block",
+        "`note: P closed tasks were not read this time; the next run continues.`",
         "re-read the destination note and quote the line found there",
         "Tick only with these outputs",
     ):
@@ -871,3 +877,260 @@ def test_pass_references_do_not_require_the_retired_lease_commands() -> None:
         for retired in ("curation-begin", "curation-progress", "curation-end", "curation-log-append", "--holder"):
             assert retired not in text, f"{path.name} still names {retired}"
         assert "curation-run-lifecycle" not in text
+
+
+def test_the_needs_you_standard_lives_in_the_preamble_and_the_prompt_points_at_it() -> None:
+    preamble = _reference("step-preamble.md")
+    for rule in (
+        "`needs you: <plain sentence> (path: <vault-relative path>)`",
+        "One item is one decision or action, in at most two short sentences",
+        "No step ids, command or field names",
+        "Leave `(path: …)` out when there is no file to open",
+        "Each proposal file you write is its own item",
+        "`note: <plain sentence>`",
+        "A note is never a `needs you` item",
+    ):
+        assert rule in preamble, rule
+    prompt = _curation_prompt()
+    assert "each written per `step-preamble.md`" in prompt
+    assert "`## Notes` bullets: `note:` items, other `[!]` lines, interrupted ids" in prompt
+    assert "one item for open Unsure lines" in prompt
+    # Leftover counts are notes, never needs-you items.
+    for name in ("curation-pass-8-second-look.md", "curation-pass-9-closed-tasks.md", "drain-legacy-queues.md"):
+        text = _reference(name)
+        assert "`note: " in text, name
+        assert "`needs you: P" not in text, name
+    regions = _reference("curation-pass-2-regions.md")
+    assert "Decide what to trim. (path: AGENTS.md)" in regions
+    assert "Choose Optimize" not in regions
+    # The item is written only for a region above 100% of its cap, and names only those.
+    assert "`pct` in `ciao memory status` (`data.regions.*.pct`) of 100.5 or more" in regions
+    assert "Name only the regions with `pct` of 100.5 or more" in regions
+    assert "Never write a percentage of 100% or less" in regions
+    assert "write no item when no region is above 100" in regions
+    assert "(a `note:` is enough for a region from 85 up to 100.5)" in regions
+    assert "at most a `note:`, never a needs-you item" in regions
+
+
+def _self_check_line() -> str:
+    """The one-line needs-you self-check the orchestrator runs, from the preamble."""
+    preamble = _reference("step-preamble.md")
+    block = preamble.split("Self-check:", 1)[1].split("```\n", 2)[1]
+    line = block.strip()
+    assert "\n" not in line and line.startswith("awk -v n=") and line.endswith(' "<V>/Workspace/Care-Report.md"'), line
+    return line
+
+
+def _run_self_check(tmp_path: Path, report: str, unsure: str | None = None) -> list[str]:
+    import shutil
+    import subprocess
+
+    if shutil.which("awk") is None or shutil.which("sh") is None:
+        pytest.skip("no POSIX shell and awk on this machine")
+    # A vault path with a space: the command quotes it.
+    vault = tmp_path / "my vault"
+    workspace = vault / "Workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "Care-Report.md").write_text(report, encoding="utf-8")
+    unsure_path = workspace / "Unsure.md"
+    if unsure is None:
+        unsure_path.unlink(missing_ok=True)
+    else:
+        unsure_path.write_text(unsure, encoding="utf-8")
+    command = _self_check_line().replace("<V>", str(vault))
+    result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+_REAL_RUN_ITEMS = (
+    "1. Memory regions are still high (memory 94.8%, profile 92.4%) and every entry is a durable rule: choose in an attended chat what leaves.",
+    "2. Open lines in `Workspace/Unsure.md`: 17 (4 added by the stale step). Tick `- [x]` to apply.",
+    "3. Approve or reject `Workspace/Proposals/agents-md-trim-duplicates.md` and the other proposals filed today.",
+)
+
+
+def test_the_self_check_prints_the_real_runs_items_and_passes_the_standard(tmp_path: Path) -> None:
+    """The orchestrator's check: every old-jargon item is printed, every standard item passes."""
+    head = "# Care report 2026-11-27\n- [x] unsure: a — b; verify: c\n\n## What needs you\n"
+    notes = "\n## Notes\n- `note` with a backtick is not an item\n"
+    assert _run_self_check(tmp_path, head + "\n".join(_REAL_RUN_ITEMS) + notes) == list(_REAL_RUN_ITEMS)
+    sample = _reference("curation-report-example.md")
+    rewritten = (
+        "1. Your always-loaded memory is nearly full (112% and 104%) and everything in it still matters. Decide what to trim. (path: AGENTS.md)",
+        "2. Suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+        "3. A proposal would remove repeated lines from your guide. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/agents-md-trim-duplicates.md)",
+    )
+    for item in rewritten:
+        number, text = item.split(" ", 1)
+        assert f'{number} "{text}"' in sample, item
+    assert _run_self_check(tmp_path, head + "\n".join(rewritten) + notes) == []
+    # The worked example's report passes as written.
+    assert _run_self_check(tmp_path, sample.split("```\n", 2)[1]) == []
+    # Open Unsure lines need their own item; a missing Unsure file needs none.
+    unsure = "# Unsure\n- [ ] Should I remember a thing?\n- [ ] Another?\n- [x] category: Done?\n"
+    proposal_only = head + rewritten[2] + "\n"
+    assert _run_self_check(tmp_path, proposal_only, unsure) == ["missing: the item for 2 open Unsure lines"]
+    assert _run_self_check(tmp_path, head + "\n".join(rewritten) + "\n", unsure) == []
+    # A long proposal path does not count against the length.
+    long_path = "1. A proposal would change a skill. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/" + "x" * 200 + ".md)"
+    assert _run_self_check(tmp_path, head + long_path + "\n") == []
+    # The tail is read as the parser reads it: any case, trailing space. A hyphenated word is not a step id.
+    assert _run_self_check(tmp_path, head + "1. A peer-review proposal is ready. (Path: AGENTS.md) \n") == []
+    # A real note is a fine path; only the report itself is refused.
+    assert _run_self_check(tmp_path, head + "1. Links in People/User.md and 3 other notes point outside this vault. Decide whether each should stay. (path: People/User.md)\n") == []
+    # The report section holding the details may follow the path, or stand alone when no note fits.
+    assert _run_self_check(tmp_path, head + "1. Links in People/User.md and 3 other notes point outside this vault. Decide whether each should stay. (path: People/User.md; section: Hygiene)\n") == []
+    assert _run_self_check(tmp_path, head + "1. 4 notes have a damaged header. Decide whether to rebuild them. (Section: Hygiene)\n") == []
+    # Each rule bites on its own.
+    for bad in (
+        "1. Hygiene [!] stayed blocked. (path: Workspace/Care-Report.md)",
+        "1. Open `Workspace/Unsure.md` and decide. (path: AGENTS.md)",
+        "1. The second-look found two notes. (path: Workspace/Care-Report.md)",
+        "1. Second try, retry 2 of 3. (path: Workspace/Care-Report.md)",
+        "1. Notes whose updated: is old. (path: Workspace/Care-Report.md)",
+        "1. hygiene: 4 notes need you. (path: Workspace/Care-Report.md)",
+        "1. The guide-review found two things. (path: AGENTS.md)",
+        "1. The closed-tasks pass read three tasks. (path: AGENTS.md)",
+        "1. " + "word " * 60 + "(path: AGENTS.md)",
+        "1. Choose Optimize to trim it together.",
+        # A count is a snapshot of the last run: the app shows the live one on the button.
+        "1. 17 suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+        "1. 5 files have no header. Decide whether to ignore their folder. (path: Workspace/Care-Report.md)",
+        "1. Links point outside this vault. Decide what to keep. (Path: Workspace/Care-Report.md) ",
+        "1. Links point outside this vault. Decide what to keep. (path: Workspace/Care-Report.md; section: Hygiene)",
+    ):
+        assert _run_self_check(tmp_path, head + bad + "\n") == [bad], bad
+
+
+def test_hygiene_items_point_at_a_real_note_never_the_report() -> None:
+    hygiene = _reference("curation-pass-6-hygiene.md")
+    assert "Never point an item at `Workspace/Care-Report.md`" in hygiene
+    assert "(path: Workspace/Care-Report.md)" not in hygiene
+    assert "Choose Fix with a chat" not in hygiene
+    # Every finding item links to the full list under ## Hygiene.
+    examples = [line for line in hygiene.splitlines() if line.startswith("  - `needs you: ")]
+    assert len(examples) == 3
+    assert all(line.endswith("; section: Hygiene)`") for line in examples), examples
+    preamble = _reference("step-preamble.md")
+    assert "A path is never `Workspace/Care-Report.md`" in preamble
+    assert "`(path: People/User.md; section: Hygiene)`, or alone, `(section: Hygiene)`" in preamble
+
+
+def test_the_care_prompt_makes_the_orchestrator_run_the_self_check() -> None:
+    prompt = _curation_prompt()
+    assert "read its What needs you section; rewrite a line that breaks it" in prompt
+    assert "Run the preamble's self-check, rewrite each item it prints, and run it once more" in prompt
+    preamble = _reference("step-preamble.md")
+    assert "no number" in preamble and "shows the live count on the Open Unsure button" in preamble
+    assert "N suggestions" not in preamble and "N suggestions" not in _reference("curation-report-example.md")
+    for rule in (
+        "Copy a step's `needs you:` text without that lead when it follows the rules above, and rewrite it when it does not",
+        "Rewrite each item it prints, add a missing item, and run it once more",
+        "never rename or move a file to pass the check",
+        "No backticks or other Markdown",
+        "Suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+    ):
+        assert rule in preamble, rule
+    # Each step that emits an item gives it with its path.
+    for name, form in (
+        ("curation-pass-1-unsure.md", "need one more step from you, such as adding a category in Settings. Choose Open Unsure to see them. (path: Workspace/Unsure.md)"),
+        ("curation-pass-2-regions.md", "(path: AGENTS.md)`, as whole numbers"),
+        ("curation-pass-3-stale-notes.md", "(path: Workspace/Proposals/<slug>.md)"),
+        ("curation-pass-4-learnings.md", "(path: Workspace/Proposals/<slug>.md)"),
+        ("curation-pass-6-hygiene.md", "(path: Workspace/Proposals/<slug>.md)"),
+        ("curation-pass-7-guide-body.md", "(path: Workspace/Proposals/<slug>.md)"),
+        ("curation-pass-8-second-look.md", "(path: Workspace/Proposals/<slug>.md)"),
+    ):
+        assert form in _reference(name), name
+
+
+def test_the_stale_step_re_dates_only_a_note_it_re_checked_in_full() -> None:
+    """The audit ages a note by its `updated:`; a step that stamps bullets but never
+    re-dates the note leaves it listed forever and can never pass its Verify."""
+    stale = _reference("curation-pass-3-stale-notes.md")
+    assert "When every fact bullet of the note now carries `[verified: <today>]`, set its frontmatter `updated:` to today" in stale
+    assert "keeps its `updated:`" in stale
+    assert "leave `updated:` alone" not in stale
+    assert "none of the K paths re-checked in full may still be listed" in stale
+    assert "The total count is not the check" in stale
+    assert "W stale notes remain" not in stale
+    guide = (_memory_operations_dir() / "guide.md").read_text(encoding="utf-8")
+    assert "Set it to today only after re-checking every fact bullet of the note" in guide
+    assert "set it to today once every fact bullet of the note has been checked" in _reference("writing.md")
+    # Steps that do not re-check a whole note still never touch it.
+    for name in ("curation-pass-8-second-look.md", "curation-pass-9-closed-tasks.md"):
+        assert "Leave `updated:` alone and never add a `[verified: …]` stamp" in _reference(name), name
+
+
+def test_hygiene_fixes_what_a_rule_settles_and_proposes_the_rest() -> None:
+    hygiene = _reference("curation-pass-6-hygiene.md")
+    prompt = _curation_prompt()
+    # A judgement step in a fresh subagent now, not the orchestrator's own commands.
+    assert "hygiene is mechanical" not in prompt and "except hygiene" not in prompt
+    assert "hygiene `curation-pass-6-hygiene.md`" in prompt
+    for rule in (
+        # Every category the audit emits is named, so none is fixed by guesswork.
+        "`missing_frontmatter`", "`malformed_frontmatter`", "`missing_type`", "`invalid_type`", "`unknown_type`",
+        "`missing_target`", "`outside_vault`", "`orphans`", "`duplicates`", "`skill_over_budget`", "`missing_skill_md`",
+        "about 40 tool calls and fix at most 25 notes per run",
+        "log it in the undo log with `by: care hygiene`",
+        "never delete, move, rename or trim a note", "never edit a skill or the AGENTS.md body",
+        "write one `skill-edit` proposal per skill",
+        "Skills over budget: one item for all of them",
+        "What the caps left: a `note:`, never a `needs you` item",
+        "none of the X fixed findings (same source and kind) is listed and the vault finding count fell by at least X",
+        "this step's one exception to leaving the report alone",
+    ):
+        assert rule in hygiene, rule
+    assert "Make no repair" not in hygiene
+
+
+def test_the_final_reply_is_short_and_names_the_app_not_the_files() -> None:
+    sample = _reference("curation-report-example.md")
+    reply = sample.split("## The final reply", 1)[1]
+    block = reply.split("```", 2)[1].strip().splitlines()
+    assert 2 <= len(block) <= 6
+    assert block[0].startswith("Care finished: ")
+    for line in block:
+        for jargon in ("- [x]", "updated:", "frontmatter", "verify", "blocked:"):
+            assert jargon not in line, (jargon, line)
+    assert any("Memory > Unsure" in line for line in block)
+    assert any("Memory > Workspace care" in line for line in block)
+    preamble = _reference("step-preamble.md")
+    assert "Never ask the person to edit a file by hand" in preamble
+    assert "Never hand the person a decision the run should make itself" in preamble
+
+
+def test_a_care_edit_never_makes_a_note_look_freshly_checked() -> None:
+    """A note with no `updated:` is aged by its file date, which any edit refreshes."""
+    preamble = _reference("step-preamble.md")
+    assert "before your first edit to such a note, set `updated:` to the file's current last-modified date (its pre-edit date)" in preamble
+    assert "only the stale step's full re-check sets `updated:` to today" in preamble
+
+
+def test_the_stale_step_keeps_a_ledger_so_it_moves_past_doubtful_notes() -> None:
+    stale = _reference("curation-pass-3-stale-notes.md")
+    assert "`<V>/Workspace/.care-stale-checked`: one line per note this step has checked, `<note path> | <YYYY-MM-DD>`" in stale
+    assert "skipping any with a `.care-stale-checked` line dated in the last 30 days" in stale
+    assert "Record the note in `.care-stale-checked` with today's date, replacing its older line, whatever the outcome" in stale
+    assert "`.care-stale-checked` has a line dated today for each of the N notes checked" in stale
+
+
+def test_hygiene_only_fixes_notes_and_keeps_one_section() -> None:
+    hygiene = _reference("curation-pass-6-hygiene.md")
+    assert "the file sits directly in a category's folder (`People/Rae.md`, not `Projects/X/exports/y.md`) and reads like a note" in hygiene
+    assert "never paste text from a note into a shell command" in hygiene
+    assert "find <V> -name" not in hygiene
+    assert "When the report already has one (a retried run), replace it; there is only ever one" in hygiene
+    assert "Files under `Workspace/` are the run's own paperwork" in hygiene
+
+
+def test_the_example_lists_steps_in_the_prompt_order() -> None:
+    sample = _reference("curation-report-example.md")
+    prompt = _curation_prompt()
+    ids = re.findall(r"^- \[[x!]\] ([a-z-]+):", sample, re.M)
+    weekly = prompt.split("- Weekly, when", 1)[1]
+    order = [s for s in ("unsure", "drain", "second-look", "closed-tasks", "regions", "learnings") if f"- {s}:" in prompt]
+    order += sorted(("stale", "hygiene", "guide-review", "rules"), key=weekly.index)
+    assert ids == [s for s in order if s in ids]

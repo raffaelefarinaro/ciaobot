@@ -35,6 +35,7 @@ from ciao.models import (
 )
 from ciao import adapter_install
 from ciao.adapter_install import AdapterNotReady
+from ciao.cli_envelopes import CONTEXT_URI
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
@@ -101,9 +102,23 @@ def invalidate_acp_catalog(agent_id: str) -> None:
         _catalog_cache.pop(key, None)
 
 
-def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[str, str]]:
-    """``(value, label)`` for every value of one config option, grouped or flat, first wins."""
-    items: list[tuple[str, str]] = []
+_DESCRIPTION_MAX = 80
+
+
+def _short_description(description: object) -> str:
+    """The adapter's note on one entry, untrusted: the part before " · ", capped.
+
+    Claude Code's adapter writes a model's name there, sometimes followed by a
+    price ("Sonnet 4.5 · $3/$15 per Mtok"); the PWA reads only the name.
+    """
+    if not isinstance(description, str):
+        return ""
+    return description.split(" · ", 1)[0].strip()[:_DESCRIPTION_MAX].strip()
+
+
+def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[str, str, str]]:
+    """``(value, label, description)`` for every value of one config option, grouped or flat, first wins."""
+    items: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for option in options:
         if option.get("id") != config_id:
@@ -120,21 +135,34 @@ def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[s
                     continue
                 seen.add(value)
                 name = entry.get("name")
-                items.append((value, name if isinstance(name, str) and name else value))
+                description = entry.get("description")
+                items.append((
+                    value,
+                    name if isinstance(name, str) and name else value,
+                    _short_description(description),
+                ))
         break
     return items
 
 
 def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per model: ``{"model", "label", "variants"}``; variants are the thinking levels."""
+    """One row per model: ``{"model", "label", "variants"}``; variants are the thinking levels.
+
+    A row also carries the agent's ``description`` when it gives one. Claude
+    Code's ``default`` entry describes the concrete model it runs ("Opus 4.5"),
+    which is how the PWA names it instead of showing the word "Default".
+    """
     variants = (
-        [value for value, _label in _option_items(options, spec.thought_config_id)]
+        [value for value, _label, _description in _option_items(options, spec.thought_config_id)]
         if spec.thought_config_id else []
     )
-    return [
-        {"model": value, "label": label, "variants": list(variants)}
-        for value, label in _option_items(options, spec.model_config_id)
-    ]
+    rows: list[dict[str, Any]] = []
+    for value, label, description in _option_items(options, spec.model_config_id):
+        row: dict[str, Any] = {"model": value, "label": label, "variants": list(variants)}
+        if description:
+            row["description"] = description
+        rows.append(row)
+    return rows
 
 
 @dataclass(slots=True)
@@ -214,7 +242,6 @@ def _runtime_dir(config: object | None) -> Path:
 
 ExtHook = Callable[[UpdateNormalizer, str, Mapping[str, Any]], list[StreamEvent]]
 
-_CAPSULE_URI = "ciaobot://context"
 
 
 def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
@@ -222,7 +249,7 @@ def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
     if embedded:
         return {
             "type": "resource",
-            "resource": {"uri": _CAPSULE_URI, "mimeType": "text/plain", "text": capsule},
+            "resource": {"uri": CONTEXT_URI, "mimeType": "text/plain", "text": capsule},
         }
     return {"type": "text", "text": capsule}
 
@@ -250,6 +277,8 @@ class AcpProvider(BaseProvider):
         self._broker: PermissionBroker | None = None
         self._key: tuple[str, str, str] | None = None
         self._last_activity: float | None = None
+        # Watches the agent process: when it exits, the running-shell count (now 0) is reported.
+        self._exit_watch: asyncio.Task[None] | None = None
 
     # -- extension hooks (neutral, empty by default) ---------------------------
 
@@ -376,6 +405,13 @@ class AcpProvider(BaseProvider):
         )
         self._client.connection = self._connection
         self._key = key
+        self._exit_watch = asyncio.create_task(self._report_exit(self._connection))
+
+    async def _report_exit(self, connection: AcpConnection) -> None:
+        """A dead agent runs no shell we can still see end: report the count (0) when it exits."""
+        await connection.wait_exited()
+        if self._connection is connection:
+            self._shells_changed()
 
     async def _session_for(
         self, connection: AcpConnection, request: AgentRequest
@@ -413,6 +449,7 @@ class AcpProvider(BaseProvider):
             self._client.broker = None
             raise
         opened.continuation_hook = self._continuation_notice
+        opened.shells_hook = self._shells_changed
         self._session = opened
         self._broker = broker
         self._client.session = opened
@@ -484,6 +521,19 @@ class AcpProvider(BaseProvider):
         hook = self.continuation_hook
         return hook(ended) if hook is not None else None
 
+    def _shells_changed(self) -> None:
+        hook = self.shells_hook
+        if hook is not None:
+            hook()
+
+    @property
+    def running_shells(self) -> int:
+        # A dead agent process runs no shells we can still see end: count none rather than a stale set.
+        session = self._session
+        if session is None or not self.is_connected:
+            return 0
+        return session.running_shells
+
     async def abort_session(self, session_id: str) -> ResultEvent | None:
         """Cancel the live session's turn, late turns included (Stop on a background chat)."""
         session = self._session
@@ -540,6 +590,9 @@ class AcpProvider(BaseProvider):
                 await session.close()
 
     async def disconnect(self) -> None:
+        watch, self._exit_watch = self._exit_watch, None
+        if watch is not None:
+            watch.cancel()
         connection, self._connection = self._connection, None
         self._key = None
         self._client.connection = None

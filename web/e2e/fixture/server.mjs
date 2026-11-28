@@ -21,6 +21,8 @@
  *                                 removeSchedules?, actions?, events? }  move what the
  *                               notification inbox reads, and push events frames
  *   GET  /__fixture__/writes                         every non-GET /api/ request so far
+ *   POST /__fixture__/shells    { chat_id, count }    set a chat's running background shells
+ *                               (pushes chat_shells; the next snapshot carries the map)
  *
  * Workspace order is per session too: POST /api/workspaces/reorder stores a
  * permutation of the workspace names and GET /api/workspaces answers in it.
@@ -125,7 +127,8 @@ const TRANSCRIPT = [
     sent_at: '2026-01-01T09:53:00Z',
     duration_ms: 60000,
     effective_model: 'synthetic-model',
-    usage: { input_tokens: 18, output_tokens: 6478, context_pct: '39.2%' },
+    // An ACP turn's usage: the engine's percentage beside the adapter's token counts.
+    usage: { input_tokens: 18, output_tokens: 6478, context_used: '78400', context_size: '200000', context_pct: '39.2%' },
     turn_index: 1,
   },
 ]
@@ -330,7 +333,7 @@ function workspacesPayload(state) {
   return {
     workspaces: ordered.map(w => ({ ...w, shared_brains: state.sharedBrains?.[w.name] ?? [] })),
     active: ordered[0].name,
-    provider_options: [{ value: 'claude', label: 'Claude' }],
+    provider_options: [{ value: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code' }],
   }
 }
 
@@ -488,7 +491,7 @@ function sessionOf(req) {
   const id = /(?:^|;\s*)e2e_session=([^;]+)/.exec(cookie)?.[1] || 'default'
   let state = sessions.get(id)
   if (!state) {
-    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { text_contrast: 'normal', body_font: 'system', theme: null, font_scale: null, custom_colors: {}, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null }
+    state = { activeStreams: [], sockets: new Set(), chatSockets: new Map(), pendingChatFrames: new Map(), connections: 0, transcript: null, terminals: new Map(), chatActions: new Map(), delegatedChatId: '', terminalUnlocked: false, appearance: { text_contrast: 'normal', body_font: 'system', theme: null, font_scale: null, custom_colors: {}, revision: 'a0' }, sharedBrains: {}, workspaceOrder: null, chatPatches: new Map(), removedChats: new Set(), tasksByWorkspace: null, taskPatches: new Map(), taskWrites: 0, schedulePatches: new Map(), removedSchedules: new Set(), actions: null, writes: [], projects: null, runningShells: {} }
     sessions.set(id, state)
   }
   return state
@@ -767,6 +770,12 @@ const GET_ROUTES = {
   '/api/memory/entity-types': () => ({ workspace: WORKSPACES[0].name, vault: '/fixture/vault', types: MEMORY_CATEGORIES }),
   // Workspace care as a fresh install answers it: no report yet, the care
   // schedule on. A spec that needs another state answers the read itself.
+  // The engine's viewer-path resolution: the fixture has no files, so every
+  // path resolves, relative ones against the install root.
+  '/api/workspace-file-path': (req, url) => {
+    const requested = url.searchParams.get('path') || ''
+    return { path: requested.startsWith('/') ? requested : `/fixture/workspace/${requested}` }
+  },
   '/api/care-report': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return {
@@ -779,6 +788,26 @@ const GET_ROUTES = {
       schedule: { id: `system-memory-curation@${workspace}`, enabled: true, last_status: '', last_run_at: '' },
       running: null,
     }
+  },
+  // Nothing changed yet; the Changes spec answers the route itself.
+  '/api/memory/changes': (req, url) => {
+    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
+    return {
+      workspace, undo_log: 'missing', undo_log_path: `memory-vault/${workspace}/Workspace/Memory-Consolidations.md`, groups: [],
+      week: { since: '', lines_changed: 0, memory_lines: 0, note_lines: 0, skill_suggestions: 0, chats_processed: 0 },
+      today: { date: '', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 },
+      care_run: null,
+    }
+  },
+  // No Unsure list yet; the Unsure spec answers the route itself.
+  '/api/memory/unsure': (req, url) => {
+    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
+    return { workspace, path: `memory-vault/${workspace}/Workspace/Unsure.md`, found: false, items: [], counts: { waiting: 0, ticked: 0 } }
+  },
+  // No skill suggestions yet; the Skills spec answers the route itself.
+  '/api/memory/skill-proposals': (req, url) => {
+    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
+    return { workspace, found: false, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
   },
   '/api/models': () => ({
     // A realistic picker needs enough options to exercise its own scroll
@@ -817,7 +846,7 @@ const GET_ROUTES = {
     },
     provider_defaults: { claude: 'synthetic-model' },
     providers: [
-      { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude', capabilities: {} },
+      { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
       { id: 'codex', label: 'OpenAI (via Codex)', short_label: 'Codex', capabilities: {} },
     ],
     thinking_levels: { claude: ['low', 'high'] },
@@ -835,7 +864,6 @@ const GET_ROUTES = {
     provider_insights_models: {},
     pwa_host: '',
     log_level: '',
-    dev_mode: false,
     app_repo: '',
     server_defaults: { pwa_host: '0.0.0.0', log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
     server_running: { pwa_host: '0.0.0.0', log_level: 'info' },
@@ -1061,6 +1089,15 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req)
       state.activeStreams = Array.isArray(body.chat_ids) ? body.chat_ids : []
       return sendJson(res, { ok: true, active_streams: state.activeStreams })
+    }
+    if (pathname === '/__fixture__/shells') {
+      const body = await readBody(req)
+      const chatId = String(body?.chat_id ?? '')
+      const count = Math.max(0, Number(body?.count) || 0)
+      if (count) state.runningShells[chatId] = count
+      else delete state.runningShells[chatId]
+      for (const socket of state.sockets) socket.send({ type: 'chat_shells', chat_id: chatId, project_id: '', running_shells: count })
+      return sendJson(res, { ok: true, running_shells: state.runningShells })
     }
     if (pathname === '/__fixture__/drop-ws') {
       const dropped = state.sockets.size
@@ -1309,6 +1346,20 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(res, workspacesPayload(state))
     }
+    // A chat settings write (permission mode, thinking level) is stored for
+    // the session and answers with the chat, as the engine does, so the
+    // composer picker keeps its chat.
+    const chatPatch = req.method === 'PATCH' ? /^\/api\/chats\/([^/]+)$/.exec(pathname) : null
+    if (chatPatch) {
+      const state = sessionOf(req)
+      const chatId = decodeURIComponent(chatPatch[1])
+      if (!chatDetail(state, chatId).chat_id) return sendJson(res, { error: 'no such chat' }, 404)
+      const patch = Object.fromEntries(
+        ['mode', 'thinking_level'].filter(key => body && body[key] !== undefined).map(key => [key, body[key]]),
+      )
+      state.chatPatches.set(chatId, { ...state.chatPatches.get(chatId), ...patch })
+      return sendJson(res, chatDetail(state, chatId))
+    }
     // A task write answers with the record it stored, at a new revision, so a
     // spec can close the overlay, reopen the task and see what it typed. Only
     // the fields the route accepts are merged; the overlay's own close is a
@@ -1435,6 +1486,7 @@ server.on('upgrade', (req, socket) => {
   const frame = snapshotFrame(state.activeStreams)
   // The needs-you map is complete too: a chat it does not name holds none.
   frame.chat_actions = Object.fromEntries([...state.chatActions].filter(([, list]) => list.length))
+  frame.running_shells = { ...state.runningShells }
   ws.send(frame)
 })
 

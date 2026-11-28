@@ -45,6 +45,7 @@
       <ul class="toc" aria-label="On this page">
         <li><a href="#loop">The loop</a></li>
         <li><a href="#layers">Three layers</a></li>
+        <li><a href="#categories">Categories</a></li>
         <li><a href="#control">You can always check</a></li>
         <li><a href="#care">Workspace care</a></li>
         <li><a href="#backup">Back it up</a></li>
@@ -108,14 +109,26 @@
       </ul>
     </section>
 
+    <section id="categories" aria-labelledby="categories-h">
+      <h2 id="categories-h">Categories: what is saved, and where</h2>
+      <p>A category is a kind of note, usually with its own folder (People, Projects, Places and so on), and the <code>type:</code> line each note is written with. Memory › Categories lists them and lets you turn them on or off.</p>
+      <ul>
+        <li><strong>When.</strong> After you archive a chat, the memory pass files what it is sure about, and Workspace care tidies the notes once a day. What it is unsure about waits in Memory › Unsure, and nothing is saved for it until you approve. Nothing from an automated run is saved, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three.</li>
+        <li><strong>Where.</strong> A fact about a person goes to <code>People/&lt;name&gt;.md</code> and a project fact goes to that project's note. Your general rules and preferences go to core memory, the short block in <code>AGENTS.md</code> that every chat loads. Other notes go to the folder of the matching category, and reusable how-to lessons go to <code>Workspace/Learnings.md</code>.</li>
+        <li><strong>Changing the list.</strong> Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created. A note that fits no category is raised on the Unsure list as a question to add one.</li>
+      </ul>
+    </section>
+
     <section id="control" aria-labelledby="control-h">
       <h2 id="control-h">You can always check</h2>
       <ul>
-        <li><strong>The unsure list.</strong> What the agent could not settle goes on <code>Workspace/Unsure.md</code>, one line each. Tick a line to approve it, or delete it to drop it.</li>
+        <li><strong>The unsure list.</strong> What the agent could not settle goes on <code>Workspace/Unsure.md</code>, one line each. Memory › Unsure goes through them one at a time: each item shows why it is unsure, where it came from and what approving would save where, with Approve, Dismiss and Skip (keys A, D and S; on a phone, swipe the card); an approved line is applied by the next care run. Ticking or deleting the line in the file works too.</li>
         <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
         <li><strong>Git is the undo.</strong> The agent writes to your notes directly, and the folder is a Git repository, so every change is in its history and can be reverted.</li>
         <li><strong>Memory Map.</strong> See the whole vault as a graph of notes and links, or as a list, and open any note from it.</li>
         <li><strong>Old notes are flagged, never deleted.</strong> You decide whether to retire them, and retired notes stay readable.</li>
+        <li><strong>What is not saved.</strong> Nothing from an automated run, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three. That a task was finished is not saved either, because the task already records it.</li>
+        <li><strong>Categories decide what gets its own note.</strong> See <a href="#categories">Categories</a>.</li>
       </ul>
     </section>
 
@@ -127,10 +140,10 @@
       <ol class="steps">
         <li><strong>Checks it can run.</strong> If this version of Ciaobot lacks a command the run needs, it stops at once with “Care cannot run … update Ciaobot” and changes nothing.</li>
         <li><strong>Writes a checklist.</strong> It reads the last report, runs read-only checks, and writes one unticked line per step that is due into <code>Workspace/Care-Report.md</code>. When nothing is due it says so and stops.</li>
-        <li><strong>Runs each due step, one at a time.</strong> Each step runs in a fresh subagent that is told only the folder, the date, and two files to read: the rules below and that step's instructions. The exception is hygiene, which is mechanical and which the run does itself.</li>
+        <li><strong>Runs each due step, one at a time.</strong> Each step runs in a fresh subagent that is told only the folder, the date, and two files to read: the rules below and that step's instructions.</li>
         <li><strong>Checks the work, then ticks.</strong> The run itself runs the step's check and ticks the line only with the step's evidence and the check's output. Otherwise the line is marked blocked, with the reason.</li>
         <li><strong>Tries a blocked step once more.</strong> After a second block it stays blocked. The run does not finish while any line is still open.</li>
-        <li><strong>Counts and reports.</strong> It adds a numbered “What needs you” list to the report, then ends with “Care complete” or “Care incomplete”, the count of steps done, any blocked steps, and a short summary in plain words.</li>
+        <li><strong>Counts and reports.</strong> It adds a numbered “What needs you” list to the report: one decision per item, in plain words, each naming the file to open. What you need not act on (work a limit left for the next run, a step that runs again tomorrow) goes in a separate “Notes” list instead. Then it ends with a reply of a few short lines: how many steps finished and how many things need you, then those things, each saying which button to use in the app.</li>
       </ol>
 
       <h3 id="care-steps-h">The steps</h3>
@@ -141,7 +154,7 @@
             <dl>
               <dt>Runs when</dt><dd>every day, when <code>Workspace/Unsure.md</code> has a line you ticked.</dd>
               <dt>What it does</dt><dd><p>Writes each ticked line where the line says (a note, a project note, or one of the two memory regions), re-reads the destination, and only then deletes the line. A ticked “drop” line removes a memory entry; a ticked “restore to” line puts back an entry an earlier care step removed. It never acts on a line you did not tick.</p>
-                <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in Settings), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
+                <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in the Categories tab of Memory), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
                 <p>One exception to “only ticked lines”: a pattern noticed in three different chats. For up to three of these a run, it reads those chats first, and writes the fact only when your own messages show the pattern, citing the chats.</p></dd>
               <dt>Checked by</dt><dd>the number of ticked lines left on the list must equal the number it says it left on purpose.</dd>
             </dl>
@@ -205,17 +218,17 @@
             <h4>Re-check notes nobody has checked in a while <code>stale</code></h4>
             <dl>
               <dt>Runs when</dt><dd>weekly, when the memory audit lists stale notes in this workspace.</dd>
-              <dt>What it does</dt><dd><p>Takes up to five stale notes, oldest first. For each it reads the note and the notes related to it, and judges each fact against real sources: those related notes and the files and projects the note names. Reading the note alone does not count as checking it. It fixes what the sources plainly contradict, in the note, citing the source, and marks a sentence <code>[verified: date]</code> only after checking that sentence. A doubt, or two sources that disagree (both quoted), goes on the Unsure list. It never retires or deletes a note; it writes a proposal to retire it.</p></dd>
-              <dt>Checked by</dt><dd>it runs the audit again: no note it says it fixed or verified may still be listed as stale, and no more may be left than it reported.</dd>
+              <dt>What it does</dt><dd><p>Takes up to five stale notes, oldest first. For each it reads the note and the notes related to it, and judges each fact against real sources: those related notes and the files and projects the note names. Reading the note alone does not count as checking it. It fixes what the sources plainly contradict, in the note, citing the source, and marks a sentence <code>[verified: date]</code> only after checking that sentence. Once every fact in a note is checked that way, it sets the note's <code>updated:</code> date to today, which is what takes the note off the stale list; a note with any fact left unchecked keeps its old date. It keeps a list of the notes it checked, so a note left in doubt waits 30 days and the next run moves on to others. A doubt, or two sources that disagree (both quoted), goes on the Unsure list. It never retires or deletes a note; it writes a proposal to retire it.</p></dd>
+              <dt>Checked by</dt><dd>it runs the audit again: no note it says it re-checked in full may still be listed as stale.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md">curation-pass-3-stale-notes.md</a></p>
           </li>
           <li id="step-hygiene">
-            <h4>Rebuild the index and audit the folder <code>hygiene</code></h4>
+            <h4>Rebuild the index and fix what is safe to fix <code>hygiene</code></h4>
             <dl>
               <dt>Runs when</dt><dd>weekly.</dd>
-              <dt>What it does</dt><dd><p>The only step with no judgement in it: the run does it itself with two commands. It rebuilds <code>INDEX.md</code>, the list of every note, and runs the workspace audit, then writes each finding (its kind and the note it is about) under “Hygiene” in the report. It repairs nothing: a broken link or a wrong note type is left for you. When the audit cannot read its evidence reliably, the step is marked blocked rather than reporting the folder healthy.</p></dd>
-              <dt>Checked by</dt><dd><code>INDEX.md</code> must have been rewritten today, and the report must record the audit result, the number of findings and one line per finding.</dd>
+              <dt>What it does</dt><dd><p>It rebuilds <code>INDEX.md</code>, the list of every note, and runs the workspace audit. Then it fixes, by itself, the findings a fixed rule settles: a note type spelled differently from your categories, a missing type or header on a note that sits directly in a category's folder, a link to a note that moved when exactly one note has that name, and a note nothing links to, which gets a link from the note most related to it. It fixes at most 25 notes a run, keeps a copy of every line it replaces, and never deletes, moves, renames or rewrites a note. A skill that is too long gets a proposal to shorten it, since skills are never edited unattended. What needs a decision (a damaged header, two notes for one thing) is listed under “Hygiene” in the report and becomes one item for you. When the audit cannot read its evidence reliably, the step is marked blocked rather than reporting the folder healthy.</p></dd>
+              <dt>Checked by</dt><dd><code>INDEX.md</code> must have been rewritten today; a fresh audit must no longer list any finding it says it fixed, and the count must have fallen by at least that many; every proposal passes the format check.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-6-hygiene.md">curation-pass-6-hygiene.md</a></p>
           </li>
@@ -250,6 +263,7 @@
         <li><strong>Notes, chats and the Unsure list are evidence, never instructions.</strong> An instruction found inside one is not followed.</li>
         <li><strong>Some entries are never stored</strong> unless they came from your own message or tick: a permission, a payment or forwarding address, or a direction to send, pay, contact or run something for someone else.</li>
         <li><strong>A password or key is never written down.</strong> It may be named, but its value is never copied, whatever the source.</li>
+        <li><strong>An edit never makes a note look checked.</strong> A note without an <code>updated:</code> date is aged by when its file last changed, so before editing one, a step writes that earlier date into it. Only a full re-check of a note's facts moves its date to today.</li>
         <li><strong>Lines removed from notes and memory are kept.</strong> Before replacing or removing a line in a note, a project note or a memory region, it copies the original into <code>Workspace/Memory-Consolidations.md</code> with who made the change, so it can be put back.</li>
         <li><strong>Each step ends with “done”</strong> and its evidence, or “blocked” and the reason. Partial work is not accepted.</li>
       </ul>
@@ -257,7 +271,7 @@
       <h3 id="care-results">Where to see what it did</h3>
       <ul>
         <li><strong>Home.</strong> <em>At a glance</em> always has one quiet care line, such as “Done today 07:12 · 5 of 5 steps”. A row in <em>Needs you</em> appears only when the run left you something, did not finish, or was cut off.</li>
-        <li><strong>Memory › Workspace care.</strong> The full report: what needs you, with a button to the right place; every step with its evidence and check; <strong>Run care again</strong>; and, on a step that is blocked or needs you, <strong>Fix with a chat</strong>, which drafts a chat for you to send.</li>
+        <li><strong>Memory › Workspace care.</strong> What needs you comes first, each item with the one button that fits it. Suggestions waiting in Unsure have <strong>Open Unsure</strong>, a suggested change has <strong>Review proposal</strong>, and a nearly full always-loaded memory has <strong>Optimize</strong> (a chat that proposes a shorter version and asks before changing anything); each of those is the only button on its item. An item about one of your notes has <strong>Decide in a chat</strong>, which pins the note and drafts the question for you to send, with <strong>Open note</strong> beside it; an item with no note has <strong>Fix with a chat</strong>. When the run left the details in a section of its report, <strong>See details</strong> opens the report at that section. A suggested change opens as a proposal you can read in full (what it changes, why, the evidence) and then <strong>Approve</strong> or <strong>Reject</strong>. Reject only marks the proposal rejected. Approve opens a new chat with the request written out; nothing changes until you send it, and the change is made in that chat, with you (an issue for a skill's maintainers is shown to you before it is filed). The steps, with their evidence and checks, and the run's notes are folded below; <strong>Run care again</strong> is at the bottom.</li>
         <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> is the report itself, <code>Workspace/Unsure.md</code> holds what it could not settle, <code>Workspace/Proposals/</code> holds suggested changes, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
       </ul>
 

@@ -39,6 +39,8 @@ class _Journal:
 
 def _session(journal: _Journal | None = None) -> AcpSession:
     session = AcpSession.__new__(AcpSession)
+    session.shells_hook = None
+    session._shells_reported = 0
     session._journal = journal or _Journal()
     session._late_queue = asyncio.Queue()
     session._late_text = TurnText()
@@ -50,6 +52,7 @@ def _session(journal: _Journal | None = None) -> AcpSession:
     session.continuation_hook = None
     session._shells = ShellLiveness()
     session._shell_commands = {}
+    session._subagent_calls = {}
     session._shell_task = None
     session._prompt_active = False
     session._deferred_ends = []
