@@ -3,8 +3,8 @@ import { changesFeed, emptyChangesFeed } from '../lib/changesFeedFixture'
 import type { FixtureRoute } from './fixtureBoundary'
 import { held, json } from './homeWindowsFixture'
 
-/** The four rendered Home memory-glance fixture states: waiting, clear, held loading, HTTP failure. */
-export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed'
+/** The rendered Home memory-glance fixture states: waiting, clear, held loading, HTTP failure and partial reads. */
+export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed' | 'partial'
 
 /** Synthetic workspaces only: no real workspace names, paths or tokens. */
 export const glanceWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
@@ -16,6 +16,7 @@ function suggestions(waiting: number, workspace: string): SkillProposalList {
 function respondSuggestions(state: GlanceState, workspace: string): Response | Promise<never> {
   if (state === 'loading') return held()
   if (state === 'failed') return json({ error: 'Synthetic skill suggestions unavailable' }, 503)
+  if (state === 'partial') return json({ ...suggestions(0, workspace), skipped: 2, truncated: true })
   const waiting = state === 'clear' || workspace === glanceWorkspaces[1] ? 0 : 2
   return json(suggestions(waiting, workspace))
 }
@@ -23,6 +24,7 @@ function respondSuggestions(state: GlanceState, workspace: string): Response | P
 function respondChanges(state: GlanceState, workspace: string): Response | Promise<never> {
   if (state === 'loading') return held()
   if (state === 'failed') return json({ error: 'Synthetic changes unavailable' }, 503)
+  if (state === 'partial') return json({ ...emptyChangesFeed, workspace, undo_log: 'unreadable' })
   const clear = state === 'clear' || workspace === glanceWorkspaces[1]
   return json(clear ? { ...emptyChangesFeed, workspace } : { ...changesFeed, workspace })
 }

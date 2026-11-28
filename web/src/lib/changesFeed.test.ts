@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  canReviewSuggestion, careRunWords, clipLabel, dayLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles,
-  todayChangeWords, undoChatTitle, undoSeed, weekRows, type ChangeEntry,
+  canReviewSuggestion, careRunWords, changesDayWords, clipLabel, dayLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles,
+  undoChatTitle, undoSeed, weekRows, type ChangeEntry,
 } from './changesFeed'
-import { changesFeed } from './changesFeedFixture'
+import { changesFeed, emptyChangesFeed } from './changesFeedFixture'
 
 const NOW = new Date(2026, 10, 27, 15, 0)
 const [care, day] = changesFeed.groups
@@ -90,14 +90,33 @@ describe('counts', () => {
     ])
   })
 
-  it('summarises only today\'s local-day counts for the Home rail', () => {
-    expect(todayChangeWords(changesFeed.today)).toBe('2 lines changed · 1 skill suggestion.')
-    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 1, skill_suggestions: 0, chats_processed: 1 }))
-      .toBe('1 line changed · 1 chat read for memory.')
-    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 3 }))
-      .toBe('3 chats read for memory.')
-    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 }))
-      .toBe('No changes recorded today.')
+  it('dates Home\'s row with the feed\'s own day, never a browser "today"', () => {
+    expect(changesDayWords(changesFeed)).toBe('Nov 27 · 2 lines changed · 1 skill suggestion.')
+    expect(changesDayWords({
+      ...changesFeed,
+      today: { date: '2020-01-02', lines_changed: 1, skill_suggestions: 0, chats_processed: 1 },
+    })).toBe('Jan 2 · 1 line changed · 1 chat read for memory.')
+    expect(changesDayWords({
+      ...changesFeed,
+      today: { date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 3 },
+    })).toBe('Nov 27 · 3 chats read for memory.')
+  })
+
+  it('does not confirm a zero when the undo log could not be read or is only a tail', () => {
+    const emptyToday = { date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 }
+    expect(changesDayWords({ ...emptyChangesFeed, today: emptyToday })).toBe('Nov 27 · No changes recorded.')
+    expect(changesDayWords({ ...emptyChangesFeed, undo_log: 'unreadable', today: emptyToday }))
+      .toBe('Nov 27 · Could not read the undo log.')
+    expect(changesDayWords({ ...emptyChangesFeed, undo_log: 'tail', today: emptyToday }))
+      .toBe('Nov 27 · No changes in the newest log entries.')
+    // Readable parts still show, with the reason the line count is partial.
+    expect(changesDayWords({
+      ...changesFeed,
+      undo_log: 'unreadable',
+      today: { date: '2026-11-27', lines_changed: 0, skill_suggestions: 1, chats_processed: 0 },
+    })).toBe('Nov 27 · 1 skill suggestion · undo log unreadable.')
+    expect(changesDayWords({ ...changesFeed, undo_log: 'tail' }))
+      .toBe('Nov 27 · 2 lines changed · 1 skill suggestion · newest log entries only.')
   })
 })
 

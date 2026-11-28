@@ -75,7 +75,7 @@ export const Waiting: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('2 skill suggestions waiting for a decision.')
-    expect(canvas.getByRole('link', { name: /Changes today/ }).textContent).toContain('2 lines changed · 1 skill suggestion.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · 2 lines changed · 1 skill suggestion.')
   },
 }
 
@@ -85,7 +85,7 @@ export const Clear: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('No skill suggestions waiting.')
-    expect(canvas.getByRole('link', { name: /Changes today/ }).textContent).toContain('No changes recorded today.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · No changes recorded.')
   },
 }
 
@@ -95,7 +95,7 @@ export const Checking: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('Checking suggestions.')
-    expect(canvas.getByRole('link', { name: /Changes today/ }).textContent).toContain("Checking today's changes.")
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Checking recent changes.')
   },
 }
 
@@ -105,6 +105,19 @@ export const Failed: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
     expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('Could not read the suggestions.')
-    expect(canvas.getByRole('link', { name: /Changes today/ }).textContent).toContain("Could not read today's changes.")
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Could not read recent changes.')
+  },
+}
+
+export const Partial: Story = {
+  parameters: { fixture: { routes: glanceRoutes('partial') } },
+  render: () => renderState('partial'),
+  play: async ({ canvas }) => {
+    await assertFenceQuiet(canvas, 2)
+    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent)
+      .toContain('No waiting suggestions in the files read; 2 proposal files could not be read and the list is truncated.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · Could not read the undo log.')
+    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).not.toContain('No skill suggestions waiting.')
+    expect(canvas.getByRole('link', { name: /Changes/ }).textContent).not.toContain('No changes recorded.')
   },
 }
