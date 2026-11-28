@@ -320,6 +320,7 @@ from ciao.schedules import (
     LOOP_FAIL_LIMIT,
     ScheduleEntry,
     ScheduleStore,
+    is_care_schedule_id,
     loop_end_reason,
     publish_automations_changed,
     settle_retrying_runs,
@@ -339,7 +340,7 @@ from ciao.chat_actions import (
 )
 from ciao.sessions import StateStore
 from ciao.web.chat_actions_runtime import ChatActionsRuntime
-from ciao.tool_path import prepend_engine_path
+from ciao.tool_path import engine_path_export, prepend_engine_path
 from ciao.transcripts import (
     TranscriptStore,
     TurnJournal,
@@ -374,6 +375,15 @@ from ciao.web.memory_pass import (
     is_memory_pass_chat,
 )
 from ciao.web.schedule_dispatch import ScheduleDispatcher
+from ciao.web.heif_images import (
+    HEIF_EXTENSIONS,
+    HEIF_TOO_LARGE,
+    HeifConversionError,
+    HeifNotConverted,
+    convert_heif_to_jpeg,
+    heif_extension,
+    is_heif,
+)
 from ciao.web.document_conversion import (
     convert_document,
     is_anydoc_document,
@@ -1438,7 +1448,7 @@ class ProjectChatManager:
         self._path = path
         self._projects: dict[str, ProjectInfo] = {}
         self._chats: dict[str, ChatInfo] = {}
-        self._file_refs: dict[str, tuple[str, str, float]] = {}
+        self._file_refs: dict[str, tuple[str, str, float, bool]] = {}
         # Canonical-doc frontmatter memo, keyed by path -> ((mtime_ns, size),
         # (name, context)). Vault discovery re-reads every project doc on each
         # list_projects() call, so without this the sidebar would parse the
@@ -1474,6 +1484,11 @@ class ProjectChatManager:
         self._provider_reaper: asyncio.Task | None = None
         # Background shells that finished, not yet announced, by chat; and the flush task per chat.
         self._shell_finished_pending: dict[str, list[ShellFinishedEvent]] = {}
+        # Stop presses per chat (``_stop_count``).
+        self._stop_counts: dict[str, int] = {}
+        # Chats whose scheduled Workspace care run the dispatcher still owns
+        # (``begin_care_run`` / ``end_care_run``): their run turns stay quiet.
+        self._care_runs_in_flight: set[str] = set()
         # The running background-shell count last published per chat (`chat_shells`), only non-zero
         # entries. The count itself is always read from the live provider, never from here.
         self._running_shells_published: dict[str, int] = {}
@@ -5218,6 +5233,12 @@ class ProjectChatManager:
                 duplicate = self.save_image_upload(
                     attachment.path.read_bytes(), attachment.original_filename
                 )
+                if attachment.original_path is not None:
+                    # A converted photo's original goes with it, under the copy's stem.
+                    shutil.copyfile(
+                        attachment.original_path,
+                        duplicate.path.with_suffix(attachment.original_path.suffix),
+                    )
                 copied_refs.append(duplicate.path.name)
             if copied_refs:
                 row["images"] = copied_refs
@@ -5554,6 +5575,7 @@ class ProjectChatManager:
             return False
         self._drop_owned_loops(chat_id, "deleted")
         self._forget_shell_wake_state(chat_id)
+        self._stop_counts.pop(chat_id, None)
         self._repo_location_locks.pop(chat_id, None)
         self._revoke_mcp_chat(chat_id)
         ctx = ChatContext.for_web(chat_id)
@@ -5725,6 +5747,7 @@ class ProjectChatManager:
             return None
         # Held and pending shell notices of an archived chat are not announced: its turns are closed.
         self._forget_shell_wake_state(chat_id)
+        self._stop_counts.pop(chat_id, None)
         ctx = ChatContext.for_web(chat_id)
         # Reading a large session JSONL and rendering the markdown transcript
         # is the expensive part. On the loop that froze every other request and
@@ -6586,6 +6609,7 @@ class ProjectChatManager:
                 linked_repo=repo_fp,
                 shared_brain=shared_fp,
                 core=self._core_for_chat(chat),
+                engine_path=engine_path_export(),
             ),
             chat.session_id or "__pending__",
         )
@@ -9398,12 +9422,16 @@ class ProjectChatManager:
         """Publish ``chat_result_ready`` and queue a delayed result push.
 
         The reply to a loop stop note is not announced: the engine's own notice
-        already is, and the reply must not make a second notification.
+        already is, and the reply must not make a second notification. Nor is a
+        turn of a Workspace care run: the dispatcher announces the run once, when
+        it records the outcome (``announce_schedule_run_end``).
         """
         if chat_id in self._stop_notice_chats:
             return
         chat = self._chats.get(chat_id)
         if chat is not None and self._loop_run_will_stop(chat):
+            return
+        if chat is not None and self._care_run_turn(chat):
             return
         self._publish_result_ready(chat_id, project_id, title, snippet)
 
@@ -9425,6 +9453,55 @@ class ProjectChatManager:
             "quiet_loop_run": chat is not None and self._loop_run_quiet(chat),
         })
         self._schedule_push(chat_id, title, snippet)
+
+    def begin_care_run(self, chat_id: str) -> None:
+        """The dispatcher started a Workspace care run in this chat."""
+        self._care_runs_in_flight.add(chat_id)
+
+    def end_care_run(self, chat_id: str) -> None:
+        """The dispatcher announced the run's outcome, or gave up on it."""
+        self._care_runs_in_flight.discard(chat_id)
+
+    def _care_run_turn(self, chat: ChatInfo) -> bool:
+        """True when the chat's latest turn belongs to a Workspace care run still in flight.
+
+        The care run is an orchestrator: its first reply only plans, and every
+        subagent that finishes wakes it for another turn (origin
+        ``background_run``). None of those turns is a result for the person, so
+        none is announced; the dispatcher raises the run's one notification with
+        its outcome. Wake turns are skipped back to the turn that started the
+        work: a scheduled one is the run's, while a typed one (the person
+        talking to the care chat) is announced as usual. Questions and approval
+        requests are not results and keep their own notifications.
+
+        Only while the dispatcher still owns the run: a turn that ends after
+        it announced the outcome (a question answered later, a step still
+        running past the cut-off, a wake after a restart) has nothing else to
+        announce it, so it is an ordinary result.
+        """
+        if chat.chat_id not in self._care_runs_in_flight:
+            return False
+        if not is_care_schedule_id(chat.schedule_id):
+            return False
+        for index in range(chat.user_turn_count - 1, -1, -1):
+            origin = str(chat.user_turn_origin.get(str(index)) or "")
+            if origin != "background_run":
+                return origin == "schedule"
+        return False
+
+    def announce_schedule_run_end(self, chat_id: str, text: str) -> None:
+        """Raise a schedule run's one notification, with its outcome, now.
+
+        Any result still parked or queued for the chat is dropped first, so the
+        run's own turns can never add a second notification after this one.
+        """
+        chat = self._chats.get(chat_id)
+        try:
+            self._cancel_pending_push(chat_id)
+            self._discard_result_announce(chat_id)
+            self._publish_notice(chat_id, chat, text)
+        except Exception:
+            logger.exception("Schedule run notice could not be published for %s", chat_id)
 
     def note_unattended_denial(self, chat_id: str) -> None:
         """A permission request was denied for an unattended turn of this chat."""
@@ -9480,7 +9557,7 @@ class ProjectChatManager:
         text = loop_wake.loop_stop_text(denied_tool)
         try:
             self._cancel_pending_push(chat_id)
-            self._publish_stop_notice(chat_id, chat, text)
+            self._publish_notice(chat_id, chat, text)
         except Exception:
             logger.exception("Loop stop notice could not be published for %s", chat_id)
         if chat is None or chat.archived:
@@ -9490,8 +9567,8 @@ class ProjectChatManager:
         except Exception:
             logger.exception("Loop stop note could not be delivered to %s", chat_id)
 
-    def _publish_stop_notice(self, chat_id: str, chat: ChatInfo | None, text: str) -> None:
-        """The one user notification of a stop: the banner event and the push, now."""
+    def _publish_notice(self, chat_id: str, chat: ChatInfo | None, text: str) -> None:
+        """An engine-written notification: the banner event and the push, now."""
         title = chat.title if chat is not None else "Ciaobot"
         self._events.publish({
             "type": "chat_result_ready",
@@ -9767,6 +9844,33 @@ class ProjectChatManager:
         """True while the chat's provider reports background work still running."""
         service = self._providers.get(chat_id)
         return bool(service is not None and service.background_work_outstanding)
+
+    def _follow_up_pending(self, chat_id: str) -> bool:
+        """True while background work may still give the chat another turn.
+
+        The provider reports work running, or a finished shell's (or
+        subagent's) notice is still on its way to a turn: held for its window
+        or for an open card, claimed by a continuation not yet closed, or a
+        claimed card not yet sent. Between the provider's late turn closing
+        and the wake the held notice sends, only these say a turn is coming.
+        A schedule run that launched a background subagent waits on this.
+        """
+        return (
+            self._background_work_outstanding(chat_id)
+            or bool(self._shell_finished_pending.get(chat_id))
+            or bool(self._shell_finished_waiting.get(chat_id))
+            or bool(self._claimed_notices.get(chat_id))
+            or chat_id in self._unsent_echo
+            or chat_id in self._shell_finished_flushes
+        )
+
+    def _stop_count(self, chat_id: str) -> int:
+        """How many times Stop was pressed on the chat in this process.
+
+        A schedule run waiting on a background subagent compares it before and
+        after: a Stop between turns leaves no stream to carry it.
+        """
+        return self._stop_counts.get(chat_id, 0)
 
     def running_shells(self, chat_id: str) -> int:
         """Background shells the chat's live provider runs now; 0 with no provider.
@@ -10704,6 +10808,7 @@ class ProjectChatManager:
         # unconditionally would stamp ``retry_status="stopped"`` (with no path
         # back to "") and permanently refuse the archive-proposal helper and the
         # memory pass after any plain Stop.
+        self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
         chat = self._chats.get(chat_id)
         if chat is not None and chat.retry_status == "pending":
             self.stop_chat_retry(chat_id)
@@ -11297,16 +11402,26 @@ class ProjectChatManager:
 
     def _prune_file_refs(self) -> None:
         now = time.time()
-        expired = [ref for ref, (_, _, expires_at) in self._file_refs.items() if expires_at <= now]
+        expired = [ref for ref, (_, _, expires_at, _) in self._file_refs.items() if expires_at <= now]
         for ref in expired:
             self._file_refs.pop(ref, None)
         while len(self._file_refs) > _FILE_REF_MAX_ENTRIES:
             self._file_refs.pop(next(iter(self._file_refs)))
 
-    def register_file_ref(self, chat_id: str, path: Path) -> str:
+    def register_file_ref(self, chat_id: str, path: Path, *, allow_dir: bool = False) -> str:
+        """An opaque, chat-scoped reference to ``path``, expanded only in the provider prompt.
+
+        ``allow_dir`` lets the reference name a folder: a desktop drop used in
+        place hands the agent a folder's path, never its contents.
+        """
         self._prune_file_refs()
         ref = f"drop_{uuid.uuid4().hex}"
-        self._file_refs[ref] = (chat_id, str(Path(path).resolve()), time.time() + _FILE_REF_TTL_SECONDS)
+        self._file_refs[ref] = (
+            chat_id,
+            str(Path(path).resolve()),
+            time.time() + _FILE_REF_TTL_SECONDS,
+            allow_dir,
+        )
         return ref
 
     def remove_file_refs(self, refs: list[str] | tuple[str, ...]) -> None:
@@ -11322,7 +11437,7 @@ class ProjectChatManager:
             if record is None or record[0] != chat_id:
                 return match.group(0)
             path = Path(record[1])
-            if not path.is_file():
+            if not (path.is_file() or (record[3] and path.is_dir())):
                 self._file_refs.pop(ref, None)
                 return match.group(0)
             return str(path)
@@ -11529,7 +11644,15 @@ class ProjectChatManager:
     # ── Images ───────────────────────────────────────────────────────────
 
     def save_image_upload(self, data: bytes, filename: str) -> ImageAttachment:
-        """Save an uploaded image and return an ImageAttachment."""
+        """Save an uploaded image and return an ImageAttachment.
+
+        A HEIC/HEIF photo is kept as uploaded and converted to a JPEG beside it
+        under the same ref stem; the JPEG is the image, the original rides as
+        ``original_path``. When it cannot be converted, ``HeifNotConverted``
+        carries the saved original so the caller can attach it as a file.
+        """
+        if is_heif(data, filename):
+            return self._save_heif_upload(data, filename)
         ext = Path(filename).suffix.lower() or ".jpg"
         if ext not in _ALLOWED_IMAGE_EXTENSIONS:
             raise ValueError(f"Unsupported image format: {ext}")
@@ -11547,6 +11670,46 @@ class ProjectChatManager:
             original_filename=filename,
         )
 
+    def _save_heif_upload(self, data: bytes, filename: str) -> ImageAttachment:
+        stem = f"web_{chat_service._uuid8()}"
+        self._config.media_root.mkdir(parents=True, exist_ok=True)
+        original = (self._config.media_root / f"{stem}{heif_extension(filename)}").resolve()
+        original.write_bytes(data)
+        if len(data) > MAX_IMAGE_SIZE_BYTES:
+            # Before HEIC was an image it went up as a plain file: keep that.
+            raise HeifNotConverted(original, HEIF_TOO_LARGE)
+        target = original.with_name(f"{stem}.jpg")
+        try:
+            convert_heif_to_jpeg(original, target)
+        except HeifConversionError as exc:
+            logger.warning("Attaching HEIF upload %s as a file: %s", stem, exc)
+            raise HeifNotConverted(original, str(exc)) from exc
+        if target.stat().st_size > MAX_IMAGE_SIZE_BYTES:
+            target.unlink(missing_ok=True)
+            raise HeifNotConverted(original, "the converted photo is too large to send as an image")
+        return ImageAttachment(
+            path=target,
+            mime_type="image/jpeg",
+            original_filename=filename,
+            original_path=original,
+        )
+
+    def _unconverted_dir(self, chat_id: str) -> Path | None:
+        if not chat_id or Path(chat_id).name != chat_id or chat_id.startswith("."):
+            return None
+        return self._config.media_root / "unconverted" / chat_id
+
+    def keep_unconverted_upload(self, chat_id: str, original: Path) -> Path:
+        """Move a HEIF upload kept as a plain file under its chat, so deleting
+        or archiving the chat removes it with the chat's images."""
+        folder = self._unconverted_dir(chat_id)
+        if folder is None:
+            raise ValueError("invalid chat id")
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / original.name
+        os.replace(original, target)
+        return target.resolve()
+
     def _unlink_chat_images(self, chat: ChatInfo) -> None:
         """Delete on-disk image files recorded for this chat and clear the map.
 
@@ -11559,8 +11722,13 @@ class ProjectChatManager:
                 if attachment:
                     try:
                         attachment.path.unlink(missing_ok=True)
+                        if attachment.original_path is not None:
+                            attachment.original_path.unlink(missing_ok=True)
                     except OSError:
                         logger.exception("Failed to unlink image %s", ref)
+        unconverted = self._unconverted_dir(chat.chat_id)
+        if unconverted is not None:
+            shutil.rmtree(unconverted, ignore_errors=True)
         stream = self._broker.get(chat.chat_id)
         lock = stream.publish_lock if stream is not None else nullcontext()
         with lock:
@@ -11579,10 +11747,22 @@ class ProjectChatManager:
             return None
         ext = target.suffix.lower()
         mime = guess_media_type(ref) or f"image/{ext.lstrip('.')}"
+        original = None
+        if ext == ".jpg":
+            # A converted HEIC photo keeps its original under the same stem.
+            original = next(
+                (
+                    candidate
+                    for candidate in (resolved.with_suffix(suffix) for suffix in sorted(HEIF_EXTENSIONS))
+                    if candidate.is_file()
+                ),
+                None,
+            )
         return ImageAttachment(
             path=resolved,
             mime_type=mime,
             original_filename=ref,
+            original_path=original,
         )
 
     # ── Internal helpers ─────────────────────────────────────────────────

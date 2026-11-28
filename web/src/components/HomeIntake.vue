@@ -61,7 +61,7 @@
           type="button"
           class="home-intake-chip home-intake-project"
           :disabled="!hasProjects"
-          :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}`"
+          :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
           aria-haspopup="dialog"
           @click="chooseProject"
         >
@@ -69,6 +69,7 @@
             <path d="M3.5 7.5h6l2-2h9v13h-17z" />
           </svg>
           <span class="home-intake-chip-label">{{ defaultProjectLabel }}</span>
+          <CodeMark :repo="defaultProject?.repo" />
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m7 9 5 5 5-5" />
           </svg>
@@ -159,10 +160,12 @@ import { useTaskStore } from '../stores/tasks'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 import { isApplePlatform } from '../lib/platform'
 import { isMemoryProject } from '../lib/memoryPass'
+import { inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
-import { importDesktopDrop, uploadChatAttachments } from '../lib/chatAttachments'
+import { importDesktopDrop, isImageUpload, uploadChatAttachments } from '../lib/chatAttachments'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -206,6 +209,11 @@ watch(
 )
 onBeforeUnmount(() => { homeNewChatProjectId.value = '' })
 const defaultProjectLabel = computed(() => defaultProject.value?.name || 'Choose a project')
+// The chip's glyph is decorative; the repository joins the accessible name.
+const defaultProjectCode = computed(() => {
+  const repo = defaultProject.value?.repo
+  return inCodeMode(repo) ? `, ${projectCodeTitle(repo)}` : ''
+})
 
 // The provider the workspace starts new chats on; empty means no filter.
 const defaultProvider = computed(() => store.workspaceOptions.find(
@@ -334,7 +342,7 @@ let stagedSeq = 0
 
 function stageFiles(files: File[]): void {
   for (const file of files) {
-    staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: file.type.startsWith('image/'), file })
+    staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
 }
 
@@ -484,6 +492,7 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
     try {
       const result = await importDesktopDrop(grant.grantId as string, { chatId, projectId })
       report(result.failures)
+      for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(chatId, result.files)
       store.addPendingImageRefs(chatId, result.imageRefs)
     } catch (error) {
@@ -753,6 +762,15 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 
 .home-intake-project {
   flex: 0 1 auto;
+}
+
+/* On a phone the row has no room to spare: the glyph is decorative and the
+   chip's accessible name carries the repository, so the name and the model
+   label keep their width instead. */
+@media (max-width: 520px) {
+  .home-intake-project .code-mark {
+    display: none;
+  }
 }
 
 /* The project's name keeps a few characters too ("Gene…", not "G…"). */

@@ -40,6 +40,7 @@ MAX_NEEDS = 20
 MAX_NOTES = 20
 MAX_FIELD_CHARS = 600
 MAX_PATH_CHARS = 240
+MAX_SECTION_CHARS = 80
 
 # The step files the care prompt dispatches (ciao/stock/schedules.json, step 2),
 # under the durable-memory procedures' `references/` folder. A test keeps this
@@ -75,9 +76,18 @@ _LIST_ITEM = re.compile(r"^\s*(?:\d{1,3}[.)]|[-*+])\s+(.*)$")
 # What a model writes for "no ids" instead of leaving the line out.
 _PLACEHOLDERS = {"none", "n/a", "na", "-", "\u2014", "empty", "nothing"}
 _BOLD_LEAD = re.compile(r"^\*\*(.+?)\*\*\s*[:\-\u2014]?\s*(.*)$")
-# The machine-readable tail of a needs-you item: `(path: Workspace/Unsure.md)`.
-_PATH_TAIL = re.compile(r"\s*\(path:\s*`?([^()`]*?)`?\s*\)\s*\.?\s*$", re.IGNORECASE)
+# The machine-readable tail of a needs-you item: `(path: People/User.md)`, the
+# path and the report section holding the item's details
+# (`(path: People/User.md; section: Hygiene)`), or the section alone
+# (`(section: Hygiene)`). A path never holds `;` (see _PATH_ASCII), so the
+# first `; section:` ends it.
+_TAIL = re.compile(
+    r"\s*\((?:path:\s*`?([^()`]*?)`?\s*(?:;\s*section:\s*([^()`;]*?)\s*)?|section:\s*([^()`;]*?)\s*)\)\s*\.?\s*$",
+    re.IGNORECASE,
+)
 _NEEDS_LEAD = re.compile(r"^needs you:\s*", re.IGNORECASE)
+# A file name ends in an extension: `ciao memory status` is a command, not a file.
+_FILE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
 _NOTE_LEAD = re.compile(r"^note:\s*", re.IGNORECASE)
 _CHECKBOX_LEAD = re.compile(r"^\[[ xX!]\]\s+")
 # The end of the first sentence: a stop, then a capital, a digit or a quote.
@@ -155,6 +165,20 @@ def vault_relative_path(raw: str) -> str:
     return value
 
 
+def report_section(raw: str) -> str:
+    """`raw` as the name of a heading in the care report, or "" when it is not one.
+
+    The name opens the report at that heading, so it is plain words only: the
+    leading `#` marks and surrounding space are dropped, and anything longer
+    than a heading may be, or holding a character a vault path may not (a
+    slash, a bracket, a control or bidi character), gives no section.
+    """
+    value = " ".join(raw.strip().strip("`").strip().lstrip("#").split())
+    if not value or len(value) > MAX_SECTION_CHARS:
+        return ""
+    return value if all(_path_char(ch) for ch in value) else ""
+
+
 def _path_char(ch: str) -> bool:
     if ch in _PATH_ASCII:
         return True
@@ -164,6 +188,32 @@ def _path_char(ch: str) -> bool:
 def is_proposal_path(path: str) -> bool:
     """Whether a needs-you path is a proposal file under `Workspace/Proposals/`."""
     return bool(_PROPOSAL_PATH.fullmatch(path))
+
+
+def backticked_path(text: str) -> str:
+    """The first backticked vault path in `text`, or "" when none passes.
+
+    Only for an item with no `(path: …)` tail. The text must hold an even
+    number of backticks, so every span is a quoted one: with a stray tick the
+    pairing is unknowable and unquoted words could be read as a path, so there
+    is no path at all. The spans are the odd pieces of `text.split("`")`. A
+    span longer than a path may be, or with space at either end, is not a
+    clean quote either, and also gives no path rather than being skipped. A
+    span counts when :func:`vault_relative_path` accepts it (the same
+    confinement as the tail) and it is `AGENTS.md` or a file under a folder
+    (`Workspace/Unsure.md`): a bare word or a command in backticks is a
+    mention, not a location.
+    """
+    pieces = text.split("`")
+    if len(pieces) % 2 == 0:
+        return ""
+    for span in pieces[1::2]:
+        if len(span) > MAX_PATH_CHARS or span != span.strip():
+            return ""
+        path = vault_relative_path(span)
+        if path == GUIDE_PATH or ("/" in path and _FILE_EXTENSION.search(path)):
+            return path
+    return ""
 
 
 def _first_sentence(text: str) -> tuple[str, str]:
@@ -176,20 +226,29 @@ def _first_sentence(text: str) -> tuple[str, str]:
 def _needs_item(text: str) -> dict[str, str]:
     """One needs-you item: a short title, the rest, and the file it points at.
 
-    The care prompt asks for `<plain sentence> (path: <vault-relative path>)`.
-    The title is the first sentence (or a bold lead), the detail the rest, and
-    `path` the tail's path once :func:`vault_relative_path` accepted it; an
-    unsafe or missing path is "", and the app then offers no file to open.
+    The care prompt asks for `<plain sentence> (path: <vault-relative path>)`,
+    optionally with `; section: <report heading>` after the path, or
+    `(section: <report heading>)` alone. The title is the first sentence (or a
+    bold lead), the detail the rest, `path` the tail's path once
+    :func:`vault_relative_path` accepted it, and `section` the heading once
+    :func:`report_section` accepted it; an unsafe value is "", and the app then
+    offers nothing for it. An item with no tail (a model that missed the
+    standard) takes its first backticked vault path instead, and its text loses
+    the backticks the page would show raw.
     """
     text = _NEEDS_LEAD.sub("", " ".join(text.split()))
-    path = ""
-    tail = _PATH_TAIL.search(text)
+    tail = _TAIL.search(text)
+    section = ""
     if tail:
-        path = vault_relative_path(tail.group(1))
+        path = vault_relative_path(tail.group(1) or "")
+        section = report_section(tail.group(2) or tail.group(3) or "")
         text = text[: tail.start()].rstrip()
+    else:
+        path = backticked_path(text)
+        text = text.replace("`", "")
     bold = _BOLD_LEAD.match(text)
     title, detail = (bold.group(1), bold.group(2)) if bold else _first_sentence(text)
-    return {"title": _clip(title.strip()), "detail": _clip(detail.strip()), "path": path}
+    return {"title": _clip(title.strip()), "detail": _clip(detail.strip()), "path": path, "section": section}
 
 
 def parse_care_report(text: str) -> dict[str, Any]:
@@ -327,11 +386,15 @@ def _fd_relative_supported() -> bool:
     return sys.platform != "win32" and _OPEN_TAKES_DIR_FD
 
 
-def _read_fd(fd: int, expect: os.stat_result | None = None) -> tuple[str, bytes, float]:
+def _read_fd(
+    fd: int, expect: os.stat_result | None = None, *, limit: int = MAX_REPORT_BYTES, tail: bool = False
+) -> tuple[str, bytes, float]:
     """Judge and read an opened descriptor: a regular file with one link, under the cap.
 
     `expect` is the `lstat` taken before a path-based open; the opened file must
     be that same file, so a swap between the check and the open is refused.
+    With `tail`, a file over `limit` is not refused: its last `limit` bytes are
+    read and the status is `tail` (an append-only log keeps its newest lines last).
     """
     info = os.fstat(fd)
     if not stat_module.S_ISREG(info.st_mode):
@@ -343,10 +406,14 @@ def _read_fd(fd: int, expect: os.stat_result | None = None) -> tuple[str, bytes,
         (info.st_dev, info.st_ino) != (expect.st_dev, expect.st_ino)
     ):
         return "unreadable", b"", 0.0
-    if info.st_size > MAX_REPORT_BYTES:
-        return "too_large", b"", 0.0
+    status = "ok"
+    if info.st_size > limit:
+        if not tail:
+            return "too_large", b"", 0.0
+        os.lseek(fd, info.st_size - limit, os.SEEK_SET)
+        status = "tail"
     chunks: list[bytes] = []
-    remaining = MAX_REPORT_BYTES + 1
+    remaining = limit + 1
     while remaining > 0:
         chunk = os.read(fd, min(remaining, 16384))
         if not chunk:
@@ -354,12 +421,16 @@ def _read_fd(fd: int, expect: os.stat_result | None = None) -> tuple[str, bytes,
         chunks.append(chunk)
         remaining -= len(chunk)
     raw = b"".join(chunks)
-    if len(raw) > MAX_REPORT_BYTES:
-        return "too_large", b"", 0.0
-    return "ok", raw, info.st_mtime
+    if len(raw) > limit:
+        if not tail:
+            return "too_large", b"", 0.0
+        raw, status = raw[-limit:], "tail"
+    return status, raw, info.st_mtime
 
 
-def _read_fd_relative(vault_root: Path, parts: tuple[str, ...]) -> tuple[str, bytes, float]:
+def _read_fd_relative(
+    vault_root: Path, parts: tuple[str, ...], *, limit: int = MAX_REPORT_BYTES, tail: bool = False
+) -> tuple[str, bytes, float]:
     """POSIX: open the report without following a symlink at any step.
 
     Each folder and the file are opened relative to the one before, from the
@@ -381,7 +452,7 @@ def _read_fd_relative(vault_root: Path, parts: tuple[str, ...]) -> tuple[str, by
     finally:
         os.close(dir_fd)
     try:
-        return _read_fd(fd)
+        return _read_fd(fd, limit=limit, tail=tail)
     finally:
         os.close(fd)
 
@@ -409,7 +480,9 @@ def _is_link(info: os.stat_result) -> bool:
     return getattr(info, "st_reparse_tag", 0) in _LINK_REPARSE_TAGS
 
 
-def _read_by_path(vault_root: Path, parts: tuple[str, ...]) -> tuple[str, bytes, float]:
+def _read_by_path(
+    vault_root: Path, parts: tuple[str, ...], *, limit: int = MAX_REPORT_BYTES, tail: bool = False
+) -> tuple[str, bytes, float]:
     """Windows (no `dir_fd`): check each step with `lstat`, then open and re-check.
 
     No folder on the way and not the file may be a symlink or reparse point,
@@ -433,15 +506,65 @@ def _read_by_path(vault_root: Path, parts: tuple[str, ...]) -> tuple[str, bytes,
         return "unreadable", b"", 0.0
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     try:
-        return _read_fd(fd, expect=info)
+        return _read_fd(fd, expect=info, limit=limit, tail=tail)
     finally:
         os.close(fd)
 
 
-def _read_bounded(vault_root: Path, parts: tuple[str, ...] = REPORT_RELATIVE_PATH.parts) -> tuple[str, bytes, float]:
+def _read_bounded(
+    vault_root: Path,
+    parts: tuple[str, ...] = REPORT_RELATIVE_PATH.parts,
+    *,
+    limit: int = MAX_REPORT_BYTES,
+    tail: bool = False,
+) -> tuple[str, bytes, float]:
     if _fd_relative_supported():
-        return _read_fd_relative(vault_root, parts)
-    return _read_by_path(vault_root, parts)
+        return _read_fd_relative(vault_root, parts, limit=limit, tail=tail)
+    return _read_by_path(vault_root, parts, limit=limit, tail=tail)
+
+
+def read_vault_file(
+    vault_root: Path, parts: tuple[str, ...], *, limit: int = MAX_REPORT_BYTES, tail: bool = False
+) -> tuple[str, bytes, float]:
+    """Another vault file read the way the report is: no symlink at any step, a
+    regular single-link file, at most `limit` bytes (the last ones with `tail`).
+
+    Returns `(status, raw, mtime)`; status is `ok`, `tail`, `too_large` or
+    `unreadable`. Raises `FileNotFoundError` for a missing file and `OSError`
+    for a link or an I/O error, like the report's own read.
+    """
+    return _read_bounded(vault_root, parts, limit=limit, tail=tail)
+
+
+def list_vault_folder(vault_root: Path, parts: tuple[str, ...]) -> list[str]:
+    """The entry names of a vault folder, opened without following a link at any step.
+
+    POSIX opens each folder relative to the one before with `O_NOFOLLOW`;
+    Windows checks each step with `lstat` (no link or reparse point) and that the
+    folder resolves inside the vault. Raises `OSError` (missing included).
+    """
+    if _fd_relative_supported():
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        directory = getattr(os, "O_DIRECTORY", 0)
+        dir_fd = os.open(vault_root, os.O_RDONLY | directory)
+        try:
+            for name in parts:
+                next_fd = os.open(name, os.O_RDONLY | directory | nofollow, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = next_fd
+            return os.listdir(dir_fd)
+        finally:
+            os.close(dir_fd)
+    root = vault_root.resolve()
+    current = root
+    for name in parts:
+        current = current / name
+        info = os.lstat(current)
+        if _is_link(info) or not stat_module.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(str(name))
+    if not current.resolve().is_relative_to(root):
+        raise NotADirectoryError(parts[-1] if parts else "")
+    return os.listdir(current)
 
 
 def read_proposal_status(vault_root: Path, path: str) -> str:

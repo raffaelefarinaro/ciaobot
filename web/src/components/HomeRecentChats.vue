@@ -94,13 +94,22 @@
                   <!-- A plain span cannot be named, so the relation also reads
                        as text: in the row title for a pointer, and here for AT. -->
                   <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
-                  <span v-if="inCodeMode(store.projectFor(chat.chat_id)?.repo)" class="home-chat-code" role="img" aria-label="Code mode" title="Code mode">›_</span>
                 </template>
                 <!-- Project plus a status phrase read from the same signals
                      that sorted the row into its tier, so the sub-line can
                      never claim more than the tier heading above it. -->
                 <template #sub>
-                  <span v-if="store.projectFor(chat.chat_id)?.name" class="home-chat-project">{{ store.projectFor(chat.chat_id)?.name }}</span>
+                  <!-- One group, so the status's separator still follows its
+                       sibling. Code mode is the project's: the glyph follows
+                       the project name, and the repository is named in text
+                       for AT. -->
+                  <span v-if="store.projectFor(chat.chat_id)?.name" class="home-chat-project-group">
+                    <span class="home-chat-project">{{ store.projectFor(chat.chat_id)?.name }}</span>
+                    <template v-if="inCodeMode(store.projectFor(chat.chat_id)?.repo)">
+                      <CodeMark :repo="store.projectFor(chat.chat_id)?.repo" />
+                      <span class="sr-only">, {{ projectCodeTitle(store.projectFor(chat.chat_id)!.repo!) }}</span>
+                    </template>
+                  </span>
                   <span class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
                   <span v-if="chat.local === false" class="remote-chip">remote</span>
                 </template>
@@ -188,6 +197,7 @@
 import { computed, ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
+import { isCareChat } from '../lib/automationWorkspace'
 import { ageBucket, chatActivityTimestamp, groupHomeTiers, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import { activeInsightSummary, type MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
@@ -197,7 +207,8 @@ import { classifyError } from '../lib/errorAttribution'
 import { DEFAULT_WORKSPACE_COLOR, colorForWorkspace, type WorkspaceColorId } from '../lib/workspaceColors'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTaskSignalsStore } from '../stores/taskSignals'
-import { inCodeMode } from '../lib/repo'
+import { inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import ListRow from './ListRow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -213,11 +224,18 @@ const emit = defineEmits<{
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const taskSignals = useTaskSignalsStore()
+// The Workspace care run's chat has its own entry (Memory > Workspace care and
+// Home's care signal), so it is not a Home chat. The one exception is a run
+// that needs the person (a permission or question card, a failed turn): Home
+// never hides those, and the care signal carries only the report's findings.
+const homeChats = computed<ChatInfo[]>(() => store.activeChatsAll.filter(
+  chat => !isCareChat(chat) || store.chatNeedsYou(chat.chat_id),
+))
 // A pass is no longer a chat row, so the memory-insight rail is the only thing
 // left that says memory work is happening. Without it a workspace whose only
 // activity is a running pass would read as empty.
 const hasHomeActivity = computed(() => (
-  store.activeChatsAll.length > 0 || store.memoryInsightRows.length > 0
+  homeChats.value.length > 0 || store.memoryInsightRows.length > 0
 ))
 const lanesEl = ref<HTMLElement | null>(null)
 const laneElements = ref<Record<string, HTMLElement>>({})
@@ -278,7 +296,7 @@ const insightsByWorkspace = computed(() => groupInsightsByWorkspace(store.memory
 const lanes = computed<HomeLane[]>(() => {
   const grouped = new Map<string, ChatInfo[]>()
   const unknown: ChatInfo[] = []
-  for (const chat of store.activeChatsAll) {
+  for (const chat of homeChats.value) {
     const workspace = store.projectFor(chat.chat_id)?.workspace
     if (!workspace) {
       unknown.push(chat)
@@ -1069,10 +1087,9 @@ defineExpose({ onArrow })
   white-space: nowrap;
 }
 
-/* The sidebar's task and code marks (ProjectSidebar `.chat-task-tag`,
-   `.chat-code-tag`): a checkbox glyph and a mono `›_` after the title. */
-.home-chat-task,
-.home-chat-code {
+/* The sidebar's task mark (ProjectSidebar `.chat-task-tag`): a checkbox glyph
+   after the title. */
+.home-chat-task {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
@@ -1080,12 +1097,16 @@ defineExpose({ onArrow })
   color: var(--fg3);
 }
 
-.home-chat-code {
-  font: 700 calc(11px * var(--font-scale))/1 var(--font-mono);
-  letter-spacing: -0.04em;
+.home-chat-project-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
 }
 
-.home-chat-project + .home-chat-status::before {
+.home-chat-project-group + .home-chat-status::before {
   content: '·';
   margin-right: 6px;
   color: var(--fg3);

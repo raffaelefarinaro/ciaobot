@@ -17,6 +17,7 @@ import { nextTick } from 'vue'
 import MemoryMapView from '../MemoryMapView.vue'
 import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
+import { fitCameraFor } from '../../lib/graphLayout'
 
 const apiGet = vi.hoisted(() => vi.fn())
 const apiPost = vi.hoisted(() => vi.fn())
@@ -24,6 +25,13 @@ const apiPost = vi.hoisted(() => vi.fn())
 vi.mock('../../lib/api', () => ({
   api: { get: apiGet, post: apiPost, patch: vi.fn(), del: vi.fn() },
 }))
+
+// Real layout maths, but observable: the camera tests below read what the
+// view asked it to frame.
+vi.mock('../../lib/graphLayout', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/graphLayout')>()
+  return { ...actual, fitCameraFor: vi.fn(actual.fitCameraFor) }
+})
 
 const Stub = { template: '<div />' }
 // The note tile is the pinned-file panel, which fetches and renders the file;
@@ -211,12 +219,18 @@ describe('MemoryMapView keyboard and touch access', () => {
     expect(wrapper.find('.page-rail').exists()).toBe(false)
     const stats = wrapper.get('.mm-toolbar-stats').text()
     expect(stats).toContain('2 notes')
-    expect(stats).toContain('1 links')
+    expect(stats).toContain('1 link')
+    expect(stats).not.toContain('1 links')
     // One orphan menu replaces the two toggle buttons.
     const filter = wrapper.get<HTMLSelectElement>('#mm-orphan-filter')
     expect(filter.findAll('option').map(o => o.text())).toEqual(['All notes', 'Linked only', 'Orphans only'])
     await filter.setValue('only')
     expect(useMemoryMapStore().orphanFilter).toBe('only')
+    // The notes figure follows the filter; links and unlinked stay the vault's
+    // own totals, so "Orphans only" does not claim the vault has no links.
+    const filtered = wrapper.get('.mm-toolbar-stats').text()
+    expect(filtered).toContain('0 notes')
+    expect(filtered).toContain('1 link')
     wrapper.unmount()
   })
 
@@ -613,8 +627,8 @@ describe('MemoryMapView sections', () => {
     expect(mm.section).toBe('unsure')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     const panel = wrapper.get('.mu')
-    expect(panel.findAll('.mu-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
-    expect(panel.text()).toContain('Approved: applied by the next care run.')
+    expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
+    expect(panel.text()).toContain('Approved, not saved yet')
     // The rail: how it works, with the counts, and the Always loaded window.
     const rail = wrapper.get('.mm-review-rail')
     expect(rail.findAll('.docked-window').length).toBe(2)
@@ -629,7 +643,28 @@ describe('MemoryMapView sections', () => {
       : base(url)))
     const { wrapper } = await mountSection('unsure')
     expect(wrapper.get('.mu').text()).toContain('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.')
-    expect(wrapper.find('.mu-row').exists()).toBe(false)
+    expect(wrapper.find('.rq-row').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows the skill suggestions on /memory/skills, read through /api/memory/skill-proposals, with no rail', async () => {
+    const base = apiGet.getMockImplementation()!
+    apiGet.mockImplementation((url: string) => (url.startsWith('/api/memory/skill-proposals')
+      ? Promise.resolve({
+        workspace: 'personal', found: true, counts: { waiting: 1 }, skipped: 0, truncated: false,
+        items: [{
+          path: 'Workspace/Proposals/ask-dates.md', open_path: 'memory-vault/personal/Workspace/Proposals/ask-dates.md',
+          withheld: false, type: 'skill-edit', target: 'weekly-summary', title: 'Ask for the dates first', summary: '',
+          rationale: '', proposed_change: 'Ask first.', evidence: [], created: '2026-11-26', status: 'draft', body: '', problems: [],
+        }],
+      })
+      : base(url)))
+    const { wrapper, mm } = await mountSection('skills')
+    expect(mm.section).toBe('skills')
+    expect(wrapper.get('.pane-header').text()).toContain('Memory · Skills')
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/skill-proposals?workspace=personal')
+    expect(wrapper.get('.msk').findAll('.rq-row-title').map(t => t.text())).toEqual(['Ask for the dates first'])
+    expect(wrapper.find('.mm-review-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -760,16 +795,71 @@ describe('MemoryMapView stale notes', () => {
     wrapper.unmount()
   })
 
-  it('counts the stale notes in the toolbar as plain text', async () => {
+  it('counts the stale notes in the toolbar and offers them as a filter', async () => {
     const wrapper = await mountView('/memory/map')
     await flushPromises()
     await nextTick()
 
     const mm = useMemoryMapStore()
     expect(mm.staleNotes.map(n => n.title)).toEqual(['Old', 'Untouched'])
-    const stat = wrapper.get('.mm-toolbar-stale')
-    expect(stat.text()).toContain('2')
-    expect(stat.element.tagName).toBe('SPAN')
+    const button = wrapper.get('button.mm-toolbar-stale')
+    expect(button.text()).toContain('2')
+    expect(button.attributes('aria-pressed')).toBe('false')
+    // The accessible name starts with the visible words (label in name).
+    expect(button.attributes('aria-label')).toBe('2 unchecked: show only these notes')
+    expect(button.attributes('title')).toBe('Notes not checked for a long time: show only these')
+
+    await button.trigger('click')
+    expect(mm.staleFilter).toBe(true)
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-label')).toBe('2 unchecked: show all notes')
+    // Two notes of the vault's three are on screen: the notes figure follows
+    // the filter, the unchecked figure keeps saying how many there are.
+    expect(wrapper.get('.mm-toolbar-stats').text()).toContain('2 notes')
+    expect(button.text()).toContain('2')
+    expect(mm.visibleNodes.map(n => n.id).sort()).toEqual(['old', 'untouched'])
+
+    await button.trigger('click')
+    expect(mm.staleFilter).toBe(false)
+    expect(mm.visibleNodes).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('re-frames the camera on the unchecked notes when the filter turns on and off', async () => {
+    const wrapper = await mountView('/memory/map')
+    await flushPromises()
+    await nextTick()
+    const fit = vi.mocked(fitCameraFor)
+    const framed = () => fit.mock.calls.at(-1)![0].map(n => n.id).sort()
+    expect(framed()).toEqual(['fresh', 'old', 'untouched'])
+
+    fit.mockClear()
+    await wrapper.get('button.mm-toolbar-stale').trigger('click')
+    await flushPromises()
+    expect(framed()).toEqual(['old', 'untouched'])
+
+    fit.mockClear()
+    await wrapper.get('button.mm-toolbar-stale').trigger('click')
+    await flushPromises()
+    expect(framed()).toEqual(['fresh', 'old', 'untouched'])
+    wrapper.unmount()
+  })
+
+  it('keeps the button while the filter is on and drops the filter with the last unchecked note', async () => {
+    const wrapper = await mountView('/memory/map')
+    await flushPromises()
+    await nextTick()
+    const mm = useMemoryMapStore()
+    await wrapper.get('button.mm-toolbar-stale').trigger('click')
+    expect(mm.staleFilter).toBe(true)
+
+    // Every unchecked note is a plain note: leaving that category out leaves
+    // no unchecked note, so nothing could turn the filter off by hand.
+    mm.toggleCategory('note')
+    await nextTick()
+    expect(mm.staleNotes).toHaveLength(0)
+    expect(mm.staleFilter).toBe(false)
+    expect(wrapper.find('button.mm-toolbar-stale').exists()).toBe(false)
     wrapper.unmount()
   })
 })

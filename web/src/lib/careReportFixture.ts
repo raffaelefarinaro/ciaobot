@@ -13,10 +13,10 @@ function step(id: string, state: CareStep['state'], what: string, evidence = '',
   return { id, state, what, evidence, verify, step_file: state === 'open' ? '' : `/stock/references/${id}.md` }
 }
 
-/** A needs-you item as the route sends it: vault path, viewer path, proposal status. */
-export function need(title: string, detail: string, path = '', proposalStatus = ''): CareNeed {
+/** A needs-you item as the route sends it: vault path, viewer path, proposal status, report section. */
+export function need(title: string, detail: string, path = '', proposalStatus = '', section = ''): CareNeed {
   const viewer = path && path !== 'AGENTS.md' ? `memory-vault/${CARE_WORKSPACE}/${path}` : ''
-  return { title, detail, path, open_path: viewer, proposal_status: proposalStatus }
+  return { title, detail, path, open_path: viewer, section, proposal_status: proposalStatus }
 }
 
 /** The proposal the needs-you fixture points at. */
@@ -68,9 +68,9 @@ export const careReports = {
     weekly_done: '2026-11-27',
     needs_you: [
       need('A proposal would trim your guide: it removes an outdated status section and a repeated folder path.', 'Choose Review proposal, then Approve or Reject.', CARE_PROPOSAL_PATH, 'draft'),
-      need('Your always-loaded memory is nearly full (98% and 95%) and everything in it still matters.', 'Choose Optimize to trim it together.', 'AGENTS.md'),
-      need('13 suggestions are waiting in Unsure, such as which brief template to keep, a project\'s status and a new People page.', 'Open Memory > Unsure and approve or reject them.', 'Workspace/Unsure.md'),
-      need('4 notes need a decision the run cannot make alone, such as two notes for one person.', 'Choose Fix with a chat to go through them.', 'Workspace/Care-Report.md'),
+      need('Your always-loaded memory is nearly full (112% and 104%) and everything in it still matters.', 'Decide what to trim.', 'AGENTS.md'),
+      need('Suggestions are waiting for your decision.', 'Open Memory > Unsure and approve or reject them.', 'Workspace/Unsure.md'),
+      need('Links in People/User.md and 3 other notes point outside this vault.', 'Decide whether each should stay or be removed.', 'People/User.md', '', 'Hygiene'),
     ],
     notes: [
       'Re-checking older notes did not finish; it tries again on the next run.',
@@ -112,6 +112,18 @@ export const careReports = {
       step('guide-review', 'open', 'review the guide body (weekly due)'),
     ],
     running: { since: '2026-11-27T06:00:00+00:00', step: 'learnings', index: 3, total: 6 },
+  }),
+  // A run just started: Care-Report.md on disk is still the previous run's, written before it started.
+  runningStale: base({
+    steps: [
+      step('unsure', 'done', 'apply ticked Unsure lines', 'Nothing due'),
+      step('hygiene', 'blocked', 'vault index and audit', 'cannot write INDEX.md'),
+    ],
+    needs_you: [
+      need('Suggestions are waiting for your decision.', 'Open Memory > Unsure and approve or reject them.', 'Workspace/Unsure.md'),
+    ],
+    notes: ['Re-checking older notes did not finish.'],
+    running: { since: '2026-11-27T17:52:00Z', step: '', index: 0, total: 0 },
   }),
   never: base({
     status: 'missing', modified_at: '', updated: '', weekly_done: '', steps: [],

@@ -3,9 +3,6 @@
     <button v-if="proposalPath" type="button" class="mc-back" @click="closeProposal">
       <span aria-hidden="true">‹</span> Workspace care
     </button>
-    <RouterLink v-else class="mc-back" :to="memorySectionPath('map')">
-      <span aria-hidden="true">‹</span> Memory
-    </RouterLink>
     <h2 id="mc-title" ref="titleEl" class="mc-title" tabindex="-1">{{ proposalPath ? 'Review proposal' : 'Workspace care' }}</h2>
     <p v-if="!proposalPath" class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
 
@@ -28,12 +25,20 @@
             v-for="(step, i) in report.steps"
             :key="i"
             class="mc-seg"
-            :class="`mc-seg--${stepGlyph(step, report.running)}`"
+            :class="stale ? 'mc-seg--wait' : `mc-seg--${stepGlyph(step, report.running)}`"
           />
         </div>
       </div>
 
+      <!-- What the run changed, counted from the undo log and the skill suggestions of its day. -->
+      <p v-if="runChanges !== null" class="mc-changes" data-care-changes>
+        <span>{{ runChanges }}</span>
+        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">See changes <span aria-hidden="true">→</span></RouterLink>
+      </p>
+
       <p class="mc-status" role="status">{{ status }}</p>
+      <!-- The run replaces the report in its first step: until it has, the file is the previous run's and none of it is shown as current. -->
+      <p v-if="stale && lastRun" class="mc-note mc-last-run">{{ lastRun }}</p>
       <p v-if="care.error" class="mc-note">Could not refresh the report. Showing the last one read.</p>
 
       <section v-if="needs.length" class="mc-section" aria-labelledby="mc-needs-title">
@@ -45,24 +50,40 @@
               <p class="mc-need-title">{{ item.title }}</p>
               <p v-if="item.detail" class="mc-need-detail">{{ item.detail }}</p>
               <div class="mc-need-actions">
+                <!-- A proposal, Unsure and the guide each have one destination that resolves the item. -->
                 <button
-                  v-if="needActionLabel(needAction(item))"
+                  v-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
                   type="button"
                   class="btn-small mc-action"
                   :class="{ 'btn-primary': needAction(item) === 'proposal' }"
-                  :aria-label="`${needActionLabel(needAction(item))}: ${item.title}`"
+                  :aria-label="`${actionLabel(item)}: ${item.title}`"
                   :data-path="item.path"
                   @click="act(item)"
-                >{{ needActionLabel(needAction(item)) }}</button>
-                <!-- Optimize already opens a chat about the guide; a second one would repeat it. -->
+                >{{ actionLabel(item) }}</button>
+                <!-- Any other item is talked through: with its note pinned when it names one. -->
                 <button
-                  v-if="needAction(item) !== 'optimize'"
+                  v-else-if="needChat(item) !== 'none'"
                   type="button"
-                  class="mc-link mc-fix"
+                  class="btn-small mc-action mc-chat"
+                  :class="{ 'btn-primary': needChat(item) === 'decide' }"
                   :disabled="fixing !== ''"
-                  :aria-label="`Fix with a chat: ${item.title}`"
-                  @click="fixNeed(item, i)"
-                >{{ fixing === `need:${i}` ? 'Opening…' : 'Fix with a chat' }}</button>
+                  :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
+                  @click="chatNeed(item, i)"
+                >{{ fixing === `need:${i}` ? 'Opening…' : needChatLabel(needChat(item)) }}</button>
+                <button
+                  v-if="needChat(item) === 'decide'"
+                  type="button"
+                  class="mc-link mc-link--quiet mc-open"
+                  :aria-label="`Open note: ${item.title}`"
+                  @click="act(item)"
+                >Open note</button>
+                <button
+                  v-if="needHasDetails(item)"
+                  type="button"
+                  class="mc-link mc-link--quiet mc-details"
+                  :aria-label="`See details: ${item.title}`"
+                  @click="seeDetails(item)"
+                >See details</button>
               </div>
             </div>
           </li>
@@ -71,7 +92,7 @@
       <p v-else-if="calmWords" class="mc-calm">{{ calmWords }}</p>
 
       <details
-        v-if="report.steps.length"
+        v-if="report.steps.length && !stale"
         class="mc-disclosure"
         :open="stepsOpen"
         @toggle="onToggle($event, 'steps')"
@@ -109,7 +130,7 @@
       </details>
 
       <details
-        v-if="report.notes.length"
+        v-if="report.notes.length && !stale"
         class="mc-disclosure"
         :open="notesOpen"
         @toggle="onToggle($event, 'notes')"
@@ -123,47 +144,30 @@
           <li v-for="(note, i) in report.notes" :key="i">{{ note }}</li>
         </ul>
       </details>
-
-      <div class="mc-foot">
-        <span class="mc-foot-note">{{ weeklyWords }}</span>
-        <span class="mc-foot-actions">
-          <button
-            v-if="report.schedule"
-            type="button"
-            class="mc-link"
-            :disabled="care.starting || !!report.running"
-            @click="runAgain"
-          >{{ care.starting ? 'Starting…' : report.running ? 'Running…' : report.status === 'missing' ? 'Run care now' : 'Run care again' }}</button>
-          <button
-            type="button"
-            class="mc-link"
-            :disabled="report.status === 'missing'"
-            :title="`Open ${report.report_path}`"
-            @click="openReport"
-          >Open Care-Report.md</button>
-        </span>
-      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
 import CareProposalReview from './CareProposalReview.vue'
 import {
-  careFixSeed, careGlyph, careNeedFixSeed, careState, careSummaryMeta, careSummaryTitle, dayWords, needAction,
-  needActionLabel, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,
+  careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
+  needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,
   stepWord, type CareNeed, type CareStep,
 } from '../lib/careReport'
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { startMemoryOptimizeChat } from '../lib/memoryOptimize'
+import { careRunWords } from '../lib/changesFeed'
 import { useCareReportStore } from '../stores/careReport'
+import { useChangesStore } from '../stores/changes'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { memorySectionPath } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
+import { useUnsureStore } from '../stores/unsure'
 
 /**
  * Memory → Workspace care: the last care run as the report file states it.
@@ -174,16 +178,20 @@ import { useProjectStore } from '../stores/projects'
  */
 const store = useProjectStore()
 const care = useCareReportStore()
+const unsure = useUnsureStore()
 const fileViewer = useFileViewerStore()
 const route = useRoute()
 const router = useRouter()
 
-watch(() => store.activeWorkspace, ws => care.show(ws), { immediate: true })
+const changes = useChangesStore()
+watch(() => store.activeWorkspace, ws => { care.show(ws); unsure.show(ws); changes.show(ws) }, { immediate: true })
 let release: () => void = () => {}
 onMounted(() => {
   release = care.attach()
   // Opening the page re-reads it: the run may have moved since Home read it.
   void care.refresh()
+  void unsure.refresh()
+  void changes.refresh()
 })
 onBeforeUnmount(() => release())
 
@@ -191,13 +199,22 @@ const report = computed(() => (care.report && care.report.workspace === store.ac
 const glyph = computed(() => (report.value ? careGlyph(careState(report.value)) : 'open'))
 const summaryTitle = computed(() => (report.value ? careSummaryTitle(report.value) : ''))
 const summaryMeta = computed(() => (report.value ? careSummaryMeta(report.value) : ''))
-const needs = computed(() => (report.value ? openNeeds(report.value) : []))
+const stale = computed(() => (report.value ? careReportIsStale(report.value) : false))
+const lastRun = computed(() => (report.value ? careLastRunWords(report.value) : ''))
+const needs = computed(() => (report.value && !stale.value ? openNeeds(report.value) : []))
+/** Unsure lines waiting for the person now: the live count the sidebar badge shows, 0 until read. */
+const unsureWaiting = computed(() => (unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0))
+/** An item's destination button: the report's sentence is a snapshot, so the Unsure button carries the live count. */
+function actionLabel(item: CareNeed): string {
+  return needActionLabel(needAction(item), unsureWaiting.value)
+}
 /**
  * A finished or stopped run with nothing left for the person says so in one
  * line. A run that stopped does not claim all is well: its blocked steps, with
  * their Fix buttons, are open below.
  */
 const calmWords = computed(() => {
+  if (stale.value) return 'Care is starting. Results appear here as steps finish.'
   switch (report.value ? careState(report.value) : 'never') {
     case 'complete': return 'Nothing needs you.'
     case 'blocked': return 'Nothing needs your decision. Some steps did not finish; they are below.'
@@ -205,11 +222,18 @@ const calmWords = computed(() => {
     default: return ''
   }
 })
-const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
-const weeklyWords = computed(() => {
-  const day = report.value ? dayWords(report.value.weekly_done) : ''
-  return day ? `Weekly checks last done ${day}` : 'Weekly checks not done yet'
+/**
+ * The run's changes in one line, only for the report this page shows (the feed
+ * read the same file) and only once the run has rewritten it; null hides it.
+ */
+const runChanges = computed(() => {
+  const r = report.value
+  const feed = changes.feed && changes.feed.workspace === store.activeWorkspace ? changes.feed : null
+  const run = feed?.care_run
+  if (!r || stale.value || !run || run.at !== r.modified_at) return null
+  return careRunWords(run) || 'No lines replaced or removed'
 })
+const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
 
 const retryWords = computed(() => (report.value?.weekly_retry ?? [])
   .map(r => `${stepName(r.id)} (run ${r.runs} of 3)`).join(', '))
@@ -271,12 +295,12 @@ watch(proposalPath, async (now, before) => {
   ;(back ?? titleEl.value)?.focus()
 })
 
-/** Open a vault file only once the engine serves it; a gone file gets a calm line. */
-async function openChecked(path: string): Promise<void> {
+/** Open a vault file (at a heading, if named) only once the engine serves it; a gone file gets a calm line. */
+async function openChecked(path: string, heading = ''): Promise<void> {
   try {
     const resp = await fetch(`/api/workspace-file?exact=1&path=${encodeURIComponent(path)}`, { credentials: 'same-origin' })
     if (resp.ok) {
-      void fileViewer.open(path)
+      void (heading ? fileViewer.open(path, null, '', heading) : fileViewer.open(path))
       return
     }
     status.value = resp.status === 404
@@ -285,16 +309,6 @@ async function openChecked(path: string): Promise<void> {
   } catch {
     status.value = 'That file cannot be opened right now.'
   }
-}
-
-async function runAgain(): Promise<void> {
-  status.value = ''
-  const { message } = await care.runAgain()
-  status.value = message
-}
-
-function openReport(): void {
-  if (report.value) void fileViewer.open(report.value.report_path)
 }
 
 async function act(item: CareNeed): Promise<void> {
@@ -319,15 +333,25 @@ async function act(item: CareNeed): Promise<void> {
   if (item.open_path) await openChecked(item.open_path)
 }
 
-async function fixNeed(item: CareNeed, index: number): Promise<void> {
+/** The report, opened at the heading that holds the item's details (its top when it names none). */
+async function seeDetails(item: CareNeed): Promise<void> {
+  const current = report.value
+  if (current) await openChecked(current.report_path, item.section)
+}
+
+/**
+ * Decide in a chat pins the item's note and asks what to do; Fix with a chat
+ * has no note, so it pins the report the item came from.
+ */
+async function chatNeed(item: CareNeed, index: number): Promise<void> {
   const current = report.value
   if (!current || fixing.value) return
   fixing.value = `need:${index}`
   try {
     await startFileDiscussion(store, {
       path: item.open_path || current.report_path,
-      seed: careNeedFixSeed(current, item),
-      title: `Care: ${item.title.replace(/[.:]+$/, '').slice(0, 60)}`,
+      seed: careNeedSeed(current, item),
+      title: careNeedChatTitle(item),
       workspace: current.workspace,
     })
   } finally {
@@ -343,7 +367,7 @@ async function fix(step: CareStep): Promise<void> {
     await startFileDiscussion(store, {
       path: current.report_path,
       seed: careFixSeed(current, step),
-      title: `Fix care step: ${step.id}`,
+      title: `Care: ${stepName(step.id)}`,
       workspace: current.workspace,
     })
   } finally {
@@ -413,8 +437,21 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
 .mc-seg--done { background: var(--success); }
 .mc-seg--blocked { background: var(--warning); }
 .mc-seg--running { background: var(--accent); }
+/* A run that has not rewritten the report yet: dashed, so no step reads as done or blocked. */
+.mc-seg--wait { background: repeating-linear-gradient(90deg, var(--fg3) 0 4px, transparent 4px 8px); opacity: 0.6; }
 
 .mc-status { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
+.mc-changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-base);
+}
+.mc-changes-link { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--accent); font-weight: 600; text-decoration: none; }
 .mc-status:empty { display: none; }
 
 .mc-section { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); }
@@ -467,7 +504,7 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
 .mc-need-detail, .mc-step-line { margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .mc-action { margin-top: var(--space-1); min-height: var(--touch); }
 .mc-need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
-.mc-fix { margin-top: var(--space-1); }
+.mc-open, .mc-details { margin-top: var(--space-1); }
 /* Straight after the summary there is already a rule: no second one. */
 .mc-status:empty + .mc-disclosure { border-top: 0; margin-top: 0; }
 .mc-steps { border-top: 1px solid var(--border); }
@@ -485,16 +522,6 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
 }
 .mc-step-state { color: var(--fg3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.9; }
 
-.mc-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-  padding-top: var(--space-2);
-}
-.mc-foot-note { color: var(--fg3); font-size: var(--text-sm); }
-.mc-foot-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .mc-link {
   min-height: var(--touch);
   padding: 0;
@@ -508,5 +535,8 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
 @media (pointer: coarse) { .mc-link { min-width: var(--touch); } }
 .mc-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .mc-link:disabled { color: var(--fg3); cursor: default; }
+/* A secondary way beside an item's button: quiet until hovered. */
+.mc-link--quiet { color: var(--fg2); font-weight: 600; }
+.mc-link--quiet:hover:not(:disabled) { color: var(--fg); }
 .mc-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 </style>

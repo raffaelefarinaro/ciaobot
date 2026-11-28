@@ -92,7 +92,6 @@ from ciao.web.routes_api import (
     create_project,
     create_project_chat,
     create_schedule,
-    debug_issues,
     desktop_drop_import,
     handover_merge,
     image_blob,
@@ -154,12 +153,15 @@ from ciao.web.routes_api import (
     vault_delete_note,
     vault_graph,
     care_report,
+    memory_changes,
     unsure_list,
+    skill_proposals,
     vault_markdown_paths,
     system_prompt,
     workspace_binary,
     workspace_dir,
     workspace_file,
+    workspace_file_path,
     workspace_html,
     workspace_file_write,
     workspace_image,
@@ -438,6 +440,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # Host file viewer/editor. Absolute paths are intentional; endpoints
         # enforce type and size allowlists rather than a workspace sandbox.
         Route("/api/workspace-file", workspace_file, methods=["GET"]),
+        Route("/api/workspace-file-path", workspace_file_path, methods=["GET"]),
         # Read-only folder listing, confined to named roots (see workspace_dir).
         Route("/api/workspace-dir", workspace_dir, methods=["GET"]),
         Route("/api/system-prompt", system_prompt, methods=["GET"]),
@@ -450,6 +453,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/vault/graph", vault_graph, methods=["GET"]),
         Route("/api/care-report", care_report, methods=["GET"]),
         Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
+        Route("/api/memory/changes", memory_changes, methods=["GET"]),
+        Route("/api/memory/skill-proposals", skill_proposals, methods=["GET"]),
         Route("/api/vault/note", vault_delete_note, methods=["DELETE"]),
         Route("/api/workspace-image", workspace_image, methods=["GET"]),
         Route("/api/workspace-binary", workspace_binary, methods=["GET"]),
@@ -528,8 +533,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/tasks/{task_id}", task_get, methods=["GET"]),
         Route("/api/tasks/{task_id}", task_update, methods=["PATCH"]),
         Route("/api/tasks/{task_id}", task_delete, methods=["DELETE"]),
-        # Runtime issue report (dev mode only) — Settings → Debug card
-        Route("/api/debug/issues", debug_issues, methods=["GET"]),
         # Slash commands (project + user level)
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         # Agent-facing instruction, subagent, and command assets.

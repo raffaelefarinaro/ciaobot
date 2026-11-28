@@ -6,12 +6,17 @@ The process table is a fake here: nothing is signalled and no real process is st
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ciao import shell_wake
 from ciao.models import ToolUseEvent
 from ciao.providers.acp import session as session_module
+from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
+from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.session import AcpSession
 from ciao.providers.acp.shell_liveness import MAX_TRACKED, ShellLiveness
 
@@ -73,6 +78,7 @@ def _session_stub() -> AcpSession:
     session._shells = ShellLiveness()
     session._shell_task = None
     session._shell_commands = {}
+    session._subagent_calls = {}
     session._deferred_ends = []
     session._end_tasks = set()
     session._ended_shells = {}
@@ -286,3 +292,137 @@ def test_an_echoed_pid_and_path_in_command_output_are_never_tracked() -> None:
     results = [e for e in events if getattr(e, "type", "") == "tool_result"]
     assert results, events
     assert all(e.shell_pid is None and e.output_path == "" for e in results)
+
+
+# -- a background subagent's end is named as a subagent, not a shell ------------------------
+
+_SUBAGENT_RUN = Path(__file__).parent / "fixtures" / "acp" / "opencode_subagent_run.jsonl"
+_CHILD_METHOD = "opencode/session/child_update"
+
+
+@pytest.mark.asyncio
+async def test_an_opencode_background_subagent_ends_with_a_subagent_notice(tmp_path: Path) -> None:
+    # The captured OpenCode wire run: the subagent's launch is acknowledged as running, and the
+    # child's terminal status ends it after the prompt. Its notice must not read as a shell.
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
+    session = _session_stub()
+    ended: list[Any] = []
+    session._touch_late = lambda events, *, substantive: ended.extend(events)  # type: ignore[method-assign]
+    for line in _SUBAGENT_RUN.read_text(encoding="utf-8").splitlines():
+        message = json.loads(line)
+        if message.get("method") == "session/update":
+            events = normalizer.feed(message["params"]["update"])
+        elif message.get("method") == _CHILD_METHOD:
+            events = provider.ext_update(normalizer, _CHILD_METHOD, message["params"])
+        else:
+            continue
+        session._finish_shells(events)
+        session._track_shells(events)
+    await _settle_ends(session)
+
+    (end,) = [event for event in ended if event.type == "shell_finished"]
+    assert (end.tool_use_id, end.subagent, end.command) == (
+        "call_6dad53e1b72a40bab9ed61ca", True, "[general] Sleep 5 then reply done",
+    )
+    head = shell_wake.shell_finished_prompt([end]).splitlines()[2]
+    assert head.startswith("— subagent [general] Sleep 5 then reply done (ran ")
+    assert "shell" not in head
+    assert not session._subagent_calls and not session._shells.tracking
+
+
+def test_a_background_shell_keeps_its_command_label() -> None:
+    session = _session_stub()
+    session._track_shells([ToolUseEvent(
+        type="tool_use", tool_name="shell", tool_input="npm run dev", tool_use_id="call-sh",
+        shell=True, shell_background=True,
+    )])
+    session._track_shells([ToolUseEvent(type="tool_result", tool_use_id="call-sh", background=True)])
+    shell = session._shells.release("call-sh")
+    assert shell is not None and (shell.command, shell.subagent) == ("npm run dev", False)
+
+
+def test_a_background_subagent_is_tracked_but_not_counted_as_a_running_shell() -> None:
+    shells = ShellLiveness()
+    shells.track_unpolled("call-agent", command="[general] Curate", subagent=True)
+    shells.track_unpolled("call-sh", command="make")
+    assert shells.tracking and shells.count == 1
+    shells.release("call-sh")
+    assert shells.tracking and shells.count == 0
+
+
+# -- a subagent launched by OpenCode's own continuation: only its child session reaches us -----
+
+# Shapes from a real Workspace care run: after subagent A finished, OpenCode's continuation
+# launched subagent B, and no subagent call for B reached the client, only B's child session.
+_CONTINUATION = Path(__file__).parent / "fixtures" / "acp" / "opencode_continuation_subagent.jsonl"
+_CHILD_B = "child:ses_dde8ee974ffeWXuOEWEM82ZMrG"
+
+
+def _feed(session: AcpSession, provider: OpencodeAcpProvider, normalizer: UpdateNormalizer, line: str) -> None:
+    message = json.loads(line)
+    if message.get("method") == "session/update":
+        events = normalizer.feed(message["params"]["update"])
+    elif message.get("method") == _CHILD_METHOD:
+        events = provider.ext_update(normalizer, _CHILD_METHOD, message["params"])
+    else:
+        return
+    session._finish_shells(events)
+    session._track_shells(events)
+
+
+@pytest.mark.asyncio
+async def test_a_child_no_call_claims_is_background_work_until_it_ends(tmp_path: Path) -> None:
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
+    session = _session_stub()
+    ended: list[Any] = []
+    session._touch_late = lambda events, *, substantive: ended.extend(events)  # type: ignore[method-assign]
+    # Turn 1: subagent A is launched by a call and finishes.
+    for line in _SUBAGENT_RUN.read_text(encoding="utf-8").splitlines():
+        _feed(session, provider, normalizer, line)
+    await _settle_ends(session)
+    assert not session.background_shells_running
+
+    lines = _CONTINUATION.read_text(encoding="utf-8").splitlines()
+    for line in lines[:-1]:
+        _feed(session, provider, normalizer, line)
+    # B runs: its child session is the only sign, and it counts as background work.
+    assert session.background_shells_running
+    assert session.running_shells == 0  # a subagent, not a shell
+
+    _feed(session, provider, normalizer, lines[-1])
+    await _settle_ends(session)
+    assert not session.background_shells_running
+    ends = [event for event in ended if event.type == "shell_finished"]
+    assert [(event.tool_use_id, event.subagent, event.command) for event in ends][-1] == (
+        _CHILD_B, True, "Review recent memory",
+    )
+
+
+def test_a_child_claimed_after_its_own_node_opened_closes_that_node_too(tmp_path: Path) -> None:
+    # The child's title did not match the call's description, so it opened its own node; the
+    # launch acknowledgement then claimed it. Its end must close both, or the node stays running.
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_root")
+    session = _session_stub()
+    session._touch_late = lambda events, *, substantive: None  # type: ignore[method-assign]
+    created = provider.ext_update(normalizer, _CHILD_METHOD, {
+        "rootSessionId": "ses_root", "childSessionId": "ses_b", "parentSessionId": "ses_root",
+        "depth": 1, "title": "Other", "type": "status", "status": "created",
+    })
+    session._track_shells(created)
+    assert session._shells.tracking
+    normalizer.feed({"sessionUpdate": "tool_call", "toolCallId": "call_a", "name": "subagent", "kind": "think",
+                     "title": "subagent", "rawInput": {"agent": "general", "description": "Scan"}})
+    normalizer.feed({"sessionUpdate": "tool_call_update", "toolCallId": "call_a", "status": "completed",
+                     "rawOutput": {"metadata": {"sessionID": "ses_b", "status": "running"}}})
+    done = provider.ext_update(normalizer, _CHILD_METHOD, {
+        "rootSessionId": "ses_root", "childSessionId": "ses_b", "parentSessionId": "ses_root",
+        "depth": 1, "title": "Other", "type": "status", "status": "completed",
+    })
+    assert {(event.tool_use_id, event.type) for event in done} == {
+        ("child:ses_b", "tool_result"), ("call_a", "tool_result"),
+    }
+    session._finish_shells(done)
+    assert not session._shells.tracking

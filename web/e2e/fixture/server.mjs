@@ -127,7 +127,8 @@ const TRANSCRIPT = [
     sent_at: '2026-01-01T09:53:00Z',
     duration_ms: 60000,
     effective_model: 'synthetic-model',
-    usage: { input_tokens: 18, output_tokens: 6478, context_pct: '39.2%' },
+    // An ACP turn's usage: the engine's percentage beside the adapter's token counts.
+    usage: { input_tokens: 18, output_tokens: 6478, context_used: '78400', context_size: '200000', context_pct: '39.2%' },
     turn_index: 1,
   },
 ]
@@ -715,6 +716,12 @@ const GET_ROUTES = {
   '/api/memory/entity-types': () => ({ workspace: WORKSPACES[0].name, vault: '/fixture/vault', types: MEMORY_CATEGORIES }),
   // Workspace care as a fresh install answers it: no report yet, the care
   // schedule on. A spec that needs another state answers the read itself.
+  // The engine's viewer-path resolution: the fixture has no files, so every
+  // path resolves, relative ones against the install root.
+  '/api/workspace-file-path': (req, url) => {
+    const requested = url.searchParams.get('path') || ''
+    return { path: requested.startsWith('/') ? requested : `/fixture/workspace/${requested}` }
+  },
   '/api/care-report': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return {
@@ -728,10 +735,25 @@ const GET_ROUTES = {
       running: null,
     }
   },
+  // Nothing changed yet; the Changes spec answers the route itself.
+  '/api/memory/changes': (req, url) => {
+    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
+    return {
+      workspace, undo_log: 'missing', undo_log_path: `memory-vault/${workspace}/Workspace/Memory-Consolidations.md`, groups: [],
+      week: { since: '', lines_changed: 0, memory_lines: 0, note_lines: 0, skill_suggestions: 0, chats_processed: 0 },
+      today: { date: '', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 },
+      care_run: null,
+    }
+  },
   // No Unsure list yet; the Unsure spec answers the route itself.
   '/api/memory/unsure': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return { workspace, path: `memory-vault/${workspace}/Workspace/Unsure.md`, found: false, items: [], counts: { waiting: 0, ticked: 0 } }
+  },
+  // No skill suggestions yet; the Skills spec answers the route itself.
+  '/api/memory/skill-proposals': (req, url) => {
+    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
+    return { workspace, found: false, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
   },
   '/api/models': () => ({
     // A realistic picker needs enough options to exercise its own scroll
@@ -788,7 +810,6 @@ const GET_ROUTES = {
     provider_insights_models: {},
     pwa_host: '',
     log_level: '',
-    dev_mode: false,
     app_repo: '',
     server_defaults: { pwa_host: '0.0.0.0', log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
     server_running: { pwa_host: '0.0.0.0', log_level: 'info' },

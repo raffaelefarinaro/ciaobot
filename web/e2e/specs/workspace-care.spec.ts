@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 import { careReports } from '../../src/lib/careReportFixture'
+import { UNSURE_FIXTURE_ITEMS, unsureFixtureList } from '../../src/stories/unsureFixture'
 import type { CareReport } from '../../src/lib/careReport'
 
 /**
@@ -162,6 +163,41 @@ test.describe('Workspace care', () => {
     await expect(page.getByRole('button', { name: 'Fix Hygiene with a chat' })).toBeVisible()
   })
 
+  test('See details opens the report at the item\'s section, scrolled to and marked', async ({ page }) => {
+    await answerCare(page, careReports.needsYou)
+    const filler = Array.from({ length: 60 }, (_, i) => `- [x] step-${i}: something that was done`).join('\n')
+    const report = `# Care report 2026-11-27\n\n${filler}\n\n## What needs you\n\n1. An item.\n\n## Hygiene\n\n- index rebuilt; audit exit 1, 4 findings before, 4 after; fixed 0\n- A link in People/User.md points outside this vault.\n`
+    await page.route(/\/api\/workspace-file\?/, route => route.fulfill({ body: report, contentType: 'text/plain' }))
+    await boot(page, '/memory/care', '.mc-need')
+    await page.locator('.mc-need').nth(3).getByRole('button', { name: /^See details: / }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    const heading = dialog.getByRole('heading', { name: 'Hygiene', exact: true })
+    // The mark stays for the open; the tint is brief and is covered by the viewer's unit test.
+    await expect(heading).toHaveAttribute('data-fv-target', '')
+    await expect(heading).toBeInViewport()
+    await expect(dialog.getByRole('heading', { name: /^Care report/ })).not.toBeInViewport()
+    await page.screenshot({ path: 'test-results/workspace-care-see-details.png' })
+  })
+
+  test('the Unsure item carries no number: its button and the sidebar badge show the live count', async ({ page }) => {
+    await answerCare(page, careReports.needsYou)
+    const list = unsureFixtureList('alpha', UNSURE_FIXTURE_ITEMS)
+    await page.route(/\/api\/memory\/unsure(\?.*)?$/, route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(list),
+    }))
+    await boot(page, '/memory/care', '.mc-need')
+    const waiting = list.counts.waiting
+    expect(waiting).toBeGreaterThan(0)
+    const need = page.locator('.mc-need').nth(2)
+    await expect(need.locator('.mc-need-title')).toHaveText('Suggestions are waiting for your decision.')
+    await expect(need.getByRole('button', { name: /^Open Unsure/ })).toHaveText(`Open Unsure · ${waiting}`)
+    // The same number as the Unsure row in the sidebar.
+    await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveText(String(waiting))
+  })
+
   test('what needs you leads and the steps and notes fold below it', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page, '/memory/care', '.mc-need')
@@ -171,8 +207,15 @@ test.describe('Workspace care', () => {
     await expect(needs.nth(0).getByRole('button', { name: /^Review proposal: / })).toBeVisible()
     await expect(needs.nth(1).getByRole('button', { name: /^Optimize: / })).toBeVisible()
     await expect(needs.nth(2).getByRole('button', { name: /^Open Unsure: / })).toBeVisible()
-    await expect(needs.nth(3).getByRole('button', { name: /^Open report: / })).toBeVisible()
-    await expect(page.getByRole('button', { name: /^Fix with a chat: / })).toHaveCount(3)
+    // A real note is decided in a chat, with Open note and its report section beside it.
+    for (const name of [/^Decide in a chat: /, /^Open note: /, /^See details: /]) {
+      const control = needs.nth(3).getByRole('button', { name })
+      await expect(control).toBeVisible()
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    }
+    // Proposal, guide and Unsure have one destination each and offer no chat.
+    for (const i of [0, 1, 2]) await expect(needs.nth(i).getByRole('button', { name: /^(Decide in|Fix with) a chat: / })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^(Decide in|Fix with) a chat: / })).toHaveCount(1)
     const steps = page.locator('details.mc-disclosure').first()
     await expect(steps).not.toHaveAttribute('open', '')
     await expect(page.locator('.mc-step').first()).toBeHidden()
@@ -195,8 +238,100 @@ test.describe('Workspace care', () => {
   })
 })
 
+test.describe('Workspace care while a run is in progress', () => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    await isolate(page, `care-run-${testInfo.workerIndex}-${testInfo.title}`)
+    await page.setViewportSize(DROPPED)
+  })
+
+  test('a run that has not rewritten the report shows nothing of the previous one', async ({ page }) => {
+    await answerCare(page, careReports.runningStale)
+    await boot(page, '/memory/care', '.mc-summary-title')
+    await expect(page.getByRole('heading', { name: 'Running now' })).toBeVisible()
+    await expect(page.getByText('Care is starting. Results appear here as steps finish.')).toBeVisible()
+    await expect(page.locator('.mc-last-run')).toContainText(/^Previous run: .* · 1 thing needed you$/)
+    await expect(page.locator('.mc-need')).toHaveCount(0)
+    await expect(page.locator('details.mc-disclosure')).toHaveCount(0)
+    await expect(page.locator('.mc-seg--done, .mc-seg--blocked')).toHaveCount(0)
+    // The Daily care window beside the card says Running, dated by the dispatch, and cannot start a second run.
+    const rail = page.locator('section.care-rail')
+    await expect(rail.getByText('Running', { exact: true })).toBeVisible()
+    await expect(rail.getByRole('button', { name: 'Running…' })).toBeDisabled()
+    await page.screenshot({ path: 'test-results/care-look/running-stale.png', fullPage: true })
+  })
+
+  test('once the report is this run\'s, its steps show open', async ({ page }) => {
+    await answerCare(page, careReports.running)
+    await boot(page, '/memory/care', '.mc-step')
+    await expect(page.locator('details.mc-disclosure').first()).toHaveAttribute('open', '')
+    await expect(page.locator('.mc-step')).toHaveCount(6)
+    await expect(page.locator('.mc-last-run')).toHaveCount(0)
+  })
+
+  test('Home says Care is running, not the previous run\'s state', async ({ page }) => {
+    await answerCare(page, careReports.runningStale)
+    await page.setViewportSize(DOCKED)
+    await boot(page)
+    const line = page.locator('.home-review-item--care')
+    await expect(line).toContainText('Care is running')
+    await expect(line).not.toContainText('needs you')
+    await expect(page.locator('.needs-you-row', { hasText: 'Care' })).toHaveCount(0)
+  })
+})
+
+test.describe('Memory page chrome', () => {
+  test('care has its Daily care window beside the card, and no explainer bar or back link; the site link is in the sidebar', async ({ page }, testInfo) => {
+    await isolate(page, `care-chrome-${testInfo.workerIndex}`)
+    await page.setViewportSize(DOCKED)
+    await answerCare(page, careReports.complete)
+    await page.route(/\/api\/schedules$/, route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([{ schedule_id: careReports.complete.schedule!.id, enabled: true, next_run: new Date(Date.now() + 12 * 3_600_000).toISOString() }]),
+    }))
+    await boot(page, '/memory/care', '.mc-summary-title')
+    await expect(page.locator('section.care-rail')).toContainText(/in 1[12]h/)
+    await expect(page.getByRole('button', { name: 'How memory works' })).toHaveCount(0)
+    await expect(page.locator('.mc-back')).toHaveCount(0)
+    const rail = page.locator('section.care-rail')
+    await expect(rail.getByRole('heading', { name: 'Daily care' })).toBeVisible()
+    for (const label of ['Last run', 'Next run', 'Weekly checks']) await expect(rail.getByText(label, { exact: true })).toBeVisible()
+    const card = (await page.locator('.mc-card').boundingBox())!
+    const window = (await rail.boundingBox())!
+    expect(window.x).toBeGreaterThan(card.x + card.width)
+    for (const name of ['Run care again', 'Open Care-Report.md']) {
+      expect((await rail.getByRole('button', { name }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    }
+    const link = page.getByRole('link', { name: /^How memory works/ })
+    await expect(link).toHaveAttribute('href', 'https://www.raffaelefarinaro.com/ciaobot/memory.html')
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    await page.screenshot({ path: 'test-results/care-chrome/care-desktop.png' })
+    await page.goto('/memory/unsure')
+    await expect(page.getByRole('heading', { name: 'How this works' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'How memory works' })).toHaveCount(0)
+    await page.screenshot({ path: 'test-results/care-chrome/unsure-desktop.png' })
+    await page.goto('/memory/categories')
+    await expect(page.getByRole('heading', { name: /categories on/ })).toBeVisible()
+    await page.screenshot({ path: 'test-results/care-chrome/categories-desktop.png' })
+  })
+
+  test('on a phone the window drops below the card', async ({ page }, testInfo) => {
+    await isolate(page, `care-chrome-phone-${testInfo.workerIndex}`)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await answerCare(page, careReports.complete)
+    await boot(page, '/memory/care', '.mc-summary-title')
+    const card = (await page.locator('.mc-card').boundingBox())!
+    const window = (await page.locator('section.care-rail').boundingBox())!
+    expect(window.y).toBeGreaterThanOrEqual(card.y + card.height)
+    const { overflow, culprits } = await horizontalOverflow(page)
+    expect(overflow, JSON.stringify(culprits)).toBeLessThanOrEqual(0)
+  })
+})
+
 test.describe('Workspace care page states, looked at', () => {
   const states = {
+    'running-stale': careReports.runningStale,
     'needs-you': careReports.needsYou,
     'nothing-needs-you': careReports.complete,
     running: careReports.running,
@@ -218,18 +353,6 @@ test.describe('Workspace care page states, looked at', () => {
       }
     }
   }
-})
-
-test.describe('Workspace care under reduced motion', () => {
-  test.use({ reducedMotion: 'reduce' })
-
-  test('the running arc holds still', async ({ page }, testInfo) => {
-    await isolate(page, `care-motion-${testInfo.workerIndex}`)
-    await answerCare(page, careReports.running)
-    await boot(page, '/memory/care', '.mc-step')
-    const arc = page.locator('.mc-summary .care-glyph-arc')
-    expect(await arc.evaluate(el => getComputedStyle(el).animationName)).toBe('none')
-  })
 })
 
 test.describe('Workspace care on a phone', () => {

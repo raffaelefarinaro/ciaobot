@@ -45,6 +45,7 @@
       <ul class="toc" aria-label="On this page">
         <li><a href="#loop">The loop</a></li>
         <li><a href="#layers">Three layers</a></li>
+        <li><a href="#categories">Categories</a></li>
         <li><a href="#control">You can always check</a></li>
         <li><a href="#care">Workspace care</a></li>
         <li><a href="#backup">Back it up</a></li>
@@ -108,14 +109,26 @@
       </ul>
     </section>
 
+    <section id="categories" aria-labelledby="categories-h">
+      <h2 id="categories-h">Categories: what is saved, and where</h2>
+      <p>A category is a kind of note, usually with its own folder (People, Projects, Places and so on), and the <code>type:</code> line each note is written with. Memory › Categories lists them and lets you turn them on or off.</p>
+      <ul>
+        <li><strong>When.</strong> After you archive a chat, the memory pass files what it is sure about, and Workspace care tidies the notes once a day. What it is unsure about waits in Memory › Unsure, and nothing is saved for it until you approve. Nothing from an automated run is saved, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three.</li>
+        <li><strong>Where.</strong> A fact about a person goes to <code>People/&lt;name&gt;.md</code> and a project fact goes to that project's note. Your general rules and preferences go to core memory, the short block in <code>AGENTS.md</code> that every chat loads. Other notes go to the folder of the matching category, and reusable how-to lessons go to <code>Workspace/Learnings.md</code>.</li>
+        <li><strong>Changing the list.</strong> Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created. A note that fits no category is raised on the Unsure list as a question to add one.</li>
+      </ul>
+    </section>
+
     <section id="control" aria-labelledby="control-h">
       <h2 id="control-h">You can always check</h2>
       <ul>
-        <li><strong>The unsure list.</strong> What the agent could not settle goes on <code>Workspace/Unsure.md</code>, one line each. In Memory › Unsure each line has Approve, Reject and Discuss buttons; an approved line is applied by the next care run. Ticking or deleting the line in the file works too.</li>
+        <li><strong>The unsure list.</strong> What the agent could not settle goes on <code>Workspace/Unsure.md</code>, one line each. Memory › Unsure goes through them one at a time: each item shows why it is unsure, where it came from and what approving would save where, with Approve, Dismiss and Skip (keys A, D and S; on a phone, swipe the card); an approved line is applied by the next care run. Ticking or deleting the line in the file works too.</li>
         <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
         <li><strong>Git is the undo.</strong> The agent writes to your notes directly, and the folder is a Git repository, so every change is in its history and can be reverted.</li>
         <li><strong>Memory Map.</strong> See the whole vault as a graph of notes and links, or as a list, and open any note from it.</li>
         <li><strong>Old notes are flagged, never deleted.</strong> You decide whether to retire them, and retired notes stay readable.</li>
+        <li><strong>What is not saved.</strong> Nothing from an automated run, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three. That a task was finished is not saved either, because the task already records it.</li>
+        <li><strong>Categories decide what gets its own note.</strong> See <a href="#categories">Categories</a>.</li>
       </ul>
     </section>
 
@@ -141,7 +154,7 @@
             <dl>
               <dt>Runs when</dt><dd>every day, when <code>Workspace/Unsure.md</code> has a line you ticked.</dd>
               <dt>What it does</dt><dd><p>Writes each ticked line where the line says (a note, a project note, or one of the two memory regions), re-reads the destination, and only then deletes the line. A ticked “drop” line removes a memory entry; a ticked “restore to” line puts back an entry an earlier care step removed. It never acts on a line you did not tick.</p>
-                <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in Settings), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
+                <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in the Categories tab of Memory), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
                 <p>One exception to “only ticked lines”: a pattern noticed in three different chats. For up to three of these a run, it reads those chats first, and writes the fact only when your own messages show the pattern, citing the chats.</p></dd>
               <dt>Checked by</dt><dd>the number of ticked lines left on the list must equal the number it says it left on purpose.</dd>
             </dl>
@@ -258,7 +271,7 @@
       <h3 id="care-results">Where to see what it did</h3>
       <ul>
         <li><strong>Home.</strong> <em>At a glance</em> always has one quiet care line, such as “Done today 07:12 · 5 of 5 steps”. A row in <em>Needs you</em> appears only when the run left you something, did not finish, or was cut off.</li>
-        <li><strong>Memory › Workspace care.</strong> What needs you comes first, each item with a button to what it names (the Unsure page, the report, a file) and <strong>Fix with a chat</strong>, which drafts a chat for you to send. When your always-loaded memory is nearly full, its item has <strong>Optimize</strong> instead: a chat that proposes a shorter version and asks before changing anything. A suggested change opens as a proposal you can read in full (what it changes, why, the evidence) and then <strong>Approve</strong> or <strong>Reject</strong>. Reject only marks the proposal rejected. Approve opens a new chat with the request written out; nothing changes until you send it, and the change is made in that chat, with you (an issue for a skill's maintainers is shown to you before it is filed). The steps, with their evidence and checks, and the run's notes are folded below; <strong>Run care again</strong> is at the bottom.</li>
+        <li><strong>Memory › Workspace care.</strong> What needs you comes first, each item with the one button that fits it. Suggestions waiting in Unsure have <strong>Open Unsure</strong>, a suggested change has <strong>Review proposal</strong>, and a nearly full always-loaded memory has <strong>Optimize</strong> (a chat that proposes a shorter version and asks before changing anything); each of those is the only button on its item. An item about one of your notes has <strong>Decide in a chat</strong>, which pins the note and drafts the question for you to send, with <strong>Open note</strong> beside it; an item with no note has <strong>Fix with a chat</strong>. When the run left the details in a section of its report, <strong>See details</strong> opens the report at that section. A suggested change opens as a proposal you can read in full (what it changes, why, the evidence) and then <strong>Approve</strong> or <strong>Reject</strong>. Reject only marks the proposal rejected. Approve opens a new chat with the request written out; nothing changes until you send it, and the change is made in that chat, with you (an issue for a skill's maintainers is shown to you before it is filed). The steps, with their evidence and checks, and the run's notes are folded below; <strong>Run care again</strong> is at the bottom.</li>
         <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> is the report itself, <code>Workspace/Unsure.md</code> holds what it could not settle, <code>Workspace/Proposals/</code> holds suggested changes, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
       </ul>
 

@@ -1,6 +1,25 @@
 <template>
-  <div ref="panelEl" class="chat-panel" data-rail-host :class="{ 'chat-panel--rail': railShown, 'chat-rise': riseOwned }" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="handleDrop" @click="handlePanelClick">
-    <div v-if="dragOver" class="drop-overlay">Drop images to attach, or files to add their accessible path</div>
+  <div ref="panelEl" class="chat-panel" data-rail-host :class="{ 'chat-panel--rail': railShown, 'chat-rise': riseOwned }" @dragover.prevent="onPanelDragOver" @dragleave="onPanelDragLeave" @drop.prevent="onPanelDrop" @click="handlePanelClick">
+    <!-- The drop overlay. On the Mac app's own engine it offers two zones:
+         attach a copy (today's upload) or use the file where it is (its path,
+         granted natively). A browser tab on the engine's machine says plainly
+         why it can only attach a copy; anywhere else the overlay is one line.
+         The overlay takes no pointer events: the zone is read from the drop's
+         coordinates, and a drop outside both zones attaches a copy. -->
+    <div v-if="dragOver" class="drop-overlay" :class="{ 'drop-overlay--zones': dropHostKind !== 'remote' }">
+      <template v-if="dropHostKind === 'remote'">Drop files to attach a copy to the project</template>
+      <div v-else class="drop-zones">
+        <div ref="copyZoneEl" class="drop-zone" :class="{ 'drop-zone--active': hoverZone !== 'in-place' }">
+          <span class="drop-zone__title">Attach a copy</span>
+          <span class="drop-zone__text">Copies the file into the project and attaches it. Images go in as images.</span>
+        </div>
+        <div v-if="dropHostKind === 'native'" ref="inPlaceZoneEl" class="drop-zone" :class="{ 'drop-zone--active': hoverZone === 'in-place' }">
+          <span class="drop-zone__title">Use in place</span>
+          <span class="drop-zone__text">Nothing is copied. The agent gets the path of the file or folder on this Mac and reads it there.</span>
+        </div>
+        <p v-else class="drop-zone__note">To use a file where it is, drop it in the Ciaobot app. A browser tab cannot see where a file lives, so it can only attach a copy.</p>
+      </div>
+    </div>
 
     <!-- Header. No page tag: the project context control below and the chat
          title already name this surface, so a "chat" marker beside them would
@@ -1071,9 +1090,15 @@
               ><span class="comment-chip-note">Image {{ i + 1 }}</span></button>
               <button type="button" class="comment-chip-remove image-preview-remove" :aria-label="`Remove image ${i + 1}`" title="Remove" @click="removePendingImage(i)">&times;</button>
             </span>
-            <span v-for="(f, i) in view.pendingFiles" :key="`file-${f.ref}`" class="comment-chip file-chip" :title="f.name">
+            <span
+              v-for="(f, i) in view.pendingFiles"
+              :key="`file-${f.ref}`"
+              class="comment-chip file-chip"
+              :title="f.inPlace ? `${f.name}: used in place, nothing copied${f.outside ? ' (outside this chat\'s folders)' : ''}` : f.name"
+            >
               <AppIcon class="comment-chip-icon" name="doc" :size="14" />
               <span class="file-chip-name">{{ f.name }}</span>
+              <span v-if="f.inPlace" class="file-chip-tag">in place</span>
               <button type="button" class="comment-chip-remove" :aria-label="`Remove ${f.name}`" title="Remove" @click="removePendingFile(i)">&times;</button>
             </span>
             <span
@@ -1123,7 +1148,6 @@
             @focus="handleInputFocus"
             @click="refreshComposerPickers"
           ></textarea>
-          <p v-if="isMcpToken" :id="domId('mcp-shortcut-hint')" class="hint">{{ mcpUnavailableReason || 'Open MCP settings — no message is sent' }}</p>
           <div
             class="input-actions composer-bar"
             ref="composerBarEl"
@@ -1234,10 +1258,22 @@
                  and a menu to open it in Automations or stop it. Renders nothing
                  when the chat has no loop. -->
             <ChatLoopChip :chat-id="chat.chat_id" :archived="chat.archived" />
-            <label class="image-btn" title="Attach files" aria-label="Attach files">
+            <label class="image-btn" :title="dropHostKind === 'native' ? 'Attach a copy of files' : 'Attach files'" :aria-label="dropHostKind === 'native' ? 'Attach a copy of files' : 'Attach files'">
               <input type="file" multiple hidden @change="handleFileSelect" />
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
             </label>
+            <!-- The keyboard path to "Use in place": only the Mac app on its own
+                 engine can hand over a path, so only there is it shown. -->
+            <button
+              v-if="dropHostKind === 'native'"
+              type="button"
+              class="image-btn in-place-btn"
+              title="Use a file or folder in place: the agent gets its path, nothing is copied"
+              aria-label="Use a file or folder in place (path only, nothing copied)"
+              @click="pickInPlace"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 14h6"/><path d="M13.5 11.5 16 14l-2.5 2.5"/></svg>
+            </button>
             <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
               :chat-id="chatId"
@@ -1245,15 +1281,7 @@
               :shells="runningWork.shells"
               :now="nowTs"
             />
-            <span v-if="inputText.trim() && !isMcpToken" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
-            <button
-              v-if="view.isStreaming && isMcpToken"
-              type="button"
-              class="btn-small"
-              :aria-label="mcpActionLabel"
-              :aria-describedby="domId('mcp-shortcut-hint')"
-              @click="send"
-            >{{ mcpActionLabel }}</button>
+            <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
             <!-- While streaming: empty composer → stop; any draft → queue. -->
             <button
               class="send-btn"
@@ -1261,7 +1289,6 @@
               :disabled="!showStopAction && !canSend"
               :title="primaryActionTitle"
               :aria-label="primaryActionLabel"
-              :aria-describedby="isMcpToken && !showStopAction ? domId('mcp-shortcut-hint') : undefined"
               @click="primaryAction"
             >
               <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
@@ -1351,12 +1378,6 @@
           </button>
         </div>
       </section>
-      <section v-if="!chat.archived" class="cd-section cd-block chat-rail-mcp" :aria-labelledby="domId('chat-rail-mcp')">
-        <div class="cd-head"><h3 :id="domId('chat-rail-mcp')" class="cd-heading chat-mcp-heading" tabindex="-1">MCP</h3></div>
-        <ProviderMcpButton v-if="mcpConnection" :connection="mcpConnection" :chat-id="chat.chat_id" />
-        <p v-if="mcpUnavailableReason" class="hint">{{ mcpUnavailableReason }}</p>
-        <p v-if="mcpLoadError" role="alert">{{ mcpLoadError }}</p>
-      </section>
       <!-- The linked repository; the header's `code` badge opens here. -->
       <div v-if="project?.repo" ref="railRepoEl" class="chat-rail-repo cd-block" tabindex="-1">
         <ChatRepoSection
@@ -1373,6 +1394,8 @@
           :project="project"
           :context-pct="contextPct"
           :compacted="contextUsage.compacted"
+          :context-used="contextUsage.used"
+          :context-size="contextUsage.size"
           :compacting="compacting"
           :compact-disabled="compactDisabled"
           :reveal-key="contextRevealKey"
@@ -1462,9 +1485,10 @@ import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
 import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { dragHasFiles, dropZoneAt, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
-import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage, ProviderConfigSettings, ProviderConnection } from '../lib/types'
+import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import PaneHeader from './PaneHeader.vue'
 import ChatRepoSection from './ChatRepoSection.vue'
@@ -1477,7 +1501,6 @@ import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
 import { useFileMentions, type FileMentionContext } from '../composables/useFileMentions'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
-import ProviderMcpButton from './ProviderMcpButton.vue'
 import NeedsYouStack from './NeedsYouStack.vue'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
@@ -1672,6 +1695,30 @@ const inputText = composer.draft
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
+const dropHostKind = composer.dropHost
+const hoverZone = composer.hoverZone
+const copyZoneEl = ref<HTMLElement | null>(null)
+const inPlaceZoneEl = ref<HTMLElement | null>(null)
+function dropZoneUnder(e: DragEvent): DropZone | null {
+  return dropZoneAt(e.clientX, e.clientY, [
+    { zone: 'in-place', rect: inPlaceZoneEl.value?.getBoundingClientRect() },
+    { zone: 'copy', rect: copyZoneEl.value?.getBoundingClientRect() },
+  ])
+}
+function onPanelDragOver(e: DragEvent): void {
+  // Only a drag that carries files shows the zones; a dragged chat row or
+  // text selection does not.
+  if (!dragHasFiles(e.dataTransfer?.types)) return
+  dragOver.value = true
+  hoverZone.value = dropZoneUnder(e)
+}
+function onPanelDragLeave(): void {
+  dragOver.value = false
+  hoverZone.value = null
+}
+function onPanelDrop(e: DragEvent): void {
+  void handleDrop(e, dropZoneUnder(e))
+}
 const starterPrompts = [
   'Review the latest project notes and flag what needs a decision',
   'Turn the current research into a concise briefing',
@@ -1693,6 +1740,7 @@ const {
   handleNativeFileDrop,
   handlePaste,
   handlePromptHistoryKey,
+  pickInPlace,
   removePendingImage,
   removePendingFile,
 } = composer
@@ -1713,16 +1761,14 @@ const hasComposerContent = computed(() =>
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0)
-const isMcpToken = computed(() => inputText.value.trim().toLowerCase() === '/mcp')
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
-const canSend = computed(() => isMcpToken.value || (!modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value))
+const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
-const showStopAction = computed(() => view.isStreaming && (isMcpToken.value || !hasComposerContent.value))
+const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
 const composerBarEl = ref<HTMLElement | null>(null)
 const primaryActionTitle = computed(() => {
   if (showStopAction.value) return 'Stop'
-  if (isMcpToken.value) return mcpActionLabel.value
   if (modeWritePending.value) return 'Wait for the permission mode to save'
   if (uploadsInFlight.value) return 'Wait for the upload to finish'
   if (view.isStreaming) return 'Queue message (sends when current turn finishes)'
@@ -1730,7 +1776,6 @@ const primaryActionTitle = computed(() => {
 })
 const primaryActionLabel = computed(() => {
   if (showStopAction.value) return 'Stop generation'
-  if (isMcpToken.value) return mcpActionLabel.value
   if (modeWritePending.value) return 'Wait for the permission mode to save'
   if (uploadsInFlight.value) return 'Wait for the upload to finish'
   if (view.isStreaming) return 'Queue message'
@@ -1754,32 +1799,6 @@ const editingTitle = ref(false)
 const titleValue = ref('')
 const titleInputEl = ref<HTMLInputElement | null>(null)
 const chat = computed(() => view.chat!)
-// Chat details shows one button that opens the chat's agent CLI MCP settings.
-// The command is the provider row's `mcp_command`, read once from the engine
-// the first time Chat details opens; the browser never builds it.
-const mcpConnection = ref<ProviderConnection | null>(null)
-const mcpLoadError = ref('')
-let mcpLoading = false
-const mcpUnavailableReason = computed(() => mcpConnection.value && !mcpConnection.value.mcp_command
-  ? "No MCP command is available for this chat's agent."
-  : '')
-const mcpActionLabel = computed(() => mcpUnavailableReason.value ? 'Why MCP settings are unavailable' : 'Open MCP settings')
-async function loadMcpConnection() {
-  if (mcpConnection.value || mcpLoading) return
-  mcpLoading = true
-  mcpLoadError.value = ''
-  try {
-    const res = await api.get<ProviderConfigSettings>('/api/settings/providers')
-    const row = res.connections?.[chat.value?.provider ?? '']
-    if (row) mcpConnection.value = row
-    else mcpLoadError.value = "Could not find this chat's agent."
-  } catch (e) {
-    mcpLoadError.value = `Could not look up the MCP command: ${(e as Error)?.message || e}`
-  } finally {
-    mcpLoading = false
-  }
-}
-
 const titleRail = useChatRail(() => view.chat?.chat_id ?? '', props.beside ? id => emit('select-chat', id) : undefined)
 const titleRailOn = computed(() => titleRail.items.value.length > 1)
 // Mid-swipe the transcript leans toward the next chat (a quarter of the strip's
@@ -2221,11 +2240,11 @@ const shownTools = computed(() => railShowAll.value.tools ? railTools.value : ra
 // as a meter, because a percentage means nothing without the window's size
 // beside it. Providers report it as text ("13.2%"), so parseFloat, not
 // Number. Null when it reported none. A compaction newer than the last usage
-// rescales it by the compaction's post/pre tokens, or hides the meter when
-// those are unknown.
+// hides the figure until the provider reports a new one. A compaction turn
+// leaves no reply, so its report comes from the store's live context reports.
 const contextUsage = computed(() => latestContextUsage(
   renderItems.value,
-  chat.value ? store.compactState[chat.value.chat_id]?.tokens ?? null : null,
+  chat.value ? store.contextReports[chat.value.chat_id] ?? null : null,
 ))
 const contextPct = computed<number | null>(() => contextUsage.value.pct)
 const compacting = computed(() => Boolean(
@@ -2277,7 +2296,6 @@ const isWidePane = ref(false)
 const railOpen = ref(!props.filePinned && !chatDetailsClosed())
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
-watch([railShown, drawerShown], ([rail, drawer]) => { if (rail || drawer) void loadMcpConnection() }, { immediate: true })
 let panelObserver: ResizeObserver | null = null
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !panelEl.value) return
@@ -2305,12 +2323,11 @@ const railHideButton = ref<HTMLButtonElement | null>(null)
  * drops on a trigger that just unmounted. The drawer's focus trap places it,
  * so the named section has to be its initial focus rather than a later move.
  */
-type DetailsTarget = 'close' | 'context' | 'repo' | 'mcp'
+type DetailsTarget = 'close' | 'context' | 'repo'
 const detailsTarget = ref<DetailsTarget>('close')
 const detailsFocusEl = computed<HTMLElement | null>(() => {
   if (detailsTarget.value === 'context') return railContextEl.value ?? railHideButton.value
   if (detailsTarget.value === 'repo') return railRepoEl.value ?? railHideButton.value
-  if (detailsTarget.value === 'mcp') return railEl.value?.querySelector<HTMLElement>('.chat-mcp-heading') ?? railHideButton.value
   return railHideButton.value
 })
 // Bumped when a caller points at the agent context, so its Always loaded
@@ -2334,12 +2351,8 @@ function showDetails(target: DetailsTarget = 'close') {
   void nextTick(() => {
     reveal()
     const el = detailsFocusEl.value
-    el?.focus({ preventScroll: target === 'mcp' })
-    if (el && target === 'mcp' && railEl.value) {
-      const rail = railEl.value
-      const header = rail.querySelector<HTMLElement>('.chat-rail-head')
-      rail.scrollTo({ top: Math.max(0, rail.scrollTop + el.getBoundingClientRect().top - rail.getBoundingClientRect().top - (header?.getBoundingClientRect().height ?? 0) - 8), behavior: 'auto' })
-    } else if (el && target !== 'close') el.scrollIntoView({ block: 'nearest' })
+    el?.focus()
+    if (el && target !== 'close') el.scrollIntoView({ block: 'nearest' })
   })
 }
 function closeDetails() {
@@ -3933,7 +3946,6 @@ function cancelStartupFocus(): void {
 
 function focusComposerOnOpen(): void {
   if (props.inactive) return
-  if (detailsTarget.value === 'mcp' && (railShown.value || drawerShown.value)) return
   if (window.innerWidth < COMPOSER_FOCUS_MIN_WIDTH) return
   if (questionCardVisible.value || pendingApprovals.value.length) return
   focusComposer()
@@ -4734,15 +4746,6 @@ function handleInputFocus() {
 
 function send() {
   if (chat.value.archived) return
-  if (isMcpToken.value) {
-    if (mcpUnavailableReason.value) return
-    composer.clearDraft(chat.value.chat_id)
-    slash.dismiss()
-    mentionPicker.dismiss()
-    showDetails('mcp')
-    nextTick(autoResize)
-    return
-  }
   if (modeWritePending.value) return
   if (uploadsInFlight.value) return
   const text = inputText.value.trim()
@@ -5712,7 +5715,6 @@ onMounted(() => {
   background: transparent;
   color: var(--fg2);
 }
-.chat-mcp-heading:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
 .work-inspector-trigger--header:hover {
   color: var(--fg);
   border-color: transparent;
@@ -5843,7 +5845,7 @@ onMounted(() => {
 .drop-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(233, 69, 96, 0.1);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   border: 2px dashed var(--accent);
   display: flex;
   align-items: center;
@@ -5852,6 +5854,64 @@ onMounted(() => {
   font-size: 18px;
   z-index: 10;
   pointer-events: none;
+}
+/* With zones, the overlay lays them over the composer area at the bottom. */
+.drop-overlay--zones {
+  align-items: flex-end;
+  padding: 16px 16px 24px;
+  font-size: inherit;
+}
+.drop-zones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: 100%;
+  max-width: 760px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.drop-zone {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 88px;
+  padding: 14px 16px;
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg2);
+  color: var(--fg2);
+}
+.drop-zone--active {
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg2));
+  color: var(--fg);
+}
+.drop-zone__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.drop-zone__text,
+.drop-zone__note {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.drop-zone__note {
+  flex: 1 1 240px;
+  margin: 0;
+  align-self: center;
+  color: var(--fg2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drop-zone { transition: background 120ms var(--ease), border-color 120ms var(--ease); }
+}
+.file-chip-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fg3);
 }
 
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar

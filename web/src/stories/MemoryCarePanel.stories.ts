@@ -3,15 +3,17 @@ import { expect, waitFor } from 'storybook/test'
 import MemoryCarePanel from '../components/MemoryCarePanel.vue'
 import type { CareReport } from '../lib/careReport'
 import type { FixtureRoute } from './fixtureBoundary'
-import { careProposalRoutes, careReports, careRoute, careRunRoutes, CARE_PROPOSAL_PATH, CARE_WORKSPACE } from './careFixture'
+import { careProposalRoutes, careReports, careRoute, careUnsureRoute, changesRoute, CARE_PROPOSAL_PATH, CARE_WORKSPACE } from './careFixture'
+import { unsureFixtureList } from './unsureFixture'
 import { assertFenceQuiet, renderHome } from './homeWindowsFixture'
 
 type Canvas = Parameters<NonNullable<StoryObj['play']>>[0]['canvas']
 
 /**
  * Memory → Workspace care over the fail-closed fixture: the production panel
- * reading one synthetic report per state. Fix with a chat opens a chat, which
- * the fixture does not declare, so no play presses it.
+ * reading one synthetic report per state. Decide in a chat and Fix with a chat
+ * open a chat, and Open note and See details open the file viewer, which the
+ * fixture does not declare, so no play presses them.
  */
 function story(report: CareReport | CareReport[] | 'held' | 'failed', options: { narrow?: boolean, extra?: FixtureRoute[], route?: string } = {}) {
   const owner = renderHome(MemoryCarePanel, {
@@ -26,7 +28,7 @@ function story(report: CareReport | CareReport[] | 'held' | 'failed', options: {
     },
   })
   return {
-    parameters: { fixture: { routes: [careRoute(report), ...(options.extra ?? [])] } },
+    parameters: { fixture: { routes: [careRoute(report), careUnsureRoute(), changesRoute(), ...(options.extra ?? [])] } },
     render: () => ({ components: { owner }, template: '<owner />' }),
   }
 }
@@ -53,9 +55,15 @@ export const NeedsYou: Story = {
     expect(canvas.getByRole('heading', { name: 'What needs you' })).toBeTruthy()
     expect(canvas.getByRole('button', { name: /^Review proposal: A proposal would trim your guide/ })).toBeTruthy()
     expect(canvas.getByRole('button', { name: /^Optimize: Your always-loaded memory/ })).toBeTruthy()
-    expect(canvas.getByRole('button', { name: /^Open Unsure: 13 suggestions/ })).toBeTruthy()
-    // The guide's item opens the trim chat itself, so it has no Fix with a chat.
-    expect(canvas.getAllByRole('button', { name: /^Fix with a chat: / })).toHaveLength(3)
+    // The sentence carries no number (the report is a snapshot); the button carries the live count, the sidebar badge's.
+    const waiting = unsureFixtureList(CARE_WORKSPACE).counts.waiting
+    await waitFor(() => expect(canvas.getByRole('button', { name: `Open Unsure · ${waiting}: Suggestions are waiting for your decision.` })).toBeTruthy())
+    // A proposal, the guide and Unsure each have one destination; the item about a real note is decided in a chat,
+    // with Open note and its report section beside it, each at the 44px floor.
+    expect(canvas.queryAllByRole('button', { name: /^Fix with a chat: / })).toHaveLength(0)
+    for (const name of [/^Decide in a chat: Links in People\/User\.md/, /^Open note: Links/, /^See details: Links/]) {
+      expect(canvas.getByRole('button', { name }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    }
     // Steps and Notes are folded: the step words are not shown until opened.
     const steps = canvas.getByText('Steps').closest('details') as HTMLDetailsElement
     expect(steps.open).toBe(false)
@@ -116,7 +124,8 @@ export const Complete: Story = {
     expect(canvas.queryByRole('heading', { name: 'What needs you' })).toBeNull()
     expect(canvas.getByText('Nothing needs you.')).toBeTruthy()
     expect((canvas.getByText('Steps').closest('details') as HTMLDetailsElement).open).toBe(false)
-    expect(canvas.getByText('Weekly checks last done Nov 27')).toBeTruthy()
+    expect(canvas.queryByText(/Weekly checks/)).toBeNull()
+    expect(canvas.queryByText('‹ Memory')).toBeNull()
   },
 }
 
@@ -140,12 +149,25 @@ export const Interrupted: Story = {
   },
 }
 
+export const RunningStale: Story = {
+  ...story(careReports.runningStale),
+  play: async ({ canvas }) => {
+    await summary(canvas, 'Running now')
+    expect(canvas.getByText('Care is starting. Results appear here as steps finish.')).toBeTruthy()
+    expect(canvas.getByText(/^Previous run: .* · 1 thing needed you$/)).toBeTruthy()
+    // Nothing from the previous report is shown as current.
+    expect(canvas.queryByRole('heading', { name: 'What needs you' })).toBeNull()
+    expect(canvas.queryByText('Steps')).toBeNull()
+    expect(canvas.queryByText('Notes')).toBeNull()
+    expect(canvas.queryByText('blocked')).toBeNull()
+  },
+}
+
 export const Running: Story = {
   ...story(careReports.running),
   play: async ({ canvas }) => {
     await summary(canvas, 'Running: step 3 of 6')
     expect(canvas.getByText('running')).toBeTruthy()
-    expect((canvas.getByRole('button', { name: 'Running…' }) as HTMLButtonElement).disabled).toBe(true)
     expect(canvas.getAllByText('waiting')).toHaveLength(3)
   },
 }
@@ -155,18 +177,6 @@ export const NeverRun: Story = {
   play: async ({ canvas }) => {
     await summary(canvas, 'Not run yet')
     expect(canvas.getByText('It runs every day. Its report will show here.')).toBeTruthy()
-    expect((canvas.getByRole('button', { name: 'Open Care-Report.md' }) as HTMLButtonElement).disabled).toBe(true)
-  },
-}
-
-export const RunAgain: Story = {
-  // Two reads before the press (mount and refresh), one inside it, then the run.
-  ...story([careReports.blocked, careReports.blocked, careReports.blocked, careReports.running], { extra: careRunRoutes() }),
-  play: async ({ canvas, userEvent }) => {
-    await summary(canvas, 'Did not finish: 4 of 6 steps')
-    await userEvent.click(canvas.getByRole('button', { name: 'Run care again' }))
-    await waitFor(() => expect(canvas.getByText('Care started.')).toBeTruthy())
-    await assertFenceQuiet(canvas)
   },
 }
 

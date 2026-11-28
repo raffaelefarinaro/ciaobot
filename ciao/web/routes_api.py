@@ -25,7 +25,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
@@ -54,7 +54,8 @@ from ciao.repo_location import resolve_chat_location
 from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mutation
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
-from ciao.unsure_list import UnsureError, change_line, read_list, is_line_id as is_unsure_line_id
+from ciao.skill_proposals import read_skill_proposals
+from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
 from ciao.web.auth import (
@@ -67,6 +68,7 @@ from ciao.web.auth import (
     is_loopback_client,
 )
 from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
+from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
 from ciao.app_settings import DEFAULT_LOG_LEVEL, DEFAULT_PWA_HOST, LOG_LEVELS
 from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
@@ -92,10 +94,12 @@ from ciao.care_report import (
     UNSURE_RELATIVE_PATH as CARE_UNSURE_PATH,
     read_care_report,
 )
+from ciao.changes_feed import UNDO_LOG_RELATIVE, read_changes
 from ciao.provider_service import capabilities_for, supported_providers
 from ciao.subprocess_step import run_step
 from ciao.schedule_command import normalize_schedule_command
 from ciao.schedules import (
+    CARE_SCHEDULE_BASE_ID,
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_TIMEZONE,
     FREQUENCIES,
@@ -106,6 +110,7 @@ from ciao.schedules import (
     ScheduleStoreCorrupt,
     compute_last_expected_run,
     compute_next_run,
+    is_care_schedule_id,
     is_interval,
     normalize_archive_policy,
     normalize_days_of_week,
@@ -113,7 +118,6 @@ from ciao.schedules import (
     publish_automations_changed,
     run_failed_since,
     stamp_fallback_project,
-    system_base_id,
     system_schedule_id,
     wall_clock_time_error,
     wall_clock_time_value_error,
@@ -1658,8 +1662,40 @@ def _clear_desktop_drop_staging(
         pass
 
 
-def _consume_desktop_drop_grant(request: Request, grant_id: str) -> list[Path]:
-    """Consume a native-app grant and return only its explicitly dropped paths."""
+def _tidy_desktop_drop_grants(grant_dir: Path) -> None:
+    """Keep the grant folder owner-only and drop grant files past their TTL.
+
+    Runs on every consume, so a grant that was never used (a page that never
+    asked, an app that quit) does not keep its paths on disk. Only plain files
+    are swept; the old shell's ``staged/`` folder is left to its own cleanup.
+    """
+    try:
+        grant_dir.chmod(0o700)
+    except OSError:
+        return
+    cutoff = time.time() - _DESKTOP_DROP_GRANT_TTL_SECONDS - 60
+    try:
+        entries = list(grant_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.endswith((".json", ".writing", ".consuming")):
+            continue
+        try:
+            if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _consume_desktop_drop_grant(
+    request: Request, grant_id: str, *, cap_total_bytes: bool = True
+) -> list[Path]:
+    """Consume a native-app grant and return only its explicitly dropped paths.
+
+    ``cap_total_bytes`` bounds what an import will copy; a drop used in place
+    copies nothing, so it skips the byte cap (the path count still applies).
+    """
     try:
         canonical_id = str(UUID(grant_id))
     except (ValueError, AttributeError) as exc:
@@ -1669,6 +1705,7 @@ def _consume_desktop_drop_grant(request: Request, grant_id: str) -> list[Path]:
 
     config = request.app.state.config
     grant_dir = config.state_path.parent / "desktop-drop-grants"
+    _tidy_desktop_drop_grants(grant_dir)
     source = grant_dir / f"{grant_id}.json"
     consuming = grant_dir / f".{grant_id}.consuming"
     try:
@@ -1742,9 +1779,125 @@ def _consume_desktop_drop_grant(request: Request, grant_id: str) -> list[Path]:
         except OSError as exc:
             raise ValueError("a dropped file is no longer available") from exc
         total_bytes += size
-        if total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
+        if cap_total_bytes and total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
             raise ValueError("desktop drop is too large")
     return paths
+
+
+#: Characters that could leave the backtick-quoted path in the prompt's
+#: ``Attached files:`` line: controls (newlines included), Unicode line
+#: separators and the backtick itself. A path carrying one is refused rather
+#: than escaped, so a filename can never write a line of its own into the prompt.
+_IN_PLACE_UNSAFE_PATH = re.compile("[\\x00-\\x1f\\x7f\\x85\\u2028\\u2029`]")
+_IN_PLACE_UNQUOTABLE = (
+    "its path has characters that cannot be quoted safely in a message. "
+    "Attach a copy instead."
+)
+
+
+def _in_place_path(raw: Path) -> tuple[Path, bool]:
+    """Validate one dropped path for use where it is: its real path, and whether it is a folder.
+
+    The path came from a native grant, never from the page. It must be
+    absolute and free of ``..`` parts, and both the dropped spelling and its
+    real path (symlinks followed, so the agent is handed what it will actually
+    read) must quote safely. Only regular files and folders this process can
+    read qualify; a device, socket or pipe does not.
+    """
+    if not raw.is_absolute() or ".." in raw.parts or _IN_PLACE_UNSAFE_PATH.search(str(raw)):
+        raise ValueError(_IN_PLACE_UNQUOTABLE)
+    real = Path(os.path.realpath(raw))
+    if _IN_PLACE_UNSAFE_PATH.search(str(real)):
+        raise ValueError(_IN_PLACE_UNQUOTABLE)
+    try:
+        mode = real.stat().st_mode
+    except OSError as exc:
+        raise ValueError("it is no longer available") from exc
+    if S_ISDIR(mode):
+        readable = os.access(real, os.R_OK | os.X_OK)
+    elif S_ISREG(mode):
+        readable = os.access(real, os.R_OK)
+    else:
+        raise ValueError("only files and folders can be used where they are")
+    if not readable:
+        raise ValueError("Ciaobot cannot read it. Check its permissions, or attach a copy instead.")
+    return real, S_ISDIR(mode)
+
+
+#: Folders under the home folder that hold credentials. A path in one is still
+#: handed over when the user drops it (Ciaobot sets no file policy), but the
+#: reference says so and the PWA warns before the message is sent.
+_SECRET_HOME_FOLDERS = (".ssh", ".aws", ".gnupg", "Library/Keychains")
+
+
+def _under(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _secret_folder_path(path: Path) -> bool:
+    try:
+        home = Path(os.path.realpath(Path.home()))
+    except (OSError, RuntimeError):
+        return False
+    return any(_under(path, Path(os.path.realpath(home / name))) for name in _SECRET_HOME_FOLDERS)
+
+
+def _inside_chat_roots(config, pcm, chat, path: Path) -> bool:
+    """Whether ``path`` lies in one of the chat's own folders (workspace, vault, linked repo).
+
+    Display only: Ciaobot sets no file policy of its own, so a path outside
+    these folders is still handed over, and the agent CLI's permission mode
+    decides whether it may read it.
+    """
+    try:
+        candidates = _chat_dir_root_candidates(config, pcm, chat)
+    except (OSError, ValueError, AttributeError):
+        return False
+    for _name, root in candidates:
+        try:
+            resolved = Path(os.path.realpath(root))
+        except (OSError, ValueError):
+            continue
+        if path == resolved or resolved in path.parents:
+            return True
+    return False
+
+
+def _desktop_drop_in_place(request: Request, pcm, chat, paths: list[Path]) -> JSONResponse:
+    """Reference each dropped path where it is: no bytes are read or copied.
+
+    Folders are allowed. The response carries opaque references and display
+    names only; the absolute path is expanded server-side into the provider
+    prompt, as for any other drop.
+    """
+    config = request.app.state.config
+    runtime_root = Path(os.path.realpath(config.state_path.parent))
+    file_refs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for raw in paths:
+        try:
+            real, is_dir = _in_place_path(raw)
+            if _under(real, runtime_root):
+                raise ValueError(
+                    "it is in Ciaobot's own runtime folder, which holds its secrets"
+                )
+        except ValueError as exc:
+            errors.append({"filename": _drop_display_name(raw), "error": str(exc)})
+            continue
+        name = _drop_display_name(raw)
+        sensitive = _secret_folder_path(real)
+        file_refs.append({
+            "ref": pcm.register_file_ref(chat.chat_id, real, allow_dir=is_dir),
+            "name": f"{name}/" if is_dir else name,
+            "kind": "folder" if is_dir else "file",
+            # The validated real path, for the chip to send as it is: an opaque
+            # ref expires (10 min, or an engine restart) while a chip waits.
+            # Only a loopback peer reaches this branch.
+            "path": str(real),
+            "outside": sensitive or not _inside_chat_roots(config, pcm, chat, real),
+            "sensitive": sensitive,
+        })
+    return JSONResponse({"file_refs": file_refs, "image_refs": [], "errors": errors, "notices": []})
 
 
 async def desktop_drop_import(request: Request) -> JSONResponse:
@@ -1761,20 +1914,47 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
         grant_id = str(body.get("grant_id") or "")
         project_id = str(body.get("project_id") or "")
         chat_id = str(body.get("chat_id") or "")
+        # "import" (the default) copies documents and images into the project;
+        # "in_place" hands the agent each dropped path as it is. Checked before
+        # the grant is consumed, so a bad request does not burn the drop.
+        mode = body.get("mode", "import")
+        if mode not in ("import", "in_place"):
+            grant_id = ""
+            return JSONResponse({"error": "invalid desktop drop mode"}, status_code=400)
+        if mode == "in_place" and not is_loopback_client(request):
+            # Defence in depth: the grant can only be written on this machine,
+            # and the reply carries real paths, so only a local peer may use it.
+            grant_id = ""
+            return JSONResponse(
+                {"error": "use in place works only on the engine's own machine"},
+                status_code=403,
+            )
         try:
-            paths = _consume_desktop_drop_grant(request, grant_id)
+            paths = _consume_desktop_drop_grant(
+                request, grant_id, cap_total_bytes=mode == "import"
+            )
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+        if mode == "in_place":
+            pcm = getattr(request.app.state, "project_chat_manager", None)
+            if pcm is None:
+                return JSONResponse({"error": "project chat manager unavailable"}, status_code=503)
+            chat = pcm.get_chat(chat_id)
+            if chat is None:
+                return JSONResponse({"error": "chat not found"}, status_code=404)
+            return _desktop_drop_in_place(request, pcm, chat, paths)
+
         image_paths = [
             path
             for path in paths
-            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS
+            if path.is_file() and path.suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS | HEIF_EXTENSIONS
         ]
         regular_paths = [path for path in paths if path not in image_paths]
         errors: list[dict[str, str]] = []
+        notices: list[dict[str, str]] = []
         file_refs: list[dict[str, str]] = []
 
         pcm = getattr(request.app.state, "project_chat_manager", None)
@@ -1786,13 +1966,34 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
         project_id = chat.project_id
         image_refs: list[str] = []
         for path in image_paths:
+            heif = path.suffix.lower() in HEIF_EXTENSIONS
             try:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
+                    if heif:
+                        raise HeifNotConverted(None, HEIF_TOO_LARGE)
                     raise ValueError("image too large")
-                image_data = await asyncio.to_thread(
-                    _read_native_file_limited, path, MAX_IMAGE_SIZE_BYTES
-                )
-                image_refs.append(pcm.save_image_upload(image_data, path.name).path.name)
+                try:
+                    image_data = await asyncio.to_thread(
+                        _read_native_file_limited, path, MAX_IMAGE_SIZE_BYTES
+                    )
+                except OSError as exc:
+                    if heif:
+                        # Handed over unread, like any other non-image drop.
+                        raise HeifNotConverted(None, "Ciaobot could not read it to convert it") from exc
+                    raise
+                attachment = await asyncio.to_thread(pcm.save_image_upload, image_data, path.name)
+                image_refs.append(attachment.path.name)
+            except HeifNotConverted as exc:
+                # The dropped file is on this host already: hand the agent that
+                # path, as for any other non-image drop, not the media copy.
+                if exc.original is not None:
+                    exc.original.unlink(missing_ok=True)
+                file_refs.append(_desktop_drop_ref(pcm, chat_id, path))
+                keep_paths.add(path)
+                notices.append({
+                    "filename": _drop_display_name(path),
+                    "message": _heif_file_notice(exc.reason),
+                })
             except (OSError, ValueError) as exc:
                 errors.append(
                     {
@@ -1835,6 +2036,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 "file_refs": file_refs,
                 "image_refs": image_refs,
                 "errors": errors,
+                "notices": notices,
             }
         )
     except (OSError, ValueError) as exc:
@@ -2798,8 +3000,19 @@ async def chat_worktree_changes(request: Request) -> Response:
 
 # ── Images ───────────────────────────────────────────────────────────────
 
+def _heif_file_notice(reason: str) -> str:
+    # The PWA titles the toast "<name> attached as a file" and clamps the body,
+    # so the consequence comes first.
+    return f"The agent can read it by path but cannot see it as an image: {reason}."
+
+
 async def chat_images(request: Request) -> JSONResponse:
-    """Upload images and return references."""
+    """Upload images and return references.
+
+    A HEIC/HEIF photo that cannot be converted to JPEG is still kept: its entry
+    carries a ``file_ref`` (an opaque chat file reference, like
+    ``/attachments``) and a ``notice`` for the user instead of a ``ref``.
+    """
     pcm = request.app.state.project_chat_manager
     chat_id = request.path_params["chat_id"]
     chat = pcm.get_chat(chat_id)
@@ -2813,15 +3026,31 @@ async def chat_images(request: Request) -> JSONResponse:
         if not hasattr(upload, "read"):
             continue
         filename = getattr(upload, "filename", "image.jpg") or "image.jpg"
+        # A HEIC over the image limit is still kept, as a file, up to the
+        # chat attachment limit it had when it went up as a plain file.
+        limit = (
+            chat_service._PROJECT_UPLOAD_MAX_BYTES
+            if Path(filename).suffix.lower() in HEIF_EXTENSIONS
+            else MAX_IMAGE_SIZE_BYTES
+        )
         try:
-            data = await _read_upload_limited(
-                upload, MAX_IMAGE_SIZE_BYTES
-            )
-            attachment = pcm.save_image_upload(data, filename)
+            data = await _read_upload_limited(upload, limit)
+            attachment = await asyncio.to_thread(pcm.save_image_upload, data, filename)
             results.append({
                 "ref": attachment.path.name,
                 "mime_type": attachment.mime_type,
                 "filename": attachment.original_filename,
+            })
+        except HeifNotConverted as exc:
+            name = _drop_display_name(Path(filename))
+            if exc.original is None:  # save_image_upload always keeps the upload
+                results.append({"error": exc.reason, "filename": filename})
+                continue
+            kept = await asyncio.to_thread(pcm.keep_unconverted_upload, chat_id, exc.original)
+            results.append({
+                "filename": name,
+                "file_ref": _desktop_drop_ref(pcm, chat_id, kept) | {"name": name},
+                "notice": _heif_file_notice(exc.reason),
             })
         except ValueError as exc:
             results.append({"error": str(exc), "filename": filename})
@@ -3480,6 +3709,25 @@ async def workspace_file(request: Request) -> Response:
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+async def workspace_file_path(request: Request) -> Response:
+    """Canonical absolute identity of a path the standalone viewer opens.
+
+    The file viewer anchors a relative path to `workspace_root` (the install
+    root), while a chat pin anchors it to the chat's agent root. A caller that
+    holds a viewer path (the care report, the workspace guide, the viewer's own
+    open file) and has to pin it resolves it here first, with the viewer's own
+    resolver and no fuzzy matching, and pins the absolute result.
+    """
+    config = request.app.state.config
+    raw = request.query_params.get("path", "").strip()
+    result = _resolve_workspace_path(_allowed_roots(config), raw, allow_fuzzy=False)
+    if isinstance(result, Response):
+        return result
+    if result.suffix.lower() not in _WORKSPACE_FILE_EXTS:
+        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    return JSONResponse({"path": result.as_posix()}, headers={"Cache-Control": "no-store"})
 
 
 # ── HTML artifacts ───────────────────────────────────────────────────────
@@ -4235,11 +4483,6 @@ async def vault_graph(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=503)
 
 
-# The packaged Workspace care routine, fanned out per workspace
-# (`system-memory-curation@<workspace>`).
-CARE_SCHEDULE_BASE_ID = "system-memory-curation"
-
-
 def _care_display_path(config: CiaoConfig, path: Path) -> str:
     """The path the file viewer opens: workspace-relative when it can be."""
     try:
@@ -4330,8 +4573,9 @@ async def care_report(request: Request) -> JSONResponse:
     return JSONResponse(body)
 
 
-# The largest body the Unsure page sends: an action and a line id.
-_UNSURE_BODY_MAX_BYTES = 1024
+# The largest body the Unsure page sends: an action and a line id, or for a
+# `restore` the removed line itself (at most 4,000 characters, JSON-escaped).
+_UNSURE_BODY_MAX_BYTES = 32 * 1024
 
 
 def _unsure_error(message: str, status: int, code: str) -> JSONResponse:
@@ -4371,7 +4615,9 @@ async def unsure_list(request: Request) -> JSONResponse:
     :func:`ciao.unsure_list.read_list`) plus the file's display path. POST
     `{"workspace", "op": "tick" | "untick" | "remove", "id"}` changes the one
     item line with that id under the list's file lock and answers the list as
-    written. Every refusal carries a `code`: `line_changed` (409, the page
+    written; `{"workspace", "op": "restore", "line", "before"?, "after"?, "section"?}`
+    adds one unticked line back where the page removed it from (its Undo,
+    :func:`ciao.unsure_list.restore_line`). Every refusal carries a `code`: `line_changed` (409, the page
     reads again), `care_running` (423: the care run edits the file with its own
     tools, which do not take the lock), `not_plain_file` (422), `too_large`
     (413), `busy` (503, lock held past 2 s), `vault_unavailable` (503),
@@ -4392,7 +4638,14 @@ async def unsure_list(request: Request) -> JSONResponse:
         workspace = str(body.get("workspace", "")).strip()
         op = str(body.get("op", ""))
         target = str(body.get("id", ""))
-        if op not in ("tick", "untick", "remove") or not is_unsure_line_id(target):
+        line = body.get("line")
+        before = body.get("before", "")
+        after = body.get("after", "")
+        section = body.get("section", "")
+        if op == "restore":
+            if not all(isinstance(value, str) for value in (line, before, after, section)):
+                return _unsure_error("line is required", 400, "bad_request")
+        elif op not in ("tick", "untick", "remove") or not is_unsure_line_id(target):
             return _unsure_error("op and id are required", 400, "bad_request")
     else:
         workspace = request.query_params.get("workspace", "").strip()
@@ -4406,7 +4659,9 @@ async def unsure_list(request: Request) -> JSONResponse:
     if request.method == "POST" and _care_running(request, workspace):
         return _unsure_error("Workspace care is running and may be editing the list; try again when it finishes", 423, "care_running")
     try:
-        if request.method == "POST":
+        if request.method == "POST" and op == "restore":
+            payload = await asyncio.to_thread(restore_line, vault, str(line), str(before), str(after), str(section))
+        elif request.method == "POST":
             payload = await asyncio.to_thread(change_line, vault, op, target)
         else:
             payload = await asyncio.to_thread(read_list, vault)
@@ -4420,6 +4675,86 @@ async def unsure_list(request: Request) -> JSONResponse:
     payload["workspace"] = workspace
     payload["path"] = _care_display_path(config, vault / CARE_UNSURE_PATH)
     return JSONResponse(payload)
+
+
+async def skill_proposals(request: Request) -> JSONResponse:
+    """GET one workspace's open skill-edit proposals, for Memory · Skills (read-only).
+
+    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_skill_proposals`
+    plus each item's `open_path` (the file as the file viewer opens it). The
+    client names a workspace, never a path. Approve and Reject are not here:
+    the page opens an attended chat, or saves the file's `status:` line through
+    `POST /api/workspace-file`, exactly as the care page's proposal review does.
+    """
+    config = request.app.state.config
+    workspace = request.query_params.get("workspace", "").strip()
+    if not workspace or config.workspace(workspace) is None:
+        return JSONResponse({"error": "workspace is required"}, status_code=400)
+    try:
+        vault = Path(config.workspace_vault_root(workspace)).resolve()
+    except (AttributeError, ValueError, OSError) as exc:
+        logger.warning("skill proposals: vault for %s unavailable: %s", workspace, type(exc).__name__)
+        return JSONResponse({"error": "the workspace's vault is not available"}, status_code=503)
+    payload: dict[str, Any] = await asyncio.to_thread(read_skill_proposals, vault)
+    for item in payload["items"]:
+        item["open_path"] = _care_display_path(config, vault / item["path"])
+    payload["workspace"] = workspace
+    return JSONResponse(payload)
+
+
+def _finished_memory_passes(request: Request, workspace: str) -> list[dict[str, str]]:
+    """The workspace's memory passes that finished, for the Changes feed.
+
+    A pass is a chat in the workspace's Memory project whose helper says
+    `memory_pass` and `done`; it finished at its last activity.
+    """
+    pcm = getattr(request.app.state, "project_chat_manager", None)
+    if pcm is None:
+        return []
+    passes: list[dict[str, str]] = []
+    for chat in pcm.list_chats():
+        helper = chat.helper if isinstance(chat.helper, dict) else {}
+        if helper.get("kind") != "memory_pass" or helper.get("state") != "done":
+            continue
+        project = pcm.get_project(chat.project_id)
+        if project is None or project.workspace != workspace:
+            continue
+        passes.append({
+            "chat_id": chat.chat_id,
+            "source_chat_id": str(helper.get("source_chat_id") or ""),
+            "source_title": str(helper.get("source_title") or ""),
+            "finished_at": chat.last_activity_at or chat.created_at,
+        })
+    return passes
+
+
+async def memory_changes(request: Request) -> JSONResponse:
+    """GET what Ciaobot changed on its own in one workspace (read-only).
+
+    `?workspace=<name>`. The feed is :func:`ciao.changes_feed.read_changes`:
+    the undo log, the last care report's finished steps, skill-edit proposals
+    and the memory passes that finished. Each entry with a vault path gets the
+    file viewer's `open_path`. Undo is not a write here: the page opens a chat
+    with the earlier text, and the person decides there.
+    """
+    config = request.app.state.config
+    workspace = request.query_params.get("workspace", "").strip()
+    if not workspace or config.workspace(workspace) is None:
+        return JSONResponse({"error": "workspace is required"}, status_code=400)
+    try:
+        vault = Path(config.workspace_vault_root(workspace)).resolve()
+    except (AttributeError, ValueError, OSError) as exc:
+        logger.warning("memory changes: vault for %s unavailable: %s", workspace, type(exc).__name__)
+        return JSONResponse({"error": "vault unavailable"}, status_code=409)
+    passes = _finished_memory_passes(request, workspace)
+    body: dict[str, Any] = await asyncio.to_thread(read_changes, vault, passes)
+    for group in body["groups"]:
+        for entry in group["entries"]:
+            path = entry.get("path") or ""
+            entry["open_path"] = _care_display_path(config, vault / path) if path else ""
+    body["workspace"] = workspace
+    body["undo_log_path"] = _care_display_path(config, vault / UNDO_LOG_RELATIVE)
+    return JSONResponse(body)
 
 
 async def vault_delete_note(request: Request) -> JSONResponse:
@@ -5098,9 +5433,13 @@ async def workspace_file_write(request: Request) -> Response:
     editor (FileViewerModal edit mode). Snapshots the result so the edit is
     auditable alongside agent edits.
 
-    Body: ``{"chat_id": str, "path": str, "content": str}``. ``chat_id``
-    determines which chat's history the snapshot lands in; if omitted the
-    write still goes through but no snapshot is recorded.
+    Body: ``{"chat_id": str, "path": str, "content": str, "expected_content": str}``.
+    ``chat_id`` determines which chat's history the snapshot lands in; if
+    omitted the write still goes through but no snapshot is recorded.
+    ``expected_content`` (optional) makes the save conditional: the file must
+    exist and hold exactly that text, else 409 ``file_changed`` and nothing is
+    written. A proposal's Reject and its Undo send the text they read, so an
+    edit made in between is never overwritten.
     """
     pcm = request.app.state.project_chat_manager
     config = request.app.state.config
@@ -5111,8 +5450,11 @@ async def workspace_file_write(request: Request) -> Response:
     raw_path = str(body.get("path", "")).strip()
     content = body.get("content", "")
     chat_id = str(body.get("chat_id", "")).strip()
+    expected = body.get("expected_content")
     if not raw_path or not isinstance(content, str):
         return JSONResponse({"error": "missing path or content"}, status_code=400)
+    if expected is not None and not isinstance(expected, str):
+        return JSONResponse({"error": "expected_content must be text"}, status_code=400)
     if len(content.encode("utf-8")) > _WORKSPACE_FILE_MAX_BYTES:
         return JSONResponse({"error": "content too large"}, status_code=413)
 
@@ -5131,6 +5473,17 @@ async def workspace_file_write(request: Request) -> Response:
         resolved = result
     if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
+
+    if expected is not None:
+        try:
+            current = resolved.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            current = None
+        if current != expected:
+            return JSONResponse(
+                {"error": "the file changed since it was read; nothing was written", "code": "file_changed"},
+                status_code=409,
+            )
 
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -5455,7 +5808,7 @@ async def run_schedule_now(request: Request) -> JSONResponse:
             return JSONResponse({"error": refusal}, status_code=400)
         # Workspace care rebuilds and ticks one report file; a second run on top
         # of a live one would rewrite the checklist under it.
-        if system_base_id(entry.schedule_id) == CARE_SCHEDULE_BASE_ID and entry.last_status == "running":
+        if is_care_schedule_id(entry.schedule_id) and entry.last_status == "running":
             return JSONResponse({"error": "already running"}, status_code=409)
     try:
         result = await sm.dispatch_now(schedule_id)
@@ -5819,7 +6172,6 @@ _ROUTINES_SETTINGS_KEYS = frozenset({
     "provider_insights_models",
     "pwa_host",
     "log_level",
-    "dev_mode",
     "app_repo",
     "resume_after_restart",
 })
@@ -5846,11 +6198,10 @@ def _routines_payload(config, app_settings) -> dict:
         "provider_insights_models": s.provider_insights_models or {},
         # Server settings that used to be workspace `.env` variables, as
         # stored ("" = default). The bind address and the log level are read
-        # at startup, so a change takes effect after a restart; developer mode
-        # and the source checkout apply at once.
+        # at startup, so a change takes effect after a restart; the source
+        # checkout applies at once.
         "pwa_host": s.pwa_host,
         "log_level": s.log_level,
-        "dev_mode": s.dev_mode,
         "app_repo": s.app_repo,
         # Settings → General: resume a chat whose turn a restart cut off (#2128).
         "resume_after_restart": s.resume_after_restart,
@@ -6973,7 +7324,7 @@ def _resolve_codebase_root(config) -> Path:
     """Where the deploy steps run git, pip, and npm.
 
     The source checkout setting (Settings → Advanced → Developer) wins over the
-    module path for developer-mode deploys. A
+    module path for source-checkout deploys. A
     packaged app does not resolve a checkout for production updates.
     """
     configured = getattr(config, "app_repo", None)
@@ -7008,23 +7359,24 @@ def _run_root_npm_install(codebase_root: Path) -> subprocess.CompletedProcess:
     return run_step(args, cwd=str(codebase_root), timeout=180)
 
 
-def _restart_only(config, *, dev_mode: bool) -> bool:
+def _restart_only(config) -> bool:
     """Whether Settings' Restart must only restart, never redeploy from source.
 
     Redeploy (``admin_deploy``) pulls, pip-installs, and rebuilds a source
     checkout, so it only makes sense for a developer running from one. A
     packaged Ciaobot.app never qualifies: its embedded runtime is not a
-    checkout, and ``pip install -e`` cannot replace it even when
-    the developer source checkout setting names one. Linux hosts outside dev mode are
-    administrator-managed and restart only. Everywhere else, including Linux
-    dev mode, anything that is not a deployable checkout (a plain package
-    install) restarts only too, since deploy would stop at "locate checkout".
+    checkout, and ``pip install -e`` cannot replace it even when the source
+    checkout setting names one. Linux hosts are administrator-managed (the
+    service account owns neither the checkout nor the virtualenv, docs/LINUX.md)
+    and restart only. Everywhere else, anything that is not a deployable
+    checkout (a plain package install) restarts only too, since deploy would
+    stop at "locate checkout".
     """
     from ciao.package_version import detect_install_mode
 
     if detect_install_mode() in ("bundled_app", "installer"):
         return True
-    if sys.platform.startswith("linux") and not dev_mode:
+    if sys.platform.startswith("linux"):
         return True
     if config is None:
         return False
@@ -7627,10 +7979,7 @@ async def local_status(request: Request) -> JSONResponse:
         )
     status = dict(mgr.status())
     config = getattr(request.app.state, "config", None)
-    # Developer mode is a Settings toggle, so it is read live from the config
-    # the settings store overlays rather than captured at startup.
-    status["dev_mode"] = bool(getattr(config, "dev_mode", False))
-    status["restart_only"] = _restart_only(config, dev_mode=status["dev_mode"])
+    status["restart_only"] = _restart_only(config)
     return JSONResponse(status)
 
 
@@ -7902,32 +8251,6 @@ async def handover_merge(request: Request) -> JSONResponse:
         )
     merge = _open_merge_chat(request, branch)
     return JSONResponse(merge, status_code=200 if merge.get("ok") else 500)
-
-
-
-async def debug_issues(request: Request) -> JSONResponse:
-    """Runtime issue report (server errors + failed job runs) for self-fix.
-
-    Only available in developer mode (Settings); hidden (404) otherwise so
-    the endpoint does not advertise itself on production instances.
-    """
-    config = request.app.state.config
-    if not getattr(config, "dev_mode", False):
-        return JSONResponse(
-            {"error": "debug endpoints require developer mode"}, status_code=404
-        )
-    from ciao.debug_report import DEFAULT_LOG_RECORDS, build_issue_report
-
-    # ``lines`` caps the error-log tail in records (see build_issue_report).
-    try:
-        records = int(request.query_params.get("lines", DEFAULT_LOG_RECORDS))
-    except ValueError:
-        records = DEFAULT_LOG_RECORDS
-    records = max(1, min(records, 2000))
-    report = await asyncio.to_thread(
-        build_issue_report, config.workspace_root, log_records=records
-    )
-    return JSONResponse(report)
 
 
 async def usage_stats_endpoint(request: Request) -> JSONResponse:

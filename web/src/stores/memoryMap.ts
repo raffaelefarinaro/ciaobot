@@ -185,7 +185,7 @@ function matchesSearch(n: MemoryGraphNode, term: string): boolean {
  * component triggered it.
  */
 /** The memory page's sections, in sidebar order. */
-export const MEMORY_SECTIONS = ['map', 'categories', 'unsure', 'care'] as const
+export const MEMORY_SECTIONS = ['map', 'categories', 'unsure', 'skills', 'changes', 'care'] as const
 export type MemorySection = typeof MEMORY_SECTIONS[number]
 export function isMemorySection(value: unknown): value is MemorySection {
   return typeof value === 'string' && (MEMORY_SECTIONS as readonly string[]).includes(value)
@@ -215,6 +215,13 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     get: () => orphanFilter.value === 'hide',
     set: (v: boolean) => { orphanFilter.value = v ? 'hide' : 'all' },
   })
+  /**
+   * The toolbar's "unchecked" figure is the door to the notes behind it: on,
+   * the drawing and the list keep only notes past their type's review
+   * horizon. Off by default, and the count itself is computed before this
+   * filter so the button keeps saying how many there are while it is on.
+   */
+  const staleFilter = ref(false)
   /**
    * Which surface the memory page shows. The switcher itself lives in the
    * sidebar next to the workspace toggle, so this state is shared between
@@ -284,6 +291,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     if (search.value.trim() && !matchesSearch(n, search.value)) return false
     if (orphanFilter.value === 'hide' && n.degree === 0) return false
     if (orphanFilter.value === 'only' && n.degree !== 0) return false
+    if (staleFilter.value && !n.stale) return false
     return true
   }
 
@@ -317,6 +325,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       .filter(n => n.stale && activeCats.has(catKeyFor(n)))
       .sort((a, b) => (b.ageDays ?? 0) - (a.ageDays ?? 0)),
   )
+  // The button that turns the filter off only exists while some note is
+  // unchecked; with none left (categories removed, another workspace loaded)
+  // an on filter would hide every note with nothing on screen to clear it.
+  watch(() => staleNotes.value.length, (n) => { if (n === 0) staleFilter.value = false }, { flush: 'sync' })
   /**
    * Notes holding at least one *fact* nobody has re-checked, which is not the
    * same list and is the reason this view cannot stop at `staleNotes`.
@@ -543,6 +555,9 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   function setOrphanFilter(v: 'all' | 'hide' | 'only') {
     orphanFilter.value = v
   }
+  function toggleStaleFilter() {
+    staleFilter.value = !staleFilter.value
+  }
   function toggleCategory(key: string) {
     if (activeCats.has(key)) activeCats.delete(key)
     else activeCats.add(key)
@@ -554,6 +569,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   function resetCategories() {
     activeCats.clear()
     categoryList.value.forEach(c => activeCats.add(c.key))
+    staleFilter.value = false
   }
   function selectNode(id: string | null) {
     selectedId.value = id
@@ -656,7 +672,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     mostConnected, selectedNode,
     orphanNotes, recentNotes, staleNotes, entryStaleNotes, ageLabelOf,
     neighborsOf, loadGraph, toggleCategory, isolateCategory, resetCategories,
-    toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter,
+    toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter, staleFilter, toggleStaleFilter,
     selectNode, requestFocus, requestFocusOnOpen, consumePendingFocus, resolveNodeId,
     handleNodeClick, deleteNote,
     graphIsWarm, markGraphWarm, ensureGraph,

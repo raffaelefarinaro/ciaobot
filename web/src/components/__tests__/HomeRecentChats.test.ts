@@ -133,6 +133,51 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(wrapper.findAll('.home-chat-item')).toHaveLength(2)
   })
 
+  it('keeps the Workspace care run chat out of the lanes, but not a user routine or a care run that needs you', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const base = { project_id: 'personal-project', archived: false, local: true, created_at: timestamp(60), last_activity_at: timestamp(60), last_read_at: timestamp(60) }
+    store.chats = [
+      ...store.chats,
+      { ...base, chat_id: 'care', title: 'Workspace care run', schedule_id: 'system-memory-curation@personal' },
+      { ...base, chat_id: 'routine', title: 'Morning routine', schedule_id: 'daily-digest' },
+    ] as unknown as typeof store.chats
+    await nextTick()
+    let titles = wrapper.findAll('.home-chat-title').map(el => el.text())
+    expect(titles).toContain('Morning routine')
+    expect(titles).toContain('A quiet chat')
+    expect(titles).not.toContain('Workspace care run')
+    // Needs the person (a question card): Home still surfaces it, in Needs you.
+    store.chats = store.chats.map(c => c.chat_id === 'care'
+      ? { ...c, pending_question: JSON.stringify({ questions: [{ question: 'Merge these notes?' }] }) }
+      : c)
+    await nextTick()
+    titles = wrapper.findAll('.home-tier--needsYou .home-chat-title').map(el => el.text())
+    expect(titles).toContain('Workspace care run')
+  })
+
+  it('keeps a care run that failed, or waits on a permission card, under Needs you', async () => {
+    const wrapper = await mountHome(false)
+    const store = useProjectStore()
+    const base = { project_id: 'personal-project', archived: false, local: true, created_at: timestamp(60), last_activity_at: timestamp(60), last_read_at: timestamp(60), schedule_id: 'system-memory-curation@personal' }
+    store.chats = [
+      { ...base, chat_id: 'care-failed', title: 'Care failed', last_error: 'boom' },
+      { ...base, chat_id: 'care-perm', title: 'Care permission' },
+    ] as unknown as typeof store.chats
+    store.pendingPermissions = { 'care-perm': [{ request_id: 'r1', tool_name: 'Bash' }] } as unknown as typeof store.pendingPermissions
+    await nextTick()
+    const titles = wrapper.findAll('.home-tier--needsYou .home-chat-title').map(el => el.text())
+    expect(titles).toEqual(expect.arrayContaining(['Care failed', 'Care permission']))
+  })
+
+  it('does not show Home activity for a lane whose only chat is the care run', async () => {
+    const wrapper = await mountHome(false)
+    const store = useProjectStore()
+    store.chats = [{ chat_id: 'care', project_id: 'personal-project', title: 'Workspace care run', schedule_id: 'system-memory-curation@personal', archived: false, local: true, created_at: timestamp(60), last_activity_at: timestamp(60), last_read_at: timestamp(60) }] as unknown as typeof store.chats
+    await nextTick()
+    expect(wrapper.find('.home-chat-item').exists()).toBe(false)
+  })
+
   // A chat whose turn ended but whose background shells still run is alive: it sits
   // in Working with the shell mark and a counted sub-line, not in Earlier.
   it('files a chat with only background shells running under Working', async () => {
@@ -836,7 +881,7 @@ describe('delegated task chats on Home', () => {
     ['linked', { path: '/repos/app', branch: 'main', dirty: false, missing: false }, true],
     ['linked to a missing folder', { path: '/repos/app', branch: '', dirty: false, missing: true }, false],
     ['unlinked', undefined, false],
-  ])('tags a chat in a %s project with the code badge as in the sidebar', async (_label, repo, tagged) => {
+  ])('marks the project line of a chat in a %s project, not the chat', async (_label, repo, tagged) => {
     seedChats()
     const store = useProjectStore()
     const project = store.projectFor('quiet')!
@@ -844,11 +889,19 @@ describe('delegated task chats on Home', () => {
     const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
-    const tag = rowFor(wrapper, 'A quiet chat').find('.home-chat-code')
+    const row = rowFor(wrapper, 'A quiet chat')
+    // The "·" before the status is a sibling rule: the status must follow the
+    // project group directly, marked or not.
+    expect(row.get('.home-chat-status').element.previousElementSibling?.classList.contains('home-chat-project-group')).toBe(true)
+    const tag = row.find('.code-mark')
     expect(tag.exists()).toBe(tagged)
+    expect(row.find('.home-chat-code').exists()).toBe(false)
     if (tag.exists()) {
       expect(tag.text()).toBe('›_')
-      expect(tag.attributes('aria-label')).toBe('Code mode')
+      expect(tag.attributes('aria-hidden')).toBe('true')
+      expect(row.text()).toContain('Linked to a repository: app')
+    } else {
+      expect(row.text()).not.toContain('Linked to a repository')
     }
     wrapper.unmount()
   })

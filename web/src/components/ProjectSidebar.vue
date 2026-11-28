@@ -106,8 +106,8 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'memory' }"
             title="memory"
-            :data-count="unsureWaiting || undefined"
-            :aria-label="unsureWaiting ? `memory — ${unsureWaiting} waiting on Unsure` : 'memory'"
+            :data-count="memoryWaiting || undefined"
+            :aria-label="memoryWaiting ? `memory — ${memoryWaiting} waiting on Unsure and Skills` : 'memory'"
           >
             <!-- Book/tray: rectilinear like the rest of the rail, which the
                  organic-curve brain never was. -->
@@ -418,6 +418,15 @@
             >{{ memoryNavCount(item.section)?.toLocaleString() }}</span>
           </SidebarRow>
         </template>
+        <!-- The explainer lives on the site, not in the app: one quiet row, last. -->
+        <SidebarRow
+          class="settings-nav-item memory-nav-item memory-nav-help"
+          text="How memory works"
+          :href="MEMORY_GUIDE_URL"
+          aria-label="How memory works, opens the website in a new tab"
+        >
+          <span class="memory-nav-count" aria-hidden="true">↗</span>
+        </SidebarRow>
       </nav>
 
       <div v-if="mm.section === 'map'" class="mm-sidebar-scroll">
@@ -593,9 +602,13 @@
                   :data-drag-primary="isReorderable(project) ? '' : undefined"
                   v-if="editingProject !== project.project_id"
                   @click="openProject(project.project_id)"
-                  title="Open project page"
+                  :title="projectRowTitle(project)"
                 >
                   <span class="project-name-text">{{ project.name }}</span>
+                  <!-- Code mode is the project's, not each chat's: one quiet glyph
+                       after the name, the repository named in text for AT. -->
+                  <CodeMark :repo="project.repo" />
+                  <span v-if="inCodeMode(project.repo)" class="sr-only">, {{ projectCodeTitle(project.repo) }}</span>
                   <span v-if="project.is_auto" class="system-chip" title="Auto-managed project">auto</span>
                   <!-- Only a collapsed project summarises its chats: expanded,
                        each chat row already carries its own signal. One static
@@ -744,13 +757,6 @@
                          qualifier also travels as text: the row title for a
                          pointer, a hidden line for a screen reader. -->
                     <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
-                    <span
-                      v-if="inCodeMode(project.repo)"
-                      class="chat-code-tag"
-                      role="img"
-                      :title="codeBadgeTitle(chat, project.repo)"
-                      :aria-label="codeBadgeTitle(chat, project.repo)"
-                    >›_</span>
                     <ChatSignals
                       :chat-id="chat.chat_id"
                       density="row"
@@ -1001,13 +1007,15 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useUnsureStore } from '../stores/unsure'
+import { useSkillProposalsStore } from '../stores/skillProposals'
 import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
 import ActivityGlyph from './ActivityGlyph.vue'
 import TaskGlyph from './TaskGlyph.vue'
-import { sidebarCodeBadgeTitle } from '../lib/repoLocation'
-import { inCodeMode } from '../lib/repo'
+import { chatCodeFacts } from '../lib/repoLocation'
+import { inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import BrandMark from './BrandMark.vue'
 import NotificationBell from './NotificationBell.vue'
 import ChatSearchDialog from './ChatSearchDialog.vue'
@@ -1072,16 +1080,29 @@ watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
 const unsureWaiting = computed(() => (
   unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0
 ))
+const skillProposals = useSkillProposalsStore()
+watch(() => store.activeWorkspace, ws => skillProposals.show(ws), { immediate: true })
+/** Skill suggestions waiting in the selected workspace; 0 while unknown. */
+const skillsWaiting = computed(() => (
+  skillProposals.list && skillProposals.list.workspace === store.activeWorkspace ? skillProposals.list.counts.waiting : 0
+))
+const memoryWaiting = computed(() => unsureWaiting.value + skillsWaiting.value)
 
 // Memory's sections. Scoped counts come from the stores so they use the same
 // workspace rule as each page's list — a count that disagreed with the rows
 // under it would be worse than none.
+/** The site page that explains memory; opens outside the app. */
+const MEMORY_GUIDE_URL = 'https://www.raffaelefarinaro.com/ciaobot/memory.html'
 type MemoryNavItem = { section: MemorySection; label: string }
 const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
   { items: [
     // The list of what Ciaobot could not settle; its count is the lines still
     // waiting (not the approved ones the next care run applies).
     { section: 'unsure', label: 'Unsure' },
+    // Skill-edit proposals waiting on the person; counted like Unsure.
+    { section: 'skills', label: 'Skills' },
+    // What Ciaobot changed on its own: a record to read, not a queue, so no count.
+    { section: 'changes', label: 'Changes' },
     // The last daily care run, read from its report file: no count either.
     { section: 'care', label: 'Workspace care' },
   ] },
@@ -1100,6 +1121,8 @@ function memoryNavCount(section: MemorySection): number | null {
     // says how much of the vault there is.
     case 'categories': return null
     case 'unsure': return unsureWaiting.value || null
+    case 'skills': return skillsWaiting.value || null
+    case 'changes': return null
     case 'care': return null
   }
 }
@@ -1107,7 +1130,7 @@ function memoryNavLabel(item: MemoryNavItem): string {
   const count = memoryNavCount(item.section)
   if (count === null) return item.label
   if (item.section === 'map') return `${item.label}, ${count} notes`
-  if (item.section === 'unsure') return `${item.label}, ${count} waiting`
+  if (item.section === 'unsure' || item.section === 'skills') return `${item.label}, ${count} waiting`
   return `${item.label}, ${count}`
 }
 const hasBlockingHousekeeping = computed(() => housekeeping.actions.some(action => action.blocking))
@@ -1175,12 +1198,20 @@ function projectAttentionLabel(projectId: string): string {
   return parts.join(', ')
 }
 
-// The `code` badge's facts: the repository, the branch the chat works on and
-// the folder it works in. Undefined outside code mode, which is also when the
-// badge does not render.
+// A chat's code facts for its row tooltip: the repository, the branch the chat
+// works on and the folder it works in. Undefined outside code mode. The row has
+// no mark of its own: the project row carries the glyph.
 function codeBadgeTitle(chat: ChatInfo, repo: ProjectInfo['repo']): string | undefined {
   if (!inCodeMode(repo)) return undefined
-  return sidebarCodeBadgeTitle(repo, chat.repo_location)
+  return chatCodeFacts(repo, chat.repo_location)
+}
+
+// The project row's tooltip: the action, then the repository when the project's
+// chats work in code mode.
+function projectRowTitle(project: ProjectInfo): string {
+  return inCodeMode(project.repo)
+    ? `Open project page\n${projectCodeTitle(project.repo)}`
+    : 'Open project page'
 }
 
 // Which relation the task badge stands for: the board task is delegated to
@@ -2607,6 +2638,7 @@ async function confirmDeleteChat(chatId: string) {
    same 6px .badge already gives itself. Scoped here on purpose: the workspace
    pill puts the same marks in a flex row with a gap, where a margin would
    double up. */
+.project-name .code-mark,
 .project-name .rollup-needs-dot,
 .project-name .project-working {
   margin-left: var(--space-2);
@@ -2721,20 +2753,14 @@ async function confirmDeleteChat(chatId: string) {
   white-space: nowrap;
 }
 
-/* The task and code marks are glyphs (code `›_`, task checkbox); the names
-   live in title/aria. They never shrink; the title truncates first. */
-.chat-task-tag,
-.chat-code-tag {
+/* The task mark is a glyph (checkbox); its name lives in title/aria. It never
+   shrinks; the title truncates first. */
+.chat-task-tag {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
   height: 16px;
   color: var(--fg3);
-}
-
-.chat-code-tag {
-  font: 700 calc(11px * var(--font-scale))/1 var(--font-mono);
-  letter-spacing: -0.04em;
 }
 
 /* Unread is full-strength text plus the row's dot, not bold: bold chat
@@ -2982,9 +3008,9 @@ async function confirmDeleteChat(chatId: string) {
   }
   /* The button takes the place of the row's trailing marks while it shows,
      rather than half-covering them; they keep their space so nothing shifts. */
-  .chat-item:hover :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip),
-  .chat-item:focus-within :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip),
-  .chat-item:has(.chat-actions-btn[data-state='open']) :is(.chat-task-tag, .chat-code-tag, .chat-signals, .remote-chip) {
+  .chat-item:hover :is(.chat-task-tag, .chat-signals, .remote-chip),
+  .chat-item:focus-within :is(.chat-task-tag, .chat-signals, .remote-chip),
+  .chat-item:has(.chat-actions-btn[data-state='open']) :is(.chat-task-tag, .chat-signals, .remote-chip) {
     visibility: hidden;
   }
 }
@@ -3297,6 +3323,7 @@ async function confirmDeleteChat(chatId: string) {
    The fill alone marks the open section, as for chats. */
 .memory-nav-list .sidebar-list-label { margin-top: 8px; }
 .memory-nav-list .sidebar-list-label:first-child { margin-top: 0; }
+.memory-nav-help { margin-top: 8px; }
 .memory-nav-count { flex: none; padding-right: 6px; color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 
 /* Memory Map sidebar (search, categories) */

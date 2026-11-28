@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { isPinnableFilePath } from '../lib/pinnableFile'
+export { isPinnableFilePath }
 import { askConfirm } from '../lib/confirm'
 import { fileLoadErrorMessage } from '../lib/fileLoadError'
 import { isImageFilePath } from '../lib/chatActivity'
@@ -32,18 +34,6 @@ export function isFolderPin(path: string): boolean {
   return /[/\\]$/.test(path)
 }
 
-// Mirrors `_WORKSPACE_FILE_EXTS` in ciao/web/routes_api.py: the only files the
-// server accepts as a pin. Anything else would 415 and toast, so the tile
-// opens it in the viewer instead of trying to dock it.
-const PINNABLE_FILE_EXTS = new Set([
-  'md', 'markdown', 'txt', 'py', 'ts', 'tsx', 'js', 'jsx', 'vue', 'css', 'html', 'htm', 'json',
-  'yaml', 'yml', 'toml', 'sh', 'rs', 'go', 'java', 'xml', 'sql', 'cfg', 'ini', 'log', 'csv',
-])
-export function isPinnableFilePath(path: string): boolean {
-  const m = /\.([^./\\]+)$/.exec(path.replace(/:\d+$/, ''))
-  return !!m && PINNABLE_FILE_EXTS.has(m[1].toLowerCase())
-}
-
 export const useFileViewerStore = defineStore('fileViewer', () => {
   const projectStore = useProjectStore()
   const isOpen = ref(false)
@@ -53,6 +43,9 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   // attachment opens by URL, which `/api/workspace-image` cannot resolve.
   const imageUrl = ref('')
   const line = ref<number | null>(null)
+  // A heading the open lands on in a Markdown file ('' for none): the viewer
+  // scrolls to it once and marks it briefly.
+  const heading = ref('')
   const content = ref('')
   const loading = ref(false)
   const error = ref('')
@@ -205,6 +198,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     sourceError.value = ''
     sourceLoaded.value = false
     line.value = null
+    heading.value = ''
     content.value = ''
     error.value = ''
     loading.value = false
@@ -251,13 +245,16 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     filePath: string,
     lineNumber: number | null = null,
     chat: string = '',
+    atHeading: string = '',
   ): Promise<boolean> {
     if (!filePath || !await canReplaceOpenFile(filePath)) return false
-    if (lineNumber === null && await dockInstead(filePath, chat)) return true
+    // A line or a heading to land on keeps the viewer: the docked tile has neither.
+    if (lineNumber === null && !atHeading && await dockInstead(filePath, chat)) return true
     _reset()
     isOpen.value = true
     path.value = filePath
     line.value = lineNumber
+    heading.value = atHeading
     chatId.value = chat
     // Provisional until the chat path resolves, so the window opens at its
     // final size (the prose width or the wide one) instead of resizing.
@@ -619,6 +616,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     path,
     imageUrl,
     line,
+    heading,
     content,
     loading,
     error,
