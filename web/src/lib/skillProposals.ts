@@ -52,6 +52,12 @@ export function skillProposal(item: SkillProposalItem): Proposal {
   }
 }
 
+/** Home's *At a glance* line: the open proposals still waiting, or none in words. */
+export function waitingSuggestionWords(waiting: number): string {
+  if (waiting === 0) return 'No skill suggestions waiting.'
+  return `${waiting} skill suggestion${waiting === 1 ? '' : 's'} waiting for a decision.`
+}
+
 /** The row's title: the proposal's own, else its file name. */
 export function skillTitle(item: SkillProposalItem): string {
   return item.title || item.path.split('/').pop() || item.path

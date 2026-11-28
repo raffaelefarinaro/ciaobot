@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from './skillProposals'
+import { skillProposal, skillRowSub, skillTitle, waitingSuggestionWords, type SkillProposalItem } from './skillProposals'
 
 const item: SkillProposalItem = {
   path: 'Workspace/Proposals/ask-dates.md', open_path: 'v/Workspace/Proposals/ask-dates.md', withheld: false,
@@ -21,5 +21,11 @@ describe('skill proposals', () => {
     expect(skillRowSub(item)).toBe('weekly-summary · from 1 chat')
     expect(skillRowSub({ ...item, evidence: [] })).toBe('weekly-summary')
     expect(skillRowSub({ ...item, withheld: true })).toBe('Holds credential-shaped text: not shown')
+  })
+
+  it('says how many suggestions are waiting, and says none plainly', () => {
+    expect(waitingSuggestionWords(2)).toBe('2 skill suggestions waiting for a decision.')
+    expect(waitingSuggestionWords(1)).toBe('1 skill suggestion waiting for a decision.')
+    expect(waitingSuggestionWords(0)).toBe('No skill suggestions waiting.')
   })
 })

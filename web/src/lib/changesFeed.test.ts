@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canReviewSuggestion, careRunWords, clipLabel, dayLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles,
-  undoChatTitle, undoSeed, weekRows, type ChangeEntry,
+  todayChangeWords, undoChatTitle, undoSeed, weekRows, type ChangeEntry,
 } from './changesFeed'
 import { changesFeed } from './changesFeedFixture'
 
@@ -88,6 +88,16 @@ describe('counts', () => {
     expect(weekRows(changesFeed.week).map(r => [r.label, r.value])).toEqual([
       ['Lines replaced or removed', 3], ['In always-loaded memory', 1], ['In notes', 2], ['Skill suggestions', 1], ['Chats read for memory', 2],
     ])
+  })
+
+  it('summarises only today\'s local-day counts for the Home rail', () => {
+    expect(todayChangeWords(changesFeed.today)).toBe('2 lines changed · 1 skill suggestion.')
+    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 1, skill_suggestions: 0, chats_processed: 1 }))
+      .toBe('1 line changed · 1 chat read for memory.')
+    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 3 }))
+      .toBe('3 chats read for memory.')
+    expect(todayChangeWords({ date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 }))
+      .toBe('No changes recorded today.')
   })
 })
 

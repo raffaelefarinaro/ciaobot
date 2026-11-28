@@ -40,6 +40,7 @@
       </button>
     </div>
     <p v-else class="home-review-clear">Nothing to review.</p>
+    <HomeMemoryGlance />
     <HomeTodayStats />
   </DockedWindow>
 </template>
@@ -53,6 +54,7 @@ import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import HomeTodayStats from './HomeTodayStats.vue'
+import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'

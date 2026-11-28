@@ -275,6 +275,19 @@ export function weekRows(week: ChangeCounts): { label: string; value: number }[]
 }
 
 /**
+ * Home's *At a glance* line for today, from the feed's own local-day counts
+ * (the engine files an entry by its local date). Zero parts drop out; a day
+ * with nothing recorded says so rather than reading as a row of zeroes.
+ */
+export function todayChangeWords(today: ChangesFeed['today']): string {
+  const parts: string[] = []
+  if (today.lines_changed) parts.push(plural(today.lines_changed, 'line changed', 'lines changed'))
+  if (today.skill_suggestions) parts.push(plural(today.skill_suggestions, 'skill suggestion'))
+  if (today.chats_processed) parts.push(plural(today.chats_processed, 'chat read for memory', 'chats read for memory'))
+  return parts.length ? `${parts.join(' · ')}.` : 'No changes recorded today.'
+}
+
+/**
  * The draft an Undo opens with. Never sent. The entry is the undo log's own
  * model-written text, so it stays inside the fence as quoted data; the request
  * asks to see the change before anything is written, and to log what the
