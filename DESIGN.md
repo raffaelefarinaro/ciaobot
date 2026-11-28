@@ -344,6 +344,10 @@ The onboarding care stage follows the setup shell's calm, compact form rhythm: h
 
 Finish lists only the rows that need attention (attention or unknown), says “Nothing needs attention.” and how many items were left for later when none do, and keeps tools and the video behind a Tips disclosure. The first-task composer is an explicit, optional action; Continue (Finish setup) remains owned by the setup shell's single sticky footer.
 
+## Onboarding setup restart
+
+The bootstrap wizard starts its port from the engine port `/api/setup-status` reports, keeping the last valid value if a later answer is missing or malformed. The port field is a whole number from 1 to 65535 (`min`, `max`, `step="1"`), and outside that range it blocks Finish and says so; ports below 1024 are called out as likely to need administrator rights rather than promised to work. When setup changes the port, the restart screen moves focus to its heading and never probes the new origin cross-origin: a direct loopback page may link to the same host on the new port, with the proxy/SSH-tunnel forwarding caveat; a mediated page names the port and keeps reload same-origin; the Mac app says it reconnects itself; an unknown engine port gets generic guidance instead of a same-origin poll. The changed-port screen tells the person to log in with the password they set and, outside the Mac app, how to check the log or start Ciaobot from a terminal.
+
 ## Onboarding: runtime and model
 
 The runtime stage asks for a runtime, then an explicit model. Reported models and configured

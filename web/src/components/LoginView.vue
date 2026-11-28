@@ -7,34 +7,66 @@
           <Wordmark size="md" />
           <span class="banner-meta">// ciaobot is loading config ...</span>
         </p>
-        <p v-if="restartPortChange" class="line line--sys">
-          Setup saved. Ciaobot is restarting on port {{ restartPortChange.port }}.
-        </p>
-        <p v-else-if="desktopClient" class="line line--sys">
-          Setup saved. Ciaobot is starting in this app.
-        </p>
-        <p v-else class="line line--sys">
-          Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
-        </p>
-        <p v-if="restartDesktop" class="line line--sys">
-          This app reconnects when the engine is ready.
-        </p>
-        <p v-else-if="restartMediated" class="line line--sys">
-          This page is served through {{ restartMediated.origin }}. If you use a proxy or SSH tunnel, point it at port {{ restartMediated.port }}, then reload this page.
-        </p>
-        <p v-else class="line line--sys">
-          When it comes back, log in with the password you just set.
-        </p>
-        <div v-if="!restartSlow && (!restartPortChange || restartDesktop)" class="spinner-container">
+        <h2
+          v-if="restartPortChange"
+          ref="restartHeading"
+          tabindex="-1"
+          class="restart-heading"
+        >Ciaobot is restarting on port {{ restartPortChange.port }}</h2>
+        <h2
+          v-else-if="restartUnknown"
+          ref="restartHeading"
+          tabindex="-1"
+          class="restart-heading"
+        >Ciaobot is restarting</h2>
+
+        <template v-if="restartPortChange || restartUnknown">
+          <p v-if="restartLoopback" class="line line--sys">
+            If Ciaobot runs directly on this computer, open the local address on port {{ restartLoopback.port }}. If this page goes through a proxy or SSH tunnel, forward that to port {{ restartLoopback.port }} instead.
+          </p>
+          <p v-else-if="restartMediated" class="line line--sys">
+            This page is served through {{ restartMediated.origin }}. If you use a proxy or SSH tunnel, point it at port {{ restartMediated.port }}, then reload this page.
+          </p>
+          <p v-else-if="restartDesktop" class="line line--sys">
+            This app reconnects when the engine is ready.
+          </p>
+          <p v-else-if="restartUnknown && desktopClient" class="line line--sys">
+            This app reconnects when the engine is ready.
+          </p>
+          <p v-else class="line line--sys">
+            Open Ciaobot at its usual address. If you changed the port, use the new port; if this page goes through a proxy or SSH tunnel, forward it to the port you chose.
+          </p>
+          <p class="line line--sys">When it starts, log in with the password you just set.</p>
+          <p v-if="!desktopClient" class="line line--sys">
+            If it does not start, check the engine log in your Ciaobot workspace or start Ciaobot from a terminal.
+          </p>
+        </template>
+        <template v-else>
+          <p v-if="desktopClient" class="line line--sys">
+            Setup saved. Ciaobot is starting in this app.
+          </p>
+          <p v-else class="line line--sys">
+            Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
+          </p>
+          <p class="line line--sys">
+            When it comes back, log in with the password you just set.
+          </p>
+        </template>
+
+        <div v-if="!restartSlow && (restartDesktop || (!restartPortChange && !restartUnknown))" class="spinner-container">
           <span class="caret"></span>
         </div>
         <div v-if="restartLoopback" class="restart-changed" role="status">
-          <p>Ciaobot now uses port {{ restartLoopback.port }} on this computer.</p>
-          <a class="restart-open" :href="restartLoopback.href">Open Ciaobot on port {{ restartLoopback.port }}</a>
+          <a class="restart-open" :href="restartLoopback.href">Open local address on port {{ restartLoopback.port }}</a>
         </div>
         <div v-else-if="restartMediated" class="restart-changed" role="status">
           <div class="restart-actions">
             <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+          </div>
+        </div>
+        <div v-else-if="restartUnknown && !desktopClient" class="restart-changed" role="status">
+          <div class="restart-actions">
+            <button type="button" class="restart-reload" @click="reloadPage">Reload this page</button>
           </div>
         </div>
         <div v-if="restartSlow" class="restart-recovery" role="status">
@@ -327,9 +359,20 @@
                   class="form-input"
                   placeholder="8443"
                   required
+                  min="1"
+                  max="65535"
+                  step="1"
+                  inputmode="numeric"
+                  :aria-invalid="!portReady ? 'true' : undefined"
+                  aria-describedby="setup-port-hint"
                   :disabled="loading"
                   @input="portEdited = true"
                 />
+                <span
+                  id="setup-port-hint"
+                  class="hint"
+                  :class="{ 'hint--warn': !portReady }"
+                >{{ portProblem || 'Ports 1–1023 usually need administrator rights. Choose 1024–65535 unless Ciaobot can bind the lower port.' }}</span>
               </div>
               <div class="form-group">
                 <label for="setup-python">Python Path (Optional)</label>
@@ -486,14 +529,14 @@
 
 <script setup lang="ts">
 import Wordmark from './Wordmark.vue'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useAuthStore } from '../stores/auth'
 import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
 import { isDesktopClient } from '../lib/pwaPlatform'
-import { setupPortDestination, type SetupPortDestination } from '../lib/setupRestart'
+import { setupPortDestination, isValidSetupPort, type SetupPortDestination } from '../lib/setupRestart'
 import { writeClipboard } from '../lib/codeCopy'
 import HostTerminalButton from './HostTerminalButton.vue'
 
@@ -510,11 +553,20 @@ const setupStatus = ref<SetupStatus | null>(null)
 const workspace = ref('~/Ciaobot')
 const port = ref(8443)
 const portEdited = ref(false)
+// The last valid engine port a setup-status answer reported. A malformed later
+// answer must not erase it: without a port the restart screen can only give
+// generic guidance, never pretend the old origin is still the engine.
+const enginePort = ref<number | null>(null)
+const chosenPort = computed(() => Number(port.value))
+const portReady = computed(() => isValidSetupPort(chosenPort.value))
+const portProblem = computed(() => portReady.value ? '' : 'Use a whole number from 1 to 65535.')
 function applySetupStatus(status: SetupStatus) {
   setupStatus.value = status
-  // The engine reports the port it actually uses. Only prefill it until the
-  // person edits the field; a later probe must not overwrite their choice.
-  if (!portEdited.value && status.port && status.port > 0) port.value = status.port
+  if (!isValidSetupPort(status.port)) return
+  enginePort.value = status.port
+  // Only prefill the field until the person edits it; a later probe must not
+  // overwrite their choice.
+  if (!portEdited.value) port.value = status.port
 }
 const python = ref('')
 const provider = ref('claude')
@@ -557,9 +609,16 @@ const isRestarting = ref(false)
 const restartSlow = ref(false)
 const restartChecking = ref(false)
 const restartDestination = ref<SetupPortDestination | null>(null)
+const restartHeading = ref<HTMLElement | null>(null)
+const restartUnknown = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'unknown' ? destination : null
+})
 const restartPortChange = computed(() => {
   const destination = restartDestination.value
-  return destination && destination.kind !== 'unchanged' ? destination : null
+  return destination && (destination.kind === 'loopback' || destination.kind === 'mediated' || destination.kind === 'desktop')
+    ? destination
+    : null
 })
 const restartLoopback = computed(() => {
   const destination = restartDestination.value
@@ -915,6 +974,9 @@ const canFinish = computed(() => {
   if (!workspace.value.trim()) {
     return false
   }
+  if (!portReady.value) {
+    return false
+  }
   if (!passwordReady.value) {
     return false
   }
@@ -946,6 +1008,7 @@ function copyLabel(text: string) {
 }
 
 async function doFinish() {
+  if (loading.value || !canFinish.value) return
   loading.value = true
   error.value = ''
   try {
@@ -960,7 +1023,7 @@ async function doFinish() {
       // inspects the chosen folder — empty scaffolds a fresh vault at
       // memory-vault/, existing notes are adapted in place by the
       // onboarding agent.
-      port: Number(port.value),
+      port: chosenPort.value,
       python: python.value || undefined,
       password: password.value,
       provider: provider.value,
@@ -977,8 +1040,8 @@ async function doFinish() {
     const destination = setupPortDestination({
       desktop: desktopClient,
       origin: window.location.origin,
-      enginePort: setupStatus.value?.port,
-      selectedPort: Number(port.value),
+      enginePort: enginePort.value,
+      selectedPort: chosenPort.value,
     })
     await api.post('/api/setup/finish', finishBody)
     stopRestartPoll()
@@ -991,7 +1054,12 @@ async function doFinish() {
     // A changed port moves the engine to an origin this page cannot probe
     // cross-origin. Loopback and desktop get an explicit destination; a
     // mediated (proxy/tunnel) page gets the port to forward and a reload.
-    if (destination.kind === 'unchanged') startRestartPoll()
+    if (destination.kind === 'unchanged') {
+      startRestartPoll()
+    } else {
+      await nextTick()
+      restartHeading.value?.focus()
+    }
   } catch (e) {
     error.value = errorMessage(e, 'setup finish failed')
   } finally {
@@ -1849,6 +1917,17 @@ onUnmounted(() => {
   min-height: 200px;
   text-align: center;
   gap: 16px;
+}
+.restart-heading {
+  margin: 0;
+  color: var(--fg);
+  font: 600 calc(18px * var(--font-scale)) var(--font);
+  text-align: center;
+}
+.restart-heading:focus,
+.restart-heading:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 .restart-recovery {
   display: grid;

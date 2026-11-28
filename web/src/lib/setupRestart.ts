@@ -2,6 +2,7 @@
 
 export type SetupPortDestination =
   | { kind: 'unchanged' }
+  | { kind: 'unknown'; selectedPort: number | null }
   | { kind: 'desktop'; port: number }
   | { kind: 'loopback'; port: number; href: string }
   | { kind: 'mediated'; port: number; origin: string }
@@ -15,6 +16,14 @@ export interface SetupPortDestinationInput {
   enginePort: number | null | undefined
   /** The port chosen in the wizard. */
   selectedPort: number
+}
+
+/** A setup port is a whole TCP port number, never a string or a sentinel. */
+export function isValidSetupPort(value: unknown): value is number {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= 1
+    && value <= 65535
 }
 
 function originUrl(origin: string): URL | null {
@@ -45,21 +54,15 @@ function isLoopbackHostname(hostname: string): boolean {
  * app's private listener can answer on an origin the engine does not own, so
  * inventing `host:newPort` there would be wrong (and sometimes an open
  * redirect). Those cases get an explanation and, at most, a same-origin reload.
+ *
+ * An omitted or malformed engine port is `unknown`, never `unchanged`: the page
+ * must not pretend the old origin can still be polled.
  */
 export function setupPortDestination(input: SetupPortDestinationInput): SetupPortDestination {
   const { desktop, origin, enginePort, selectedPort } = input
-  if (
-    !enginePort
-    || !Number.isInteger(enginePort)
-    || enginePort < 1
-    || enginePort > 65535
-    || !Number.isInteger(selectedPort)
-    || selectedPort < 1
-    || selectedPort > 65535
-    || selectedPort === enginePort
-  ) {
-    return { kind: 'unchanged' }
-  }
+  if (!isValidSetupPort(selectedPort)) return { kind: 'unknown', selectedPort: null }
+  if (!isValidSetupPort(enginePort)) return { kind: 'unknown', selectedPort }
+  if (selectedPort === enginePort) return { kind: 'unchanged' }
   if (desktop) return { kind: 'desktop', port: selectedPort }
 
   const url = originUrl(origin)

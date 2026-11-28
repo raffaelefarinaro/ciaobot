@@ -9,14 +9,25 @@ const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
 const mountedWrappers: VueWrapper[] = []
 
-vi.mock('../../lib/api', () => ({
-  api: {
-    get: (path: string) => mockApiGet(path),
-    post: (path: string, body?: unknown) => mockApiPost(path, body),
-    patch: vi.fn(() => Promise.resolve({})),
-    del: vi.fn(() => Promise.resolve({})),
+vi.mock('../../lib/api', () => {
+  // The real setup-status route always reports the engine port. Fixtures that
+  // do not care about ports get the normal 8443; a fixture that wants an
+  // unknown or malformed port sets `port` explicitly (including `undefined`).
+  const withDefaultSetupPort = (value: unknown): unknown => {
+    if (value && typeof value === 'object' && 'bootstrap' in value && !('port' in value)) {
+      return { ...(value as Record<string, unknown>), port: 8443 }
+    }
+    return value
   }
-}))
+  return {
+    api: {
+      get: async (path: string) => withDefaultSetupPort(await mockApiGet(path)),
+      post: (path: string, body?: unknown) => mockApiPost(path, body),
+      patch: vi.fn(() => Promise.resolve({})),
+      del: vi.fn(() => Promise.resolve({})),
+    }
+  }
+})
 
 vi.mock('../../lib/push', () => ({
   pushSupported: () => false,
@@ -321,6 +332,8 @@ describe('LoginView setup wizard tests', () => {
 
     const wrapper = await mountLoginView()
     mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.find('#setup-password').setValue('hunter2')
+    await wrapper.find('#setup-password-confirm').setValue('hunter2')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
@@ -933,6 +946,7 @@ describe('LoginView setup wizard tests', () => {
     })
     try {
       const wrapper = await mountLoginView()
+      document.body.appendChild(wrapper.element as HTMLElement)
       const fetchMock = vi.fn(async () => ({ ok: false }))
       vi.stubGlobal('fetch', fetchMock)
       await wrapper.get('#setup-advanced-toggle').trigger('click')
@@ -942,13 +956,23 @@ describe('LoginView setup wizard tests', () => {
       mockApiPost.mockResolvedValue({ ok: true })
       await wrapper.get('form').trigger('submit.prevent')
       await flushPromises()
+      await nextTick()
 
-      expect(wrapper.text()).toContain('Setup saved. Ciaobot is restarting on port 9443.')
+      expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
+      expect(document.activeElement).toBe(wrapper.get('.restart-heading').element)
+      const text = wrapper.text()
+      expect(text).toContain('If Ciaobot runs directly on this computer, open the local address on port 9443.')
+      expect(text).toContain('If this page goes through a proxy or SSH tunnel, forward that to port 9443 instead.')
+      expect(text).not.toContain('Ciaobot now uses port 9443 on this computer')
+      expect(text).toContain('When it starts, log in with the password you just set.')
+      expect(text).toContain('If it does not start, check the engine log in your Ciaobot workspace or start Ciaobot from a terminal.')
       const link = wrapper.get('.restart-open')
       expect(link.attributes('href')).toBe('http://localhost:9443/login')
+      expect(link.text()).toBe('Open local address on port 9443')
       expect(wrapper.find('.restart-recovery').exists()).toBe(false)
       // The old origin will never answer on the new port: no cross-origin poll.
       expect(fetchMock).not.toHaveBeenCalled()
+      ;(wrapper.element as HTMLElement).remove()
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: original })
     }
@@ -994,8 +1018,11 @@ describe('LoginView setup wizard tests', () => {
       await flushPromises()
 
       expect(wrapper.find('.restart-open').exists()).toBe(false)
+      expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
       expect(wrapper.text()).toContain('This page is served through https://ciao.example.test')
       expect(wrapper.text()).toContain('point it at port 9443')
+      expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
+      expect(wrapper.text()).toContain('start Ciaobot from a terminal')
       await wrapper.get('.restart-reload').trigger('click')
       expect(reload).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -1030,10 +1057,121 @@ describe('LoginView setup wizard tests', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Setup saved. Ciaobot is restarting on port 9443.')
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
     expect(wrapper.text()).toContain('This app reconnects when the engine is ready.')
+    expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
     expect(wrapper.text()).not.toContain('Keep the terminal')
     expect(wrapper.find('.restart-open').exists()).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+
+  it('gives generic guidance and no poll when setup status has no valid engine port', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 70000,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting')
+    expect(wrapper.text()).toContain('Open Ciaobot at its usual address.')
+    expect(wrapper.text()).toContain('If you changed the port, use the new port')
+    expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
+    expect(wrapper.find('.restart-open').exists()).toBe(false)
+    expect(wrapper.find('.restart-recovery').exists()).toBe(false)
+    // An unknown engine port must never become an unchanged same-origin poll.
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a chosen port outside 1..65535 and validates the input boundaries', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    const input = wrapper.get('#setup-port')
+    expect(input.attributes('min')).toBe('1')
+    expect(input.attributes('max')).toBe('65535')
+    expect(input.attributes('step')).toBe('1')
+    expect(input.attributes('inputmode')).toBe('numeric')
+    expect(wrapper.text()).toContain('Ports 1–1023 usually need administrator rights')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+
+    await input.setValue('1')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await input.setValue('65535')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    await input.setValue('0')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Use a whole number from 1 to 65535.')
+    await input.setValue('65536')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await input.setValue('1.5')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(mockApiPost).not.toHaveBeenCalled()
+  })
+
+  it('keeps the last valid engine port when a later status answer is malformed', async () => {
+    vi.useFakeTimers()
+    let statusPort: number | undefined = 9123
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: statusPort,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    statusPort = 70000
+    await vi.advanceTimersByTimeAsync(2100)
+    await flushPromises()
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    // The retained 9123 (not an unknown port) classifies the changed choice
+    // through this mediated page; it never falls back to unchanged polling.
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.text()).toContain('This page is served through')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

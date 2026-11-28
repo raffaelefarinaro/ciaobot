@@ -431,10 +431,39 @@ export const BootstrapChangedPort: Story = {
     await fillPasswordFields(canvasElement, userEvent)
     await userEvent.click(finishButton(canvasElement))
     await waitFor(() => expect(canvasElement.querySelector('.restart-open')).toBeTruthy())
-    expect(canvasElement.textContent).toContain('Setup saved. Ciaobot is restarting on port 9443.')
-    const href = (canvasElement.querySelector('.restart-open') as HTMLAnchorElement).getAttribute('href')
-    expect(href).toBe(`${window.location.protocol}//${window.location.hostname}:9443/login`)
+    const heading = canvasElement.querySelector('.restart-heading') as HTMLElement
+    expect(heading.textContent).toBe('Ciaobot is restarting on port 9443')
+    expect(document.activeElement).toBe(heading)
+    expect(canvasElement.textContent).toContain('If this page goes through a proxy or SSH tunnel, forward that to port 9443 instead.')
+    const link = canvasElement.querySelector('.restart-open') as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe(`${window.location.protocol}//${window.location.hostname}:9443/login`)
+    expect(link.textContent).toBe('Open local address on port 9443')
     expect(canvasElement.querySelector('.provider-status-card')).toBeNull()
+  },
+}
+
+export const BootstrapUnknownPort: Story = {
+  // An omitted engine port is not evidence that the old origin still answers:
+  // give generic guidance and never start the unchanged same-origin poll.
+  parameters: {
+    fixture: {
+      routes: [
+        statusRoute(() => json(bootstrapStatus({ port: undefined }))),
+        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
+        route('POST', LOGIN_SETUP_DONE_PATH, () => json({ ok: true })),
+      ],
+    },
+  },
+  render: () => renderLoginState({ label: 'setup with an unknown engine port' }),
+  play: async ({ canvasElement, userEvent }) => {
+    await wizardReady(canvasElement)
+    await fillPasswordFields(canvasElement, userEvent)
+    await userEvent.click(finishButton(canvasElement))
+    await waitFor(() => expect(canvasElement.querySelector('.restart-heading')).toBeTruthy())
+    expect(canvasElement.querySelector('.restart-heading')?.textContent).toBe('Ciaobot is restarting')
+    expect(canvasElement.textContent).toContain('Open Ciaobot at its usual address.')
+    expect(canvasElement.querySelector('.restart-open')).toBeNull()
+    expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
   },
 }
 

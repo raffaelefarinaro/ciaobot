@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { setupPortDestination } from './setupRestart'
+import { isValidSetupPort, setupPortDestination } from './setupRestart'
+
+describe('isValidSetupPort', () => {
+  it('accepts only whole numbers inside 1..65535', () => {
+    expect(isValidSetupPort(1)).toBe(true)
+    expect(isValidSetupPort(65535)).toBe(true)
+    expect(isValidSetupPort(8443)).toBe(true)
+    expect(isValidSetupPort(0)).toBe(false)
+    expect(isValidSetupPort(65536)).toBe(false)
+    expect(isValidSetupPort(8443.5)).toBe(false)
+    expect(isValidSetupPort('8443')).toBe(false)
+    expect(isValidSetupPort(Number.NaN)).toBe(false)
+    expect(isValidSetupPort(undefined)).toBe(false)
+  })
+})
 
 describe('setupPortDestination', () => {
   const base = {
@@ -13,20 +27,50 @@ describe('setupPortDestination', () => {
     expect(setupPortDestination({ ...base, selectedPort: 8443 })).toEqual({ kind: 'unchanged' })
   })
 
-  it('is unchanged when the server did not report its current port', () => {
-    expect(setupPortDestination({ ...base, enginePort: undefined })).toEqual({ kind: 'unchanged' })
-    expect(setupPortDestination({ ...base, enginePort: 0 })).toEqual({ kind: 'unchanged' })
+  it('never treats an unknown or malformed engine port as unchanged', () => {
+    expect(setupPortDestination({ ...base, enginePort: undefined })).toEqual({
+      kind: 'unknown',
+      selectedPort: 9443,
+    })
+    expect(setupPortDestination({ ...base, enginePort: 0 })).toEqual({ kind: 'unknown', selectedPort: 9443 })
+    expect(setupPortDestination({ ...base, enginePort: 70000 })).toEqual({ kind: 'unknown', selectedPort: 9443 })
+    expect(setupPortDestination({ ...base, enginePort: 8443.5 })).toEqual({ kind: 'unknown', selectedPort: 9443 })
+    expect(setupPortDestination({ ...base, enginePort: '8443' as unknown as number })).toEqual({
+      kind: 'unknown',
+      selectedPort: 9443,
+    })
   })
 
-  it('is unchanged for a port that cannot be used', () => {
-    expect(setupPortDestination({ ...base, selectedPort: Number.NaN })).toEqual({ kind: 'unchanged' })
-    expect(setupPortDestination({ ...base, selectedPort: 70000 })).toEqual({ kind: 'unchanged' })
+  it('gives no destination for a chosen port outside 1..65535', () => {
+    expect(setupPortDestination({ ...base, selectedPort: 0 })).toEqual({ kind: 'unknown', selectedPort: null })
+    expect(setupPortDestination({ ...base, selectedPort: 65536 })).toEqual({ kind: 'unknown', selectedPort: null })
+    expect(setupPortDestination({ ...base, selectedPort: Number.NaN })).toEqual({ kind: 'unknown', selectedPort: null })
+  })
+
+  it('accepts both port boundaries', () => {
+    expect(setupPortDestination({ ...base, origin: 'http://localhost:1', enginePort: 1, selectedPort: 2 })).toEqual({
+      kind: 'loopback',
+      port: 2,
+      href: 'http://localhost:2/login',
+    })
+    expect(setupPortDestination({ ...base, origin: 'http://localhost:65535', enginePort: 65535, selectedPort: 65534 })).toEqual({
+      kind: 'loopback',
+      port: 65534,
+      href: 'http://localhost:65534/login',
+    })
   })
 
   it('lets the Mac app reconnect instead of giving a cross-origin address', () => {
     expect(setupPortDestination({ ...base, desktop: true })).toEqual({
       kind: 'desktop',
       port: 9443,
+    })
+  })
+
+  it('does not claim desktop guidance when the engine port is unknown', () => {
+    expect(setupPortDestination({ ...base, desktop: true, enginePort: undefined })).toEqual({
+      kind: 'unknown',
+      selectedPort: 9443,
     })
   })
 
