@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  careRunWords, clipLabel, dayLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles,
+  canReviewSuggestion, careRunWords, clipLabel, dayLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles,
   undoChatTitle, undoSeed, weekRows, type ChangeEntry,
 } from './changesFeed'
 import { changesFeed } from './changesFeedFixture'
@@ -39,6 +39,20 @@ describe('entry wording', () => {
     expect(entryMark(byId('u-1'))).toEqual({ glyph: 'remove', label: 'Memory' })
     expect(entryMark(byId('p-1')).glyph).toBe('suggest')
     expect(entryMark(byId('s-2')).glyph).toBe('task')
+  })
+})
+
+describe('skill suggestion review', () => {
+  it('offers Review only for a waiting proposal with a proposal path', () => {
+    const suggestion = byId('p-1')
+    expect(canReviewSuggestion(suggestion)).toBe(true)
+    expect(canReviewSuggestion({ ...suggestion, status: 'draft' })).toBe(true)
+    for (const status of ['applied', 'rejected', '']) {
+      expect(canReviewSuggestion({ ...suggestion, status })).toBe(false)
+    }
+    expect(canReviewSuggestion({ ...suggestion, path: '' })).toBe(false)
+    expect(canReviewSuggestion({ ...suggestion, path: '../outside.md' })).toBe(false)
+    expect(canReviewSuggestion(byId('u-1'))).toBe(false)
   })
 })
 

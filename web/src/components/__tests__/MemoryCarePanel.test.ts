@@ -128,6 +128,12 @@ describe('MemoryCarePanel', () => {
     expect((await mountPanel()).find('[data-care-changes]').exists()).toBe(false)
   })
 
+  it('keeps the changes line off a report this run has not rewritten yet, even when the timestamps match', async () => {
+    feedServed = changesFeed
+    serve({ ...careReports.complete, running: { since: '2026-11-27T08:00:00Z', step: '', index: 0, total: 6 } })
+    expect((await mountPanel()).find('[data-care-changes]').exists()).toBe(false)
+  })
+
   it('says plainly when the run replaced or removed nothing', async () => {
     feedServed = { ...changesFeed, care_run: { ...changesFeed.care_run!, lines_changed: 0, skill_suggestions: 0 } }
     serve(careReports.complete)

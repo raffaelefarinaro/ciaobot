@@ -8,7 +8,7 @@
 // opens with. Pure, no Vue. Every string here may be model-written text: the
 // page renders it as text, never as HTML or Markdown.
 
-import { fenceData, stepName } from './careReport'
+import { fenceData, isProposalPath, stepName } from './careReport'
 
 export type ChangeArea = 'memory' | 'notes' | 'tasks' | 'skills'
 export type ChangeKind =
@@ -98,6 +98,16 @@ export function filterGroups(groups: ChangeGroup[], filter: ChangeFilter): Chang
   return groups
     .map(g => ({ ...g, entries: g.entries.filter(e => e.area === filter) }))
     .filter(g => g.entries.length)
+}
+
+/**
+ * Whether a skill suggestion still has a proposal to review. Applied, rejected
+ * and unreadable-status proposals are not waiting; neither is one whose path the
+ * engine dropped, so Review would land on the queue with nothing exact to open.
+ */
+export function canReviewSuggestion(entry: ChangeEntry): boolean {
+  if (entry.kind !== 'skill-suggestion' || !isProposalPath(entry.path || '')) return false
+  return entry.status === 'draft' || entry.status === 'ready'
 }
 
 function plural(n: number, one: string, many = `${one}s`): string {
