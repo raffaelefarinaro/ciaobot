@@ -530,7 +530,9 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     vi.useFakeTimers()
     try {
       let settleScheduled = false
-      const fakeSetTimeout = window.setTimeout.bind(window)
+      // The fake clock's own setTimeout, typed as the global one the spy resolves
+      // to (a `Timeout` handle), so the implementation matches without a cast.
+      const fakeSetTimeout: typeof setTimeout = setTimeout
       vi.spyOn(window, 'setTimeout').mockImplementation((handler, timeout, ...args) => {
         if (timeout === 100) settleScheduled = true
         return fakeSetTimeout(handler, timeout, ...args)

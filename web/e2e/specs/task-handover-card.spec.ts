@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, boot, isolate, TOUCH_FLOOR } from '../support/app'
 
 /**
  * The first message of a delegated chat is a "Task handed over" card. The
@@ -40,7 +40,7 @@ for (const viewport of SIZES) {
     await expect(card.locator('details')).not.toHaveAttribute('open', '')
     const cardBox = (await card.boundingBox())!
     expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(viewport.width)
-    if (viewport.phone) expect(summaryBox.height).toBeGreaterThanOrEqual(43.5)
+    if (viewport.phone) expect(summaryBox.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     await card.screenshot({ path: testInfo.outputPath(`task-handover-${viewport.width}.png`) })
 
     // The raw prompt is unchanged: the instructions are still in it, in their fence.
