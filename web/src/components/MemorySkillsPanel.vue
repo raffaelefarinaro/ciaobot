@@ -13,7 +13,7 @@
 
     <div v-else-if="skills.error && !list" class="rq-state rq-state--error" role="alert">
       <p class="rq-state-text">Could not read the suggestions. {{ skills.error }}</p>
-      <button type="button" class="btn-small msk-retry" @click="skills.refresh()">Try again</button>
+      <button type="button" class="btn-small msk-retry" @click="skills.refresh({ force: true })">Try again</button>
     </div>
 
     <template v-else>
@@ -384,7 +384,7 @@ async function reject(item: SkillProposalItem): Promise<void> {
   let undoable = false
   try {
     const outcome = await rejectProposal(item.open_path, async () => {
-      await Promise.all([skills.refresh(), care.refresh()])
+      await Promise.all([skills.refresh({ force: true }), care.refresh()])
       return !care.report?.running && items.value.some(i => i.path === item.path)
     })
     if (outcome.kind === 'rejected') {
@@ -398,7 +398,7 @@ async function reject(item: SkillProposalItem): Promise<void> {
   } catch (cause) {
     text = cause instanceof Error ? cause.message : String(cause)
   }
-  await skills.refresh()
+  await skills.refresh({ force: true })
   acting.value = false
   deckRef.value?.reset()
   selectedPath.value = ''
@@ -444,7 +444,7 @@ async function undo(): Promise<void> {
   } catch (cause) {
     problem = cause instanceof Error ? cause.message : String(cause)
   }
-  await skills.refresh()
+  await skills.refresh({ force: true })
   acting.value = false
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
   lastReject.value = null

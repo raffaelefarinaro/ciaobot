@@ -39,7 +39,7 @@
     </SkeletonLoader>
     <div v-else-if="!feed" class="mch-note mch-note--error" role="alert">
       Could not read the changes: {{ changes.error }}
-      <button type="button" class="btn-small mch-retry" @click="changes.refresh()">Try again</button>
+      <button type="button" class="btn-small mch-retry" @click="changes.refresh({ force: true })">Try again</button>
     </div>
 
     <template v-else>

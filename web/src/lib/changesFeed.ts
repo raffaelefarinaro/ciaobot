@@ -220,15 +220,20 @@ function localDay(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** "Nov 26" for a `YYYY-MM-DD` day, without asking the browser what "today" is. */
+export function feedDayLabel(day: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
+  if (!m) return day
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
 /** "Today", "Yesterday" or "Nov 26" for a `YYYY-MM-DD` day. */
 export function dayLabel(day: string, now: Date = new Date()): string {
   if (day === localDay(now)) return 'Today'
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
   if (day === localDay(yesterday)) return 'Yesterday'
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
-  if (!m) return day
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return feedDayLabel(day)
 }
 
 function clockOf(iso: string): string {
@@ -272,6 +277,31 @@ export function weekRows(week: ChangeCounts): { label: string; value: number }[]
     { label: 'Skill suggestions', value: week.skill_suggestions },
     { label: 'Chats read for memory', value: week.chats_processed },
   ]
+}
+
+/**
+ * Home's *At a glance* line for the feed's own day. The engine dates the
+ * counts (`today.date`); the row names that date rather than calling it
+ * "today", because a cached feed read before midnight (or kept after a failed
+ * refresh) would otherwise claim yesterday is today. The browser's clock is
+ * never consulted. Zero parts drop out; an unreadable or tail-only undo log
+ * says so instead of confirming a zero it could not see.
+ */
+export function changesDayWords(feed: ChangesFeed): string {
+  const day = feedDayLabel(feed.today.date)
+  const parts: string[] = []
+  if (feed.today.lines_changed) parts.push(plural(feed.today.lines_changed, 'line changed', 'lines changed'))
+  if (feed.today.skill_suggestions) parts.push(plural(feed.today.skill_suggestions, 'skill suggestion'))
+  if (feed.today.chats_processed) parts.push(plural(feed.today.chats_processed, 'chat read for memory', 'chats read for memory'))
+  if (!parts.length) {
+    if (feed.undo_log === 'unreadable') return `${day} · Could not read the undo log.`
+    if (feed.undo_log === 'tail') return `${day} · No changes in the newest log entries.`
+    return `${day} · No changes found in the records read.`
+  }
+  const notes: string[] = []
+  if (feed.undo_log === 'unreadable') notes.push('undo log unreadable')
+  if (feed.undo_log === 'tail') notes.push('newest log entries only')
+  return `${day} · ${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}.`
 }
 
 /**

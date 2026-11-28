@@ -52,6 +52,29 @@ export function skillProposal(item: SkillProposalItem): Proposal {
   }
 }
 
+/**
+ * Home's *At a glance* line: the open proposals still waiting, or none in
+ * words. `skipped` files and a truncated list mean the count is a floor, not a
+ * confirmed zero, so the wording says which files were not read and uses
+ * "at least" when some are waiting.
+ */
+export function waitingSuggestionWords(list: SkillProposalList): string {
+  if (!list.found) return 'No waiting suggestions found; the proposals folder was not read.'
+  const waiting = list.counts.waiting
+  const reasons: string[] = []
+  if (list.skipped) {
+    reasons.push(`${list.skipped} proposal ${list.skipped === 1 ? 'file' : 'files'} could not be read`)
+  }
+  if (list.truncated) reasons.push('the list is truncated')
+  if (!waiting) {
+    if (reasons.length) return `No waiting suggestions in the files read; ${reasons.join(' and ')}.`
+    return 'No skill suggestions waiting.'
+  }
+  const count = `${waiting} skill suggestion${waiting === 1 ? '' : 's'} waiting for a decision`
+  if (reasons.length) return `At least ${count}; ${reasons.join(' and ')}.`
+  return `${count}.`
+}
+
 /** The row's title: the proposal's own, else its file name. */
 export function skillTitle(item: SkillProposalItem): string {
   return item.title || item.path.split('/').pop() || item.path
