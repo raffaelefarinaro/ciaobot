@@ -80,7 +80,7 @@ command. Set `CIAO_OPENCODE_BIN` if OpenCode is installed outside the PATH.
 
 ### MCP servers
 
-Each CLI owns its MCP configuration, sign-in and on/off state. Settings → MCP
+Each CLI owns its MCP configuration, sign-in and on/off state. Settings → MCP servers
 opens the CLI's own MCP command in the in-app terminal; a change applies to new
 chats, and a running chat picks it up after `ciao chat reload`. For Claude
 chats, the workspace's **claude.ai connectors** trim option (on by default)
@@ -97,7 +97,7 @@ the code references to appear here or in that test's internal allowlist.
 
 | Variable | Meaning |
 |---|---|
-| `PWA_AUTH_TOKEN` | Dashboard password and session-signing secret. Setup writes it; Settings → General changes it. A workspace without one signs sessions with a generated `.runtime/session-secret` and stays protected. |
+| `PWA_AUTH_TOKEN` | Dashboard password and session-signing secret. Setup writes it; Settings → Access & devices → PWA password changes it. A workspace without one signs sessions with a generated `.runtime/session-secret` and stays protected. |
 | `PWA_PORT` | Port the server binds. Default `8443`. The bind address is a Setting, not a variable. |
 | `CIAO_WORKSPACE` | Workspace folder (`.env`, `.runtime/`, skills, the registry). Set by the service definition; move it with Settings → Advanced → Ciaobot folder or `ciao workspace-move`. |
 | `CIAO_RUNTIME_ROOT` | Runtime-state folder, default `<workspace>/.runtime`. Read from the process environment only (the LaunchAgent sets it); a value in `.env` is ignored. |

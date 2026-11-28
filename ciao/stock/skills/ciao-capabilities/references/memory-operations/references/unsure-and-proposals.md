@@ -61,8 +61,8 @@ A skill edit, a guide edit, an upstream GitHub issue or a note retirement is nev
 ```
 ---
 type: skill-edit
-target: ciao-memory
-title: Tighten the stale-note step
+target: weekly-review
+title: Clarify what counts as a finished task
 summary: One or two sentences a person can read in five seconds.
 rationale: Why the change is worth making, with what you actually observed.
 evidence:

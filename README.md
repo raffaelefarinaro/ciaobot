@@ -30,7 +30,7 @@ curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/
 
 Your notes stay yours, in plain Markdown, usable with any other tool. Keep the notes and workspace folders out of iCloud Drive, Dropbox, Google Drive and OneDrive: sync conflicts damage files and Git history. Use Ciaobot's [private Git backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup) instead.
 
-The first time you open Ciaobot, Home shows your workspace folder and the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the AI tool in **Settings → Overview** and the password in **Settings → General**.
+The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the workspace's default AI tool in **Settings → Overview** and the password in **Settings → Access & devices → PWA password**.
 
 Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or Codex CLI already installed on the computer running Ciaobot, signed in with your own account, so your login and the models you can pick come from that CLI. MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
@@ -38,7 +38,7 @@ Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or 
 
 - **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
 - **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
-- **Stop or start the engine:** run `ciao service stop` or `ciao service start`. Your workspace is kept.
+- **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 
 ## How it works
 
