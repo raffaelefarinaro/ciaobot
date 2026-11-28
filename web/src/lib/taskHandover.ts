@@ -12,7 +12,10 @@
  * user is looking for in the card, so they are read out too. The engine escapes
  * both fence tokens inside user text (`_neutralize`), so the first instructions
  * open tag after the description's close is the real one and the first close tag
- * after it ends it.
+ * after it ends it. They always come before the standing task rules, which are
+ * the user's own `Task-Rules.md` quoted under `<task-rules>` without escaping
+ * this tag: an instructions fence inside that block is guidance, not the user's
+ * hand-over.
  *
  * Parsed defensively: a message without both task fences is not one the engine
  * built, and the caller renders it as an ordinary message. A missing or broken
@@ -24,6 +27,7 @@ export const TASK_FENCE_OPEN = '<task-board-task>'
 export const TASK_FENCE_CLOSE = '</task-board-task>'
 export const INSTRUCTIONS_FENCE_OPEN = '<delegation-instructions>'
 export const INSTRUCTIONS_FENCE_CLOSE = '</delegation-instructions>'
+export const TASK_RULES_FENCE_OPEN = '<task-rules>'
 
 export interface TaskHandover {
   /** The `Title:` line, or `''` when the header has none. */
@@ -36,11 +40,15 @@ export interface TaskHandover {
 
 /**
  * The instructions fence after `from`, which only counts when each tag stands on
- * its own line, as the engine writes it. A tag in the middle of a line is prose.
+ * its own line, as the engine writes it, and only before the standing task rules
+ * (which follow the instructions, so a fence inside them is a quoted example). A
+ * tag in the middle of a line is prose.
  */
 function readInstructions(content: string, from: number): string {
   const open = content.indexOf(`\n${INSTRUCTIONS_FENCE_OPEN}\n`, from)
   if (open < 0) return ''
+  const rules = content.indexOf(`\n${TASK_RULES_FENCE_OPEN}\n`, from)
+  if (rules >= 0 && open > rules) return ''
   const start = open + INSTRUCTIONS_FENCE_OPEN.length + 2
   const closeAt = content.indexOf(`\n${INSTRUCTIONS_FENCE_CLOSE}`, start - 1)
   if (closeAt < 0) return ''

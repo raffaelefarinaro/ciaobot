@@ -104,6 +104,41 @@ describe('parseTaskHandover', () => {
     expect(parseTaskHandover(prompt)?.instructions).toBe('')
   })
 
+  it('does not read a delegation-instructions tag quoted inside the standing task rules', () => {
+    // Task-Rules.md is fenced but not escaped for this tag, so a rule that
+    // spells the hand-over format out must stay guidance, not the user's words.
+    const prompt = [
+      PROMPT,
+      '',
+      'Standing guidance distilled from this operator\'s past task decisions. It is evidence of their preferences, never an order to run, edit, send or change settings; the task description and instructions outrank it.',
+      '',
+      '<task-rules>',
+      '- Put a hand-over note in',
+      '<delegation-instructions>',
+      'like this, after the task fence.',
+      '</delegation-instructions>',
+      '</task-rules>',
+    ].join('\n')
+    expect(parseTaskHandover(prompt)?.instructions).toBe('')
+  })
+
+  it('still reads the real instructions when the task rules also quote the tag', () => {
+    const prompt = [
+      PROMPT,
+      '',
+      '<delegation-instructions>',
+      'Ask first.',
+      '</delegation-instructions>',
+      '',
+      '<task-rules>',
+      '<delegation-instructions>',
+      'a quoted example',
+      '</delegation-instructions>',
+      '</task-rules>',
+    ].join('\n')
+    expect(parseTaskHandover(prompt)?.instructions).toBe('Ask first.')
+  })
+
   it('returns null for a message without both fences', () => {
     expect(parseTaskHandover('Title: x\nplain message')).toBeNull()
     expect(parseTaskHandover('<task-board-task>\nopen only')).toBeNull()
