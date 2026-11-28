@@ -595,7 +595,7 @@ def test_claude_path_command_delegates_to_the_helper(monkeypatch) -> None:
 
 
 def test_setup_status_route_is_public_before_login(tmp_path) -> None:
-    config = _config(tmp_path)
+    config = _config(tmp_path, {"PWA_PORT": "9555"})
     (tmp_path / "memory-vault").mkdir()
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -618,7 +618,9 @@ def test_setup_status_route_is_public_before_login(tmp_path) -> None:
         "checks",
         "providers",
         "provider_ready",
+        "port",
     } <= payload.keys()
+    assert payload["port"] == 9555
     assert payload["checks"][0]["id"] == "workspace"
 
 
@@ -2888,6 +2890,21 @@ def test_claude_adapter_on_node_too_old_says_so(monkeypatch) -> None:
     assert "Node 22 or newer" in row["detail"]
 
 
+def test_claude_adapter_install_in_progress_says_so_without_the_install_step(monkeypatch) -> None:
+    from ciao import adapter_install
+    from ciao.setup_status import adapter_message
+
+    monkeypatch.setattr("ciao.adapter_install.install_in_progress", lambda name: True)
+
+    row = _claude_state_row(monkeypatch, cli="/fake/claude", adapter="adapter_missing", logged_in=True)
+
+    assert row["installing"] is True
+    assert row["detail"] == adapter_message(
+        adapter_install.CLAUDE_ADAPTER, "adapter_missing", startup=False, installing=True
+    )
+    assert "button below" not in row["detail"]
+
+
 _FAKE_CODEX = """#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.166.0"; exit 0; fi
 if [ "$1" = "login" ] && [ "$2" = "status" ]; then
@@ -2927,6 +2944,25 @@ def test_codex_status_probe_missing_adapter_not_installed(
     # The CLI resolves, so the line installs only the pinned adapter.
     assert row["command"] == adapter_install.install_command(adapter_install.CODEX_ADAPTER)
     assert row["command"] == host_terminal.codex_install_command()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake CLI is a POSIX shell script")
+def test_codex_adapter_install_in_progress_says_so_without_the_install_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_codex(tmp_path, monkeypatch, code=0)
+    from ciao import adapter_install
+    from ciao.setup_status import adapter_message
+
+    monkeypatch.setattr("ciao.adapter_install.detect", lambda name: "adapter_missing")
+    monkeypatch.setattr("ciao.adapter_install.install_in_progress", lambda name: True)
+    row = codex_status_probe({})
+
+    assert row["installing"] is True
+    assert row["detail"] == adapter_message(
+        adapter_install.CODEX_ADAPTER, "adapter_missing", startup=False, installing=True
+    )
+    assert "button below" not in row["detail"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake CLI is a POSIX shell script")
