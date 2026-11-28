@@ -3264,7 +3264,7 @@ def _owning_mention_roots(config: CiaoConfig, name: str) -> tuple[Path, ...] | N
             if not canon.is_dir() or canon == Path(canon.anchor):
                 return None
             roots.append(canon)
-        install = config.workspace_root.resolve(strict=True)
+        config.workspace_root.resolve(strict=True)
         for other in config.workspaces:
             if other == name:
                 continue

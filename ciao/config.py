@@ -1969,23 +1969,6 @@ def configured_vault_index_ownership(
     return config.vault_index_ownership(None, destination)
 
 
-def configured_vault_index_is_ciao_owned(
-    env: Mapping[str, str], destination: Path,
-) -> bool:
-    """Whether an exact configured scan destination has setup ownership."""
-    source = installed_workspace_env(env)
-    if not source.get("PWA_AUTH_TOKEN", "").strip():
-        source["PWA_AUTH_TOKEN"] = "vault-root"
-    config = CiaoConfig.from_env(source, export=False)
-    wanted = destination.expanduser().resolve()
-    return any(
-        root.expanduser().resolve() == wanted
-        and config.vault_index_ownership(workspace or None, root)
-        == INDEX_OWNERSHIP_CIAO
-        for root, workspace, _prefix in config.vault_scan_targets()
-    )
-
-
 def configured_runtime_root(env: Mapping[str, str]) -> Path:
     """Resolve the engine runtime directory using the installed-workspace contract."""
     source = installed_workspace_env(env)

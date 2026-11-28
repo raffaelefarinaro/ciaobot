@@ -5,13 +5,12 @@ import { automationOrder, cadenceBadge, scheduleTitle } from '../lib/scheduleLis
 import { isOwnedLoop, loopCadenceLabel } from '../lib/loops'
 import type { RailItem, RailMark } from '../lib/titleRail'
 import type { Schedule } from '../lib/types'
-import { markRailArrival, takeRailArrival, useTitleRail, type TitleRail } from './useTitleRail'
+import { takeRailArrival, useTitleRail, type TitleRail } from './useTitleRail'
 import { useWorkspaceSchedules } from './useWorkspaceSchedules'
 
 const KEY = 'schedule'
 
 export const takeScheduleRailArrival = (): -1 | 1 | 0 => takeRailArrival(KEY)
-export const markScheduleRailArrival = (direction: -1 | 1 | 0): void => markRailArrival(KEY, direction)
 
 /**
  * What the rail says about an automation's timing: its time or cadence, "paused"
