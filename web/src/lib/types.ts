@@ -1251,6 +1251,8 @@ export interface SetupStatus {
   mode: string
   workspace_root: string
   vault_root: string
+  /** The engine HTTP port this install currently uses, for the wizard's port field. */
+  port?: number
   checks: SetupCheck[]
   providers: Record<string, SetupProviderStatus>
   provider_ready: boolean

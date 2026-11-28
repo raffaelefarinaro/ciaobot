@@ -156,7 +156,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET, PATCH | `/api/status` | Read or update status |
 | GET | `/api/mcp/usage` | Agent surface per-operation call/error counters, plus a `window` object naming the aggregation window (lifetime totals vs. the retained detail records behind them) (no credentials) |
 | GET | `/api/startup-status` | Read startup phase progress. The payload carries `phases` (each `{name, status, message, started_at, finished_at}`), `overall_ready`, and `port_in_use` — a boolean that is `true` only when the engine could not bind its port (#1654), so a client can tell "the port is taken" from "still starting" without reading a phase's prose. A real engine also reports `startup_id` and `pid`: the opaque ID is fresh per engine run and correlates with the held runtime lock; it is not authentication or a control capability. Bare/test apps without a real startup tracker omit both fields. No paths or credentials are returned. |
-| GET | `/api/setup-status` | Read first-run setup checks and provider readiness |
+| GET | `/api/setup-status` | Read first-run setup checks, provider readiness, and the engine port the wizard starts with |
 | GET | `/api/package/status` | Read installed package version and best-effort latest GitHub release version |
 | GET | `/api/package/changelog` | List commits between the installed and latest release for the update prompt |
 | POST | `/api/package/update` | Return update guidance for the installed package; an installer-managed engine is not updated by the engine: on macOS Ciaobot for Mac updates it (Sparkle), on Linux run `ciao update` (it re-runs the latest installer, see [docs/LINUX.md](docs/LINUX.md)) |

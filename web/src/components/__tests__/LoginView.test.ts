@@ -2,11 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { config, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 
 const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
+const mountedWrappers: VueWrapper[] = []
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -46,6 +47,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Unmount before dropping fake timers so every component's polling interval
+  // and timeout is cleared; a mounted wrapper left behind leaks a timer into
+  // the next test.
+  while (mountedWrappers.length) {
+    const wrapper = mountedWrappers.pop()!
+    const instance = wrapper.vm as unknown as { $?: { isUnmounted?: boolean } }
+    if (instance.$?.isUnmounted !== true) wrapper.unmount()
+  }
   vi.clearAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -62,6 +71,7 @@ async function mountLoginView() {
   })
   await flushPromises()
   await nextTick()
+  mountedWrappers.push(wrapper)
   return wrapper
 }
 
@@ -149,6 +159,7 @@ describe('LoginView setup wizard tests', () => {
     // feature tour fills the 2-column grid: six tiles, no empty slot
     const tourItems = wrapper.findAll('.tour-list li')
     expect(tourItems.length).toBe(6)
+    expect(tourItems[0].text()).toContain('Claude Code, Codex or opencode')
     expect(tourItems[5].text()).toContain('Files, with history.')
     expect(tourItems[5].text()).toContain('Create, preview, edit, and restore workspace files right from the UI.')
     expect(wrapper.text()).toContain('// tour + local setup')
@@ -182,6 +193,61 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.find('#setup-auth-required').exists()).toBe(false)
     expect((wrapper.find('#setup-port').element as HTMLInputElement).value).toBe('8443')
   })
+
+  it('prefills the engine port reported by setup status and sends it', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 9123,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down') }))
+    const wrapper = await mountLoginView()
+
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', expect.objectContaining({ port: 9123 }))
+  })
+
+  it('does not overwrite a port the person edited when a status poll arrives', async () => {
+    vi.useFakeTimers()
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 9123,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    const input = wrapper.get('#setup-port')
+    expect((input.element as HTMLInputElement).value).toBe('9123')
+    await input.setValue('9443')
+    await vi.advanceTimersByTimeAsync(2100)
+    await flushPromises()
+
+    expect((input.element as HTMLInputElement).value).toBe('9443')
+  })
+
 
   it('asks only for the workspace folder and explains the auto-adjust behavior', async () => {
     mockApiGet.mockImplementation((path: string) => {
@@ -672,9 +738,13 @@ describe('LoginView setup wizard tests', () => {
     // Conversation import is the `import-conversations` skill, not a Memory
     // Import section: that address is not a memory section any more.
     expect(memoryTile.text()).not.toContain('Memory → Import')
+    expect(memoryTile.text()).toContain('Codex')
+    expect(memoryTile.text()).toContain('anything uncertain waits on the Unsure list')
     // The folder hint says what setup does. It never promises an automatic
-    // curation chat; the interview is an explicit request after setup.
+    // curation chat, and it does not make a blanket no-reorganise/no-upload
+    // claim that later memory work could falsify.
     expect(wrapper.text()).not.toContain('initial curation chat')
+    expect(wrapper.text()).not.toContain('never reorganises or uploads')
     // No vault of this install's has been read to write it.
     const paths = mockApiGet.mock.calls.map(([path]) => path as string)
     expect(paths.some((p) => p.includes('entity-types') || p.includes('memory'))).toBe(false)
@@ -834,6 +904,140 @@ describe('LoginView setup wizard tests', () => {
     wrapper.unmount()
   })
 
+  it('links a direct loopback page to the port setup chose', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const original = window.location
+    const reload = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...original,
+        origin: 'http://localhost:8443',
+        protocol: 'http:',
+        hostname: 'localhost',
+        host: 'localhost:8443',
+        port: '8443',
+        reload,
+      },
+    })
+    try {
+      const wrapper = await mountLoginView()
+      const fetchMock = vi.fn(async () => ({ ok: false }))
+      vi.stubGlobal('fetch', fetchMock)
+      await wrapper.get('#setup-advanced-toggle').trigger('click')
+      await wrapper.get('#setup-port').setValue('9443')
+      await wrapper.get('#setup-password').setValue('hunter2')
+      await wrapper.get('#setup-password-confirm').setValue('hunter2')
+      mockApiPost.mockResolvedValue({ ok: true })
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Setup saved. Ciaobot is restarting on port 9443.')
+      const link = wrapper.get('.restart-open')
+      expect(link.attributes('href')).toBe('http://localhost:9443/login')
+      expect(wrapper.find('.restart-recovery').exists()).toBe(false)
+      // The old origin will never answer on the new port: no cross-origin poll.
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+    }
+  })
+
+  it('never invents a link through a proxy or tunnel; it names the port and keeps reload same-origin', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const original = window.location
+    const reload = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...original,
+        origin: 'https://ciao.example.test',
+        protocol: 'https:',
+        hostname: 'ciao.example.test',
+        host: 'ciao.example.test',
+        port: '',
+        reload,
+      },
+    })
+    try {
+      const wrapper = await mountLoginView()
+      const fetchMock = vi.fn(async () => ({ ok: false }))
+      vi.stubGlobal('fetch', fetchMock)
+      await wrapper.get('#setup-advanced-toggle').trigger('click')
+      await wrapper.get('#setup-port').setValue('9443')
+      await wrapper.get('#setup-password').setValue('hunter2')
+      await wrapper.get('#setup-password-confirm').setValue('hunter2')
+      mockApiPost.mockResolvedValue({ ok: true })
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(wrapper.find('.restart-open').exists()).toBe(false)
+      expect(wrapper.text()).toContain('This page is served through https://ciao.example.test')
+      expect(wrapper.text()).toContain('point it at port 9443')
+      await wrapper.get('.restart-reload').trigger('click')
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+    }
+  })
+
+  it('lets the Mac app reconnect when setup changes the port', async () => {
+    const globals = globalThis as Record<string, unknown>
+    globals.__CIAOBOT_DESKTOP__ = true
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Setup saved. Ciaobot is restarting on port 9443.')
+    expect(wrapper.text()).toContain('This app reconnects when the engine is ready.')
+    expect(wrapper.text()).not.toContain('Keep the terminal')
+    expect(wrapper.find('.restart-open').exists()).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+
   it('polls setup status after finishing and shows the login form once setup ends', async () => {
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
@@ -956,13 +1160,28 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.find('.restart-recovery').exists()).toBe(true)
 
     mockApiPost.mockClear()
-    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ bootstrap: false }) })
-    await wrapper.get('.restart-recheck').trigger('click')
+    document.body.appendChild(wrapper.element as HTMLElement)
+    let release: (value: { ok: boolean; json: () => Promise<{ bootstrap: boolean }> }) => void = () => {}
+    fetchMock.mockImplementationOnce(() => new Promise<{ ok: boolean; json: () => Promise<{ bootstrap: boolean }> }>((resolve) => { release = resolve }))
+    const retry = wrapper.get('.restart-recheck')
+    ;(retry.element as HTMLButtonElement).focus()
+    await retry.trigger('click')
+    await nextTick()
+
+    // The recovery stays mounted while one check runs: the button keeps the
+    // focus and says what it is doing instead of vanishing.
+    expect(retry.text()).toBe('Checking…')
+    expect(retry.attributes('aria-disabled')).toBe('true')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(document.activeElement).toBe(retry.element)
+
+    release({ ok: true, json: async () => ({ bootstrap: false }) })
     await flushPromises()
 
     expect(wrapper.find('.restarting-body').exists()).toBe(false)
     expect(wrapper.find('#login-token').exists()).toBe(true)
     expect(mockApiPost).not.toHaveBeenCalled()
+    ;(wrapper.element as HTMLElement).remove()
 
     wrapper.unmount()
   })

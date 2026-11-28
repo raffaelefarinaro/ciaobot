@@ -7,17 +7,35 @@
           <Wordmark size="md" />
           <span class="banner-meta">// ciaobot is loading config ...</span>
         </p>
-        <p v-if="desktopClient" class="line line--sys">
+        <p v-if="restartPortChange" class="line line--sys">
+          Setup saved. Ciaobot is restarting on port {{ restartPortChange.port }}.
+        </p>
+        <p v-else-if="desktopClient" class="line line--sys">
           Setup saved. Ciaobot is starting in this app.
         </p>
         <p v-else class="line line--sys">
           Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
         </p>
-        <p class="line line--sys">
+        <p v-if="restartDesktop" class="line line--sys">
+          This app reconnects when the engine is ready.
+        </p>
+        <p v-else-if="restartMediated" class="line line--sys">
+          This page is served through {{ restartMediated.origin }}. If you use a proxy or SSH tunnel, point it at port {{ restartMediated.port }}, then reload this page.
+        </p>
+        <p v-else class="line line--sys">
           When it comes back, log in with the password you just set.
         </p>
-        <div v-if="!restartSlow" class="spinner-container">
+        <div v-if="!restartSlow && (!restartPortChange || restartDesktop)" class="spinner-container">
           <span class="caret"></span>
+        </div>
+        <div v-if="restartLoopback" class="restart-changed" role="status">
+          <p>Ciaobot now uses port {{ restartLoopback.port }} on this computer.</p>
+          <a class="restart-open" :href="restartLoopback.href">Open Ciaobot on port {{ restartLoopback.port }}</a>
+        </div>
+        <div v-else-if="restartMediated" class="restart-changed" role="status">
+          <div class="restart-actions">
+            <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+          </div>
         </div>
         <div v-if="restartSlow" class="restart-recovery" role="status">
           <p>Ciaobot has not come back yet. It may still be starting.</p>
@@ -25,7 +43,7 @@
             <button
               type="button"
               class="restart-recheck"
-              :disabled="restartChecking"
+              :aria-disabled="restartChecking ? 'true' : undefined"
               @click="retryRestart"
             >{{ restartChecking ? 'Checking…' : 'Check again' }}</button>
             <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
@@ -52,7 +70,7 @@
           <ul class="tour-list">
             <li>
               <strong>Bring your own backend.</strong>
-              <span>Use Claude Code or opencode, which reaches everything else, including local models.</span>
+              <span>Use Claude Code, Codex or opencode — opencode also reaches everything else, including local models.</span>
             </li>
             <li>
               <strong>Split your life into workspaces.</strong>
@@ -68,7 +86,7 @@
             </li>
             <li>
               <strong>Archive into a second brain.</strong>
-              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code and OpenCode conversations are not imported on their own; ask Ciaobot to import them when you want them filed.</span>
+              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code, OpenCode and Codex conversations are not imported on their own; ask Ciaobot to import them when you want them filed. Confident facts go into your notes, and anything uncertain waits on the Unsure list for you to accept.</span>
             </li>
             <li>
               <strong>Files, with history.</strong>
@@ -100,8 +118,7 @@
           <span class="hint">Type a path, or press <strong>Browse…</strong> to pick an existing folder or
             create a new one. Either a brand-new folder or the notes folder you already have works —
             Ciaobot detects what's inside and keeps it safe: an empty folder gets a fresh second
-            brain; existing notes stay where they are and Ciaobot adapts around them. It never
-            reorganises or uploads anything.</span>
+            brain; existing notes stay where they are, and setup does not move or upload them.</span>
           <span
             v-if="cloudSyncWarning"
             id="setup-workspace-cloud-warning"
@@ -197,7 +214,7 @@
 
         <div class="form-group">
           <label>AI Provider Choice</label>
-             <span class="hint">Pick one to get started — you can add more providers later in Settings.</span>
+             <span class="hint">Choose the provider Ciaobot should use. You can add or switch providers later in Settings.</span>
           <div class="provider-choices">
             <label v-for="choice in providerChoices" :key="choice.value" class="choice-label">
               <input type="radio" v-model="provider" :value="choice.value" :disabled="loading" /> {{ choice.label }}
@@ -311,6 +328,7 @@
                   placeholder="8443"
                   required
                   :disabled="loading"
+                  @input="portEdited = true"
                 />
               </div>
               <div class="form-group">
@@ -475,6 +493,7 @@ import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
 import { isDesktopClient } from '../lib/pwaPlatform'
+import { setupPortDestination, type SetupPortDestination } from '../lib/setupRestart'
 import { writeClipboard } from '../lib/codeCopy'
 import HostTerminalButton from './HostTerminalButton.vue'
 
@@ -489,10 +508,14 @@ const isBootstrap = ref(false)
 const bootstrapLoading = ref(true)
 const setupStatus = ref<SetupStatus | null>(null)
 const workspace = ref('~/Ciaobot')
+const port = ref(8443)
+const portEdited = ref(false)
 function applySetupStatus(status: SetupStatus) {
   setupStatus.value = status
+  // The engine reports the port it actually uses. Only prefill it until the
+  // person edits the field; a later probe must not overwrite their choice.
+  if (!portEdited.value && status.port && status.port > 0) port.value = status.port
 }
-const port = ref(8443)
 const python = ref('')
 const provider = ref('claude')
 const deferProvider = ref(false)
@@ -533,6 +556,23 @@ const passwordReady = computed(
 const isRestarting = ref(false)
 const restartSlow = ref(false)
 const restartChecking = ref(false)
+const restartDestination = ref<SetupPortDestination | null>(null)
+const restartPortChange = computed(() => {
+  const destination = restartDestination.value
+  return destination && destination.kind !== 'unchanged' ? destination : null
+})
+const restartLoopback = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'loopback' ? destination : null
+})
+const restartMediated = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'mediated' ? destination : null
+})
+const restartDesktop = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'desktop' ? destination : null
+})
 // A restart check never stacks: one bounded request at a time, and it is
 // abandoned when the screen leaves. The setup status endpoint is public and
 // same-origin, so the check survives the engine restarting under it.
@@ -934,13 +974,24 @@ async function doFinish() {
       finishBody.notes_resolved = notesResolved.value
       finishBody.notes_identity = notesIdentity.value
     }
+    const destination = setupPortDestination({
+      desktop: desktopClient,
+      origin: window.location.origin,
+      enginePort: setupStatus.value?.port,
+      selectedPort: Number(port.value),
+    })
     await api.post('/api/setup/finish', finishBody)
+    stopRestartPoll()
+    restartDestination.value = destination
     isRestarting.value = true
     if (pollInterval) {
       clearInterval(pollInterval)
       pollInterval = null
     }
-    startRestartPoll()
+    // A changed port moves the engine to an origin this page cannot probe
+    // cross-origin. Loopback and desktop get an explicit destination; a
+    // mediated (proxy/tunnel) page gets the port to forward and a reload.
+    if (destination.kind === 'unchanged') startRestartPoll()
   } catch (e) {
     error.value = errorMessage(e, 'setup finish failed')
   } finally {
@@ -1031,13 +1082,27 @@ function startRestartPoll(): void {
   void checkSetupRestart()
 }
 
-function retryRestart(): void {
+async function retryRestart(): Promise<void> {
   if (restartChecking.value) return
-  restartSlow.value = false
-  stopRestartPoll()
-  restartActive = true
-  restartStartedAt = Date.now()
-  void checkSetupRestart()
+  // The recovery stays mounted while this one check runs, so the button keeps
+  // its focus and its "Checking…" state instead of the screen disappearing.
+  restartActive = false
+  restartGeneration += 1
+  if (restartTimer !== null) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
+  restartChecking.value = true
+  try {
+    const ready = await setupRestartReady()
+    if (!ready) return
+    stopRestartPoll()
+    isBootstrap.value = false
+    setupStatus.value = null
+    isRestarting.value = false
+  } finally {
+    restartChecking.value = false
+  }
 }
 
 function reloadPage(): void {
@@ -1795,6 +1860,36 @@ onUnmounted(() => {
   color: var(--fg3);
   font-size: var(--text-sm);
 }
+.restart-changed {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  margin-top: 4px;
+}
+.restart-changed p {
+  margin: 0;
+  color: var(--fg3);
+  font-size: var(--text-sm);
+}
+.restart-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch, 44px);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font: inherit;
+  text-decoration: none;
+}
+.restart-open:hover {
+  border-color: var(--fg2);
+}
+.restart-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .restart-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1815,7 +1910,8 @@ onUnmounted(() => {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.restart-actions button:disabled {
+.restart-actions button:disabled,
+.restart-actions button[aria-disabled="true"] {
   color: var(--fg3);
   cursor: progress;
 }

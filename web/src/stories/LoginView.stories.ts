@@ -12,6 +12,7 @@ import {
   json,
   listDirsRoute,
   listing,
+  providersReady,
   providersSetupNeeded,
   renderLoginState,
   route,
@@ -341,8 +342,99 @@ export const BootstrapProviderSetup: Story = {
     await userEvent.click(opencode)
     await waitFor(() => expect(canvasElement.textContent).toContain('opencode login'))
     expect(canvasElement.textContent).not.toContain('Then make it findable in new terminals:')
-    // The provider is not ready and no key fallback is chosen: busy blocked.
+    // A provider that is not ready offers the clear deferral, not an .env key.
+    expect(canvasElement.querySelector('#setup-defer-provider')).toBeTruthy()
+    expect(canvasElement.querySelector('#setup-api-fallback')).toBeNull()
+    // The provider is not ready and no deferral is chosen: finish is blocked.
     expect(finishButton(canvasElement).disabled).toBe(true)
+  },
+}
+
+export const BootstrapCodex: Story = {
+  // Codex joins the choices only when the server reports an existing CLI.
+  parameters: {
+    fixture: {
+      routes: [
+        statusRoute(() => json(bootstrapStatus({
+          providers: {
+            ...providersReady(),
+            codex: { ok: true, auth: 'signed_in', state: 'ready', command: 'codex login', detail: 'Signed in to Codex.' },
+          },
+        }))),
+        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
+      ],
+    },
+  },
+  render: () => renderLoginState({ label: 'Codex already installed' }),
+  play: async ({ canvasElement, userEvent }) => {
+    await wizardReady(canvasElement)
+    const codex = canvasElement.querySelector('input[type="radio"][value="codex"]') as HTMLInputElement
+    expect(codex).toBeTruthy()
+    await userEvent.click(codex)
+    await waitFor(() => expect(canvasElement.querySelector('.provider-status-card')?.textContent).toContain('Signed in to Codex.'))
+    expect(canvasElement.querySelector('.provider-status-card .badge')?.textContent?.trim()).toBe('[ok] Ready')
+  },
+}
+
+export const BootstrapProviderInstalling: Story = {
+  // An adapter install already running reports progress, not a second install.
+  parameters: {
+    fixture: {
+      routes: [
+        statusRoute(() => json(bootstrapStatus({
+          provider_ready: false,
+          providers: {
+            claude: {
+              ok: false,
+              auth: 'not_installed',
+              state: 'adapter_missing',
+              installing: true,
+              command: 'install the adapter',
+              detail: 'The ACP adapter claude-agent-acp is installing in the background.',
+            },
+          },
+        }))),
+        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
+      ],
+    },
+  },
+  render: () => renderLoginState({ label: 'adapter installing' }),
+  play: async ({ canvasElement }) => {
+    await wizardReady(canvasElement)
+    expect(canvasElement.querySelector('.provider-status-card .badge')?.textContent?.trim()).toBe('[..] Setting up')
+    expect(canvasElement.textContent).toContain('installing in the background')
+    expect(canvasElement.querySelector('.provider-status-card .command-box')).toBeNull()
+  },
+}
+
+export const BootstrapChangedPort: Story = {
+  // A direct loopback page gets the explicit new origin; it never probes the
+  // old port cross-origin.
+  parameters: {
+    fixture: {
+      routes: [
+        statusRoute(() => json(bootstrapStatus({
+          port: Number(window.location.port) || (window.location.protocol === 'https:' ? 443 : 80),
+        }))),
+        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
+        route('POST', LOGIN_SETUP_DONE_PATH, () => json({ ok: true })),
+      ],
+    },
+  },
+  render: () => renderLoginState({ label: 'setup on a changed port' }),
+  play: async ({ canvasElement, userEvent }) => {
+    await wizardReady(canvasElement)
+    await userEvent.click(canvasElement.querySelector('#setup-advanced-toggle') as HTMLButtonElement)
+    const port = canvasElement.querySelector('#setup-port') as HTMLInputElement
+    await userEvent.clear(port)
+    await userEvent.type(port, '9443')
+    await fillPasswordFields(canvasElement, userEvent)
+    await userEvent.click(finishButton(canvasElement))
+    await waitFor(() => expect(canvasElement.querySelector('.restart-open')).toBeTruthy())
+    expect(canvasElement.textContent).toContain('Setup saved. Ciaobot is restarting on port 9443.')
+    const href = (canvasElement.querySelector('.restart-open') as HTMLAnchorElement).getAttribute('href')
+    expect(href).toBe(`${window.location.protocol}//${window.location.hostname}:9443/login`)
+    expect(canvasElement.querySelector('.provider-status-card')).toBeNull()
   },
 }
 
@@ -360,7 +452,6 @@ export const BootstrapAdvanced: Story = {
     const toggle = canvasElement.querySelector('#setup-advanced-toggle') as HTMLButtonElement
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(canvasElement.querySelector('.advanced-options')).toBeNull()
-    expect(canvasElement.querySelector('#setup-defer-provider')).toBeTruthy()
     expect(canvasElement.querySelector('#setup-api-fallback')).toBeNull()
     await userEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')

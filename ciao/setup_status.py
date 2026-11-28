@@ -1164,6 +1164,7 @@ def setup_status(
         "mode": "bootstrap" if bootstrap else "configured",
         "workspace_root": str(workspace_root),
         "vault_root": str(vault_root),
+        "port": int(getattr(config, "pwa_port", 0) or 0),
         "checks": checks,
         "providers": providers,
         "provider_ready": provider_ready,

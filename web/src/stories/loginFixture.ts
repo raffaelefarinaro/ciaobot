@@ -60,6 +60,7 @@ export function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
     mode: 'vault',
     workspace_root: '~/storybook-workspace',
     vault_root: '~/storybook-workspace/memory-vault',
+    port: 8443,
     checks: [],
     provider_ready: true,
     providers: providersReady(),

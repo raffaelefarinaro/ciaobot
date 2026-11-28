@@ -595,7 +595,7 @@ def test_claude_path_command_delegates_to_the_helper(monkeypatch) -> None:
 
 
 def test_setup_status_route_is_public_before_login(tmp_path) -> None:
-    config = _config(tmp_path)
+    config = _config(tmp_path, {"PWA_PORT": "9555"})
     (tmp_path / "memory-vault").mkdir()
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -618,7 +618,9 @@ def test_setup_status_route_is_public_before_login(tmp_path) -> None:
         "checks",
         "providers",
         "provider_ready",
+        "port",
     } <= payload.keys()
+    assert payload["port"] == 9555
     assert payload["checks"][0]["id"] == "workspace"
 
 
