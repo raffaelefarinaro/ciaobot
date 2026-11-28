@@ -11,6 +11,11 @@
   One engine, one origin, one session. Preserve the signed session cookie for `/api/*`
   (documented exceptions only), same-origin `/ws/*` handshakes and actual TCP-peer
   checks for `_LOOPBACK_ONLY_API` in `ciao/web/auth.py`.
+- One-shot model calls that expect JSON: read [One-shot model output](docs/DEVELOPMENT.md#one-shot-model-output)
+  before implementing or changing a caller. Parse and validate the output locally.
+- Bounding, redacting, filtering or fencing untrusted text: read
+  [Testing untrusted text guards](docs/DEVELOPMENT.md#testing-untrusted-text-guards)
+  before implementing the guard or its tests.
 - Remove superseded code rather than adding fallbacks or compatibility shims.
   Ask the maintainer before removing a fallback an existing install needs.
 - Use constants for defaults and Settings for per-user choices. Add environment
@@ -49,7 +54,7 @@
 - Feature and fix PRs target `develop`. Only the admin cuts releases from it
   ([release runbook](skills/ciao-release/SKILL.md)). Before running the issue loop
   or merging into `develop`, read [Integration and issue loop](docs/DEVELOPMENT.md#integration-and-issue-loop).
-  A reproducibly failing required `develop` check stops merges.
+  A known failure of a required `develop` check stops merges until cleared.
 - Record maintenance findings in [UPKEEP.md](docs/UPKEEP.md). Explain defects or
   worthwhile enhancements to the user and [suggest filing an issue](CONTRIBUTING.md#opening-a-github-issue).
 

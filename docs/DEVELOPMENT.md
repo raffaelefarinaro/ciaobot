@@ -297,10 +297,12 @@ previous attempt, even while the displayed jobs are green.
 
 ### Integration and issue loop
 
-- A reproducibly failing required `develop` check blocks merges. A green PR may
-  merge while `develop` reruns; log a failure as a flake only once a whole-workflow
-  rerun passes. Merge reviewed PRs with passing applicable gates serially; accept
-  a batch only after full-platform CI passes on the final combined SHA.
+- A known failure of a required `develop` check stops all merges into `develop`,
+  even for green PRs and while a rerun is pending. Resume after the required
+  checks pass on a whole-workflow rerun or on the corrected integration head.
+  Log a failure as a flake only after a whole-workflow rerun passes on the
+  unchanged SHA. Merge reviewed PRs with passing applicable gates serially;
+  accept a batch only after full-platform CI passes on the final combined SHA.
 - Record the tree, commands, toolchain and dependency fingerprint for full
   gates. Reuse a pass only while its inputs match; rerun affected gates when
   they change. Deferral by the suite lock is not a test failure.
@@ -495,9 +497,6 @@ debug report would otherwise keep listing it with a stale last run.
   an isolated pytest failure with `--lf` before calling the gate red. Assert
   relative timing behavior with a small absolute allowance, rather than a
   fixed elapsed-time budget on a loaded machine.
-- When bounding, redacting, filtering or fencing untrusted text, assert the
-  value at the guard seam (what is handed to the filter, fence or builder).
-  Supply more inputs than the cap when testing filter-before-limit order.
 - After removing a Python module, search for stale references and import every
   `ciao` module in an isolated test process. With `ignore_missing_imports`,
   mypy and ordinary pytest coverage can miss function-local imports.
@@ -596,6 +595,13 @@ isolate browser storage/service workers, or replace the host password protocol
 with revocable per-device credentials; those remain follow-up work for #546.
 
 The completed-reply mention route (`/api/chats/{chat_id}/file-paths/resolve`, #2118) is a security-sensitive surface and needs a PR-scoped security review before merge. Its focused regression command is `PYTHONPATH=$PWD .venv/bin/python -m pytest tests/test_chat_file_mentions.py -q`. Root-isolation tests must build real config layouts (legacy and migrated receipt) and must not monkeypatch `agent_root` or `workspace_vault_root`, because a stub can agree with itself about a layout the engine never produces.
+
+### Testing untrusted text guards
+
+When bounding, redacting, filtering or fencing untrusted text, assert what
+reaches the next operation (the filter, fence or builder), not just what the
+finished output contains. For filter-before-limit behavior, supply more
+inputs than the cap and arrange them so limiting first would drop valid input.
 
 ## Quality gates
 
@@ -743,6 +749,14 @@ Packaged generic skills live in `ciao/stock/skills/` and are installed into ever
 
 No subagents are packaged by default. Attended vault writes and proposal handling use the durable-memory guide under `ciao-capabilities`; the Workspace care schedule carries its own unattended rules and runs vault writes sequentially in its own chat. Reading tasks use the provider's own web-fetch. Startup sync prunes retired stock-managed `memory`, `researcher`, and `secretary` from generated Claude/OpenCode inventories; custom subagents and unmanaged agent files are left alone.
 
+### One-shot model output
+
+`ciao/providers/oneshot.py` returns model text over ACP. Every one-shot caller
+that expects JSON must parse and validate it locally before using it. This
+applies to every provider and caller: a prompt asking for JSON does not
+establish a schema contract. Handle malformed JSON and JSON with the wrong
+shape through the caller's failure path.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the
@@ -832,8 +846,6 @@ OpenCode chat runs as `opencode acp` (`ciao/providers/acp/agents.py`) on OpenCod
 under `tests/fixtures/acp/` and run one tiny real turn against the installed
 `opencode acp` in a disposable workspace. Keep the retired chat HTTP transport
 and V1 route fallbacks retired; provider inventory has a separate probe.
-`ciao/providers/oneshot.py` returns text over ACP; JSON-consuming callers
-parse and validate it locally rather than assuming provider schema enforcement.
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit
