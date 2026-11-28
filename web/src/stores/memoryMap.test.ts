@@ -130,9 +130,10 @@ describe('sections', () => {
     expect(isMemorySection('categories')).toBe(true)
   })
 
-  test('the sections are the map, categories, the Unsure list, Skills and Workspace care', () => {
-    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'unsure', 'skills', 'care'])
+  test('the sections are the map, categories, the Unsure list, Skills, Changes and Workspace care', () => {
+    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'unsure', 'skills', 'changes', 'care'])
     expect(memorySectionPath('skills')).toBe('/memory/skills')
+    expect(memorySectionPath('changes')).toBe('/memory/changes')
     expect(memorySectionPath('care')).toBe('/memory/care')
     expect(memorySectionPath('unsure')).toBe('/memory/unsure')
     // The queues and ledgers that used to sit beside them are gone.

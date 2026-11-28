@@ -38,6 +38,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/memory/categories', '.cat-h'],
   ['/memory/unsure', '.rq-link'],
   ['/memory/skills', '[data-skills-empty]'],
+  ['/memory/changes', '.mch-empty'],
   ['/project/alpha-general', '.text-action'],
   ['/schedules/alpha-daily-brief', '.text-link'],
   ['/tasks/0123456789abcdef0123456789abcdef', '.task-status-opt'],
