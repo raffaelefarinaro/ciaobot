@@ -1,12 +1,12 @@
 # Ciaobot PWA design system
 
-Status: adopted for new work, migration in progress
+Status: historical design-system adoption record
 Written: 2026-08-11
 Scope: `web/` (the PWA). Not the Python engine.
 
-This document is the contract. When adding or changing UI in `web/`, follow it.
-When it and an existing component disagree, the component is wrong — but do not
-rewrite unrelated code to fix that; note it and move on.
+For current UI work, use [DESIGN.md](../DESIGN.md), the [frontend guide](../web/README.md)
+and production CSS and components. The measurements, migration status, examples
+and checklist below describe earlier work; they are not current requirements.
 
 Companion docs: the home lanes redesign (merged via PR #258) was the first
 surface built on this system.

@@ -191,6 +191,7 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   detector: it installs Chromium on Ubuntu
   and runs `npm run test:e2e` from the PR merge checkout. That command's npm
   prehook builds both the PWA and terminal harness from the tested checkout.
+  The job also builds Storybook and runs its Chromium interaction tests.
   PRs without a `web/` change run only the scope-validation step. A detector
   failure fails the stable `linux-e2e` check rather than silently skipping it.
   Failed Linux browser runs upload
@@ -272,14 +273,14 @@ One-time GitHub setup for a fresh clone or repo admin:
 
 When run by an admin, the script sets `develop` as the default branch and
 applies protection to both branches. The checked-in declaration adds
-`linux-e2e` to develop's required contexts; GitHub skips that job on develop
-PRs without a `web/` change. `mac-app` is required on both branches the same
-way: it passes after the scope check on PRs that do not change `mac/` or
-`web/src/lib/workspaceColors.ts`, and
-activating it live is the same separate admin action, after it has reported on
-a PR. `linux-install-smoke` is likewise required on both branches, with no
-scope condition: GitHub requires it once the workflow has reported on a PR,
-and activating its context live is the same admin action. Admins remain
+`linux-e2e` to develop's required contexts; without a `web/` change it still
+reports the scope check and skips the expensive steps. `mac-app` is required
+on both branches: on develop PRs without a change to `mac/`, `pyproject.toml`,
+`uv.lock` or `web/src/lib/workspaceColors.ts`, it reports only the scope check.
+Activating `mac-app` in branch protection is a separate admin action, after it
+has reported on a PR. `linux-install-smoke` is likewise required on both
+branches, with no scope condition. Activating its context after the workflow
+has reported on a PR is the same admin action. Admins remain
 exempt on `develop` so the
 post-release sync PR can merge. The checked-in script continues to declare
 `linux-server`, `linux-web`, `linux-install-smoke`, `linux-server-latest-python`, macOS `test` and
@@ -287,6 +288,39 @@ post-release sync PR can merge. The checked-in script continues to declare
 This source change does not update live branch protection: activating the new
 required context needs separate maintainer approval and an admin action after
 the workflow is present and `linux-e2e` has reported on a PR.
+
+### CI reruns
+
+Rerun a red check with `gh run rerun <id>` for the whole workflow. A
+failed-jobs-only rerun can leave the PR rollup missing required checks from the
+previous attempt, even while the displayed jobs are green.
+
+### Integration and issue loop
+
+- A known failure of a required `develop` check stops all merges into `develop`,
+  even for green PRs and while a rerun is pending. Resume after the required
+  checks pass on a whole-workflow rerun or on the corrected integration head.
+  Log a failure as a flake only after a whole-workflow rerun passes on the
+  unchanged SHA. Merge reviewed PRs with passing applicable gates serially;
+  accept a batch only after full-platform CI passes on the final combined SHA.
+- Record the tree, commands, toolchain and dependency fingerprint for full
+  gates. Reuse a pass only while its inputs match; rerun affected gates when
+  they change. Deferral by the suite lock is not a test failure.
+- `Closes #N` does not close an issue on `develop`. Close it explicitly only
+  after all acceptance criteria pass; leave partial work open.
+- Keep both sets of changes when parallel PRs touch shared docs such as
+  `PWA_API.md`, `DESIGN.md`, `web/README.md` and `docs/ARCHITECTURE.md`.
+  If an engine has run in a worktree, compare the remote head to the intended
+  head before pushing; a session or backup can add commits.
+
+### PR security review and platform checks
+
+Installer, migration, service, provider lifecycle, authentication and release
+changes require a security review of the actual PR diff. Installer, service,
+engine update and engine migration changes also require a real macOS install
+test against a disposable installation and workspace. A green ordinary
+`develop` PR does not exercise the full macOS installer path. Follow the live
+install and harness boundaries in [AGENTS.md](../AGENTS.md#live-installs-and-worktrees).
 
 ### CI time bounds
 
@@ -442,7 +476,6 @@ user text. Request-construction provenance is covered in
 source .venv/bin/activate
 pytest tests/                  # Python backend tests
 pytest tests/test_schedule_workspace_routing.py  # Workspace/provider/model inheritance for schedules
-pytest tests/test_dag.py       # DAG runner only (Node/Edge/run, per-node timing)
 python scripts/public_release.py scan <export-root> --private-patterns <file> # Public export private-data preflight
 python scripts/public_release.py export . /tmp/ciao-public-export # Copy allowlisted public tree
 python scripts/package_smoke.py --skip-frontend # Wheel install smoke test
@@ -458,6 +491,15 @@ cd web && npm run build        # Typecheck + Vite build (frontend smoke test)
 When removing a background job, add its id to `job_runs.RETIRED_JOBS`:
 `job_runs_latest.json` keeps the last run of every job it ever saw, and the
 debug report would otherwise keep listing it with a stale last run.
+
+- Run at most one full backend suite and one full frontend run at a time;
+  competing runs can make the 20-second component mount tests time out. Rerun
+  an isolated pytest failure with `--lf` before calling the gate red. Assert
+  relative timing behavior with a small absolute allowance, rather than a
+  fixed elapsed-time budget on a loaded machine.
+- After removing a Python module, search for stale references and import every
+  `ciao` module in an isolated test process. With `ignore_missing_imports`,
+  mypy and ordinary pytest coverage can miss function-local imports.
 
 For memory-backup changes, use `tests/test_backup_service.py`: it drives a temporary
 install against a local bare remote on an injected clock, so it never touches a real
@@ -553,6 +595,13 @@ isolate browser storage/service workers, or replace the host password protocol
 with revocable per-device credentials; those remain follow-up work for #546.
 
 The completed-reply mention route (`/api/chats/{chat_id}/file-paths/resolve`, #2118) is a security-sensitive surface and needs a PR-scoped security review before merge. Its focused regression command is `PYTHONPATH=$PWD .venv/bin/python -m pytest tests/test_chat_file_mentions.py -q`. Root-isolation tests must build real config layouts (legacy and migrated receipt) and must not monkeypatch `agent_root` or `workspace_vault_root`, because a stub can agree with itself about a layout the engine never produces.
+
+### Testing untrusted text guards
+
+When bounding, redacting, filtering or fencing untrusted text, assert what
+reaches the next operation (the filter, fence or builder), not just what the
+finished output contains. For filter-before-limit behavior, supply more
+inputs than the cap and arrange them so limiting first would drop valid input.
 
 ## Quality gates
 
@@ -700,6 +749,14 @@ Packaged generic skills live in `ciao/stock/skills/` and are installed into ever
 
 No subagents are packaged by default. Attended vault writes and proposal handling use the durable-memory guide under `ciao-capabilities`; the Workspace care schedule carries its own unattended rules and runs vault writes sequentially in its own chat. Reading tasks use the provider's own web-fetch. Startup sync prunes retired stock-managed `memory`, `researcher`, and `secretary` from generated Claude/OpenCode inventories; custom subagents and unmanaged agent files are left alone.
 
+### One-shot model output
+
+`ciao/providers/oneshot.py` returns model text over ACP. Every one-shot caller
+that expects JSON must parse and validate it locally before using it. This
+applies to every provider and caller: a prompt asking for JSON does not
+establish a schema contract. Handle malformed JSON and JSON with the wrong
+shape through the caller's failure path.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the
@@ -784,11 +841,14 @@ providers' allow and deny cases.
 
 Edit canonical sources, not the generated `.claude/` or `.agents/` dirs. Do not run `npx skills update` ad-hoc (it re-expands the lockfile and repopulates bloat).
 
-OpenCode runs as `opencode acp` (`ciao/providers/acp/agents.py`), and its start gate refuses
-any version below 2.3.2. Provider changes replay the ACP fixtures under `tests/fixtures/acp/`
-and run one tiny real turn against the installed `opencode acp`. Keep V2 internal
-credential resources covered in both absolute and workspace-relative spellings
-when a custom runtime root is configured. Keep form constraints and explicit
+OpenCode chat runs as `opencode acp` (`ciao/providers/acp/agents.py`) on OpenCode
+2.x at 2.3.2 or newer. For OpenCode provider changes, replay the ACP fixtures
+under `tests/fixtures/acp/` and run one tiny real turn against the installed
+`opencode acp` in a disposable workspace. Keep the retired chat HTTP transport
+and V1 route fallbacks retired; provider inventory has a separate probe.
+Keep V2 internal credential resources covered in both absolute and
+workspace-relative spellings when a custom runtime root is configured.
+Keep form constraints and explicit
 empty-versus-cancel semantics in the provider/PWA contract. Permission cards
 may choose only an unambiguous `allow_once`; shell approvals display the
 exact validated command the provider submitted, bounded at 4096 characters.
@@ -876,4 +936,3 @@ contracts and reports p50/p95 heartbeat latency before and after.
 - **Name the encoding.** Every text `open()`, `read_text()`, `write_text()`, `os.fdopen()` and every `subprocess` call that decodes (`text=True`) passes `encoding="utf-8"` — with `errors="replace"` only for tool output that is displayed or logged, never for output that is parsed. The locale's default encoding is not guaranteed to be UTF-8, and nothing may rely on Python's UTF-8 mode. `tests/test_explicit_encoding.py` fails on a new call without one.
 - **Verify UI accessibility.** For PWA layout changes, check keyboard operation, visible focus, browser zoom, and 44px mobile targets at a narrow-phone viewport in addition to the build.
 - Keyboard shortcut changes also need coverage for shared `/ws/events` updates, custom-binding conflicts, IME composition, picker precedence, and Enter behavior on touch layouts.
-
