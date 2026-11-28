@@ -67,7 +67,7 @@ The chat rail uses Option/Alt+Left and Right to move through the current workspa
 
 The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-changes` only after **View changes** is opened; **Refresh** is explicit. It shows staged and unstaged patches, untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat or checkout changes. The view is read-only and uses Vue text interpolation for paths and patches.
 
-The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap.
+The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup port starts from the engine port reported by `/api/setup-status`, keeps the last valid value, and blocks Finish outside a whole number 1–65535. When status has never reported a valid port and the field was not edited, Finish omits `port` so the engine keeps its configured port; an explicit edit is sent. After setup changes the engine port, a direct loopback page gets an explicit link to the same host on the new port with a proxy/SSH-tunnel caveat; a proxy or SSH-tunnel page names the port and keeps its reload same-origin; the Mac app reconnects by itself; an unknown engine port gets generic guidance, never a same-origin poll.
 
 Shell permission cards display the provider's exact bounded command and its
 validated working directory (or **Unknown** when omitted). The command is kept
@@ -199,7 +199,10 @@ web/
                            screen, with no board chrome and no address change, an awaited
                            `requestClose()`, and a `detail-close` that distinguishes the
                            editor's internal close before the delegation preview from final
-                           closure. `ItemPeekHost.vue` mounts it in that mode for a task link
+                           closure. Confirming the preview lands on the delegated chat
+                           (`landOnChat`): the sheet and the task page or overlay close
+                           first, `/tasks/<id>` goes back to `/tasks` before the chat is
+                           pushed, and focus follows the arrived pane's own policy (the composer on a wide pane; on a phone, where focus would raise the keyboard, the composer group). `ItemPeekHost.vue` mounts it in that mode for a task link
                            opened over a chat or a note, and Back closes it through
                            `useOverlayBackEntry`; the `/tasks` route keeps its own
                            editor and address.
