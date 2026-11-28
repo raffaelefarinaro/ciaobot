@@ -22,7 +22,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <p v-if="!loaded" class="hint" role="status">Checking this host&hellip;</p>
+    <SettingsListSkeleton v-if="!loaded" label="Checking this host" :count="1" />
 
     <!-- First-load failure: the error and a retry. "Could not ask the machine"
          and "the machine says no" are different answers, so neither is ever
@@ -108,7 +108,7 @@
          keeps a line on screen rather than going blank between the click and the
          answer. Last in the chain on purpose: a read over a row that is already
          there is a refresh, and that keeps the row. -->
-    <p v-else-if="loading" class="hint" role="status">Checking this host&hellip;</p>
+    <SettingsListSkeleton v-else-if="loading" label="Checking this host" :count="1" />
   </div>
 </template>
 
@@ -118,6 +118,7 @@ import { api } from '../../lib/api'
 import { isDesktopClient } from '../../lib/pwaPlatform'
 import { COPY_FEEDBACK_MS, writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
+import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
 const desktop = isDesktopClient()
 const LOGIN_ROUTE = '/api/service/login'

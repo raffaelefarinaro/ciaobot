@@ -1,8 +1,27 @@
 <template>
-  <div v-if="!store.bootstrapped && store.projects.length === 0" class="home-recent home-recent--loading" aria-hidden="true">
+  <div v-if="!store.bootstrapped && store.projects.length === 0" class="home-recent home-recent--loading">
     <div class="home-lanes">
-      <!-- The rows' own shape (ListRow: a title over a sub-line, hairline under). -->
-      <SkeletonLoader class="home-lane-skeleton" label="Loading chats" :count="3" />
+      <!-- The rows' own shape: the tier label, then ListRow's title over a
+           sub-line with the time at the end, so the first chats land in the
+           same boxes. -->
+      <SkeletonLoader label="Loading chats" variant="custom">
+        <section class="home-lane">
+          <div class="home-lane-body">
+            <div class="home-tier-label"><span class="sk-line sk-line--sub" style="width: 64px"></span></div>
+            <ListRow
+              v-for="n in 3"
+              :key="n"
+              class="home-chat-item"
+              disabled
+              data-sk-chat-row
+            >
+              <template #heading><span class="list-row-title"><span class="sk-line" style="width: 48%"></span></span></template>
+              <template #sub><span class="sk-line sk-line--sub" style="width: 62%"></span></template>
+              <template #end><span class="sk-line sk-line--sub" style="width: 42px"></span></template>
+            </ListRow>
+          </div>
+        </section>
+      </SkeletonLoader>
     </div>
   </div>
   <div v-else-if="hasHomeActivity" class="home-recent">

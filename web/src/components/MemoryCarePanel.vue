@@ -6,7 +6,41 @@
     <h2 id="mc-title" ref="titleEl" class="mc-title" tabindex="-1">{{ proposalPath ? 'Review proposal' : 'Workspace care' }}</h2>
     <p v-if="!proposalPath" class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
 
-    <p v-if="!report && !care.error" class="mc-note">Reading the report…</p>
+    <SkeletonLoader v-if="!report && !care.error" label="Loading workspace care" variant="custom">
+      <div class="mc-card">
+        <div class="mc-summary">
+          <h3 class="mc-summary-title">
+            <span class="sk-tile"></span>
+            <span class="sk-line" style="width: 40%; height: 15px"></span>
+          </h3>
+          <p class="mc-summary-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></p>
+          <div class="mc-progress">
+            <i v-for="n in 5" :key="n" class="mc-seg"></i>
+          </div>
+        </div>
+        <p class="mc-status"><span class="sk-line sk-line--sub" style="width: 52%"></span></p>
+
+        <section class="mc-section">
+          <h3 class="rail-title"><span class="sk-line sk-line--sub" style="width: 96px; height: 10px"></span></h3>
+          <ol class="mc-needs">
+            <li v-for="n in 2" :key="n" class="mc-need" data-sk-need-row>
+              <span class="mc-need-n sk-dot"></span>
+              <div class="mc-need-body">
+                <p class="mc-need-title"><span class="sk-line" style="width: 46%"></span></p>
+                <p class="mc-need-detail"><span class="sk-line sk-line--sub" style="width: 68%"></span></p>
+                <div class="mc-need-actions"><span class="sk-btn"></span></div>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <details class="mc-disclosure">
+          <summary class="mc-disclosure-summary">
+            <span class="sk-line sk-line--sub" style="width: 82px"></span>
+          </summary>
+        </details>
+      </div>
+    </SkeletonLoader>
     <p v-else-if="!report" class="mc-note mc-note--error" role="alert">Could not read the care report: {{ care.error }}</p>
 
     <CareProposalReview v-else-if="proposalPath" :report="report" :path="proposalPath" />
@@ -148,6 +182,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
 import CareProposalReview from './CareProposalReview.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import {
   careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
   needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,

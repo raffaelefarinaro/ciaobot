@@ -307,7 +307,12 @@ async function saveDraft() {
 <template>
   <section class="cat-panel" aria-labelledby="cat-heading">
     <header class="cat-head">
-      <h2 id="cat-heading" class="cat-h">{{ onCount }} of {{ visibleRows.length }} categories on</h2>
+      <!-- The count is an answer, so it waits: a placeholder line, not "0 of 0". -->
+      <h2 v-if="catLoading" id="cat-heading" class="cat-h">
+        <span class="sr-only">Categories</span>
+        <span class="sk-line sk-line--title" aria-hidden="true" style="width: 150px"></span>
+      </h2>
+      <h2 v-else id="cat-heading" class="cat-h">{{ onCount }} of {{ visibleRows.length }} categories on</h2>
       <p class="cat-lede">
         A category is a kind of note, usually with its own folder (People, Projects,
         and so on), and the <code>type:</code> each note is written with.
@@ -354,7 +359,37 @@ async function saveDraft() {
       </p>
     </section>
 
-    <SkeletonLoader v-if="catLoading" label="Loading categories" :count="6" />
+    <SkeletonLoader v-if="catLoading" label="Loading categories" variant="custom">
+      <div class="cat-actions">
+        <span class="sk-btn"></span>
+        <span class="sk-btn"></span>
+      </div>
+      <div class="cat-table-wrap cat-table-skeleton">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col"><span class="sk-line sk-line--sub" style="width: 72px"></span></th>
+              <th scope="col" class="cat-col-wide"><span class="sk-line sk-line--sub" style="width: 40px"></span></th>
+              <th scope="col"><span class="sk-line sk-line--sub" style="width: 48px"></span></th>
+              <th scope="col" class="cat-num"><span class="sk-line sk-line--sub" style="width: 36px"></span></th>
+              <th scope="col" class="cat-actions-col"><span class="sk-line sk-line--sub" style="width: 24px"></span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="n in 6" :key="n" class="cat-row" data-sk-category-row>
+              <td class="cat-name">
+                <span class="sk-line" style="width: 62%"></span>
+                <span class="sk-pill sk-pill--tag"></span>
+              </td>
+              <td><span class="sk-line sk-line--sub" style="width: 56%"></span></td>
+              <td><span class="sk-line sk-line--sub" style="width: 48%"></span></td>
+              <td class="cat-num"><span class="sk-line sk-line--sub" style="width: 18px"></span></td>
+              <td class="cat-actions-col"><span class="sk-pill" style="width: 34px"></span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </SkeletonLoader>
 
     <div v-else-if="catFailed" class="cat-failed" role="alert">
       <p class="cat-failed-text">{{ store.loadError }}</p>

@@ -108,7 +108,10 @@ const seedSchedules = (pinia: Pinia) => {
 
 export const ScheduleLoading: Story = {
   parameters: { fixture: { routes: [schedules(neverSettles)] } }, render: panel,
-  play: async ({ canvas }) => { expect(await canvas.findByRole('status', { name: 'Loading automations' })).toBeTruthy() },
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading automations' })).toBeTruthy()
+    expect(canvasElement.querySelectorAll('[data-sk-automation-row]')).toHaveLength(5)
+  },
 }
 export const ScheduleError: Story = {
   parameters: { fixture: { routes: [schedules(() => json({ error: 'Synthetic schedule failure' }, 503))] } }, render: panel,
@@ -273,7 +276,10 @@ export const NewScheduleModelAndArchive: Story = {
 
 export const WebhookLoading: Story = {
   parameters: { fixture: { routes: [webhooks(neverSettles)] } }, render: hooks,
-  play: async ({ canvas }) => { expect(await canvas.findByRole('status', { name: 'Loading webhook triggers' })).toBeTruthy() },
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading webhook triggers' })).toBeTruthy()
+    expect(canvasElement.querySelectorAll('[data-sk-webhook-row]')).toHaveLength(2)
+  },
 }
 export const WebhookError: Story = {
   parameters: { fixture: { routes: [webhooks(() => json({ error: 'Synthetic webhook failure' }, 503))] } }, render: hooks,

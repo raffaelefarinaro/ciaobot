@@ -560,6 +560,56 @@ input:focus, textarea:focus, select:focus {
   gap: 12px;
 }
 
+/* ── Skeleton primitives ────────────────────────────────────────────────
+   The pieces a first-load placeholder is made from: a text line, a pill
+   (status / tag), a small button, a tile (an icon, workspace or avatar), a
+   field and a chart block. A page draws its skeleton with its OWN layout
+   classes and these primitives inside, so the placeholder and the loaded
+   page share the same boxes instead of two hand-kept copies. Global on
+   purpose: SkeletonLoader's scoped shapes cannot reach slot content.
+   Reduced motion keeps a slow pulse rather than the sweep. */
+.sk-line,
+.sk-pill,
+.sk-btn,
+.sk-tile,
+.sk-dot,
+.sk-input,
+.sk-block {
+  display: block;
+  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
+  background-size: 200% 100%;
+  animation: sk-sweep 1.4s ease-in-out infinite;
+}
+.sk-line { width: 100%; height: 10px; border-radius: var(--radius-pill); }
+.sk-line--title { height: 13px; width: 38%; }
+.sk-line--sub { height: 8px; width: 55%; opacity: 0.85; }
+.sk-line--label { height: 9px; width: 72px; }
+.sk-pill { height: 22px; width: 64px; border-radius: var(--radius-pill); }
+.sk-btn { height: 28px; width: 76px; border-radius: var(--radius-sm); }
+.sk-tile { width: 30px; height: 30px; flex: 0 0 30px; border-radius: var(--radius-sm); }
+.sk-dot { width: 22px; height: 22px; border-radius: 50%; }
+.sk-input { width: 100%; height: 32px; border-radius: var(--radius-sm); }
+.sk-block { width: 100%; border-radius: var(--radius-sm); background: var(--bg3); }
+@keyframes sk-sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-line,
+  .sk-pill,
+  .sk-btn,
+  .sk-tile,
+  .sk-dot,
+  .sk-input,
+  .sk-block {
+    animation: sk-pulse 1.8s ease-in-out infinite;
+  }
+}
+@keyframes sk-pulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
 .section-title {
   font-family: var(--font-mono);
   font-size: var(--text-xs);

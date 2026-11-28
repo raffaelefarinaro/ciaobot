@@ -182,8 +182,10 @@ export const NeverRun: Story = {
 
 export const Loading: Story = {
   ...story('held'),
-  play: async ({ canvas }) => {
-    expect(await canvas.findByText('Reading the report…')).toBeTruthy()
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByRole('status', { name: 'Loading workspace care' })).toBeTruthy()
+    expect(canvasElement.querySelectorAll('[data-sk-need-row]')).toHaveLength(2)
+    expect(canvasElement.querySelector('.mc-card')).not.toBeNull()
     await assertFenceQuiet(canvas)
   },
 }

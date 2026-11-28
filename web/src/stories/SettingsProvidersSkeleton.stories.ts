@@ -1,0 +1,54 @@
+import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import { expect } from 'storybook/test'
+import SettingsProvidersSkeleton from '../components/settings/SettingsProvidersSkeleton.vue'
+
+/**
+ * The Providers page's first-load placeholder, beside the loaded page's own
+ * stories (`ProviderInventory`, `ProviderSignInGuidance`). It is the card's
+ * real shape — header, verify note, one row per provider with the state pill,
+ * Verify and ⋯, OpenCode's inventory, and each provider's inline defaults —
+ * built on settingsPanels.css's own row boxes.
+ */
+const meta = {
+  id: 'settings-providers-skeleton',
+  title: 'Settings/Providers skeleton',
+  component: SettingsProvidersSkeleton,
+  tags: ['!autodocs'],
+  parameters: { controls: { disable: true } },
+} satisfies Meta<typeof SettingsProvidersSkeleton>
+export default meta
+type Story = StoryObj<typeof meta>
+
+export const Loading: Story = {
+  play: async ({ canvas, canvasElement }) => {
+    expect(canvas.getByRole('status', { name: 'Loading providers' })).toBeTruthy()
+    // One card, three provider rows, each with the loaded row's right-hand group.
+    expect(canvasElement.querySelectorAll('.card')).toHaveLength(1)
+    const providers = [...canvasElement.querySelectorAll('[data-sk-provider]')]
+    expect(providers).toHaveLength(3)
+    for (const provider of providers) {
+      expect(provider.querySelector('[data-sk-status]')).not.toBeNull()
+      expect(provider.querySelector('[data-sk-verify]')).not.toBeNull()
+      expect(provider.querySelector('[data-sk-overflow]')).not.toBeNull()
+      expect(provider.querySelectorAll('[data-sk-default]')).toHaveLength(2)
+    }
+    // OpenCode's inventory: three rows, each with Reconnect, then Connect provider.
+    expect(canvasElement.querySelectorAll('[data-sk-inventory-row]')).toHaveLength(3)
+    for (const row of canvasElement.querySelectorAll('[data-sk-inventory-row]')) {
+      expect(row.querySelector('[data-sk-reconnect]')).not.toBeNull()
+    }
+    expect(canvasElement.querySelectorAll('[data-sk-connect]')).toHaveLength(1)
+    // The shapes are one hidden group behind the status.
+    expect(canvasElement.querySelector('.skeleton-shapes')?.getAttribute('aria-hidden')).toBe('true')
+  },
+}
+
+/** The same shape in the phone pane: the card and row heads stay within 390px. */
+export const Narrow: Story = {
+  decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
+  play: async ({ canvas, canvasElement }) => {
+    expect(canvas.getByRole('status', { name: 'Loading providers' })).toBeTruthy()
+    expect(canvasElement.querySelector('.card')!.getBoundingClientRect().width).toBeLessThanOrEqual(390)
+    expect(canvasElement.querySelectorAll('[data-sk-provider]')).toHaveLength(3)
+  },
+}
