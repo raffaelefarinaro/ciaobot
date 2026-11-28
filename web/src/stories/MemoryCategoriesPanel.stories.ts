@@ -91,16 +91,22 @@ export const Default: Story = {
   },
 }
 
-// A held first read: the rows-shaped skeleton, no table yet.
+// A held first read: the category table's own shape (header and six row
+// boxes), no interactive switches yet.
 export const Loading: Story = {
   parameters: { fixture: { routes: categoriesRoutes({ mode: 'held' }) } },
   render: () => renderState('loading'),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await waitFor(() => expect(canvas.getByRole('status', { name: 'Loading categories' })).toBeTruthy())
     // Settle first: a read that wrongly answered would have drawn the table by now.
     await assertSettled(canvas)
     expect(canvas.getByRole('status', { name: 'Loading categories' })).toBeTruthy()
-    expect(canvas.queryByRole('columnheader', { name: 'Category' })).toBeNull()
+    expect(canvas.queryByRole('switch')).toBeNull()
+    const rows = [...canvasElement.querySelectorAll('[data-sk-category-row]')]
+    expect(rows).toHaveLength(6)
+    // The placeholder is one hidden group behind the status, not a table a
+    // screen reader would read as empty data.
+    expect(canvasElement.querySelector('.skeleton-shapes')?.getAttribute('aria-hidden')).toBe('true')
   },
 }
 
@@ -236,8 +242,10 @@ export const Narrow: Story = {
   decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
   render: () => renderState('narrow-fixture'),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('region', { name: 'Categories' })).toBeTruthy())
-    expect(canvas.getByText('3 of 3 categories on')).toBeTruthy()
+    // The outer .cat-panel is also a named region while the count is a
+    // placeholder, so wait for the loaded count, not just the region.
+    await waitFor(() => expect(canvas.getByText('3 of 3 categories on')).toBeTruthy())
+    expect(canvas.getByRole('region', { name: 'Categories' })).toBeTruthy()
     expect(canvas.getByRole('switch', { name: 'Storybook people is required and always on' })).toBeTruthy()
     expect(canvas.getByRole('switch', { name: 'Disable Storybook custom type' })).toBeTruthy()
     await assertSettled(canvas)

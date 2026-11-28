@@ -25,7 +25,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <div v-if="!loaded" class="hint" role="status">Checking your backup&hellip;</div>
+    <SettingsListSkeleton v-if="!loaded" label="Checking your backup" variant="backup" :count="2" />
 
     <!-- First-load failure: an error and a retry, not an empty-state claim. The
          unconfigured setup actions live behind a successful read, because
@@ -142,6 +142,7 @@ import { api } from '../../lib/api'
 import { writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
 import { formatRelative, formatTime } from '../../lib/time'
+import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
 /** One row of `GET /api/local/backup` — the #689 status contract, unchanged. */
 interface BackupStatus {

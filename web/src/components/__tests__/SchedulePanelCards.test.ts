@@ -910,9 +910,10 @@ describe('SchedulePanel Automations pages', () => {
     expect(document.activeElement?.getAttribute('href')).toBe('/schedules')
   })
 
-  it('shows row skeletons, not cards, while the list first loads, with the switcher', async () => {
+  it('shows the rows\' own list skeleton, not cards, while the list first loads, with the switcher', async () => {
     const { wrapper } = await mountPage([], '/schedules', { loaded: false })
-    expect(wrapper.find('.skeleton--rows').exists()).toBe(true)
+    expect(wrapper.find('.skeleton--custom').exists()).toBe(true)
+    expect(wrapper.findAll('[data-sk-automation-row]')).toHaveLength(5)
     expect(wrapper.find('.automations-switcher').exists()).toBe(true)
   })
 })

@@ -24,8 +24,31 @@
 
     <!-- First load: a pending question, not an empty answer. It replaces the
          list rather than sitting above it, because there is no list yet and an
-         empty one beside "Loading…" would be two answers to one question. -->
-    <SkeletonLoader v-if="store.loading && !store.loaded" label="Loading webhook triggers" variant="cards" :count="2" />
+         empty one beside "Loading…" would be two answers to one question. The
+         rows keep .ov-item's 56px height and the state badge plus the two
+         controls the loaded row carries. -->
+    <SkeletonLoader v-if="store.loading && !store.loaded" label="Loading webhook triggers" variant="custom">
+      <div class="wh-skeleton-list">
+        <div
+          v-for="n in 2"
+          :key="n"
+          class="ov-item wh-skeleton-row"
+          data-sk-webhook-row
+        >
+          <span class="ov-main">
+            <span class="sk-line" style="width: 32%"></span>
+            <span class="sk-line sk-line--sub" style="width: 62%"></span>
+          </span>
+          <span class="wh-row-side">
+            <span class="sk-pill"></span>
+            <span class="wh-row-actions">
+              <span class="sk-btn"></span>
+              <span class="sk-btn"></span>
+            </span>
+          </span>
+        </div>
+      </div>
+    </SkeletonLoader>
 
     <!-- First load failed. An empty list would claim the workspace has none.
          The two error states are siblings rather than one branch, because only
@@ -879,6 +902,11 @@ const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
   flex-wrap: wrap;
   row-gap: var(--space-2);
 }
+/* First load draws the same row box, without the loaded row's hover/action
+   semantics. */
+.wh-skeleton-row { flex-wrap: wrap; row-gap: var(--space-2); }
+.wh-skeleton-row > .ov-main { flex: 1 1 16rem; }
+.wh-skeleton-row:first-child { border-top: 1px solid var(--border); }
 .wh-row > .ov-main { flex: 1 1 16rem; }
 /* Keep both nested groups within the pane: even the longer disclosure labels
    must wrap controls rather than push Rotate or the overflow menu off screen. */

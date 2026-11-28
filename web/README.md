@@ -100,6 +100,8 @@ separate application suite.
 - Stories preserve current production behaviour, even where it differs from the
   desired contract. Record the difference in the story; do not fix it there.
 
+For loading stories and parity tests, follow [Loading placeholders](#loading-placeholders).
+
 **Connected fixtures.** A story that renders an owner which transports data declares
 what it may reach; nothing else is reachable.
 
@@ -617,16 +619,35 @@ Prefer the utility classes over re-inventing the same button/badge/card per comp
 
 ### Loading placeholders
 
-Mirror the loaded page's layout on first load: use the same container, card
-padding, header and row heights, gutters and rail width. `SkeletonLoader`
-supplies one named `role="status"`; the shapes are decorative and hidden from
-assistive technology. Keep reduced-motion behavior in the shared loader.
-Use its generic `rows`, `cards`, `board` or `graph` shape where it matches;
-otherwise compose the placeholder from the loaded surface's layout classes
-and shared skeleton primitives. A second “Loading…” message is redundant.
-Refreshes keep the data already on screen. Check the placeholder against the
-loaded surface in the same viewport; a loading story alone only proves its
-own fixture.
+Mirror the loaded page on first load. Match its top-level blocks (cards,
+panels, table rows and rail), containers, padding, header and row heights,
+gutters and rail width so the layout stays put when the data arrives.
+
+- Use one `SkeletonLoader` per loading region, with a `role="status"` named
+  for what's loading. The shapes are `aria-hidden`; keep the loader's slow
+  pulse under reduced motion. Skip the second “Loading…” line or spinner
+  for the same read. If the shape is unknown, use a plain status instead
+  of inventing a tile. On refresh, keep the data already on screen.
+- Declare `variant` explicitly: use `rows`, `cards`, `board` or `graph`
+  when the generic layout matches. Otherwise pass the page shape to the
+  default slot with `variant="custom"`. Reuse the actual layout classes
+  (`card`, `set-row-head`, `list-row`, `ov-item`, `chat-row`) and the shared
+  `sk-*` primitives in [`app.css`](src/styles/app.css): `sk-line`, `sk-pill`,
+  `sk-btn`, `sk-tile`, `sk-dot`, `sk-input` and `sk-block`.
+- Put a loading story beside the loaded story and compare them in the
+  same viewport. Assert the structure and placement of parts, not just
+  their count. [`SkeletonParity.test.ts`](src/components/__tests__/SkeletonParity.test.ts)
+  checks explicit variants and representative structures; a story only
+  proves its own fixture.
+
+See `SettingsListSkeleton` for the Access form and action row, health and
+asset rows, skill sections, sign-in, backup, shared brains, archives and MCP.
+`SettingsProvidersSkeleton` mirrors each provider header and defaults, with
+OpenCode's inventory in the second row. Memory › Changes mirrors its groups,
+rows and rail counts; care proposal review mirrors the detail and decision
+footer. `AutomationsListSkeleton` covers automation pages, and
+`SidebarListSkeleton` composes grouped `SidebarRow` placeholders with the same
+heading bars and project indentation as the loaded sidebar.
 
 ## Conventions
 

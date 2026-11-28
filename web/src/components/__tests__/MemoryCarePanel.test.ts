@@ -444,6 +444,41 @@ describe('MemoryCarePanel', () => {
     expect(wrapper.text()).not.toContain('Review proposal')
   })
 
+  it('draws the proposal card while its file is still being read', async () => {
+    serve(careReports.needsYou)
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    const wrapper = await mountPanel(`/memory/care?proposal=${CARE_PROPOSAL_PATH}`)
+    expect(wrapper.find('[role="status"][aria-label="Loading proposal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sk-proposal-card]').exists()).toBe(true)
+    expect(wrapper.find('[data-sk-proposal-detail]').exists()).toBe(true)
+    expect(wrapper.find('.pd-meta .pd-kind').exists()).toBe(true)
+    expect(wrapper.find('.pd-title .sk-line').exists()).toBe(true)
+    expect(wrapper.find('.pd-change .pd-change-head').exists()).toBe(true)
+    expect(wrapper.findAll('.pd-diff-row')).toHaveLength(4)
+    expect(wrapper.findAll('.cpr-actions .sk-btn')).toHaveLength(2)
+    expect(wrapper.find('.cpr-actions .sk-cpr-file .sk-line').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Reading the proposal…')
+    expect(wrapper.find('.cpr-actions button').exists()).toBe(false)
+    // The review region is named in the pending state too: its aria-labelledby
+    // resolves to the hidden heading instead of a dangling id.
+    const region = wrapper.get('section.cpr')
+    const labelId = region.attributes('aria-labelledby')
+    expect(labelId).toBe('cpr-title')
+    expect(wrapper.get(`#${labelId}`).text()).toBe('Review proposal')
+  })
+
+  it('names the proposal region when its file cannot be read', async () => {
+    serve(careReports.needsYou)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not a proposal', { status: 200 })))
+    const wrapper = await mountPanel(`/memory/care?proposal=${CARE_PROPOSAL_PATH}`)
+    await flushPromises()
+    expect(wrapper.find('.cpr-note--error').exists()).toBe(true)
+    const region = wrapper.get('section.cpr')
+    const labelId = region.attributes('aria-labelledby')
+    expect(labelId).toBe('cpr-title')
+    expect(wrapper.get(`#${labelId}`).text()).toBe('Review proposal')
+  })
+
   it('reviews a proposal: what it changes, why, its evidence, and Approve or Reject', async () => {
     serve(careReports.needsYou)
     serveFile()

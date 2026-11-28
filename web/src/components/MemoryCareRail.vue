@@ -1,6 +1,14 @@
 <template>
   <DockedWindow class="care-rail" title="Daily care" id="care-rail-title">
-    <p v-if="!report" class="care-rail-text">{{ care.error ? 'Could not read the care report.' : 'Reading the report…' }}</p>
+    <SkeletonLoader v-if="!report && !care.error" label="Loading daily care" variant="custom">
+      <dl class="care-rail-facts">
+        <div v-for="n in 3" :key="n" class="care-rail-fact">
+          <dt><span class="sk-line sk-line--sub" style="width: 58px"></span></dt>
+          <dd><span class="sk-line" style="width: 72%"></span></dd>
+        </div>
+      </dl>
+    </SkeletonLoader>
+    <p v-else-if="!report" class="care-rail-text">Could not read the care report.</p>
     <template v-else>
       <dl class="care-rail-facts">
         <div class="care-rail-fact">
@@ -51,6 +59,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import { careGlyph, careState, dayWords, stampWords } from '../lib/careReport'
 import { relativeOffset } from '../lib/scheduleList'
 import { useCareReportStore } from '../stores/careReport'

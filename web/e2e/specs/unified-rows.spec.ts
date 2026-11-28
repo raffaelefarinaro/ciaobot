@@ -85,9 +85,12 @@ test.describe('unified rows, desktop', () => {
     await page.route('**/api/stats**', async route => { await held; await route.continue() })
     await page.goto('/stats')
     await expect(page.locator('.usage-view .skeleton[role="status"]')).toHaveAttribute('aria-label', 'Loading usage')
-    await expect(page.locator('.usage-kpi')).toHaveCount(0)
+    // The placeholder is the page's own grid and panels, not a grid of dashes
+    // or three generic cards.
+    await expect(page.locator('.usage-view .skeleton .usage-kpi')).toHaveCount(7)
+    await expect(page.locator('.usage-kpi-value')).toHaveCount(0)
     release()
-    await expect(page.locator('.usage-kpi')).toHaveCount(7)
+    await expect(page.locator('.usage-kpi-value')).toHaveCount(7)
     await expect(page.locator('.usage-view .skeleton')).toHaveCount(0)
   })
 })

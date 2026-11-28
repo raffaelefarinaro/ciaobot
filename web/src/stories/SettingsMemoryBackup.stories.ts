@@ -70,6 +70,12 @@ export const Loading: Story = {
     await settled(canvasElement)
     await waitFor(() => expect(canvasElement.textContent).toContain('Checking your backup'))
     expect(canvasElement.querySelector('.backup-status')).toBeNull()
+    // The read is drawn as the online-copy status it will become, not a row.
+    const skeleton = canvasElement.querySelector('.sk-backup-status')!
+    expect(skeleton).not.toBeNull()
+    expect(skeleton.firstElementChild?.classList.contains('sk-backup-state-line')).toBe(true)
+    expect(skeleton.querySelector('.sk-backup-state-line .sk-backup-dot')).not.toBeNull()
+    expect(skeleton.querySelectorAll('.sk-backup-detail')).toHaveLength(3)
   },
 }
 

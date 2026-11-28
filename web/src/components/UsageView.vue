@@ -102,7 +102,39 @@ const kpis = computed(() => KPIS.map(k => {
           <p>Could not load usage. {{ error }}</p>
           <button type="button" class="usage-retry" @click="load">Try again</button>
         </div>
-        <SkeletonLoader v-if="firstLoad" label="Loading usage" variant="cards" :count="3" />
+        <SkeletonLoader v-if="firstLoad" label="Loading usage" variant="custom">
+          <section class="usage-totals">
+            <div class="usage-kpis">
+              <div v-for="n in 7" :key="n" class="usage-kpi">
+                <span class="sk-line usage-sk-value"></span>
+                <span class="sk-line sk-line--sub usage-sk-label"></span>
+                <span class="sk-line sk-line--sub usage-sk-delta"></span>
+              </div>
+            </div>
+          </section>
+          <!-- The same four panels UsageBreakdown draws below the totals:
+               Activity, Projects, then the When you work / Models used pair. -->
+          <div class="usage-skeleton-panels">
+            <section class="usage-card">
+              <h3 class="usage-card-title"><span class="sk-line sk-line--sub" style="width: 58px"></span></h3>
+              <div class="sk-block" style="height: 128px"></div>
+            </section>
+            <section class="usage-card">
+              <h3 class="usage-card-title"><span class="sk-line sk-line--sub" style="width: 66px"></span></h3>
+              <span v-for="n in 4" :key="n" class="sk-line usage-sk-bar" :style="{ width: `${86 - n * 12}%` }"></span>
+            </section>
+            <div class="usage-pair">
+              <section class="usage-card">
+                <h3 class="usage-card-title"><span class="sk-line sk-line--sub" style="width: 84px"></span></h3>
+                <div class="sk-block" style="height: 112px"></div>
+              </section>
+              <section class="usage-card">
+                <h3 class="usage-card-title"><span class="sk-line sk-line--sub" style="width: 74px"></span></h3>
+                <span v-for="n in 3" :key="n" class="sk-line usage-sk-bar" :style="{ width: `${74 - n * 10}%` }"></span>
+              </section>
+            </div>
+          </div>
+        </SkeletonLoader>
         <template v-else>
         <section class="usage-totals" aria-labelledby="usage-totals-title">
           <h3 id="usage-totals-title" class="sr-only">Totals</h3>
@@ -138,6 +170,18 @@ const kpis = computed(() => KPIS.map(k => {
 .usage-kpi-value { order: -1; margin: 0; color: var(--fg); font-size: calc(24px * var(--font-scale)); font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .usage-kpi-label { color: var(--fg2); font-size: var(--text-sm); }
 .usage-kpi-delta { margin: 0; color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+/* The first-load shape copies UsageBreakdown's own card box (14px 16px, 14px
+   radius, --bg2) and its 820px pair breakpoint, because that component owns
+   those rules; only the placeholder's inner lines live here. */
+.usage-skeleton-panels { display: flex; flex-direction: column; gap: 18px; margin-top: var(--space-5); }
+.usage-skeleton-panels .usage-card { min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg2); }
+.usage-skeleton-panels .usage-card-title { margin: 0 0 10px; }
+.usage-skeleton-panels .usage-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+@container chat-pane (min-width: 820px) { .usage-skeleton-panels .usage-pair { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); } }
+.usage-sk-value { width: 52%; height: 26px; order: -1; }
+.usage-sk-label { width: 62%; }
+.usage-sk-delta { width: 72%; height: 8px; }
+.usage-sk-bar { margin-bottom: 10px; }
 @container chat-pane (min-width: 720px) { .usage-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (pointer: coarse) { .usage-range-btn, .usage-retry { min-width: var(--touch); min-height: var(--touch); } }
 @media (prefers-reduced-motion: reduce) { .usage-range-btn { transition: none; } }
