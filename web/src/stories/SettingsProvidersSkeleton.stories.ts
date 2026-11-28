@@ -28,8 +28,12 @@ export const Loading: Story = {
     expect(providers).toHaveLength(3)
     for (const provider of providers) {
       expect(provider.querySelector('[data-sk-status]')).not.toBeNull()
-      expect(provider.querySelector('[data-sk-verify]')).not.toBeNull()
-      expect(provider.querySelector('[data-sk-overflow]')).not.toBeNull()
+      for (const selector of ['[data-sk-verify]', '[data-sk-provider-reconnect]', '[data-sk-overflow]']) {
+        const control = provider.querySelector(selector) as HTMLElement
+        expect(control).not.toBeNull()
+        // Loaded provider-action controls carry the 44px --touch minimum.
+        expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+      }
       expect(provider.querySelectorAll('[data-sk-default]')).toHaveLength(2)
     }
     // OpenCode is the second provider row; only it carries the inventory:
@@ -40,9 +44,12 @@ export const Loading: Story = {
     expect(providers[2].querySelector('[data-sk-inventory]')).toBeNull()
     expect(opencodeInventory!.querySelectorAll('[data-sk-inventory-row]')).toHaveLength(3)
     for (const row of opencodeInventory!.querySelectorAll('[data-sk-inventory-row]')) {
-      expect(row.querySelector('[data-sk-reconnect]')).not.toBeNull()
+      const reconnect = row.querySelector('[data-sk-reconnect]') as HTMLElement
+      expect(reconnect).not.toBeNull()
+      expect(reconnect.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
     }
     expect(opencodeInventory!.querySelectorAll('[data-sk-connect]')).toHaveLength(1)
+    expect((opencodeInventory!.querySelector('[data-sk-connect] .sk-btn') as HTMLElement).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
     // The shapes are one hidden group behind the status.
     expect(canvasElement.querySelector('.skeleton-shapes')?.getAttribute('aria-hidden')).toBe('true')
   },

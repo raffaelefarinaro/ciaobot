@@ -455,7 +455,8 @@ describe('MemoryCarePanel', () => {
     expect(wrapper.find('.pd-title .sk-line').exists()).toBe(true)
     expect(wrapper.find('.pd-change .pd-change-head').exists()).toBe(true)
     expect(wrapper.findAll('.pd-diff-row')).toHaveLength(4)
-    expect(wrapper.findAll('.cpr-actions .sk-btn')).toHaveLength(3)
+    expect(wrapper.findAll('.cpr-actions .sk-btn')).toHaveLength(2)
+    expect(wrapper.find('.cpr-actions .sk-cpr-file .sk-line').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Reading the proposal…')
     expect(wrapper.find('.cpr-actions button').exists()).toBe(false)
     // The review region is named in the pending state too: its aria-labelledby

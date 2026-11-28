@@ -67,7 +67,7 @@
               </div>
             </div>
             <div class="inventory-connect" data-sk-connect>
-              <span class="sk-btn" style="width: 132px"></span>
+              <span class="sk-btn" style="width: 173px"></span>
             </div>
           </div>
 
@@ -124,12 +124,16 @@ import SkeletonLoader from '../SkeletonLoader.vue'
   gap: var(--space-2);
   margin-inline-start: auto;
 }
+/* Loaded provider-action controls are text links with min-height --touch, and
+   the overflow is the 44px provider-overflow button. */
+.provider-connection-actions .sk-btn { height: var(--touch); }
+.inventory-row-head .sk-btn { height: var(--touch); }
 .provider-verify-note {
   max-width: 70ch;
   color: var(--fg3);
   margin: 0 0 var(--space-2);
 }
-.sk-btn--icon { width: 28px; }
+.sk-btn--icon { width: var(--touch); height: var(--touch); }
 .provider-connection-detail { display: block; margin-top: var(--space-1); }
 .sk-inventory { padding-block: var(--space-2); }
 .sk-inventory-note { margin-bottom: var(--space-3); }
@@ -149,6 +153,7 @@ import SkeletonLoader from '../SkeletonLoader.vue'
 .inventory-name > * { overflow-wrap: anywhere; white-space: normal; }
 .inventory-status { margin-top: var(--space-1); }
 .inventory-connect { margin-top: var(--space-3); }
+.inventory-connect .sk-btn { width: 173px; height: var(--touch); }
 .sk-default-row { gap: var(--space-3); }
 .sk-default-row .set-subrow-control { max-width: 360px; }
 </style>

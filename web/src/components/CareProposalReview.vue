@@ -48,7 +48,7 @@
           <div class="cpr-actions">
             <span class="sk-btn cpr-action"></span>
             <span class="sk-btn cpr-action"></span>
-            <span class="sk-btn cpr-file" style="width: 96px"></span>
+            <span class="cpr-file sk-cpr-file"><span class="sk-line sk-line--sub" style="width: 82px"></span></span>
           </div>
         </footer>
       </article>
@@ -290,6 +290,7 @@ async function reject(): Promise<void> {
 .cpr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .cpr-action { min-height: var(--touch); min-width: 7.5rem; }
 .cpr-file { min-height: var(--touch); font-size: var(--text-sm); }
+.sk-cpr-file { display: inline-flex; align-items: center; }
 .cpr-status { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
 .cpr-status:empty { display: none; }
 @container (max-width: 520px) {
