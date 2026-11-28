@@ -124,12 +124,22 @@ describe('MemoryChangesPanel', () => {
     expect(options.seed).toContain('Pinned beside this chat: the undo log itself')
   })
 
-  it('opens a skill suggestion on the Skills page', async () => {
-    serve(changesFeed)
+  it('reviews only the suggestion still waiting, and opens that exact proposal', async () => {
+    const waiting = changesFeed.groups[0].entries.find(e => e.id === 'p-1')!
+    const entries = [
+      waiting,
+      { ...waiting, id: 'p-2', status: 'applied', path: 'Workspace/Proposals/applied-change.md', title: 'Applied change' },
+      { ...waiting, id: 'p-3', status: 'rejected', path: 'Workspace/Proposals/rejected-change.md', title: 'Rejected change' },
+      { ...waiting, id: 'p-4', path: '', title: 'No longer listed' },
+    ]
+    serve({ ...changesFeed, groups: changesFeed.groups.map(g => (g.id === changesFeed.groups[0].id ? { ...g, entries } : g)) })
     const wrapper = await mountPanel()
-    await wrapper.findAll('button').find(b => b.text() === 'Review')!.trigger('click')
+    const rows = wrapper.findAll('[data-change-kind="skill-suggestion"]')
+    expect(rows.map(row => row.findAll('button').map(b => b.text()))).toEqual([['Review'], [], [], []])
+    await rows[0].get('.mch-link').trigger('click')
     await flushPromises()
-    expect(wrapper.router.currentRoute.value.fullPath).toBe('/memory/skills')
+    expect(wrapper.router.currentRoute.value.path).toBe('/memory/skills')
+    expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/shorten-weekly-summary.md')
   })
 
   it('shows model-written text as text, never as markup', async () => {

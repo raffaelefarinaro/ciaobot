@@ -36,6 +36,12 @@ export interface SkillProposalList {
   truncated: boolean
 }
 
+/** A proposal path from a route query (`?proposal=`), or '' when it is not one. */
+export function proposalPathFromQuery(value: unknown): string {
+  const raw = typeof value === 'string' ? value : ''
+  return /^Workspace\/Proposals\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(raw) ? raw : ''
+}
+
 /** The item as the shared proposal detail reads it. */
 export function skillProposal(item: SkillProposalItem): Proposal {
   return {

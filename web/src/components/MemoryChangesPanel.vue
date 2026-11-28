@@ -74,7 +74,7 @@
                 <span>{{ opening === entry.id ? 'Opening…' : 'Undo' }}</span>
               </button>
               <button
-                v-else-if="entry.kind === 'skill-suggestion' && entry.path"
+                v-else-if="canReviewSuggestion(entry)"
                 type="button"
                 class="mch-link"
                 :aria-label="clipLabel(`Review: ${entrySentence(entry)}`)"
@@ -92,10 +92,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  CHANGE_FILTERS, clipLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles, undoChatTitle, undoSeed,
+  CHANGE_FILTERS, canReviewSuggestion, clipLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles, undoChatTitle, undoSeed,
   type ChangeEntry, type ChangeFilter,
 } from '../lib/changesFeed'
 import { startFileDiscussion } from '../lib/fileDiscussion'
+import { proposalPathFromQuery } from '../lib/skillProposals'
 import { fetchWorkspaceGuide } from '../lib/workspaceGuide'
 import { useChangesStore } from '../stores/changes'
 import { memorySectionPath } from '../stores/memoryMap'
@@ -152,9 +153,10 @@ async function undo(entry: ChangeEntry): Promise<void> {
   }
 }
 
-/** A skill suggestion is decided on the Skills page, which lists the open proposals. */
+/** A skill suggestion is decided on the Skills page, opened at its own proposal. */
 function review(entry: ChangeEntry): void {
-  if (entry.path) void router.push(memorySectionPath('skills'))
+  const path = proposalPathFromQuery(entry.path)
+  if (path) void router.push({ path: memorySectionPath('skills'), query: { proposal: path } })
 }
 </script>
 

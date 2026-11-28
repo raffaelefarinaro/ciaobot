@@ -88,12 +88,13 @@ function files(statuses: Record<string, string>, options: { changedOnSave?: bool
 }
 
 const mounted: { unmount: () => void }[] = []
-async function mountPanel() {
+async function mountPanel(at = '/memory/skills') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:any(.*)*', component: { template: '<div />' } }] })
+  await router.push(at)
   const wrapper = mount(MemorySkillsPanel, { attachTo: document.body, global: { plugins: [router] } })
   mounted.push(wrapper)
   await flushPromises()
-  return wrapper
+  return Object.assign(wrapper, { router })
 }
 type Wrapper = Awaited<ReturnType<typeof mountPanel>>
 function button(wrapper: Wrapper, name: string) {
@@ -157,6 +158,33 @@ describe('MemorySkillsPanel', () => {
     serve(listOf([]))
     const wrapper = await mountPanel()
     expect(wrapper.get('[data-skills-empty]').text()).toContain('No skill suggestions are waiting.')
+  })
+
+  it('opens the exact proposal a Changes Review names, not the first one', async () => {
+    serve(listOf([item('a'), item('b'), item('c')]))
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/b.md')
+    expect(detailTitle(wrapper)).toBe('Suggestion b')
+    expect(wrapper.get('[data-skills-count]').text()).toBe('2 of 3')
+    expect(wrapper.findAll('[data-skills-row]')[1].attributes('aria-selected')).toBe('true')
+  })
+
+  it('says a named proposal is gone when it is no longer waiting, and clears the link', async () => {
+    serve(listOf([item('a')]))
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/gone.md')
+    expect(wrapper.get('[data-skills-missing]').text()).toContain('not waiting any more')
+    expect(detailTitle(wrapper)).toBe('Suggestion a')
+    await nextTick()
+    expect(wrapper.router.currentRoute.value.query.proposal).toBeUndefined()
+  })
+
+  it('ignores a query that is not a proposal path', async () => {
+    serve(listOf([item('a'), item('b')]))
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=../../etc/passwd')
+    expect(wrapper.find('[data-skills-missing]').exists()).toBe(false)
+    expect(detailTitle(wrapper)).toBe('Suggestion a')
   })
 
   it('Approve opens the attended chat the care page opens, and writes nothing', async () => {

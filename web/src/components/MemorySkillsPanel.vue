@@ -24,6 +24,7 @@
       <p v-if="careRunning" class="rq-care-note">
         Workspace care is running and may change these files. Reject and Undo wait until it finishes.
       </p>
+      <p v-if="missing" class="rq-care-note" role="status" data-skills-missing>{{ missing }}</p>
 
       <p v-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1" data-skills-empty>
         No skill suggestions are waiting. One appears here when Ciaobot writes a skill-edit proposal file in Workspace/Proposals.
@@ -190,11 +191,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ProposalDetail from './ProposalDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
 import { approveProposal, rejectProposal, unrejectProposal } from '../lib/proposalDecision'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
-import { skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
+import { proposalPathFromQuery, skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
 import { useCareReportStore } from '../stores/careReport'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useProjectStore } from '../stores/projects'
@@ -225,6 +227,8 @@ const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const skills = useSkillProposalsStore()
 const care = useCareReportStore()
+const route = useRoute()
+const router = useRouter()
 
 const HOW = 'Approve opens a chat with the request drafted; the skill is changed there, with you. Reject only marks the proposal rejected.'
 const WITHHELD = 'This proposal holds text shaped like a credential, so the app does not show it. Open the file to read it, or reject it.'
@@ -266,10 +270,39 @@ const selected = computed<SkillProposalItem | null>(() => {
   return all.find(i => i.path === selectedPath.value) ?? all[Math.min(selectedPlace.value, all.length - 1)]
 })
 const position = computed(() => (selected.value ? items.value.indexOf(selected.value) + 1 : 0))
+/** The proposal a Changes Review names, or ''; only a proposal path is ever read. */
+const wantedPath = computed(() => proposalPathFromQuery(route.query.proposal))
+/** Said when the named proposal is no longer waiting; cleared by the next action. */
+const missing = ref('')
 function select(item: SkillProposalItem): void {
   selectedPath.value = item.path
   selectedPlace.value = Math.max(0, items.value.indexOf(item))
+  missing.value = ''
+  forgetProposalPath()
 }
+/** Drop the deep link once the person acts here, so the URL stops naming a stale proposal. */
+function forgetProposalPath(): void {
+  if (wantedPath.value) void router.replace({ query: {} })
+}
+/**
+ * A Changes Review opens this page at one exact proposal. Wait for the list,
+ * then select it by path; a proposal applied, rejected or deleted since the
+ * feed was read is said to be gone, and the queue carries on normally.
+ */
+watch([items, wantedPath], ([all, path]) => {
+  if (!path) return
+  const found = all.find(i => i.path === path)
+  if (found) {
+    missing.value = ''
+    selectedPath.value = found.path
+    selectedPlace.value = Math.max(0, all.indexOf(found))
+    void nextTick(settleFocus)
+    return
+  }
+  if (!list.value) return
+  missing.value = 'That suggestion is not waiting any more: it may have been applied, rejected or deleted.'
+  void router.replace({ query: {} })
+}, { immediate: true })
 
 const acting = ref(false)
 const rejectLocked = computed(() => acting.value || careRunning.value)
@@ -313,6 +346,8 @@ function focusCurrent(): void {
 async function approve(item: SkillProposalItem): Promise<void> {
   deckRef.value?.reset()
   if (item.withheld || acting.value) return
+  missing.value = ''
+  forgetProposalPath()
   acting.value = true
   try {
     const chat = await approveProposal(store, {
@@ -335,6 +370,8 @@ async function reject(item: SkillProposalItem): Promise<void> {
     return
   }
   const place = Math.max(0, items.value.indexOf(item))
+  missing.value = ''
+  forgetProposalPath()
   acting.value = true
   let text = ''
   let undoable = false
