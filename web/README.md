@@ -69,10 +69,11 @@ The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-chan
 
 The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup port starts from the engine port reported by `/api/setup-status`, keeps the last valid value, and blocks Finish outside a whole number 1–65535. When status has never reported a valid port and the field was not edited, Finish omits `port` so the engine keeps its configured port; an explicit edit is sent. After setup changes the engine port, a direct loopback page gets an explicit link to the same host on the new port with a proxy/SSH-tunnel caveat; a proxy or SSH-tunnel page names the port and keeps its reload same-origin; the Mac app reconnects by itself; an unknown engine port gets generic guidance, never a same-origin poll.
 
-Shell permission cards display the provider's exact bounded command and its
-validated working directory (or **Unknown** when omitted). The command is kept
-only in the live stream for reconnect replay; approval actions are at least
-44px high and the command block can be focused and scrolled by keyboard.
+For changed-port recovery, move focus to the restart heading and never probe
+the new origin cross-origin. Tell the person to log in with the password
+they set; outside the Mac app, explain how to check the log or start from a
+terminal. The form warns that ports below 1024 may require administrator rights.
+
 ```bash
 cd web
 npm install          # first-time only
@@ -99,22 +100,7 @@ separate application suite.
 - Stories preserve current production behaviour, even where it differs from the
   desired contract. Record the difference in the story; do not fix it there.
 
-**Skeletons mirror their page.** A first-load placeholder is the page's own
-shape, never a sentence plus a spinner. Use the page's real container and row
-classes (`card`, `set-row-head`, `list-row`, `ov-item`, `chat-row`, …) and the
-shared `sk-*` primitives from `styles/app.css` inside one `SkeletonLoader`
-(`variant="custom"` for a page shape; `rows`, `cards`, `board`, `graph` for the
-generic ones). The checklist for a new loading state:
-- the same top-level blocks as the loaded page (cards, panels, table rows, rail);
-- one `role="status"` named by what is loading, its shapes `aria-hidden`, and a
-  slow pulse under `prefers-reduced-motion: reduce`;
-- no second "Loading…" line or spinner for the same read, and a refresh over
-  data already on screen keeps the data;
-- a story for the loading state beside the loaded one, asserting the loaded
-  shape's structure and the placement of its parts, not only a count. A card
-  with no known shape keeps a plain status rather than inventing a tile.
-  `components/__tests__/SkeletonParity.test.ts` fails any `<SkeletonLoader>`
-  use that does not declare a `variant`.
+For loading stories and parity tests, follow [Loading placeholders](#loading-placeholders).
 
 **Connected fixtures.** A story that renders an owner which transports data declares
 what it may reach; nothing else is reachable.
@@ -413,7 +399,42 @@ Model chips (chat composer, Home, task hand-over) read `<provider> · <model>` w
 
 The normal chat composer model picker changes the saved permission mode for that chat through the existing chat update API. The control is `PermissionModeMenu.vue`, a Reka radio menu button (the shared `MenuSelect.vue`, which the narrow footer's Thinking control also uses) under the model list: the button names the current mode and what it allows, the menu lists the four modes, and the button is `aria-disabled` while a write is pending. A pick with a pointer keeps the picker open: `ModelSelector` ignores outside-interaction events that come from a menu layer or from a menu item already unmounted by the pick. `model-picker-footer.spec.ts` picks with a mouse and a tap. Changes apply to subsequent turns, not a reply already running; queued or external turns may start before the write settles. The picker shows that as one line (*Applies to your next message, not a reply already running.*) and keeps the full sentence as the button's `aria-describedby` and the line's tooltip. While pending, ordinary sends from that composer are paused without clearing the draft, while Stop and recovery remain available. `touch-targets.spec.ts` covers the picker and its menu at constrained viewport sizes, a 195px-wide (200% zoom) phone and touch targets; component coverage lives in `ChatPanelRetry.test.ts`, `PermissionModeMenu.test.ts`, `ModelSelector.test.ts` and `ComposerModelPickerLayout.test.ts`.
 
-An attended shell permission card displays the exact current command submitted by the provider, bounded at 4096 characters. It stays unformatted, pre-wrapped and keyboard-scrollable so multiline and JSON-looking commands remain literal on mobile. Approve and Deny are distinct controls with 44px minimum height; Approve grants only once. The full command is held by the current stream for authenticated reconnect replay, not persisted in the chat registry. A shell attention marker alone never rebuilds an actionable card, and engine startup clears stale markers.
+An attended shell permission card displays the exact current command submitted by the provider, bounded at 4096 characters, and the validated working directory when available (otherwise **Unknown**). The command stays unformatted, pre-wrapped and keyboard-scrollable so multiline and JSON-looking commands remain literal on mobile. Approve and Deny are distinct controls with 44px minimum height; Approve grants only once. The command and directory are transient: only the current stream replays them on authenticated reconnect; keep both out of the registry, journal and push notifications. A shell attention marker alone never rebuilds an actionable card, and engine startup clears stale markers.
+
+### Keyboard shortcuts and sending
+
+Unmodified `1`–`9` switch workspaces by the visible sidebar order and stay inert
+in text fields. A blocking question or permission card gets first refusal on
+the bare digits it displays. An overlay owns its keys while open; do not
+navigate behind it. Settings › Keyboard shortcuts can rebind or disable
+shortcuts, and its preferences (including Enter-to-send) are engine-wide.
+Keep composing/IME input out of both paths.
+
+In chat, Cmd/Ctrl+Enter sends, and bare Enter inserts a newline unless
+Enter-to-send is enabled and the keyboard is not a touch keyboard. Shift+Enter
+inserts a newline. Give the mention and slash pickers their navigation and
+selection keys before applying the send rule. Do not let a pane-wide send
+chord take over another editor or a focused dialog control. Home uses
+Cmd/Ctrl+Enter to start the chat; bare Enter remains a newline outside the
+picker. See `ChatPanelSendShortcut.test.ts`, `keyboardShortcuts.test.ts` and
+the [keyboard test requirements](../docs/DEVELOPMENT.md#change-guidelines).
+
+### Provider verification
+
+**Verify** rereads the CLI's status and models. It does not test upstream
+credentials, refresh an active provider session, or prove that a configured
+model is available. Describe the action visibly and link that description to
+its button; pair status dots with text. Render only the bounded, filtered
+inventory fields as text. Bounds alone are not secret detection: do not
+expose credentials, credential labels, environment names or raw errors.
+
+Keep results scoped to the provider and workspace that requested them;
+serialize mutations across view lifetimes, coalesce rereads after settlement,
+and ignore results overtaken by a mutation or workspace switch. While
+verification or logout is pending, or the outcome is ambiguous, remove the affected provider's choices and default
+from pickers and show the uncertainty in words. Peers remain usable;
+canceling logout changes nothing. See `ProviderInventory.vue` and
+`useProviderChoices.ts`.
 
 ### The browser terminal
 
@@ -584,19 +605,49 @@ archive, Needs you and closure logic continue to use delegation alone.
 
 ## Design system
 
-CSS custom properties live in `src/styles/app.css` as `:root` declarations, loaded globally by `App.vue`. The system is opinionated:
+[DESIGN.md](../DESIGN.md) is the design contract. The production values live in
+[`src/styles/app.css`](src/styles/app.css), loaded globally by `App.vue`;
+[`workspaceColors.ts`](src/lib/workspaceColors.ts) owns the workspace swatches.
+Run `npm run storybook` from `web/` for live token and component examples.
+A story demonstrates its fixture; application tests cover connected behavior.
 
-- **Color**: Deep blue-violet surfaces (`--bg #1a1a2e`, `--bg2 #1f2240`, `--bg3 #2a2e54`, `--bg-elev #23264a`), orange accent (`--accent #fb923c`, `--accent-strong #ea580c`; per-workspace presets override it, and `neutral` grey stands in until the workspace's colour is known; labels on accent fills use `--on-accent #1a1a2e`), violet secondary (`--accent2 #6a47b8`). A clean light theme is supported via `.theme-light` overrides.
-- **Type**: Body font (Settings > Appearance: System, Serif or Mono) sets `data-body-font` on `<html>`, which swaps `--font`; components use `var(--font)`, never `var(--font-sans)`. Hybrid system: proportional system sans for prose and controls; monospace (SF Mono, Fira Code, Cascadia Code) for code, commands, IDs, schedules, timestamps, and technical labels. Base scale: 11/12/14/16px (`--text-xs`, `--text-sm`, `--text-base`, `--text-lg`), dynamically adjusted via the client-side `--font-scale` multiplier (from 0.8x to 1.5x, configured under Settings > Appearance).
-- **Geometry**: 10/6/14px radii (`--radius`, `--radius-sm`, `--radius-lg`). Spacing scale `--space-1` through `--space-6`.
-- **Motion**: `--ease: cubic-bezier(0.2, 0.8, 0.2, 1)`.
 - **Brand mark and wordmark**: `BrandMark.vue` renders the Ciaobot C as inline SVG at 27×27px: the C follows `currentColor` and its two dots use the selected `--accent`. `CiaoMark.vue` shares that vector mark in Settings (static there) and takes an optional `progress` prop (0 resting C, 1 closed ring; geometry in `lib/ciaoRing.ts`, shared with the website header). `BrandMark` is a button: hover or focus closes the C into a ring at a slow follow rate and leaving reverses it from wherever it is, reduced motion keeps the static C, and a click hard-refreshes (service workers updated, caches cleared, reload with `_r`). Only the expanded sidebar owns the navigation mark. `PaneHeader.vue` has no mark or `brand` prop; it retains page tags, title/actions slots and mobile controls. A collapsed sidebar or closed phone drawer needs no logo: its toggle or hamburger still opens navigation. `Wordmark.vue` renders the supplied wordmark image (`web/public/brand/`): ink on light themes, off-white on dark ones, switched by the `theme-light` class. It is used by StartupView, UpdateProgressView, LoginView and RestartNotice.
-- **Caret**: `.caret` is a blinking accent terminal caret. Pair it with the wordmark for "live" surfaces (login prompt, idle empty state).
-- **Body and scroll:** the normal app surface is clean (no CRT grain); startup/update/native surfaces retain the terminal texture. Scrollbars are thin and visible so long files, tables, tabs, and settings panes never hide the fact that more content exists. The chat footer's turn-facts strip is the one exception: it scrolls sideways without a visible bar, because a bar under a reply reads as a rule across the transcript.
 
 Shared utility classes (defined globally in `src/styles/app.css`): `.btn-primary`, `.btn-small`, `.btn-icon`, `.btn-chip`, `.badge` (with `--accent|--accent2|--muted|--success|--warn|--error|--dot`), `.page`, `.card`, `.form-grid`, `.form-group`, `.form-actions`, `.hint`, `.checkbox-pill`, `.modal-backdrop`, `.modal-sheet`, `.sr-only`. Modal-like surfaces use `composables/useModalFocus.ts` for initial focus, Tab containment, Escape capture, inert background content, and opener restoration; do not add a second window-level Enter shortcut that can confirm while Cancel is focused.
 
 Prefer the utility classes over re-inventing the same button/badge/card per component.
+
+### Loading placeholders
+
+Mirror the loaded page on first load. Match its top-level blocks (cards,
+panels, table rows and rail), containers, padding, header and row heights,
+gutters and rail width so the layout stays put when the data arrives.
+
+- Use one `SkeletonLoader` per loading region, with a `role="status"` named
+  for what's loading. The shapes are `aria-hidden`; keep the loader's slow
+  pulse under reduced motion. Skip the second “Loading…” line or spinner
+  for the same read. If the shape is unknown, use a plain status instead
+  of inventing a tile. On refresh, keep the data already on screen.
+- Declare `variant` explicitly: use `rows`, `cards`, `board` or `graph`
+  when the generic layout matches. Otherwise pass the page shape to the
+  default slot with `variant="custom"`. Reuse the actual layout classes
+  (`card`, `set-row-head`, `list-row`, `ov-item`, `chat-row`) and the shared
+  `sk-*` primitives in [`app.css`](src/styles/app.css): `sk-line`, `sk-pill`,
+  `sk-btn`, `sk-tile`, `sk-dot`, `sk-input` and `sk-block`.
+- Put a loading story beside the loaded story and compare them in the
+  same viewport. Assert the structure and placement of parts, not just
+  their count. [`SkeletonParity.test.ts`](src/components/__tests__/SkeletonParity.test.ts)
+  checks explicit variants and representative structures; a story only
+  proves its own fixture.
+
+See `SettingsListSkeleton` for the Access form and action row, health and
+asset rows, skill sections, sign-in, backup, shared brains, archives and MCP.
+`SettingsProvidersSkeleton` mirrors each provider header and defaults, with
+OpenCode's inventory in the second row. Memory › Changes mirrors its groups,
+rows and rail counts; care proposal review mirrors the detail and decision
+footer. `AutomationsListSkeleton` covers automation pages, and
+`SidebarListSkeleton` composes grouped `SidebarRow` placeholders with the same
+heading bars and project indentation as the loaded sidebar.
 
 ## Conventions
 
@@ -642,6 +693,16 @@ Prefer the utility classes over re-inventing the same button/badge/card per comp
   is pulled into both components with `<style scoped src>`; scoped rules in a
   parent do not reach a child's subtree, so moving markup into a component
   without moving its styles silently unstyles it.
+- **Native file drops.** The Mac app on its own engine offers **Attach a copy**
+  and **Use in place**. Copy is the default outside an explicit zone; folders
+  only work in place. Drop zones show the result before the drop and do not
+  intercept page input. A named picker provides the same in-place action
+  without drag. A browser or an app connected to another host offers copy
+  only; the [native bridge](../mac/docs/reference.md) and
+  [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
+  An in-place chip labels that no copy was made. Warn that outside paths
+  are shared with the agent and read under the chat's permission mode;
+  use the specific secrets-folder notice for known credential folders.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
   work rather than timing it: `knownPathRulesBuildCount()` says how often the
@@ -803,7 +864,10 @@ Prefer the utility classes over re-inventing the same button/badge/card per comp
   and it is abandoned when the session ends or the wait reaches 8 s with no output.
   It falls back to a copy of the launch command when the terminal is not ready. *Ask Ciao to add one* still starts a chat titled "Add an MCP server".
   Changes apply to new chats; a running chat loads them after `ciao chat reload`.
-  The page does not read MCP servers or turn them on or off. The Providers tab instead shows generic sign-in commands for the user to copy or type manually, and opens the selected workspace's browser terminal without sending input. Verify rereads provider and model information, and a short line above the provider cards says so (each Verify button is described by it); OpenCode configuration is not credential verification and completed model reads do not prove catalog availability. While Verify or logout is pending, and after an ambiguous result, that provider's choices and default are removed from model pickers and an uncertainty message remains until a later provider action and model refresh complete; other providers stay available. A canceled logout confirmation changes nothing.
+  The page does not read MCP servers or turn them on or off. The Providers tab
+  instead shows generic sign-in commands for the user to copy or type
+  manually, and opens the selected workspace's browser terminal without
+  sending input. See [Provider verification](#provider-verification).
   Chat details has no MCP control: its Skills and MCP list shows what the chat
   used (tool use, not health), and there is no health observer, connection
   marker on the details trigger or the ⋯ menu, or sign-in card. A composer draft
@@ -823,6 +887,13 @@ Prefer the utility classes over re-inventing the same button/badge/card per comp
 - **The notification inbox is a derived view, not a source of truth.** The inbox, opened from the bell in `components/NotificationBell.vue` (body in `components/NotificationInboxList.vue`), projects three sources, keyed `chats`, `operator` and `automations`. `chats` is the `projects` chat predicates plus `taskSignals` board review, and carries board-result rows; a memory pass never contributes a row, blocked or not, because its lifecycle stays on Home's memory-insight rows; `operator` is `housekeeping.actions`, package and provider updates included, with `github-star` excluded; `automations` is `tasks.schedules` through `scheduleInWorkspace` and `scheduleNeedsAttention`. `stores/notificationInbox.ts` only adapts those owners and tracks health, and `lib/notificationInbox.ts` is the pure projection. The count is distinct rows, not messages: a chat that needs the user and is unread is one *Needs you* row with an unread marker, a board result owns its review row, and an automation incident suppresses its linked failed chat. `99+` is visual only; the accessible name carries the full number. Reading is not resolving: opening the inbox marks nothing read, opening a chat clears unread through the existing `chat_read` lifecycle, and a pending question or permission stays a row. There is no dismiss, snooze or mark-all-read; resolve at the source. Exact links go to `/chat/<id>`, `/tasks/<id>`, `/schedules/<id>`, `/settings` or `/settings/providers`, and to `/?notice=<key>` for other operator notices. A chat, task or automation whose target has gone re-reads, shows *That item is no longer available* and navigates nowhere. Freshness is per source (`checking`, `ready`, `stale`, `unavailable`); the worst one is the overall status, and an empty list is all clear only when every source is `ready`. Retry calls the owners' read methods only. `init()` runs from `ChatLayout` after bootstrap and `dispose()` on unmount; it installs one focus/visibility listener with a 5-second throttle and a scoped set of watchers, has no timer, and rejects late work with a generation token after a workspace switch. A new source gets a key in `INBOX_SOURCES` and a builder in the store's snapshot table, is seeded in every all-clear test fixture, and never gets a mutation path.
 
 ## Testing
+
+**Browser QA before pushing UI changes.** Inspect every new feature in a real
+browser. Check keyboard operation and visible focus, zoom and increased text
+size, dark and light themes, and desktop and narrow-phone layouts. Measure
+44×44 CSS px touch targets (including opened menus and sheets). Use the
+actual app for integration and the device checks below for platform behavior
+that browser automation cannot establish.
 
 - `npm test` runs vitest. This is where almost every test belongs.
 - Mount smoke test: `src/components/__tests__/mountSmoke.test.ts` mounts every top-level pane to catch template / setup errors.
@@ -923,12 +994,19 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) asks w
 
 The bootstrap login setup offers an optional separate existing notes folder. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
+Access configures the approval mode. Bypass is full user access, Claude
+Auto is no safety guarantee, and model instructions are not enforced
+OpenCode safeguards. A failed save restores the previous selection and
+offers retry. Keep deferral and ordinary chat usable without finishing the
+tour. The seeded welcome describes observed workspace state without making
+model calls, reading history or claiming it imported conversations.
+
 `components/onboarding/` holds presentation stages that the shell composes; each receives
 `OnboardingStageProps` (`context`, `busy`) and emits `state`, plus `renamed` from the location
 stage when it moves a workspace to a new name. The shell owns the one sticky
 footer (Back, Leave setup, Continue; Finish setup on the last step) and is the scroll container,
 because the page and body do not scroll. Stages are built from shared layout pieces that use the
-DESIGN.md spacing tokens: `OnboardingStack` (md/xl/2xl rhythm), `OnboardingField` (label, control,
+production spacing tokens: `OnboardingStack` (md/xl/2xl rhythm), `OnboardingField` (label, control,
 chips, help, error 8px apart, with the described-by ids), `OnboardingChoiceGroup` / `OnboardingChoice`
 (labelled radiogroup of native radios, `list`, `cards` or `segmented`, 44px rows), `OnboardingStepFooter`
 and `OnboardingButton`. Every choice is written when it is made, so there is no Save or Refresh step.
