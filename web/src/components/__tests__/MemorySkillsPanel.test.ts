@@ -15,6 +15,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import MemorySkillsPanel from '../MemorySkillsPanel.vue'
 import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
+import { useSkillProposalsStore } from '../../stores/skillProposals'
 import type { SkillProposalItem, SkillProposalList } from '../../lib/skillProposals'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn(async () => ({ chat_id: 'chat-approve1' })))
@@ -305,6 +306,88 @@ describe('MemorySkillsPanel', () => {
     expect(saved).toHaveLength(0)
     expect(wrapper.text()).toContain('This proposal was already decided or changed, so nothing was written.')
     expect(wrapper.find('[data-skills-notice] .rq-undo').exists()).toBe(false)
+  })
+
+  it('Reject does not join a passive read that was already in flight before the write', async () => {
+    serve(listOf([item('a', { status: 'ready' }), item('b')]))
+    const statuses: Record<string, string> = { [`${VAULT}/Workspace/Proposals/a.md`]: 'ready' }
+    const { saved } = files(statuses)
+    const wrapper = await mountPanel()
+
+    let held: ((list: SkillProposalList) => void) | null = null
+    let skillsGets = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/skill-proposals')) {
+        skillsGets += 1
+        if (skillsGets === 1) return new Promise<SkillProposalList>(resolve => { held = resolve })
+        return Promise.resolve(listOf(
+          statuses[`${VAULT}/Workspace/Proposals/a.md`] === 'rejected' ? [item('b')] : [item('a', { status: 'ready' }), item('b')],
+        ))
+      }
+      if (url.startsWith('/api/care-report')) return Promise.resolve(carePayload())
+      return Promise.resolve({})
+    })
+    // A passive surface (Home, a tab return) started a read before the person
+    // pressed Reject. The pre-write engine check must not wait on it.
+    void useSkillProposalsStore().refresh()
+    await flushPromises()
+    expect(skillsGets).toBe(1)
+
+    await button(wrapper, 'Reject: Suggestion a').trigger('click')
+    await flushPromises()
+    expect(saved).toHaveLength(1)
+    expect(titles(wrapper)).toEqual(['Suggestion b'])
+    expect(skillsGets).toBe(3)
+    expect(held).not.toBeNull()
+
+    // The read that started before the write answers late and changes nothing.
+    held!(listOf([item('a', { status: 'ready' }), item('b')]))
+    await flushPromises()
+    expect(titles(wrapper)).toEqual(['Suggestion b'])
+  })
+
+  it('Undo forces a fresh read instead of joining a passive one already in flight', async () => {
+    serve(listOf([item('a', { status: 'ready' }), item('b')]))
+    const statuses: Record<string, string> = { [`${VAULT}/Workspace/Proposals/a.md`]: 'ready' }
+    const { saved } = files(statuses)
+    const wrapper = await mountPanel()
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/memory/skill-proposals')) {
+        return listOf(statuses[`${VAULT}/Workspace/Proposals/a.md`] === 'rejected' ? [item('b')] : [item('a', { status: 'ready' }), item('b')])
+      }
+      if (url.startsWith('/api/care-report')) return carePayload()
+      return {}
+    })
+    await button(wrapper, 'Reject: Suggestion a').trigger('click')
+    await flushPromises()
+    expect(titles(wrapper)).toEqual(['Suggestion b'])
+
+    let held: ((list: SkillProposalList) => void) | null = null
+    let skillsGets = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/skill-proposals')) {
+        skillsGets += 1
+        if (skillsGets === 1) return new Promise<SkillProposalList>(resolve => { held = resolve })
+        return Promise.resolve(listOf([item('a', { status: 'ready' }), item('b')]))
+      }
+      if (url.startsWith('/api/care-report')) return Promise.resolve(carePayload())
+      return Promise.resolve({})
+    })
+    void useSkillProposalsStore().refresh()
+    await flushPromises()
+    expect(skillsGets).toBe(1)
+
+    await button(wrapper, 'Undo').trigger('click')
+    await flushPromises()
+    expect(saved).toHaveLength(2)
+    expect(titles(wrapper)).toEqual(['Suggestion a', 'Suggestion b'])
+    expect(skillsGets).toBe(2)
+    expect(held).not.toBeNull()
+
+    // The pre-write read answers late with the list it saw and is fenced out.
+    held!(listOf([item('b')]))
+    await flushPromises()
+    expect(titles(wrapper)).toEqual(['Suggestion a', 'Suggestion b'])
   })
 
   it('links evidence notes under a vault at the workspace root and under an absolute vault', async () => {

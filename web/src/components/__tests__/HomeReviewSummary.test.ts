@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
+import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import HomeReviewSummary from '../HomeReviewSummary.vue'
 import { useTaskStore } from '../../stores/tasks'
@@ -28,6 +28,16 @@ vi.mock('../../lib/usageStats', async (importOriginal) => ({
 }))
 
 const get = vi.mocked(api.get)
+
+function mountSummary(options: Parameters<typeof mount>[1] = {}) {
+  return mount(HomeReviewSummary, {
+    ...options,
+    global: {
+      ...options?.global,
+      stubs: { RouterLink: RouterLinkStub, ...options?.global?.stubs },
+    },
+  })
+}
 
 function schedule(id: string, workspace: string, overrides: Partial<Schedule> = {}): Schedule {
   return {
@@ -65,7 +75,7 @@ describe('HomeReviewSummary', () => {
   })
 
   it('counts only the active workspace and refreshes on scope changes', async () => {
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
     // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
@@ -93,7 +103,7 @@ describe('HomeReviewSummary', () => {
 
   it('says so when nothing needs review', () => {
     useTaskStore().schedules = []
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     expect(wrapper.findAll('.home-review-item')).toHaveLength(0)
     expect(wrapper.get('.home-review-clear').text()).toBe('Nothing to review.')
     wrapper.unmount()
@@ -101,7 +111,7 @@ describe('HomeReviewSummary', () => {
 
   it('is one window: a title bar, then the queues, then Today even when nothing needs review', () => {
     useTaskStore().schedules = []
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     // The shared docked window (DockedWindow.vue): a title bar and no close.
     const root = wrapper.get('.home-review-summary')
     expect(root.classes()).toContain('docked-window')
@@ -110,9 +120,11 @@ describe('HomeReviewSummary', () => {
     expect(title.classes()).toContain('rail-title')
     expect(root.find('.docked-window-head button').exists()).toBe(false)
     expect(root.get('.home-review-clear').text()).toBe('Nothing to review.')
+    expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
-    expect(html.indexOf('home-review-clear')).toBeLessThan(html.indexOf('home-today'))
+    expect(html.indexOf('home-review-clear')).toBeLessThan(html.indexOf('home-memory'))
+    expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
     wrapper.unmount()
   })
 
@@ -120,7 +132,7 @@ describe('HomeReviewSummary', () => {
     const tasks = useTaskStore()
     tasks.scheduleLoadError = 'schedule refresh failed'
 
-    const stale = mount(HomeReviewSummary)
+    const stale = mountSummary()
     expect(stale.text()).toContain('Showing the last successful load')
     expect(stale.findAll('.home-review-item--stale')).toHaveLength(1)
     stale.unmount()
@@ -130,17 +142,21 @@ describe('HomeReviewSummary', () => {
     tasks.scheduleLoadError = ''
     get.mockReturnValue(new Promise(() => {}))
 
-    const loading = mount(HomeReviewSummary)
+    const loading = mountSummary()
     expect(loading.findAll('.home-review-item').map(card => card.text())).toEqual([
       expect.stringContaining('Checking'),
     ])
     loading.unmount()
   })
 
-  it('makes no requests of its own beyond the care report', async () => {
-    const wrapper = mount(HomeReviewSummary)
+  it('reads only the three sources it shows, for the active workspace', async () => {
+    const wrapper = mountSummary()
     await flushPromises()
-    expect(get.mock.calls.map(call => call[0])).toEqual(['/api/care-report?workspace=personal'])
+    expect(get.mock.calls.map(call => call[0])).toEqual([
+      '/api/care-report?workspace=personal',
+      '/api/memory/skill-proposals?workspace=personal',
+      '/api/memory/changes?workspace=personal',
+    ])
     wrapper.unmount()
   })
 
@@ -164,7 +180,7 @@ describe('HomeReviewSummary', () => {
     ] as const)('shows one line for %s with its glyph, title and words', async (state, glyph, title, detail) => {
       serveCare(careReports[state])
       useTaskStore().schedules = []
-      const wrapper = mount(HomeReviewSummary)
+      const wrapper = mountSummary()
       await flushPromises()
       const line = wrapper.get('.home-review-item--care')
       const shown = line.get('.home-review-care-title').text()
@@ -184,7 +200,7 @@ describe('HomeReviewSummary', () => {
 
     it('opens Memory → Workspace care', async () => {
       serveCare(careReports.blocked)
-      const wrapper = mount(HomeReviewSummary)
+      const wrapper = mountSummary()
       await flushPromises()
       await wrapper.get('.home-review-item--care').trigger('click')
       expect(router.push).toHaveBeenCalledWith('/memory/care')
@@ -197,7 +213,7 @@ describe('HomeReviewSummary', () => {
       ['complete', /^Workspace care\. Done .* · 5 of 5 steps\. Open the care report\.$/],
     ] as const)('names the %s state once, in the visible words, on a keyboard-reachable row', async (state, label) => {
       serveCare(careReports[state])
-      const wrapper = mount(HomeReviewSummary, { attachTo: document.body })
+      const wrapper = mountSummary({ attachTo: document.body })
       await flushPromises()
       const line = wrapper.get('.home-review-item--care')
       expect(line.element.tagName).toBe('BUTTON')
@@ -213,7 +229,7 @@ describe('HomeReviewSummary', () => {
       setHomeRailBeside(false)
       serveCare(careReports.blocked)
       useTaskStore().schedules = []
-      const wrapper = mount(HomeReviewSummary)
+      const wrapper = mountSummary()
       await flushPromises()
       expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
       expect(wrapper.text()).not.toContain('Workspace care')
@@ -231,7 +247,7 @@ describe('HomeReviewSummary', () => {
     it('shows no care line before the report is read', async () => {
       get.mockImplementation(() => new Promise(() => {}))
       useTaskStore().schedules = []
-      const wrapper = mount(HomeReviewSummary)
+      const wrapper = mountSummary()
       await flushPromises()
       expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
       expect(wrapper.text()).toContain('Nothing to review.')
@@ -242,7 +258,7 @@ describe('HomeReviewSummary', () => {
   describe('automations', () => {
     function mountWith(schedules: Schedule[]) {
       useTaskStore().schedules = schedules
-      return mount(HomeReviewSummary)
+      return mountSummary()
     }
 
     it('flags one failed automation by name and opens it', async () => {
@@ -337,7 +353,7 @@ describe('HomeReviewSummary', () => {
     ] as unknown as typeof projects.chats
 
     const switchChat = vi.spyOn(projects, 'switchChat').mockResolvedValue(undefined)
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     expect(wrapper.text()).not.toContain('Open Memory')
     expect(wrapper.text()).not.toContain('memory pass')
     expect(switchChat).not.toHaveBeenCalled()
@@ -354,7 +370,7 @@ describe('HomeReviewSummary', () => {
       // Moved to In review by hand: no attempt, so nothing for the agent to approve.
       { id: 't2', title: 'Manual', status: 'in_review', attempt_state: '', live_attempt_id: '' } as unknown as Task,
     ]
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     const first = wrapper.findAll('.home-review-item')[0]
     expect(first.get('.home-review-title').text()).toBe('1 task in review')
     expect(first.get('.home-review-detail').text()).toContain('Check the Q4 status')
