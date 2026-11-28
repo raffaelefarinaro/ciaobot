@@ -57,7 +57,7 @@ def _relative_path_problem(value: str, *, suffix: str = "") -> str | None:
 
 def _target_problem(kind: str, target: str) -> str | None:
     if kind == "skill-edit" and not _SKILL_NAME.fullmatch(target):
-        return "`target` for a skill-edit is the skill's name, for example `ciao-memory`"
+        return "`target` for a skill-edit is the skill's name, for example `weekly-review`"
     if kind == "upstream-issue" and not _REPO.fullmatch(target):
         return "`target` for an upstream-issue is the repository as `owner/name`"
     if kind == "guide-edit":
