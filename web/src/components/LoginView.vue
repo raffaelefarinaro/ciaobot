@@ -1023,11 +1023,17 @@ async function doFinish() {
       // inspects the chosen folder — empty scaffolds a fresh vault at
       // memory-vault/, existing notes are adapted in place by the
       // onboarding agent.
-      port: chosenPort.value,
       python: python.value || undefined,
       password: password.value,
       provider: provider.value,
       restart: true,
+    }
+    // Never post the visible default as a silent port change. Omit `port`
+    // when setup status never supplied a valid engine port and the person did
+    // not edit the field; the server then keeps `config.pwa_port`. A known
+    // engine port or an explicit edit is sent as the chosen port.
+    if (portEdited.value || enginePort.value !== null) {
+      finishBody.port = chosenPort.value
     }
     if (sendName) {
       finishBody.workspace_name = workspaceName.value.trim() || 'personal'

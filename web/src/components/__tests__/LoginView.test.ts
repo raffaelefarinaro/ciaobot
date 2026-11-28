@@ -1075,7 +1075,7 @@ describe('LoginView setup wizard tests', () => {
         configured: false,
         bootstrap: true,
         mode: 'bootstrap',
-        port: 70000,
+        port: undefined,
         providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
       })
     })
@@ -1088,6 +1088,18 @@ describe('LoginView setup wizard tests', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
+    // The visible default is not sent as a silent port change: omitting
+    // `port` leaves the server on config.pwa_port.
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
+      workspace: '~/Ciaobot',
+      workspace_name: 'personal',
+      python: undefined,
+      password: 'hunter2',
+      provider: 'claude',
+      restart: true,
+    })
+    expect(mockApiPost.mock.calls[0][1]).not.toHaveProperty('port')
+
     expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting')
     expect(wrapper.text()).toContain('Open Ciaobot at its usual address.')
     expect(wrapper.text()).toContain('If you changed the port, use the new port')
@@ -1095,6 +1107,43 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.find('.restart-open').exists()).toBe(false)
     expect(wrapper.find('.restart-recovery').exists()).toBe(false)
     // An unknown engine port must never become an unchanged same-origin poll.
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('sends an explicitly edited port even when status reported none', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: undefined,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
+      workspace: '~/Ciaobot',
+      workspace_name: 'personal',
+      port: 9443,
+      python: undefined,
+      password: 'hunter2',
+      provider: 'claude',
+      restart: true,
+    })
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
