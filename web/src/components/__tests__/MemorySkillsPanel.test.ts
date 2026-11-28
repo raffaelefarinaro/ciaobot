@@ -53,14 +53,33 @@ function listOf(items: SkillProposalItem[]): SkillProposalList {
 let current: SkillProposalList = listOf([])
 let careRunning = false
 
+function carePayload(workspace = 'work') {
+  return {
+    status: 'ok', workspace, steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 },
+    schedule: { id: `system-memory-curation@${workspace}`, enabled: true, last_status: careRunning ? 'running' : '', last_run_at: '' },
+    running: careRunning ? { since: '', step: '', index: 0, total: 0 } : null,
+  }
+}
+
 function serve(list: SkillProposalList) {
   current = list
   apiGet.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/memory/skill-proposals')) return current
-    if (url.startsWith('/api/care-report')) {
-      return { status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: { id: 'system-memory-curation@work', enabled: true, last_status: careRunning ? 'running' : '', last_run_at: '' }, running: careRunning ? { since: '', step: '', index: 0, total: 0 } : null }
-    }
+    if (url.startsWith('/api/care-report')) return carePayload()
     return {}
+  })
+}
+
+/** The proposals route held open, so a test can observe the page before its list arrives. */
+let resolveSkills: ((list: SkillProposalList) => void) | null = null
+function serveDeferredSkills() {
+  resolveSkills = null
+  apiGet.mockImplementation((url: string) => {
+    if (url.startsWith('/api/memory/skill-proposals')) {
+      return new Promise<SkillProposalList>(resolve => { resolveSkills = resolve })
+    }
+    if (url.startsWith('/api/care-report')) return Promise.resolve(carePayload())
+    return Promise.resolve({})
   })
 }
 
@@ -169,14 +188,58 @@ describe('MemorySkillsPanel', () => {
     expect(wrapper.findAll('[data-skills-row]')[1].attributes('aria-selected')).toBe('true')
   })
 
-  it('says a named proposal is gone when it is no longer waiting, and clears the link', async () => {
+  it('keeps the link while the list is still loading, then selects the named proposal', async () => {
+    serveDeferredSkills()
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/b.md')
+    // Nothing has answered yet: the page must not call it gone or drop the link.
+    expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/b.md')
+    expect(wrapper.find('[data-skills-missing]').exists()).toBe(false)
+    resolveSkills!(listOf([item('a'), item('b'), item('c')]))
+    await flushPromises()
+    expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/b.md')
+    expect(detailTitle(wrapper)).toBe('Suggestion b')
+    expect(wrapper.get('[data-skills-count]').text()).toBe('2 of 3')
+    expect(wrapper.findAll('[data-skills-row]')[1].attributes('aria-selected')).toBe('true')
+  })
+
+  it('clears the link once the person acts on the named proposal', async () => {
+    serve(listOf([item('a'), item('b')]))
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/b.md')
+    expect(detailTitle(wrapper)).toBe('Suggestion b')
+    await button(wrapper, 'Approve in a chat: Suggestion b').trigger('click')
+    await flushPromises()
+    expect(startFileDiscussion).toHaveBeenCalledTimes(1)
+    expect(wrapper.router.currentRoute.value.query.proposal).toBeUndefined()
+    expect(wrapper.router.currentRoute.value.path).toBe('/memory/skills')
+  })
+
+  it('says a named proposal is gone while keeping the link, and clears it when a later read finds it', async () => {
+    serve(listOf([item('a')]))
+    files({})
+    const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/b.md')
+    expect(wrapper.get('[data-skills-missing]').text()).toContain('not waiting any more')
+    expect(detailTitle(wrapper)).toBe('Suggestion a')
+    expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/b.md')
+    serve(listOf([item('a'), item('b')]))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.find('[data-skills-missing]').exists()).toBe(false)
+    expect(detailTitle(wrapper)).toBe('Suggestion b')
+  })
+
+  it('drops a missing notice and the link when the workspace changes', async () => {
     serve(listOf([item('a')]))
     files({})
     const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/gone.md')
-    expect(wrapper.get('[data-skills-missing]').text()).toContain('not waiting any more')
-    expect(detailTitle(wrapper)).toBe('Suggestion a')
-    await nextTick()
+    expect(wrapper.find('[data-skills-missing]').exists()).toBe(true)
+    serve({ ...listOf([item('z')]), workspace: 'other' })
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    expect(wrapper.find('[data-skills-missing]').exists()).toBe(false)
     expect(wrapper.router.currentRoute.value.query.proposal).toBeUndefined()
+    expect(detailTitle(wrapper)).toBe('Suggestion z')
   })
 
   it('ignores a query that is not a proposal path', async () => {

@@ -194,9 +194,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProposalDetail from './ProposalDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
+import { isProposalPath } from '../lib/careReport'
 import { approveProposal, rejectProposal, unrejectProposal } from '../lib/proposalDecision'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
-import { proposalPathFromQuery, skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
+import { skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
 import { useCareReportStore } from '../stores/careReport'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useProjectStore } from '../stores/projects'
@@ -271,8 +272,11 @@ const selected = computed<SkillProposalItem | null>(() => {
 })
 const position = computed(() => (selected.value ? items.value.indexOf(selected.value) + 1 : 0))
 /** The proposal a Changes Review names, or ''; only a proposal path is ever read. */
-const wantedPath = computed(() => proposalPathFromQuery(route.query.proposal))
-/** Said when the named proposal is no longer waiting; cleared by the next action. */
+const wantedPath = computed(() => {
+  const value = route.query.proposal
+  return typeof value === 'string' && isProposalPath(value) ? value : ''
+})
+/** Said when the named proposal is no longer waiting; cleared by a new read, a switch or an action. */
 const missing = ref('')
 function select(item: SkillProposalItem): void {
   selectedPath.value = item.path
@@ -286,11 +290,15 @@ function forgetProposalPath(): void {
 }
 /**
  * A Changes Review opens this page at one exact proposal. Wait for the list,
- * then select it by path; a proposal applied, rejected or deleted since the
- * feed was read is said to be gone, and the queue carries on normally.
+ * then select it by path. The link stays while the list is loading and after a
+ * proposal turns out to be gone, so the next read can still find it; the next
+ * action clears it.
  */
 watch([items, wantedPath], ([all, path]) => {
-  if (!path) return
+  if (!path) {
+    missing.value = ''
+    return
+  }
   const found = all.find(i => i.path === path)
   if (found) {
     missing.value = ''
@@ -301,7 +309,6 @@ watch([items, wantedPath], ([all, path]) => {
   }
   if (!list.value) return
   missing.value = 'That suggestion is not waiting any more: it may have been applied, rejected or deleted.'
-  void router.replace({ query: {} })
 }, { immediate: true })
 
 const acting = ref(false)
@@ -512,8 +519,10 @@ onBeforeUnmount(() => {
 watch(() => store.activeWorkspace, () => {
   selectedPath.value = ''
   selectedPlace.value = 0
+  missing.value = ''
   notice.value = null
   lastReject.value = null
+  forgetProposalPath()
 })
 </script>
 

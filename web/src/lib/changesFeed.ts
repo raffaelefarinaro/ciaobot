@@ -8,8 +8,7 @@
 // opens with. Pure, no Vue. Every string here may be model-written text: the
 // page renders it as text, never as HTML or Markdown.
 
-import { fenceData, stepName } from './careReport'
-import { proposalPathFromQuery } from './skillProposals'
+import { fenceData, isProposalPath, stepName } from './careReport'
 
 export type ChangeArea = 'memory' | 'notes' | 'tasks' | 'skills'
 export type ChangeKind =
@@ -107,7 +106,7 @@ export function filterGroups(groups: ChangeGroup[], filter: ChangeFilter): Chang
  * engine dropped, so Review would land on the queue with nothing exact to open.
  */
 export function canReviewSuggestion(entry: ChangeEntry): boolean {
-  if (entry.kind !== 'skill-suggestion' || !proposalPathFromQuery(entry.path)) return false
+  if (entry.kind !== 'skill-suggestion' || !isProposalPath(entry.path || '')) return false
   return entry.status === 'draft' || entry.status === 'ready'
 }
 

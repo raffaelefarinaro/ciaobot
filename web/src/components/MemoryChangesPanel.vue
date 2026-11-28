@@ -95,8 +95,8 @@ import {
   CHANGE_FILTERS, canReviewSuggestion, clipLabel, entryMark, entrySentence, entrySource, filterGroups, groupMeta, groupTitle, passTitles, undoChatTitle, undoSeed,
   type ChangeEntry, type ChangeFilter,
 } from '../lib/changesFeed'
+import { isProposalPath } from '../lib/careReport'
 import { startFileDiscussion } from '../lib/fileDiscussion'
-import { proposalPathFromQuery } from '../lib/skillProposals'
 import { fetchWorkspaceGuide } from '../lib/workspaceGuide'
 import { useChangesStore } from '../stores/changes'
 import { memorySectionPath } from '../stores/memoryMap'
@@ -155,8 +155,8 @@ async function undo(entry: ChangeEntry): Promise<void> {
 
 /** A skill suggestion is decided on the Skills page, opened at its own proposal. */
 function review(entry: ChangeEntry): void {
-  const path = proposalPathFromQuery(entry.path)
-  if (path) void router.push({ path: memorySectionPath('skills'), query: { proposal: path } })
+  const path = entry.path || ''
+  if (isProposalPath(path)) void router.push({ path: memorySectionPath('skills'), query: { proposal: path } })
 }
 </script>
 
