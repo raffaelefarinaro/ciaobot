@@ -330,8 +330,9 @@
              so it emits the setup chat's id for this view to open. -->
         <SettingsMemoryBackup @open-chat="openBackupSetupChat" />
 
-        <!-- Ciaobot folder -->
-        <div v-if="routines && routines.workspace_context" id="workspace-move" class="card">
+        <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
+             onboarding Location link use. -->
+        <div v-if="routines && routines.workspace_context" id="settings-ciaobot-folder" class="card">
           <div class="settings-card-header">
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
@@ -1790,22 +1791,22 @@ watch(
   { immediate: true },
 )
 
-// The Ciaobot folder card, and so #workspace-move, mounts only after the
-// routines read returns; its anchor waits for that read instead of the tab.
+// The Ciaobot folder card, and so #settings-ciaobot-folder, mounts only after
+// the routines read returns; its anchor waits for that read instead of the tab.
 // One scroll per visit, not one per routines refresh.
-let workspaceMoveScrolled = false
+let folderAnchorScrolled = false
 watch(
   [() => route.hash, currentTab, routines],
   ([hash, tab]) => {
-    if (tab !== 'advanced' || hash !== '#workspace-move') {
-      workspaceMoveScrolled = false
+    if (tab !== 'advanced' || hash !== '#settings-ciaobot-folder') {
+      folderAnchorScrolled = false
       return
     }
-    if (workspaceMoveScrolled) return
+    if (folderAnchorScrolled) return
     void nextTick(() => {
-      const card = document.getElementById('workspace-move')
+      const card = document.getElementById('settings-ciaobot-folder')
       if (!card) return
-      workspaceMoveScrolled = true
+      folderAnchorScrolled = true
       card.scrollIntoView?.({ block: 'start' })
     })
   },

@@ -117,7 +117,7 @@ describe('OnboardingLocationStage', () => {
     expect(wrapper.find('input[name="folder"]').exists()).toBe(false)
     expect(wrapper.find('input[name="name"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('personal')
-    expect(wrapper.get('a.change').attributes('href')).toBe('/settings/advanced#workspace-move')
+    expect(wrapper.get('a.change').attributes('href')).toBe('/settings/advanced#settings-ciaobot-folder')
     // Nothing is asked, so the shell may continue straight away.
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
   })
