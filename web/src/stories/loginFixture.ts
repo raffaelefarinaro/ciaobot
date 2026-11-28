@@ -3,6 +3,7 @@ import { expect, waitFor } from 'storybook/test'
 import LoginView from '../components/LoginView.vue'
 import type { SetupStatus, SetupProviderStatus } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
+import { setDesktopClientForStory } from '../lib/pwaPlatform'
 import { mountConnected } from './mountConnected'
 
 /**
@@ -23,7 +24,7 @@ export const LOGIN_SETUP_DONE_PATH = '/api/setup/finish'
 export const LOGIN_PASSWORD = 'storybook-password'
 
 /** The workspace folder the wizard starts with (the component's own default). */
-export const LOGIN_WORKSPACE = '~/ciaobot'
+export const LOGIN_WORKSPACE = '~/Ciaobot'
 /** Encoded once for the exact route paths the boundary matches. */
 const inspected = (path: string) => `/api/setup/inspect-folder?path=${encodeURIComponent(path)}`
 const listed = (path: string) => `/api/setup/list-dirs?path=${encodeURIComponent(path)}`
@@ -59,6 +60,7 @@ export function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
     mode: 'vault',
     workspace_root: '~/storybook-workspace',
     vault_root: '~/storybook-workspace/memory-vault',
+    port: 8443,
     checks: [],
     provider_ready: true,
     providers: providersReady(),
@@ -145,6 +147,8 @@ export type LoginPanelConfig = {
   label: string
   /** Stubs navigator.clipboard for the owner's copy buttons. */
   clipboard?: boolean
+  /** Renders as the Ciaobot for Mac window for one story. */
+  desktop?: boolean
 }
 
 /** The production LoginView mounted as the `/` route of the fixture app. */
@@ -159,6 +163,7 @@ export function renderLoginState(config: LoginPanelConfig) {
       onMounted(() => {
         try {
           if (config.clipboard) restoreClipboard = clipboardStub()
+          if (config.desktop) setDesktopClientForStory(true)
           fixture.value = mountConnected(host.value!, { component: LoginView })
         } catch (cause) {
           error.value = String(cause)
@@ -167,6 +172,7 @@ export function renderLoginState(config: LoginPanelConfig) {
       onBeforeUnmount(() => {
         fixture.value?.dispose()
         restoreClipboard?.()
+        if (config.desktop) setDesktopClientForStory(false)
       })
       return () => h('div', [
         h('p', `Synthetic ${config.label} fixture for the production LoginView.`),

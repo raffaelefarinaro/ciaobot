@@ -67,7 +67,7 @@ The chat rail uses Option/Alt+Left and Right to move through the current workspa
 
 The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-changes` only after **View changes** is opened; **Refresh** is explicit. It shows staged and unstaged patches, untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat or checkout changes. The view is read-only and uses Vue text interpolation for paths and patches.
 
-The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap.
+The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup port starts from the engine port reported by `/api/setup-status`, keeps the last valid value, and blocks Finish outside a whole number 1–65535. When status has never reported a valid port and the field was not edited, Finish omits `port` so the engine keeps its configured port; an explicit edit is sent. After setup changes the engine port, a direct loopback page gets an explicit link to the same host on the new port with a proxy/SSH-tunnel caveat; a proxy or SSH-tunnel page names the port and keeps its reload same-origin; the Mac app reconnects by itself; an unknown engine port gets generic guidance, never a same-origin poll.
 
 Shell permission cards display the provider's exact bounded command and its
 validated working directory (or **Unknown** when omitted). The command is kept
@@ -199,7 +199,10 @@ web/
                            screen, with no board chrome and no address change, an awaited
                            `requestClose()`, and a `detail-close` that distinguishes the
                            editor's internal close before the delegation preview from final
-                           closure. `ItemPeekHost.vue` mounts it in that mode for a task link
+                           closure. Confirming the preview lands on the delegated chat
+                           (`landOnChat`): the sheet and the task page or overlay close
+                           first, `/tasks/<id>` goes back to `/tasks` before the chat is
+                           pushed, and focus follows the arrived pane's own policy (the composer on a wide pane; on a phone, where focus would raise the keyboard, the composer group). `ItemPeekHost.vue` mounts it in that mode for a task link
                            opened over a chat or a note, and Back closes it through
                            `useOverlayBackEntry`; the `/tasks` route keeps its own
                            editor and address.
@@ -904,7 +907,8 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) asks w
 The bootstrap login setup offers an optional separate existing notes folder. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 `components/onboarding/` holds presentation stages that the shell composes; each receives
-`OnboardingStageProps` (`context`, `busy`) and emits only `state`. The shell owns the one sticky
+`OnboardingStageProps` (`context`, `busy`) and emits `state`, plus `renamed` from the location
+stage when it moves a workspace to a new name. The shell owns the one sticky
 footer (Back, Leave setup, Continue; Finish setup on the last step) and is the scroll container,
 because the page and body do not scroll. Stages are built from shared layout pieces that use the
 DESIGN.md spacing tokens: `OnboardingStack` (md/xl/2xl rhythm), `OnboardingField` (label, control,
@@ -915,7 +919,7 @@ A stage reports readiness; the shell, never the stage, writes progress through t
 Values the installer already set (folder, workspace name, runtime and model) are shown as set with a
 Change control rather than asked again.
 
-The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change.
+The onboarding location stage owns the folder-first location choice and workspace name validation; it reports readiness to the shared shell and never writes onboarding progress. Provisioned installs show the current folder and workspace as set; the folder links to the guarded workspace move flow and the workspace name is asked only after Change. Continue applies a changed workspace name through the canonical workspace action before advancing — the rename moves the registry key, projects and the onboarding receipt — and a known refusal is shown in place so the same edit can be retried. An unconfirmed rename (a lost response or a 5xx) blocks Continue and says to reload; reloading resets the draft to the engine's current identity, so no name is inferred from the registry.
 The onboarding finish stage lists only the summary rows that need attention (built from observed values), keeps the tools and video behind a Tips disclosure, and offers an optional
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.
@@ -928,6 +932,10 @@ and an unobserved runtime is never described as available.
 
 `/onboarding` composes the stage components by the receipt's recorded step and advances progress only
 through the onboarding store; `OnboardingView` never writes progress itself, and the access
-screen advances only when its stage reports ready. `HomeOnboardingResume` reads the current
+screen advances only when its stage reports ready. A completed or legacy-exempt journey is left
+alone: the page leaves for its validated return path instead of rendering a stage, and once a stage
+is open it refuses its save when the loaded receipt is no longer in progress and asks for a reload. The step write stays
+the server's authority, so a journey closed concurrently is refused there rather than by the page.
+`HomeOnboardingResume` reads the current
 receipt on Home entry and window focus and links into the journey while a target is pending — it is
 not a dismissal, and it shows nothing when the receipt cannot be read.

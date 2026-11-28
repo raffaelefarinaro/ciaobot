@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { boot, horizontalOverflow, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { UnsureItem } from '../../src/lib/unsureList'
 
@@ -170,8 +170,8 @@ test.describe('Memory › Unsure on a phone', () => {
     for (const name of [`Approve: ${FIRST.title}`, `Dismiss: ${FIRST.title}`, `Skip: ${FIRST.title}`, 'Open Unsure.md']) {
       const box = await page.getByRole('button', { name }).boundingBox()
       expect(box, name).not.toBeNull()
-      expect(box!.height, name).toBeGreaterThanOrEqual(44)
-      expect(box!.width, name).toBeGreaterThanOrEqual(44)
+      expect(box!.height, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(box!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     await page.screenshot({ path: 'test-results/memory-unsure-phone.png' })
   })
@@ -182,9 +182,20 @@ test.describe('Memory › Unsure on a phone', () => {
     const card = page.locator('[data-review-card]')
 
     async function swipe(dx: number, hold = false): Promise<void> {
+      // A fling sends the card 1.25 card-widths off to its side, and the next
+      // item's text lands before that 180ms exit/return transition ends. On a
+      // loaded runner the next press could then be measured while the card is
+      // still past the right edge (the CI trace aimed it at x=522 on a 390px
+      // viewport), so the press hit nothing and no drag ever started. Wait for
+      // the card to be back at rest before aiming at it.
+      await expect(card).toHaveCSS('transform', 'none')
       const box = (await card.boundingBox())!
       const x = box.x + box.width / 2
       const y = box.y + 120
+      // A press outside the viewport reaches no element: fail where the gesture
+      // is aimed, not as a missing item on the next title.
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(x).toBeLessThanOrEqual(page.viewportSize()!.width)
       await page.mouse.move(x, y)
       await page.mouse.down()
       for (let step = 1; step <= 8; step++) await page.mouse.move(x + (dx * step) / 8, y + step)
