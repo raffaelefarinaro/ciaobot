@@ -106,7 +106,7 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('subagents')
     try {
       expect(badgesOf(host, 'researcher')).toEqual(['Global'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Global1')
+      expect(Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Global1')
     } finally {
       app.unmount()
       host.remove()
@@ -122,7 +122,7 @@ describe('Settings asset rows show one origin badge', () => {
 
     const { app, host } = await mountSettings('subagents')
     try {
-      const summary = Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())
+      const summary = Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())
       expect(summary).toContain('Global1')
       expect(summary).toContain('Other1')
     } finally {
@@ -140,7 +140,7 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('commands')
     try {
       expect(badgesOf(host, 'deploy')).toEqual(['Installed'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Installed1')
+      expect(Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Installed1')
     } finally {
       app.unmount()
       host.remove()

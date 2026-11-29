@@ -122,6 +122,60 @@ describe('Settings pages', () => {
     }
   })
 
+  it('gives every navigation tab truthful context in the shared docked-window rail', async () => {
+    const cases = [
+      ['/settings', 'This install'],
+      ['/settings/appearance', 'Current appearance'],
+      ['/settings/access', 'Access'],
+      ['/settings/providers', 'Provider status'],
+      ['/settings/advanced', 'System status'],
+      ['/settings/workspaces', 'Workspace registry'],
+      ['/settings/workspace', 'Workspace tools'],
+      ['/settings/skills', 'Skills'],
+      ['/settings/subagents', 'Subagents'],
+      ['/settings/commands', 'Commands'],
+      ['/settings/mcp', 'Managed by each CLI'],
+    ] as const
+    for (const [path, contextTitle] of cases) {
+      const page = await mountSettings(path)
+      try {
+        const rail = page.wrapper.get('.settings-rail')
+        expect(rail.findAll('.docked-window').length, path).toBeGreaterThan(0)
+        expect(rail.text(), path).toContain(contextTitle)
+        expect(rail.find(':scope > .rail-section').exists(), path).toBe(false)
+        if (path === '/settings/appearance') expect(rail.text()).not.toContain('On this page')
+      } finally {
+        page.wrapper.unmount()
+      }
+    }
+  })
+
+  it('uses shared compact primaries and one action alignment in asset and workspace forms', async () => {
+    const skills = await mountSettings('/settings/skills')
+    try {
+      const toggle = skills.wrapper.findAll('button').find(button => button.text() === 'New skill')
+      expect(toggle).toBeTruthy()
+      await toggle!.trigger('click')
+      const upload = skills.wrapper.findAll('button').find(button => button.text() === 'Upload zip')
+      expect(upload?.classes()).toContain('btn-primary')
+      expect(upload?.classes()).toContain('btn-small')
+    } finally {
+      skills.wrapper.unmount()
+    }
+
+    const workspaces = await mountSettings('/settings/workspaces')
+    try {
+      const toggle = workspaces.wrapper.findAll('button').find(button => button.text() === 'New workspace')
+      expect(toggle?.element.parentElement?.classList.contains('settings-card-header-actions')).toBe(true)
+      await toggle!.trigger('click')
+      const create = workspaces.wrapper.findAll('button').find(button => button.text() === 'Create and open')
+      expect(create?.classes()).toContain('btn-primary')
+      expect(create?.classes()).toContain('btn-small')
+    } finally {
+      workspaces.wrapper.unmount()
+    }
+  })
+
   it('loaders follow the cards', async () => {
     const home = await mountSettings('/settings')
     try {

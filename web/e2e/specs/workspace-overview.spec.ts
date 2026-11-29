@@ -17,7 +17,7 @@ test.describe('workspace overview', () => {
   })
 
   test('names the workspace, lists its cards and follows the switcher', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.setViewportSize({ width: 1440, height: 900 })
     await boot(page, OVERVIEW, READY)
 
     await expect(page.locator('.page-tag')).toContainText('Overview')
