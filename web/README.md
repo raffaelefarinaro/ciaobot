@@ -987,7 +987,7 @@ Browser automation does not reproduce iOS PWA suspension, the software
 keyboard, or native-shell behaviour. The device checklist in "iOS PWA gotchas"
 above still has to be walked by hand on a real phone before a release.
 
-Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) asks when the host is usually available, then lets the operator edit the installed workspace-care routine's local time and IANA timezone. The fields propose 07:00 in the browser's timezone (a routine already in a zone other than the packaged UTC is proposed as it is), and Continue commits what they show to that existing row through the schedules API via the stage's exposed `save()`; fields that already match the engine write nothing. No routine is created when the workspace has none.
+Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explains what Workspace care is, then shows the installed routine's schedule exactly as the engine has it: time, IANA timezone and on/paused. The timing fields start at that stored schedule, so continuing without an edit writes nothing. The optional availability answer only proposes a time; Continue commits a time the person changed to that existing row through the schedules API via the stage's exposed `save()`. A row with no stored time or zone is shown as unknown rather than replaced with a packaged default, no routine is created when the workspace has none, and no controls are drawn before the schedule read settles.
 
 
 ### Onboarding stages

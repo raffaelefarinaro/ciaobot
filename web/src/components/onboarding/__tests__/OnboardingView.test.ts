@@ -465,6 +465,7 @@ describe('OnboardingView advancement', () => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'access_memory' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
       if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/schedules') return Promise.resolve([]) as never
       return Promise.resolve({}) as never
     })
     vi.mocked(api.patch).mockResolvedValue({ schema: 1, revision: 3, installation: { status: 'in_progress', step: 'care' }, workspaces: {} } as never)
@@ -484,7 +485,7 @@ describe('OnboardingView advancement', () => {
     await wrapper.get('footer button.continue').trigger('click')
     await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/onboarding', expect.objectContaining({ step: 'care' })))
     // The journey moved on, so the care screen is what the operator sees.
-    await vi.waitFor(() => expect(wrapper.text()).toContain('When should workspace care run?'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('When should Workspace care run?'))
   })
 })
 
@@ -514,7 +515,29 @@ describe('OnboardingView failed save', () => {
     await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/onboarding', expect.objectContaining({ step: 'care' })))
     // The step write failed: the journey did not move, and the failure is shown.
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('offline'))
-    expect(wrapper.text()).not.toContain('When should workspace care run?')
+    expect(wrapper.text()).not.toContain('When should Workspace care run?')
+  })
+})
+
+describe('OnboardingView care step unchanged schedule', () => {
+  it('advances without writing a schedule the person did not change', async () => {
+    const routine = { schedule_id: 'system-memory-curation@personal', title: 'Workspace care', prompt: 'p', frequency: 'weekly', enabled: true, timezone_name: 'UTC', daily_time_utc: '06:00', scope: 'system' }
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'care' }, workspaces: {} }) as never
+      if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/schedules') return Promise.resolve([routine]) as never
+      return Promise.resolve({}) as never
+    })
+    vi.mocked(api.patch).mockResolvedValue({ schema: 1, revision: 3, installation: { status: 'in_progress', step: 'finish' }, workspaces: {} } as never)
+
+    const wrapper = mount(OnboardingView)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Daily at 06:00 UTC'))
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('06:00')
+    await wrapper.get('footer button.continue').trigger('click')
+
+    await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/onboarding', expect.objectContaining({ step: 'finish' })))
+    expect(vi.mocked(api.patch).mock.calls.filter(([url]) => url === '/api/schedules/system-memory-curation@personal')).toHaveLength(0)
   })
 })
 
