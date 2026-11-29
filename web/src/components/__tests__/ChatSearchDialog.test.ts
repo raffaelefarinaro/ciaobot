@@ -63,6 +63,17 @@ describe('ChatSearchDialog', () => {
     wrapper.unmount()
   })
 
+  it('offers a top-right close icon with an accessible name', async () => {
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    const close = document.querySelector<HTMLButtonElement>('.chat-search-title + button')
+    expect(close?.getAttribute('aria-label')).toBe('Close')
+    expect(close?.textContent?.trim()).toBe('×')
+    close?.click()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('keeps focus with the destination when selecting a result closes the dialog', async () => {
     vi.useFakeTimers()
     post.mockResolvedValueOnce({ items: [
@@ -368,7 +379,7 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toEqual(['chat-search-input', 'Search more', 'Close'])
+    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toEqual(['×', 'chat-search-input', 'Search more'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })

@@ -3,7 +3,10 @@
     <DialogPortal>
       <DialogOverlay class="chat-search-backdrop" />
       <DialogContent class="chat-search" aria-describedby="chat-search-help" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
-        <DialogTitle class="chat-search-title">Search chats</DialogTitle>
+        <div class="chat-search-header">
+          <DialogTitle class="chat-search-title">Search chats</DialogTitle>
+          <button type="button" class="btn-icon chat-search-close" aria-label="Close" @click="close">×</button>
+        </div>
         <DialogDescription id="chat-search-help" class="chat-search-help">Search saved conversations in {{ workspace }}.</DialogDescription>
         <label class="sr-only" for="chat-search-input">Title or conversation text</label>
         <div class="chat-search-field">
@@ -36,7 +39,6 @@
         <button v-if="nextCursor && !retryAction" class="chat-search-more" type="button" :disabled="loading" @click="searchMore">Search more</button>
         <p v-if="skippedLarge" class="chat-search-help">Some large transcripts were skipped. A title match may still appear.</p>
         </div>
-        <div class="chat-search-actions"><button type="button" class="chat-search-close" @click="close">Close</button></div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
@@ -176,6 +178,7 @@ watch(() => props.open, (open) => {
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
 .chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
 .chat-search-title { margin: 0; font-size: 1.1rem; }
+.chat-search-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .chat-search-help { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-base); }
 .chat-search-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .chat-search-field { position: relative; margin-top: var(--space-4); }
@@ -192,8 +195,7 @@ watch(() => props.open, (open) => {
 .chat-search-chip { padding: 0 var(--space-1); color: var(--fg2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; }
 .chat-search-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--fg2); font-size: var(--text-base); line-height: 1.45; }
 .chat-search-mark { padding: 0 1px; color: var(--fg); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
-.chat-search-actions { flex: 0 0 auto; display: flex; justify-content: flex-end; margin-top: var(--space-3); }
-.chat-search-close, .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
 </style>
