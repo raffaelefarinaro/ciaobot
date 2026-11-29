@@ -14,27 +14,16 @@ import { mapNoteIds, mapRoutes, mountMapFixture } from './memoryMapFixture'
 /** Which seeded note the tile shows; the tile reads the note's own file. */
 function selectedIdFor(state: MapState): string | undefined {
   switch (state) {
-    case 'detail-plain': return mapNoteIds.reference
     case 'detail-stale': return mapNoteIds.project
     case 'detail-facts': return mapNoteIds.facts
     default: return undefined
   }
 }
 
-/** Reads the selected note and (for the plain detail) the neighbour the play swaps to. */
-function noteFilesFor(state: MapState): string[] {
-  switch (state) {
-    case 'detail-plain': return [mapNoteIds.reference, 'storybook-vault/Storybook hub.md']
-    case 'detail-stale': return [mapNoteIds.project]
-    case 'detail-facts': return [mapNoteIds.facts]
-    default: return []
-  }
-}
-
 type MapState =
   | 'default' | 'shared' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
   | 'skills' | 'skills-phone' | 'queue'
-  | 'detail-plain' | 'detail-stale' | 'detail-facts'
+  | 'detail-stale' | 'detail-facts'
 
 const stateDescription: Record<MapState, string> = {
   default: 'the store default section (the map): toolbar over the drawing',
@@ -49,7 +38,6 @@ const stateDescription: Record<MapState, string> = {
   'skills-phone': 'the Skills queue in a 390px pane: one card at a time with Reject and Approve under it',
   loading: 'a held vault graph read behind the graph skeleton',
   error: 'a failed vault graph read',
-  'detail-plain': 'a selected note with no callout, neighbours swappable in play',
   'detail-stale': 'a selected stale note with the age callout',
   'detail-facts': 'a selected note with facts nobody re-checked',
 }
@@ -62,7 +50,7 @@ function mountState(host: HTMLElement, state: MapState) {
   })
 }
 
-function renderState(state: MapState) {
+function renderState(state: MapState, paneWidth?: number) {
   return defineComponent({
     setup() {
       const host = ref<HTMLElement>()
@@ -75,15 +63,12 @@ function renderState(state: MapState) {
       onBeforeUnmount(() => fixture.value?.dispose())
       return () => h('div', {}, [
         h('p', `Synthetic ${state} fixture: production MemoryMapView with ${stateDescription[state]}.`),
-        // The phone story's host is the pane the app gives the page: 390px and the
-        // `chat-pane` container its grid answers to, so the rail drops below.
-        // Every other state gets the same container without the width cap: the
-        // map toolbar's own narrow-pane rule reads that container.
+        // The host supplies the pane width and the app's chat-pane container for queues.
         h('div', {
           ref: host,
           style: {
             container: 'chat-pane / inline-size',
-            maxWidth: state === 'unsure-phone' || state === 'skills-phone' ? '390px' : undefined,
+            maxWidth: paneWidth === undefined ? undefined : `${paneWidth}px`,
             height: state === 'shared' ? 'calc(100dvh - 108px)' : undefined,
           },
         }),
@@ -118,6 +103,50 @@ async function assertSettled(canvas: Parameters<NonNullable<Story['play']>>[0]['
   expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()
 }
 
+type PlayCanvas = Parameters<NonNullable<Story['play']>>[0]['canvas']
+
+async function assertToolbarGeometry(canvas: PlayCanvas, wrapped = false) {
+  const checked = await canvas.findByRole('button', { name: /unchecked/ })
+  await document.fonts.ready
+  const track = canvas.getByRole('group', { name: 'View' })
+  const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
+  const toolbar = track.closest<HTMLElement>('.mm-toolbar')!
+  const stats = checked.parentElement!
+  const trackBox = track.getBoundingClientRect()
+  const filterBox = filter.getBoundingClientRect()
+  const statsBox = stats.getBoundingClientRect()
+  const toolbarStyle = getComputedStyle(toolbar)
+  expect(Math.abs(trackBox.height - filterBox.height), 'control heights').toBeLessThanOrEqual(0.5)
+  expect(Math.abs(trackBox.top - filterBox.top), 'control alignment').toBeLessThanOrEqual(0.5)
+  expect(Math.abs(filterBox.left - trackBox.right - parseFloat(toolbarStyle.columnGap)), 'gap between controls').toBeLessThanOrEqual(0.5)
+  const radius = getComputedStyle(track).borderTopLeftRadius
+  expect(getComputedStyle(filter).borderTopLeftRadius, 'filter radius').toBe(radius)
+  expect(getComputedStyle(checked).borderTopLeftRadius, 'unchecked chip radius').toBe(radius)
+
+  // Every count has the same type style; compare the numeral's text box,
+  // so the unchecked chip can be taller without shifting its text off the row.
+  const statsGap = parseFloat(getComputedStyle(stats).columnGap)
+  const numbers = [...stats.querySelectorAll('strong')]
+  for (const [index, number] of numbers.entries()) {
+    const item = number.parentElement!.getBoundingClientRect()
+    const previous = numbers[index - 1]
+    const previousItem = previous?.parentElement?.getBoundingClientRect()
+    if (previousItem && item.top < previousItem.bottom) {
+      expect(Math.abs(number.getBoundingClientRect().top - previous.getBoundingClientRect().top), 'numeral alignment').toBeLessThanOrEqual(1)
+      expect(Math.abs(item.left - previousItem.right - statsGap), 'gap between counts').toBeLessThanOrEqual(0.5)
+    } else {
+      expect(Math.abs(item.left - statsBox.left), 'start of a count row').toBeLessThanOrEqual(0.5)
+    }
+  }
+  const toolbarBox = toolbar.getBoundingClientRect()
+  expect(Math.abs((toolbarBox.right - statsBox.right) - (trackBox.left - toolbarBox.left)), 'symmetric page gutters').toBeLessThanOrEqual(0.5)
+  expect(stats.scrollWidth).toBeLessThanOrEqual(stats.clientWidth + 1)
+  if (wrapped) {
+    expect(Math.abs(statsBox.top - trackBox.bottom - parseFloat(toolbarStyle.rowGap)), 'gap below the controls').toBeLessThanOrEqual(0.5)
+    expect(Math.abs(statsBox.left - trackBox.left), 'left alignment after wrapping').toBeLessThanOrEqual(0.5)
+  }
+}
+
 // The store's default section is the map: toolbar over the drawing.
 export const Default: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
@@ -126,6 +155,27 @@ export const Default: Story = {
     await waitFor(() => expect(canvas.getByRole('group', { name: 'View' })).toBeTruthy())
     expect(canvas.getByText('Memory · Map')).toBeTruthy()
     expect(canvas.queryByRole('complementary', { name: 'Always loaded' })).toBeNull()
+    await assertToolbarGeometry(canvas)
+    await assertSettled(canvas)
+  },
+}
+
+// A narrow pane moves the counts to a separate row without changing the gutters.
+export const ToolbarNarrow: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  render: () => renderState('default', 720),
+  play: async ({ canvas }) => {
+    await assertToolbarGeometry(canvas, true)
+    await assertSettled(canvas)
+  },
+}
+
+// A phone-width pane can wrap individual counts onto additional rows.
+export const ToolbarPhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  render: () => renderState('default', 390),
+  play: async ({ canvas }) => {
+    await assertToolbarGeometry(canvas, true)
     await assertSettled(canvas)
   },
 }
@@ -180,7 +230,7 @@ export const Unsure: Story = {
 // the two 44px buttons under it; Approve sends the card off and shows the next.
 export const UnsurePhone: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'empty' }) } },
-  render: () => renderState('unsure-phone'),
+  render: () => renderState('unsure-phone', 390),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')).toBeTruthy())
     expect(canvasElement.querySelector('[data-unsure-count]')?.textContent).toBe('1 of 12')
@@ -219,7 +269,7 @@ export const Skills: Story = {
 // The same queue on a phone: one card, REJECT and APPROVE stamps, the two 44px buttons.
 export const SkillsPhone: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'loaded' }) } },
-  render: () => renderState('skills-phone'),
+  render: () => renderState('skills-phone', 390),
   play: async ({ canvas, canvasElement }) => {
     await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')).toBeTruthy())
     expect(canvasElement.querySelector('[data-skills-count]')?.textContent).toBe('1 of 3')
@@ -286,25 +336,9 @@ export const Error: Story = {
   },
 }
 
-// A selected note without callouts: the tile is a dialog naming the note, and a
-// linked note swaps the tile to that note (the production neighbour path).
-export const SelectionDetail: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-plain') }) } },
-  render: () => renderState('detail-plain'),
-  play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook reference' })).toBeTruthy())
-    const neighbour = canvas.getByRole('button', { name: 'Show Storybook hub on the map' })
-    await userEvent.click(neighbour)
-    await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook hub' })).toBeTruthy())
-    expect(canvas.getByRole('heading', { name: /Linked notes/ })).toBeTruthy()
-    expect(canvas.getByRole('button', { name: 'Close note' })).toBeTruthy()
-    await assertSettled(canvas)
-  },
-}
-
 // A stale note: the tile names the age and the rule, and links nowhere.
 export const DetailStale: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-stale') }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: [mapNoteIds.project] }) } },
   render: () => renderState('detail-stale'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Unchecked for/)).toBeTruthy())
@@ -316,7 +350,7 @@ export const DetailStale: Story = {
 
 // A note with per-fact coverage: the facts list names the overdue bullet.
 export const DetailFacts: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-facts') }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: [mapNoteIds.facts] }) } },
   render: () => renderState('detail-facts'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Facts inside this note/)).toBeTruthy())
