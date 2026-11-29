@@ -423,13 +423,12 @@ November run are the ones to price if you want to reproduce its bill.
 
 Everything above is `--ingest raw`, the default and the November protocol: every
 session becomes a note, so the benchmark measures search over a full dump of the
-history. Ciaobot does not keep a dump. When a chat is archived, a memory pass
-reads the transcript and decides what becomes a note, what becomes an entry in
-the bounded `ciao:memory` / `ciao:profile` regions of `AGENTS.md`, what waits in
-the proposal queue for a person, and what is dropped. `--ingest curated` replays
-each haystack session through that step and answers over what is left, so the
-score credits a pass that kept the right facts and penalises one that dropped
-them.
+history. `--ingest curated` is a historical benchmark: in a throwaway install it
+replays each haystack session through the legacy memory pass and answers from
+the notes, bounded regions, and review files the pass leaves behind. The score
+credits a pass that kept the right facts and penalises one that dropped them.
+Production archives capture eligible evidence for attended Queue drafting;
+curated results do not measure that workflow.
 
 ### What runs
 
@@ -449,9 +448,10 @@ For one question, in a fresh temporary directory:
    user/assistant exchange; only `role` and `content` are read, so `has_answer`
    never reaches the pass. The chat title is neutral (`Chat session s03`).
 3. The chat is archived the way the PWA's archive route does it:
-   `ProjectChatManager.archive_chat` writes the Markdown transcript, then
-   `run_archive_postprocess` decides whether a pass is due and queues it. The
-   pass chat starts with the engine's own prompt
+   `ProjectChatManager.archive_chat` writes the Markdown transcript and normal
+   postprocessing indexes it. Only the benchmark's headless manager enables
+   a pass coordinator; the harness explicitly queues eligible benchmark
+   transcripts there. The pass chat starts with the engine's own prompt
    (`MemoryPassCoordinator._prompt_for`: `MEMORY_PASS_PROMPT` plus its
    observation, skill-review and rules sections) behind the engine's own context
    capsule, and settles through `on_turn_finished` (archived when clean, left in

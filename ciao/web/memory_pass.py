@@ -390,6 +390,10 @@ class MemoryPassCoordinator:
         self._pump_retry_handles: dict[str, asyncio.TimerHandle] = {}
         self._closed = False
 
+    @property
+    def dispatch_enabled(self) -> bool:
+        return MEMORY_PASS_CHATS
+
     def close(self) -> None:
         """Stop deferred admission without changing the persisted queue."""
         self._closed = True
@@ -676,7 +680,7 @@ class MemoryPassCoordinator:
     def pump(self, workspace: str) -> None:
         """Start the oldest queued pass in *workspace*, if nothing is running."""
         host = self._host
-        if self._closed or not MEMORY_PASS_CHATS:
+        if self._closed or not self.dispatch_enabled:
             return
         passes = self._passes_in(workspace)
         queued: list[ChatInfo] = []
@@ -722,7 +726,7 @@ class MemoryPassCoordinator:
         the pump for the same vault. Other states are left untouched.
         """
         helper = self._helper(chat)
-        if not MEMORY_PASS_CHATS and (
+        if not self.dispatch_enabled and (
             allow_queued or is_memory_pass_chat(chat, self._host._projects.get(chat.project_id))
         ):
             raise ValueError("Legacy memory passes are read-only. Open Memory → Queue to review captured evidence.")
@@ -760,7 +764,7 @@ class MemoryPassCoordinator:
 
     async def on_turn_finished(self, chat_id: str) -> bool:
         """Settle one memory pass whose turn ended. True when it archived."""
-        if not MEMORY_PASS_CHATS:
+        if not self.dispatch_enabled:
             return False
         host = self._host
         chat = host._chats.get(chat_id)
@@ -803,7 +807,7 @@ class MemoryPassCoordinator:
         and archiving, so resume finishes the archive. The queue is otherwise
         untouched and pumped again.
         """
-        if not MEMORY_PASS_CHATS:
+        if not self.dispatch_enabled:
             return
         workspaces: set[str] = set()
         finished: list[ChatInfo] = []

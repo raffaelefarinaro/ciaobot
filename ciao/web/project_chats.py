@@ -1380,11 +1380,7 @@ def chat_pin_payload(chat: ChatInfo) -> dict[str, Any]:
 
 @dataclass(slots=True, frozen=True)
 class ArchiveOutcome:
-    """Result of archiving a chat.
-
-    Carries enough for the caller to enqueue the post-archive memory pass
-    without re-loading the transcript.
-    """
+    """Result of archiving a chat, including the selected Queue evidence."""
 
     path: Path
     turn_count: int
@@ -8880,11 +8876,9 @@ class ProjectChatManager:
                 self._ensure_retry_task(chat.chat_id)
 
     def _retired_memory_session(self, chat: ChatInfo) -> bool:
-        from ciao.web import memory_pass
-
         return (
             is_care_schedule_id(chat.schedule_id) and not chat.queue_care
-            or not memory_pass.MEMORY_PASS_CHATS
+            or not self._memory_pass.dispatch_enabled
             and is_memory_pass_chat(chat, self._projects.get(chat.project_id))
         )
 

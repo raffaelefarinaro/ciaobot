@@ -101,7 +101,7 @@ def test_both_providers_declare_schedule_unattended(provider: str) -> None:
 
 def test_stock_memory_skill_states_the_advisory_cap() -> None:
     role = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "The cap is advisory on every path" in role
+    assert re.search(r"Region caps .* are advisory\.", role)
     assert "reports `over_cap`" in role
     assert "enforces the cap" not in role
 
@@ -147,7 +147,10 @@ def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
 def test_capabilities_skill_does_not_claim_nothing_is_durable_without_approval() -> None:
     skill = _capabilities()
     assert "nothing becomes durable without approval" not in skill
-    assert "Git is the record and the undo" in skill
+    assert "Queue approval alone does not change the vault." in skill
+    guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
+    assert "a wrong write is undone by reverting it" in guide
+    assert "every replaced or removed line also goes to the undo log" in guide
 
 
 def test_mcp_memory_docstring_no_longer_claims_enforcement() -> None:
@@ -194,13 +197,12 @@ def test_the_memory_skill_never_edits_or_settles_unattended() -> None:
 
 
 def test_the_durable_memory_guide_states_the_provenance_rule() -> None:
-    """A direct lesson write carries only provenance ids that actually exist."""
+    """Reusable lesson drafts start from actual captured evidence."""
     guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    lesson_write = guide.split("**Reusable how-to across projects**", 1)[1].split("\n", 1)[0]
-    assert "ciao memory learn --text-file FILE" in lesson_write
-    assert "`--source` only when it is available" in lesson_write
-    assert "never invent an id, turn or archive path" in lesson_write
-    assert "increments the structured entry's count rather than duplicating it" in lesson_write
+    lesson_route = guide.split("**Reusable how-to across projects**", 1)[1].split("\n", 1)[0]
+    assert "draft a proposal from captured evidence in **Memory → Queue**" in lesson_route
+    assert "`Workspace/Learnings.md` is historical and `ciao memory learn` is retired" in lesson_route
+    assert "never invent a capture ID, turn, or archive path" in lesson_route
 
 
 def test_the_capabilities_catalog_describes_the_memory_backup() -> None:
@@ -247,8 +249,8 @@ def test_the_routing_contract_is_documented() -> None:
     assert "An inventory match is a candidate, not proof" in doc
     assert "No skill or guide edit is made unattended" in doc
     assert "`x3+` recurrence is a" in doc
-    assert "A direct memory instruction keeps a real origin" in doc
-    assert "`req:<id>`" in doc
+    assert "New lesson drafts use captured evidence IDs" in doc
+    assert "never fabricate a capture ID, turn, or archive path" in " ".join(doc.split())
 
 
 def test_the_development_doc_covers_the_proposal_check_command() -> None:

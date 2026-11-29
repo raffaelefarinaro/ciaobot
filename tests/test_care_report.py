@@ -587,13 +587,19 @@ def test_step_files_match_the_care_prompt() -> None:
     files_line = next(line for line in prompt.splitlines() if line.startswith("Files: "))
     pairs = dict(re.findall(r"([a-z-]+) `([a-z0-9-]+\.md)`", files_line))
     assert pairs == STEP_FILES
+    assert pairs.keys().isdisjoint(care_report.LEGACY_STEP_FILES)
 
 
 def test_the_prompt_retries_only_the_blocked_weekly_steps() -> None:
     schedules = json.loads((Path(care_report.__file__).parent / "stock" / "schedules.json").read_text())
     prompt = next(s["prompt"] for s in schedules["schedules"] if s["schedule_id"] == "system-memory-curation")
-    assert "`Weekly retry: <old value>` when present" in prompt
-    assert "each id in the old `Weekly retry:` line gets its weekly line again, and no other weekly step" in prompt
+    assert "`Weekly retry: <filtered value>` when present" in prompt
+    retry_line = next(line for line in prompt.splitlines() if line.startswith("- Retry:"))
+    weekly_ids = re.search(r"retry only (.+?) if named", retry_line)
+    assert weekly_ids is not None
+    assert set(re.findall(r"[a-z-]+", weekly_ids[1])) - {"or"} == STEP_FILES.keys() - {"unsure", "regions"}
+    assert "when the weekly batch is not due" in retry_line
+    assert "never dispatch them from an earlier report" in retry_line
     assert "3 runs" in prompt
 
 
@@ -706,6 +712,25 @@ def test_route_gives_each_item_its_file_and_proposal_status(setup) -> None:
     assert body["notes"][0].startswith("Re-checking older notes")
 
 
+def test_route_keeps_step_links_for_historical_reports(setup) -> None:
+    _write_report(setup.vault, COMPLETE + """\
+- [x] drain: settled old queue
+- [x] second-look: reviewed old passes
+- [x] closed-tasks: reviewed old tasks
+- [x] learnings: reviewed lesson history
+""")
+    body = setup.client.get("/api/care-report?workspace=personal").json()
+    steps = {step["id"]: step for step in body["steps"]}
+    for step_id, filename in (
+        ("drain", "drain-legacy-queues.md"),
+        ("second-look", "curation-pass-8-second-look.md"),
+        ("closed-tasks", "curation-pass-9-closed-tasks.md"),
+        ("learnings", "curation-pass-4-learnings.md"),
+    ):
+        step_file = Path(steps[step_id]["step_file"])
+        assert step_file.name == filename and step_file.is_file()
+
+
 def test_the_example_report_follows_the_needs_you_standard() -> None:
     """The worked example the care run copies: every item carries a path, leftovers are notes."""
     example = (
@@ -714,8 +739,8 @@ def test_the_example_report_follows_the_needs_you_standard() -> None:
     ).read_text(encoding="utf-8")
     report = example.split("```\n", 2)[1]
     body = parse_care_report(report)
-    assert body["needs_you"] and all(n["path"] for n in body["needs_you"])
-    assert any(care_report.is_proposal_path(n["path"]) for n in body["needs_you"])
+    assert [n["path"] for n in body["needs_you"]] == [care_report.UNSURE_RELATIVE_PATH.as_posix()]
+    assert all(step["id"] in STEP_FILES for step in body["steps"])
     assert body["notes"]
     for item in body["needs_you"]:
         text = item["title"] + " " + item["detail"]

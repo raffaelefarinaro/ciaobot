@@ -23,7 +23,7 @@ Interrupted last run: guide-review
 - The review of your guide could not read the file; it tries again on the next run.
 ```
 
-Checkbox lines appear only in the checklist above the first `##` heading; every section after it (`## Hygiene`, `## What needs you`, `## Notes`) uses plain bullets or a numbered list. `Weekly retry:` names each weekly step still blocked and for how many runs in a row; after 3 runs it is dropped and listed under What needs you.
+Checkbox lines appear only in the checklist above the first `##` heading; every section after it (`## Hygiene`, `## What needs you`, `## Notes`) uses plain bullets or a numbered list. `Weekly retry:` names each active weekly step still blocked and for how many runs in a row; after 3 runs it is dropped and listed under What needs you. Retired steps in older reports are historical only.
 
 ## What needs you, and Notes
 
@@ -42,7 +42,6 @@ A worked example, from a real run that wrote items nobody could act on. What the
 | "Approve or reject `Workspace/Proposals/guide-trim-duplicates.md` (removes the tool status section and a duplicate chat-logs path from AGENTS.md)." | 1. "A proposal would trim your guide: it removes an outdated status section and a repeated folder path. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/guide-trim-duplicates.md)" |
 | "Both memory regions are still high (memory 112.4%, profile 104.1%); all remaining entries are durable. Choose what leaves in an attended chat. The scheduled-prompts rule on Unsure cannot go in until then." | 2. "Your always-loaded memory is nearly full (112% and 104%) and everything in it still matters. Decide what to trim. (path: AGENTS.md)" Note: "One suggestion in Unsure waits until memory has room." |
 | "13 open lines in `Workspace/Unsure.md`: pick the canonical brief template, Project B brief status, a new People page, a stub merge, Calendar edits rule placement, and others. Tick `- [x]` to apply." | 3. "Items are waiting for your decision. Open Memory > Unsure to review them. (path: Workspace/Unsure.md)" |
-| "Second-look left 17 memory passes unread (cap); drain left Observations.md (~200 patterns) for the next run." | Notes: "17 memory passes were not re-read this time; the next run continues." and "About 200 older patterns are still to be moved to Unsure; the next run continues." |
 | "Hygiene: 63 findings listed under `## Hygiene` (orphans, frontmatter, 6 skills over size budget)." | The step fixes what a rule settles (a missing or misspelled category, a link to a note that moved, a note nothing links to) and lists the rest under `## Hygiene`. 4. "6 skills are longer than they should be, and a proposal to shorten each is ready. Choose Review proposal to approve or reject the first. (path: Workspace/Proposals/shorten-skill-one.md)" 5. "Links in People/User.md and 3 other notes point outside this vault. Decide whether each should stay or be removed. (path: People/User.md; section: Hygiene)" (one item per kind, its path the most useful real note, never the report, and the section that lists the rest) |
 
 A later run copied its steps' old lines as they were, so the page could show no button for them. Each breaks the standard (backticks, a step named, a Markdown instruction, no path), the self-check in `step-preamble.md` prints all three, and the orchestrator rewrites them:

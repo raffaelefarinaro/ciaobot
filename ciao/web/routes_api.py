@@ -90,6 +90,7 @@ _WORKSPACE_NAME_RE = WORKSPACE_NAME_RE
 from ciao.core_prompt import durable_memory_guide_path, unified_core
 from ciao.care_report import (
     GUIDE_PATH as CARE_GUIDE_PATH,
+    LEGACY_STEP_FILES as LEGACY_CARE_STEP_FILES,
     REPORT_RELATIVE_PATH as CARE_REPORT_PATH,
     STEP_FILES as CARE_STEP_FILES,
     UNSURE_RELATIVE_PATH as CARE_UNSURE_PATH,
@@ -4660,7 +4661,7 @@ async def care_report(request: Request) -> JSONResponse:
     body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
     references = durable_memory_guide_path().parent / "references"
     for step in body["steps"]:
-        name = CARE_STEP_FILES.get(step["id"], "")
+        name = CARE_STEP_FILES.get(step["id"]) or LEGACY_CARE_STEP_FILES.get(step["id"], "")
         step["step_file"] = str(references / name) if name else ""
     # The item's own path is vault-relative (and confined by the parser); the
     # file viewer wants the workspace-relative one. The guide is found by the

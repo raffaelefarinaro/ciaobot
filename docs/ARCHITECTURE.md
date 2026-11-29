@@ -659,9 +659,9 @@ fact out of an automation turn.
 
 ### Lesson routing contract
 
-Where a reusable lesson goes, and what each route is allowed to do. A lesson is
-the general case; the memory pass, an explicit memory instruction in a chat, and
-the care run all produce them.
+Where reusable lessons and related facts go. An attended chat handles explicit
+memory instructions. Workspace Care maintains existing memory through its active
+checklist. New captured activity enters the Queue for attended drafting.
 
 | The lesson applies to… | Destination | What may happen |
 | --- | --- | --- |
@@ -670,7 +670,7 @@ the care run all produce them.
 | No skill at all | a `skill-edit` proposal file for a new skill | a person creates the skill |
 | A project this workspace owns | that project's canonical vault note | written directly |
 | A cross-project preference or identity | a bounded region when supported; Unsure only for an admitted decision or conflict | written directly or ticked by a person |
-| A one-off episode | the event log | the existing pass behaviour |
+| A one-off episode | the event log | kept as history rather than durable guidance |
 
 Two rules hold across every row. **An inventory match is a candidate, not proof:**
 the filer reads the target's current source and cites both why it applies and
@@ -680,7 +680,10 @@ may write a proposal file and report it; it may not edit a skill, edit
 this, and `ciao proposal-check` (`ciao/proposal_files.py`) holds the file format.
 `x3+` recurrence is a **routing priority**, not permission.
 
-**Learnings history.** Existing `Workspace/Learnings.md` content is retained byte for byte. New lesson drafts use captured evidence IDs; neither the old CLI nor the MCP writer updates history.
+**Learnings history.** Existing `Workspace/Learnings.md` content is retained byte
+for byte. New lesson drafts use captured evidence IDs; never fabricate a capture
+ID, turn, or archive path to supply provenance. Neither the old CLI nor the MCP
+writer updates history.
 
 **Legacy sidecars.** Workspace Care does not drain legacy review files. Released 1.10 review links display only exact original workspace-scoped bullets or schema-1 skill records whose settlement state can be checked. A missing, migrated or settled match does not identify a successor or authorize a decision.
 

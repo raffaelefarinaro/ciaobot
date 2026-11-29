@@ -771,7 +771,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "only when the weekly steps were due this run (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`",
         "On every run, rewrite `Weekly retry:`", "an id from the old line whose step is not due this run",
         "rewrite `Weekly retry:` as `<id>=<runs>` pairs", "an id that reaches 3 runs, which stays `[!]` and goes under What needs you with its reason",
-        "each id in the old `Weekly retry:` line gets its weekly line again, and no other weekly step",
+        "Drop all other IDs from that line, including retired steps; never dispatch them from an earlier report",
         "Any section after the checklist uses plain `- ` bullets, never a checkbox",
         "Do not scan old archives or completed tasks to admit memory",
         "5 or more", "FRESH subagent", "one at a time", "you wait for it",
