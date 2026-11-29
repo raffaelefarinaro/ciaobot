@@ -452,6 +452,76 @@ def test_legacy_drain_preserves_review_and_unreadable_rows() -> None:
     assert "fails admission is drained" not in drain
 
 
+@pytest.mark.parametrize(
+    ("lifecycle_fields", "receipt", "rule"),
+    [
+        ({"lifecycle": "pending"}, None, 'only an explicit `"lifecycle": "pending"`'),
+        ({"lifecycle": "filed", "issue_url": "https://github.com/example/tools/issues/7"}, None,
+         '`"lifecycle": "filed"` and `"lifecycle": "rejected"` are history'),
+        ({"lifecycle": "rejected", "reason": "Already covered"}, None,
+         '`"lifecycle": "filed"` and `"lifecycle": "rejected"` are history'),
+        ({"lifecycle": "pending"}, {"text": "skill-draft:0123456789abcdef", "dismissed_at": "2026-10-01T10:00:00Z"},
+         '`skill-draft:<id>` decision overrides a pending sidecar'),
+        ({"lifecycle": "pending"}, {"text": "skill-draft:0123456789abcdef", "promoted_at": "2026-10-01T10:00:00Z",
+                                    "destination": "https://github.com/example/tools/issues/7"},
+         '`skill-draft:<id>` decision overrides a pending sidecar'),
+        ({"lifecycle": "unknown"}, None, "Missing, unknown, conflicting or unreadable lifecycle"),
+        ({"status": "pending"}, None, "Missing, unknown, conflicting or unreadable lifecycle"),
+    ],
+)
+def test_legacy_draft_prompt_contract(lifecycle_fields: dict, receipt: dict | None, rule: str) -> None:
+    # Synthetic JSON in the v1.10.0 upstream_drafts.UpstreamDraft.to_dict format.
+    sidecar = {"schema": 1, "id": "0123456789abcdef", "workspace": "work",
+               "target": "upstream_issue", "skill": "release-check", "title": "Check manifests",
+               "body": "Verify the release manifest.", **lifecycle_fields}
+    pointer = (
+        "- [review 0123456789abcdef] [upstream issue release-check] "
+        "Verify the release manifest. — Check manifests  _(from: skill-draft:0123456789abcdef)_"
+    )
+    drain = _reference("drain-legacy-queues.md")
+    gate = drain.split("**Legacy pending check**", 1)[1].split("\n1. ", 1)[0]
+    assert rule in gate, (sidecar, pointer, receipt)
+    assert "`Workspace/Skill-Drafts/<id>.json`" in gate
+    assert "`schema: 1`" in gate and "`upstream_issue` or `new_skill`" in gate
+    assert "leave both it and its pointer unchanged" in gate
+    assert "delete an eligible pointer only once a matching, validated proposal exists" in drain
+    assert "Re-check that the record is still eligible before removing its pointer" in drain
+
+
+@pytest.mark.parametrize(
+    ("heading", "receipt", "rule"),
+    [
+        ("Active", None, "Only real observation bullets under `## Active`"),
+        ("Promoted / Resolved", None, "`## Promoted / Resolved` is history"),
+        ("Active", {"text": "Use plain text for Kite handoffs.", "dismissed_at": "2026-10-01T10:00:00Z"},
+         "an Active observation with an earlier dismissal stays out of review"),
+        ("Active", {"text": "Use plain text for Kite handoffs."},
+         "a legacy text-only decision is a dismissal"),
+        ("Active", {"text": "Use plain text for Kite handoffs.", "promoted_at": "2026-10-01T10:00:00Z"},
+         "so does one with a prior promotion"),
+    ],
+)
+def test_legacy_observation_prompt_contract(heading: str, receipt: dict | None, rule: str) -> None:
+    from ciao.learning_records import SECTION_ACTIVE, SECTION_PROMOTED, parse_learnings
+
+    # v1.10.0 counted observation with three cited chats, valid in either section.
+    source = (
+        f"# Observations\n\n## {heading}\n"
+        "- [kite-handoff] [2026-09-01 → 2026-09-03] (x3) "
+        "About the user: Use plain text for Kite handoffs. — sources: chat-12345678, chat-abcdef01, chat-01234567\n"
+    )
+    [parsed] = parse_learnings(source, workspace="work").entries
+    assert parsed.section == (SECTION_ACTIVE if heading == "Active" else SECTION_PROMOTED)
+    assert parsed.record is not None and parsed.record.count == 3
+    drain = _reference("drain-legacy-queues.md")
+    gate = drain.split("**Legacy pending check**", 1)[1].split("\n1. ", 1)[0]
+    assert rule in gate, (source, receipt)
+    assert "`Memory-Proposals.dismissed.jsonl`" in gate and "`Memory-Proposals.dismissed.log`" in gate
+    assert "`dismissed_at`" in gate and "`promoted_at`" in gate and "`history_only`" in gate
+    assert "Leave existing Unsure lines and Observations.md unchanged" in drain
+    assert "An Active duplicate of a resolved observation stays out of review" in gate
+
+
 def test_explicit_import_and_remember_share_admission_without_losing_direct_writes() -> None:
     imported = _skill_text("import-conversations")
     remember = resources.files("ciao.stock").joinpath("commands/remember.md").read_text(encoding="utf-8")

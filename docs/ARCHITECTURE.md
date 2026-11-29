@@ -669,7 +669,7 @@ a chat that is never archived, so there is no transcript turn to cite. The direc
 the same `/remember` cannot inflate a recurrence count. It does not manufacture
 an archive or cite a conversation that never happened.
 
-**Legacy sidecars.** `Workspace/Memory-Proposals.md` and its decision and prediction sidecars are no longer read or written; the care run drains the queue file into the Unsure list and proposal files, and the sidecars stay on disk as history.
+**Legacy sidecars.** Workspace Care can route eligible pending records from the old review files. It reads legacy decision sidecars only to avoid reopening a settled item, preserves those files as history, and leaves records with missing or unknown status in place.
 
 Workspace registry mutations share the runtime-local `locks/workspaces-registry.lock`. Settings, archive, restore and rename acquire affected checkout claims in sorted path order before taking registry ownership. Settings and workspace lifecycle operations compare the configuration’s loaded registry bytes with the current file before changing workspace files. Setup revalidates its vault selection under the same lock. Archive, restore, rename and offline maintenance keep the same owner through registry persistence and compensation. A busy or stale mutation can be retried after loading current settings. Cloud clients continue to own folder replication.
 
