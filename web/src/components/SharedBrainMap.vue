@@ -16,13 +16,14 @@
         <p v-if="graph.citations_truncated || personalTruncated" class="shared-map-notice">
           This is a partial map. Some notes or citations may not be shown.
         </p>
-        <label v-if="selectedCitation" class="shared-map-citation">
-          <span>One citation at a time</span>
-          <select aria-label="Citation shown on the graph" :value="selectedCitation.key"
+        <div v-if="selectedCitation" class="shared-map-citation">
+          <label :for="citationSelectId">Citation shown on the graph</label>
+          <span :id="citationHelpId">One citation at a time</span>
+          <select :id="citationSelectId" :aria-describedby="citationHelpId" :value="selectedCitation.key"
             @change="selectedCitationKey = ($event.target as HTMLSelectElement).value">
             <option v-for="(line, index) in citationLines" :key="line.key" :value="line.key">{{ index + 1 }}. {{ line.description }}</option>
           </select>
-        </label>
+        </div>
         <p v-if="selectedCitation" class="shared-map-notice">{{ selectedCitation.description }}</p>
         <p class="shared-map-notice">Scroll the graph horizontally to see every cluster. Use the text view for note names and connections.</p>
         <div class="shared-map-drawing" tabindex="0" role="region" aria-label="Connected memory graph">
@@ -66,7 +67,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { api } from '../lib/api'
 import { categoryColorFor } from '../stores/memoryMap'
 
@@ -76,6 +77,8 @@ interface Brain { id: string; name: string; kind: string; status: 'available' | 
 interface Graph { workspace: string; brains: Brain[]; connections: Edge[]; citations: Edge[]; citations_truncated: boolean }
 const props = defineProps<{ workspace: string; nodes: Node[]; edges: Edge[] }>()
 const graph = ref<Graph | null>(null)
+const citationSelectId = useId()
+const citationHelpId = useId()
 const selectedCitationKey = ref('')
 const loading = ref(false)
 const error = ref(false)

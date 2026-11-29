@@ -36,6 +36,23 @@ it('shows real visible citations separately from settings connections and no sha
   wrapper.unmount()
 })
 
+it('names the focusable citation selector with its visible native label', async () => {
+  get.mockResolvedValue(payload)
+  const wrapper = mount(SharedBrainMap, {
+    attachTo: document.body,
+    props: { workspace: 'alpha', nodes: personal, edges: [] },
+  })
+  await flushPromises()
+  const select = wrapper.get('select').element as HTMLSelectElement
+  expect(select.labels?.[0].textContent?.trim()).toBe('Citation shown on the graph')
+  expect(select.hasAttribute('aria-label')).toBe(false)
+  expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent)
+    .toContain('One citation at a time')
+  select.focus()
+  expect(document.activeElement).toBe(select)
+  wrapper.unmount()
+})
+
 it('routes a nonadjacent citation around every unrelated marker and qualifies names', async () => {
   const makeNodes = (prefix: string) => Array.from({ length: 16 }, (_, i) =>
     ({ id: `${prefix}${i}`, title: i ? `Note ${i}` : 'Same title', type: 'note', degree: 0 }))
@@ -55,7 +72,7 @@ it('routes a nonadjacent citation around every unrelated marker and qualifies na
     const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
     return Math.hypot(x - ax - t * dx, y - ay - t * dy)
   }
-  const select = wrapper.get('select[aria-label="Citation shown on the graph"]')
+  const select = wrapper.get('select')
   expect(select.findAll('option')).toHaveLength(2)
   for (const option of select.findAll('option')) {
     await select.setValue(option.element.value)
@@ -76,7 +93,7 @@ it('shows exactly the selected citation for dense shared routes, never merging e
   get.mockResolvedValue({ ...payload, brains: [{ ...payload.brains[0], nodes: shared }], citations })
   const wrapper = mount(SharedBrainMap, { props: { workspace: 'alpha', nodes: own, edges: [] } })
   await flushPromises()
-  const select = wrapper.get('select[aria-label="Citation shown on the graph"]')
+  const select = wrapper.get('select')
   expect(select.findAll('option')).toHaveLength(16)
   const seen = new Set<string>()
   for (const option of select.findAll('option')) {
