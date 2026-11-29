@@ -71,8 +71,8 @@ class ProviderDescriptor:
     default_model_config_key: str = ""
     # module:attr of the AgentSpec when this provider runs over ACP.
     acp_spec_path: str = ""
-    # The flags below default to False, so an unknown id and every provider that
-    # does not set them take the non-Claude side of each host branch.
+    # The flags below are opt-in. A provider without the capability takes the
+    # default path.
     #
     # The agent's own session blob (Claude's ``<session>.jsonl``) is evidence that
     # a chat's session still exists on disk.
@@ -92,6 +92,8 @@ class ProviderDescriptor:
     # History is read from the CLI's own session JSONL lineage. Other providers
     # serve Ciaobot's local transcript when no ACP journal answers.
     session_jsonl_history: bool = False
+    # The adapter reports canonical child execution rounds for background work.
+    tracks_child_execution_rounds: bool = False
 
     def factory(self) -> type["BaseProvider"]:
         """Import and return the provider class."""
@@ -165,6 +167,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         system_skills_path="ciao.opencode_cli:opencode_system_skills",
         status_probe_path="ciao.setup_status:opencode_status_probe",
         default_model_settings_attr="opencode",
+        tracks_child_execution_rounds=True,
         # opencode calls reasoning effort a model `variant`. The catalog is
         # authoritative and narrows this per model; the union is the validation
         # fallback when discovery is unavailable.

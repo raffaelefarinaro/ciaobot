@@ -2183,7 +2183,7 @@ def _acp_child_feed(tmp_path: Path):
 @pytest.mark.usefixtures("fast_poll")
 @pytest.mark.parametrize("terminal", [
     "clean", "stopped", "retry", "no-follow-up", "relaunch-no-terminal", "uncorrelated", "duplicate",
-    "stale-round", "after-terminal", "two-rounds-clean", "two-rounds-missing-one", "missing-launch",
+    "stale-round", "after-terminal", "two-rounds-clean", "two-rounds-missing-one", "missing-launch", "agent-ack-only",
 ])
 async def test_managed_care_waits_for_running_only_opencode_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str,
@@ -2206,6 +2206,8 @@ async def test_managed_care_waits_for_running_only_opencode_child(
             launch_frames.append(frame)
     assert session.background_shells_running
     initial_frames = [launch] if terminal == "missing-launch" else launch_frames
+    if terminal == "agent-ack-only":
+        initial_frames = _LAUNCH_TURN[:2]
     host = _ScheduleHost(tmp_path, [*initial_frames, {"type": "result", "text": "Parent complete."}])
     host._config = workspace_config(tmp_path)
     host._config.persist_workspace_registry()
@@ -2265,7 +2267,7 @@ async def test_managed_care_waits_for_running_only_opencode_child(
                 if terminal == "two-rounds-clean":
                     ended += second_settlement
             assert not session.background_shells_running
-            if terminal == "uncorrelated":
+            if terminal in {"uncorrelated", "agent-ack-only"}:
                 ended = []
             elif terminal == "duplicate":
                 ended = ended * 2

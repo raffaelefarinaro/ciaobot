@@ -280,14 +280,13 @@ def _manager(chat: Any, recorder: _Chats | None = None) -> ProjectChatManager:
     return manager
 
 
-def _chat(**overrides: Any) -> SimpleNamespace:
+def _chat(**overrides: Any) -> project_chats.ChatInfo:
     base: dict[str, Any] = dict(
-        chat_id="chat-1", project_id="p", archived=False, helper={}, pending_question="",
-        pending_permission="", retry_status="", retry_prompt="", user_turn_count=1,
-        user_turn_unattended={}, user_turn_origin={}, title="t", mode="bypass",
+        chat_id="chat-1", project_id="p", user_turn_count=1, user_turn_ids={"0": "turn-0"},
+        title="t", mode="bypass",
     )
     base.update(overrides)
-    return SimpleNamespace(**base)
+    return project_chats.ChatInfo(**base)
 
 
 def test_a_fresh_chat_wakes_once_for_shells_in_one_window_with_the_real_delivery(
@@ -418,6 +417,7 @@ def test_a_question_resolved_into_a_pending_retry_still_delivers_the_notice(monk
     asyncio.run(run())
     assert manager._recorder.started == []
     assert "1 background run finished" in chat.retry_prompt
+    assert chat.retry_prompt_parts == (("background_run", chat.retry_prompt),)
 
 
 def test_a_chat_running_a_shell_is_not_reaped_until_the_shell_settles() -> None:

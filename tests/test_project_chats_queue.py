@@ -1537,8 +1537,8 @@ def test_park_pending_for_retry_publishes_the_parked_queue(tmp_path: Path) -> No
     pcm._park_pending_for_retry(chat.chat_id, done)
     # Parking appends to what already waits.
     assert pcm._chats[chat.chat_id].pending_queue == [
-        {"id": "q-1", "text": "and then summarise it", "images": ["shot.png"]},
-        {"id": "q-late", "text": "too late", "images": []},
+        {"id": "q-1", "text": "and then summarise it", "images": ["shot.png"], "evidence_excluded": False},
+        {"id": "q-late", "text": "too late", "images": [], "evidence_excluded": False},
     ]
     assert not any(e.get("type") == "queue_state" for e in done.buffered_events())
 

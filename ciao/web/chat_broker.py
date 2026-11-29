@@ -74,6 +74,9 @@ def edit_pending_list(
     """Update text and images of the entry with ``entry_id`` in ``items``."""
     for item in items:
         if item.get("id") == entry_id:
+            # An edited wake may still contain its original text. Clearing its
+            # display origin must not promote it to human archive evidence.
+            item["evidence_excluded"] = excludes_queue_evidence(item)
             item["text"] = text
             item["images"] = list(images or [])
             item.pop("origin", None)

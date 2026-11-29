@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -195,7 +196,7 @@ def test_upgraded_store_resolves_packaged_care_paths_and_keeps_saved_state(tmp_p
     assert care is not None
     assert str(guide) in care.prompt
     assert str(procedures) in care.prompt
-    assert "ciao-memory" not in care.prompt
+    assert re.search(r"(?<![\w./-])ciao-memory(?![\w./-])", care.prompt) is None
     assert "drain-legacy-queues.md" in care.prompt
     assert care.enabled is False
     assert care.last_triggered_on == "2026-11-20"

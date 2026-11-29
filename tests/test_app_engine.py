@@ -826,6 +826,7 @@ def _recording_config(tmp_path: Path) -> SimpleNamespace:
         pwa_port=8443,
         bootstrap_mode=False,
         _workspace_registry_changed=False,
+        _workspace_registry_bytes=None,
         import_legacy_workspaces_env=lambda: None,
     )
 

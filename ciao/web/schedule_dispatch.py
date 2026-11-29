@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from ciao import job_runs
 from ciao import loop_wake
+from ciao import provider_registry
 from ciao import schedules as schedule_support
 from ciao.care_report import read_care_report
 from ciao.config import CiaoConfig
@@ -1038,8 +1039,12 @@ class ScheduleDispatcher:
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
                 care_token = object() if queue_workspace is not None else None
+                descriptor = (
+                    provider_registry.get(start_revision.provider)
+                    if care_token is not None and start_revision is not None else None
+                )
                 child_rounds = (
-                    _CareChildRounds(required=start_revision is not None and start_revision.provider == "opencode")
+                    _CareChildRounds(required=bool(descriptor and descriptor.tracks_child_execution_rounds))
                     if care_token is not None else None
                 )
                 if care_token is not None:
