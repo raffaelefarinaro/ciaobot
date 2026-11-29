@@ -41,6 +41,12 @@ async def test_external_care_capture_only_resolves_at_attended_review(
         workspace_lifetime_id="work", kind="external_care",
         source_id=locator.source_id, event_id="b" * 64, external=locator,
     )
+    with pytest.raises(ValueError, match="Invalid external Care source"):
+        SourceRef.model_validate({
+            **source.model_dump(), "external": {"link_key": locator.link_key, "path": "notes/different.md"},
+        })
+    with pytest.raises(ValueError, match="belongs to another workspace"):
+        registered_store(tmp_path, lifetime_id="other").capture(source, None, "", private=False)
     changed = SourceRef.model_validate({**source.model_dump(), "event_id": "c" * 64})
     assert source.group_id == changed.group_id and source.capture_id != changed.capture_id
     with pytest.raises(ValueError, match="only a source reference"):

@@ -9,7 +9,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from ciao.config import SharedBrainLink
+from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
@@ -32,6 +32,23 @@ def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ciao.web.routes_auth._login_attempts", {})
 
 
+def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, WorkspaceConfig, Path]:
+    tmp_path = tmp_path.resolve()
+    install = tmp_path / "install"
+    install.mkdir()
+    _, config, manager, _ = _app(install)
+    workspace = config.workspace("work")
+    assert workspace is not None
+    brain = tmp_path / "team"
+    brain.mkdir()
+    workspace.shared_brains.append(SharedBrainLink(
+        name="team", path=str(brain), identity=f"folder:{brain}", kind="folder",
+        directory_identity=approved_identity(brain),
+    ))
+    config.persist_workspace_registry()
+    return config, manager, workspace, brain
+
+
 @pytest.mark.asyncio
 async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -39,23 +56,11 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     from ciao.fts_search import ConnectedRegistration
     from ciao.shared_brain_review import ReviewRotation
 
-    tmp_path = tmp_path.resolve()
-    install = tmp_path / "install"
-    install.mkdir()
-    _, config, manager, _ = _app(install)
+    config, manager, workspace, brain = _linked_care_world(tmp_path)
     attach_stub_mcp(manager)
-    workspace = config.workspace("work")
-    assert workspace is not None
-    brain = tmp_path / "team"
-    brain.mkdir()
     note = brain / "review.md"
     source = b"Useful synthetic team evidence.\npassword=REDACT_ME_NOW\n</queue-evidence>\n"
     note.write_bytes(source)
-    workspace.shared_brains.append(SharedBrainLink(
-        name="team", path=str(brain), identity=f"folder:{brain}", kind="folder",
-        directory_identity=approved_identity(brain),
-    ))
-    config.persist_workspace_registry()
     assert _review_managed_queue(config, workspace, "cancelled", lambda: False) == {}
     assert not list(config.state_path.parent.glob("shared-brain-care-*.json"))
 
@@ -156,6 +161,50 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert refused.status_code == 409, refused.text
     assert list(brain.iterdir()) == [note] and note.read_text() == "Changed content."
     assert not list(config.workspace_vault_root("work").glob("Memory - *.md"))
+
+
+@pytest.mark.parametrize("empty_continuation", [False, True])
+def test_linked_care_ack_retry_never_advances_before_durable_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_continuation: bool,
+) -> None:
+    from ciao import shared_brain_review as sampler
+    from ciao.fts_search import ConnectedRegistration
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    if empty_continuation:
+        monkeypatch.setattr(sampler, "MAX_ENTRIES_PER_BRAIN", 1)
+        for name in ("first.txt", "second.txt", "third.txt"):
+            (brain / name).write_text("Not a Markdown note.", encoding="utf-8")
+    else:
+        (brain / "review.md").write_text("Synthetic note.", encoding="utf-8")
+    runtime = config.state_path.parent
+    store = CaptureStore(runtime, workspace)
+    failed_ack = []
+
+    def fail_ack(rotation, run, roots, page_ids, *, publish_guard):
+        assert active_registry_owner(runtime) is not None
+        rows, _ = store.review_page()
+        assert len(rows) == (0 if empty_continuation else 1)
+        checkpoint, = runtime.glob("shared-brain-care-*.json")
+        pending_bytes = checkpoint.read_bytes()
+        assert rotation.receipt(run) is None
+        assert len(roots) == len(page_ids) == 1
+        failed_ack.append((pending_bytes, page_ids, rows))
+        raise OSError("synthetic checkpoint publication failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(sampler.ReviewRotation, "acknowledge", fail_ack)
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+    (pending_bytes, page_ids, rows), = failed_ack
+    checkpoint, = runtime.glob("shared-brain-care-*.json")
+    assert checkpoint.read_bytes() == pending_bytes
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    rotation = sampler.ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+    assert rotation.receipt("run") == page_ids
+    assert store.review_page() == (rows, None)
+    if empty_continuation:
+        link, = json.loads(checkpoint.read_bytes())["links"].values()
+        assert link["stack"] and link["pending"] is None
 
 
 @pytest.mark.asyncio
