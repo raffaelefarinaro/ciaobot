@@ -1021,12 +1021,15 @@ def _pin_workspace_model(registry: Path, provider: str, model: str) -> None:
     the entry, so delegated chats (which take the workspace default) resolve to
     the requested model.
     """
-    from ciao.workspaces import acquire_registry_at
+    from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, acquire_registry_at
 
     with acquire_registry_at(registry.parent) as owner:
         if owner.current is None or registry.resolve() != owner.path:
             raise RuntimeError(f"workspace registry unavailable: {registry}")
         entries = json.loads(owner.current)
+        for entry in entries:
+            if isinstance(entry, dict):
+                entry.pop(QUEUE_RETIREMENT_WITNESS, None)
         for entry in entries:
             if isinstance(entry, dict) and entry.get("name") == WORKSPACE:
                 entry["provider_overrides"] = {provider: {"model": model}}

@@ -438,12 +438,13 @@ def _run(
     host: _Host,
     *,
     drained: bool = True,
-    service_type: type[_Service] = _Service,
+    service_type: Callable[[Path, Path], workspace_move.ServiceDefinition] = _Service,
     prepare: Any = None,
     post_override: Callable[[str], dict[str, Any]] | None = None,
     get_override: Callable[[str], dict[str, Any] | None] | None = None,
     platform: str | None = None,
-) -> tuple[workspace_move.MoveOperation, _Service, list[str]]:
+    recorded_runtime: str = "",
+) -> tuple[workspace_move.MoveOperation, workspace_move.ServiceDefinition, list[str]]:
     source = _workspace(tmp_path / "old")
     if prepare is not None:
         prepare(source)
@@ -451,7 +452,9 @@ def _run(
     state = tmp_path / "state"
     state.mkdir()
     service = service_type(tmp_path / "definition", source)
-    op = workspace_move.MoveOperation("op1", "queued", str(source), str(target), "", "", port=8443)
+    op = workspace_move.MoveOperation(
+        "op1", "queued", str(source), str(target), "", "", port=8443, runtime_root=recorded_runtime,
+    )
     posts = _Posts()
     bodies = posts.bodies
     clock = iter(range(0, 100_000, 10))
@@ -492,6 +495,293 @@ def test_run_move_moves_repoints_and_restarts(tmp_path: Path) -> None:
     assert service.workspace() == tmp_path / "new"
     assert host.calls == ["stop", "start"]
     assert workspace_move.read_operation(tmp_path / "state").phase == "done"
+
+
+def test_linux_flock_record_must_name_the_pid_and_exact_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = tmp_path / "server.lock"
+    lock.touch()
+    identity = lock.stat()
+    monkeypatch.setattr(workspace_move, "_LINUX_PROC", tmp_path / "proc")
+    pid = 4321
+    process = tmp_path / "proc" / str(pid)
+    (process / "fd").mkdir(parents=True)
+    (process / "fd" / "9").symlink_to(lock)
+    (process / "fdinfo").mkdir()
+    info = process / "fdinfo" / "9"
+    device = f"{os.major(identity.st_dev):02x}:{os.minor(identity.st_dev):02x}"
+    record = f"lock:\t1: FLOCK  ADVISORY  WRITE {pid} {device}:{identity.st_ino} 0 EOF\n"
+    info.write_text(record)
+    assert workspace_move._linux_process_has_lock(pid, identity)
+    for unrelated in (
+        record.replace(f" {pid} ", f" {pid + 1} "),
+        record.replace(f":{identity.st_ino} ", f":{identity.st_ino + 1} "),
+        record.replace(device, f"{os.major(identity.st_dev) + 1:x}:{os.minor(identity.st_dev):x}"),
+        record.replace("WRITE", "READ"),
+        record.replace("FLOCK", "POSIX"),
+        record.replace("1: ", "1: -> "),
+    ):
+        info.write_text(unrelated)
+        assert not workspace_move._linux_process_has_lock(pid, identity)
+
+
+@pytest.mark.parametrize("layout", ["default", "inside", "external", "stale_dotenv"])
+@pytest.mark.parametrize("outcome", [
+    "done", "rolled_back", "corrupt", "unproven", "wrong_lock", "tampered", "repoint_mismatch",
+    "opener", "forward_opener", "forward_wrong_pid", "rollback_wrong_pid",
+    "persistent_listener",
+])
+def test_install_move_preserves_pending_queue_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, outcome: str,
+) -> None:
+    import asyncio
+    import pwd
+    import shlex
+    from datetime import timedelta
+
+    from ciao import linux_service
+    from ciao.instance_lock import WorkspaceInstanceLock
+    from ciao.memory_queue_capture import CaptureStore
+    from ciao.memory_queue_maintenance import prepare_queue_retirement, sweep_retired_queues
+    from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, acquire_registry_at
+    from tests.test_memory_queue_maintenance import Clock, stage, workspace, write_registry
+
+    clock = Clock()
+    retired = workspace("retiring", name="work")
+    source = tmp_path / "old"
+    target = tmp_path / "new"
+    runtime = {
+        "default": source / ".runtime",
+        "inside": source / "engine" / "runtime",
+        "external": tmp_path / "engine-runtime",
+        "stale_dotenv": source / ".runtime",
+    }[layout]
+    stale_registry = tmp_path / "stale-runtime" / "workspaces.json"
+    stale_bytes = json.dumps([{"name": "decoy", "vault_root": str(source / "decoy")}]).encode()
+    before: bytes
+    original_unit: bytes
+    capture_id: str
+    lock = WorkspaceInstanceLock(runtime, workspace_root=source, port=8443)
+    pid = os.getpid()
+    monkeypatch.setattr(linux_service, "TRUSTED_UNIT_UID", os.geteuid())
+    proc = tmp_path / "proc"
+    monkeypatch.setattr(workspace_move, "_LINUX_PROC", proc)
+
+    def acquire(*, opener: bool = False) -> None:
+        lock.acquire()
+        metadata = json.loads(lock.path.read_bytes())
+        lock.path.write_text(json.dumps({**metadata, "pid": pid}))
+        descriptors = proc / str(pid) / "fd"
+        descriptors.mkdir(parents=True)
+        (descriptors / "9").symlink_to(lock.path)
+        fdinfo = descriptors.with_name("fdinfo")
+        fdinfo.mkdir()
+        identity = lock.path.stat()
+        device = f"{os.major(identity.st_dev):02x}:{os.minor(identity.st_dev):02x}"
+        # Even in the opener case the file is contended, but the kernel
+        # exposes no flock record on MainPID's independent open description.
+        record = "" if opener else f"lock:\t1: FLOCK  ADVISORY  WRITE {pid} {device}:{identity.st_ino} 0 EOF\n"
+        (fdinfo / "9").write_text(f"pos:\t0\n{record}")
+
+    class Host(_Host):
+        def stop_engine(self, wait=None):
+            lock.release()
+            return super().stop_engine(wait)
+
+        def start_engine(self):
+            nonlocal lock, pid
+            result = super().start_engine()
+            if outcome == "persistent_listener":
+                self.up = False  # systemd accepts the start, then the engine loses the port.
+                return result
+            if result.ok:
+                pid += 1
+                root = target if target.exists() else source
+                active_runtime = root / runtime.relative_to(source) if runtime.is_relative_to(source) else runtime
+                lock = WorkspaceInstanceLock(active_runtime, workspace_root=root, port=8443)
+                acquire(opener=outcome == "forward_opener" and root == target)
+            return result
+
+    def startup_status(_url: str) -> dict[str, Any] | None:
+        if outcome == "persistent_listener" and "start" in host.calls:
+            # The unrelated listener takes the port at destination startup
+            # and stays there through stop, folder restore and source restart.
+            return {"overall_ready": True, "pid": 777777, "startup_id": "unrelated"}
+        if not host.up:
+            return None
+        wrong_pid = (
+            outcome == "forward_wrong_pid" and target.exists()
+            or outcome == "rollback_wrong_pid" and "start" in host.calls and source.exists()
+        )
+        return {"overall_ready": True, "pid": pid + wrong_pid, "startup_id": lock.startup_id}
+
+    def service(path: Path, root: Path) -> workspace_move.LinuxServiceDefinition:
+        nonlocal original_unit
+        unit = f"[Service]\nWorkingDirectory={root}\n"
+        unit += f'Environment="HOME={tmp_path / "home"}"\n'
+        if layout in ("inside", "external"):
+            unit += f'Environment="CIAO_WORKSPACE={root}" "CIAO_RUNTIME_ROOT={runtime}" "OTHER=with spaces"\n'
+        path.write_text(unit)
+        original_unit = path.read_bytes()
+
+        def systemctl(*args):
+            output = ""
+            if args[:3] == ("show", "--property=MainPID", "--value"):
+                output = str(pid)
+            elif args[0] == "show":
+                properties = {
+                    "LoadState": "loaded", "FragmentPath": str(path), "NeedDaemonReload": "no",
+                    "DynamicUser": "no", "WorkingDirectory": work_dir(),
+                    "User": pwd.getpwuid(os.geteuid()).pw_name,
+                    "MainPID": str(pid if host.up else 0),
+                    "ActiveState": "active" if host.up else "inactive", "ControlPID": "0",
+                }
+                if outcome == "wrong_lock":
+                    properties["MainPID"] = str(os.getpid() + 1)
+                output = "\n".join(
+                    f"{key}={properties.get(key, '')}" for key in args[2].split("=", 1)[1].split(",")
+                )
+            return SimpleNamespace(returncode=0, stdout=output)
+
+        def work_dir():
+            return next(line.split("=", 1)[1] for line in path.read_text().splitlines()
+                        if line.startswith("WorkingDirectory="))
+
+        def busctl(*args):
+            if args[-1] == "EnvironmentFiles":
+                files = [["/etc/ciaobot.env", False]] if outcome == "unproven" else []
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"type": "a(sb)", "data": files}))
+            assert args[-1] == "Environment"
+            assignments = [
+                assignment
+                for line in path.read_text().splitlines() if line.startswith("Environment=")
+                for assignment in shlex.split(line.split("=", 1)[1])
+            ]
+            if outcome == "repoint_mismatch" and target.exists():
+                assignments.append(f"CIAO_RUNTIME_ROOT={stale_registry.parent}")
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"type": "as", "data": assignments}))
+
+        return workspace_move.LinuxServiceDefinition(
+            path, systemctl=systemctl, busctl=busctl,
+        )
+
+    def prepare(_source: Path) -> None:
+        nonlocal before, capture_id
+        if layout == "stale_dotenv":
+            stale_registry.parent.mkdir()
+            stale_registry.write_bytes(stale_bytes)
+            (source / ".env").write_text(f"CIAO_WORKSPACE=.\nCIAO_RUNTIME_ROOT={stale_registry.parent}\n")
+        runtime.mkdir(parents=True, exist_ok=True)
+        store = CaptureStore(runtime, retired, clock=clock)
+        capture, proposal = asyncio.run(stage(store, retired, "event"))
+        capture_id = capture.capture_id
+        store.record_care_review(proposal, expected_revision=1, run_id="care", result="low_value",
+                                 finished_at=clock.now)
+        active = {"name": "personal", "lifetime_id": "keep", "vault_root": str(source / "notes")}
+        write_registry(runtime, json.dumps([active, {"name": retired.name, "lifetime_id": retired.lifetime_id}]).encode())
+        with acquire_registry_at(runtime) as owner:
+            retirement = prepare_queue_retirement(owner, retired)
+            assert retirement is not None
+            before = retirement.commit_registry(json.dumps([active]).encode(), owner=owner, expected=owner.current)
+        if outcome == "corrupt":
+            intent, = (runtime / "memory-queue").glob(".retirement-intent-*")
+            intent.write_text("unreadable")
+        acquire(opener=outcome == "opener")
+
+    host = Host(start_ok=outcome not in ("rolled_back", "rollback_wrong_pid"))
+    try:
+        result, _, posts = _run(
+            tmp_path, host, prepare=prepare,
+            service_type=service, platform="linux", get_override=startup_status,
+            recorded_runtime=str(stale_registry.parent) if outcome == "tampered" else "",
+        )
+    finally:
+        lock.release()
+    if layout == "stale_dotenv":
+        assert stale_registry.read_bytes() == stale_bytes
+        assert not (stale_registry.parent / "locks").exists()
+    if outcome in ("unproven", "wrong_lock", "tampered", "opener"):
+        assert result.phase == "failed" and "runtime" in result.error
+        assert not host.calls and not posts and not target.exists()
+        assert (runtime / "workspaces.json").read_bytes() == before
+        return
+    expected_phase = {
+        "corrupt": "rolled_back", "repoint_mismatch": "rolled_back",
+        "forward_opener": "rolled_back", "forward_wrong_pid": "rolled_back",
+        "rollback_wrong_pid": "rollback_failed", "persistent_listener": "rollback_failed",
+    }.get(outcome, outcome)
+    assert result.phase == expected_phase, result.error
+    if outcome == "corrupt":
+        assert (runtime / "workspaces.json").read_bytes() == before
+        assert not target.exists()
+        return
+    if outcome == "repoint_mismatch":
+        assert "repointed Linux service" in result.error
+        assert host.calls == ["stop", "stop", "start"]
+    if outcome in ("forward_opener", "forward_wrong_pid", "rollback_wrong_pid"):
+        assert "verified runtime" in result.error
+        assert source.is_dir() and not target.exists()
+    if outcome == "persistent_listener":
+        assert "the engine did not come back at the old folder with its verified runtime" in result.error
+        assert source.is_dir() and not target.exists()
+        assert (tmp_path / "definition").read_bytes() == original_unit
+        assert host.calls == ["stop", "start", "stop", "start"]
+
+    final = target if outcome == "done" else source
+    if final == target and layout != "external":
+        runtime = target / runtime.relative_to(source)
+    assert len(list((runtime / "memory-queue").glob(".retired-*"))) == 1
+    clock.now += timedelta(days=7)
+    swept = sweep_retired_queues(runtime, clock=clock)
+    assert (swept.archived, swept.deferred) == (1, 0)
+    assert CaptureStore(runtime, retired, clock=clock).get(capture_id).proposals[0].status == "archived"
+    with acquire_registry_at(runtime) as owner:
+        row, = json.loads(owner.current)
+        assert row["vault_root"] == str(final / "notes")
+        assert QUEUE_RETIREMENT_WITNESS not in row
+        owner.replace(json.dumps([{**row, "color": "cyan"}]).encode(), expected=owner.current)
+
+
+def test_detached_executor_refuses_a_symlinked_operation_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state, elsewhere = tmp_path / "state", tmp_path / "other"
+    state.mkdir()
+    op = workspace_move.MoveOperation("op1", "queued", str(tmp_path / "old"), str(tmp_path / "new"), "", "")
+    workspace_move.write_operation(op, elsewhere)
+    (state / workspace_move.OPERATION_NAME).symlink_to(elsewhere / workspace_move.OPERATION_NAME)
+    monkeypatch.setattr(workspace_move, "current_service_definition",
+                        lambda: pytest.fail("must not act on an untrusted record"))
+    with pytest.raises(workspace_move.MoveError, match="no trusted queued workspace move"):
+        workspace_move.execute(op.id, state)
+
+
+def test_root_registry_rewrite_delegates_to_the_engine_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pwd
+
+    runtime = tmp_path / "engine-runtime"
+    runtime.mkdir()
+    registry = runtime / "workspaces.json"
+    original = b'[{"name":"personal","vault_root":"/old/vault"}]'
+    registry.write_bytes(original)
+    account = SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=90, pw_name="engine")
+    monkeypatch.setattr(workspace_move, "_running_as_root", lambda: True)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: account if name == "engine" else None)
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid, 91])
+
+    def refused(argv, **kwargs):
+        assert argv[1] == "-I"
+        assert argv[-3:] == [str(runtime), "/old", "/new"]
+        assert (kwargs["user"], kwargs["group"], kwargs["extra_groups"]) == (account.pw_uid, 90, [90, 91])
+        return SimpleNamespace(returncode=1, stdout="", stderr="witness could not be preserved")
+
+    monkeypatch.setattr(workspace_move.subprocess, "run", refused)
+    with pytest.raises(workspace_move.MoveError, match="witness could not be preserved"):
+        workspace_move.rewrite_workspace_state(
+            tmp_path, "/old", "/new", registry_runtime=runtime, registry_user="engine",
+        )
+    assert registry.read_bytes() == original
 
 
 def test_protected_destination_probe_denial_does_not_drain_or_stop(
@@ -852,6 +1142,7 @@ def test_run_move_waits_for_the_engine_to_release_its_lock(tmp_path: Path) -> No
     held: list[Any] = []
 
     def hold_lock(source: Path) -> None:
+        (source / ".env").write_text(f"CIAO_RUNTIME_ROOT={tmp_path / 'stale-runtime'}\n")
         handle = (source / ".runtime" / "server.lock").open("a+")
         lock_exclusive(handle.fileno(), blocking=False)
         held.append(handle)
@@ -1174,6 +1465,102 @@ def test_linux_host_drives_systemctl_and_reads_the_port(tmp_path: Path) -> None:
     assert calls == [("start", "ciaobot.service"), ("stop", "ciaobot.service")]
 
 
+@pytest.mark.parametrize(
+    ("dbus_status", "environment_files", "missing_pid", "refusal"),
+    [
+        pytest.param(0, '{"type":"a(sb)","data":[]}', False, "", id="native-empty"),
+        pytest.param(0, '{"type":"a(sb)","data":[["/etc/fixture.env",true]]}', False,
+                     "EnvironmentFiles", id="nonempty-even-if-optional"),
+        pytest.param(0, '{"type":"as","data":[]}', False, "EnvironmentFiles", id="wrong-type"),
+        pytest.param(0, '{"type":"a(sb)","data":null}', False, "EnvironmentFiles", id="malformed-value"),
+        pytest.param(0, '{', False, "Cannot prove", id="malformed-json"),
+        pytest.param(1, '{"type":"a(sb)","data":[]}', False, "EnvironmentFiles", id="query-failed"),
+        pytest.param(0, '{"type":"a(sb)","data":[]}', True,
+                     "incomplete systemd service properties", id="missing-critical-property"),
+    ],
+)
+def test_linux_move_binding_verifies_environment_files_over_dbus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    dbus_status: int, environment_files: str, missing_pid: bool, refusal: str,
+) -> None:
+    import pwd
+
+    from ciao import linux_service
+
+    account = pwd.getpwuid(os.geteuid())
+    path = tmp_path / "ciaobot.service"
+    path.write_text("[Service]\n")
+    monkeypatch.setattr(linux_service, "TRUSTED_UNIT_UID", account.pw_uid)
+
+    def systemctl(*args):
+        if args == ("show-environment",):
+            return SimpleNamespace(returncode=0, stdout="")
+        # systemd 255 emits no EnvironmentFiles line for an empty array.
+        return SimpleNamespace(returncode=0, stdout="\n".join([
+            *([] if missing_pid else ["MainPID=4321"]),
+            "PassEnvironment=", "UnsetEnvironment=", f"WorkingDirectory={tmp_path}",
+            "RootDirectory=", "RootImage=", f"User={account.pw_name}",
+            "DynamicUser=no", "PAMName=", "LoadState=loaded",
+            f"FragmentPath={path}", "NeedDaemonReload=no",
+        ]))
+
+    def busctl(*args):
+        assert args[:-1] == (
+            "get-property", "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1/unit/ciaobot_2eservice", "org.freedesktop.systemd1.Service",
+        )
+        if args[-1] == "EnvironmentFiles":
+            return SimpleNamespace(returncode=dbus_status, stdout=environment_files)
+        assert args[-1] == "Environment"
+        return SimpleNamespace(returncode=0, stdout='{"type":"as","data":[]}')
+
+    service = workspace_move.LinuxServiceDefinition(path, systemctl=systemctl, busctl=busctl)
+    if refusal:
+        with pytest.raises(workspace_move.MoveError, match=refusal):
+            service.move_binding()
+    else:
+        binding = service.move_binding()
+        assert (binding.workspace, binding.runtime, binding.pid) == (tmp_path, tmp_path / ".runtime", 4321)
+
+
+def test_linux_unit_stop_requires_terminal_state_and_no_processes(tmp_path: Path) -> None:
+    properties = {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0", "ControlPID": "0"}
+
+    def systemctl(*args):
+        assert args == ("show", "--all", "--property=LoadState,ActiveState,MainPID,ControlPID", "ciaobot.service")
+        output = "\n".join(f"{key}={value}" for key, value in properties.items())
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    definition = workspace_move.LinuxServiceDefinition(tmp_path / "unit", systemctl=systemctl)
+    assert definition.is_stopped()
+    properties["ActiveState"] = "failed"
+    assert definition.is_stopped()
+    for key, value in (
+        ("ActiveState", "deactivating"), ("MainPID", "42"), ("ControlPID", "42"), ("LoadState", "not-found"),
+    ):
+        previous = properties[key]
+        properties[key] = value
+        assert not definition.is_stopped()
+        properties[key] = previous
+    del properties["MainPID"]
+    assert not definition.is_stopped()
+
+
+def test_linux_stop_requires_a_free_private_runtime_lock(tmp_path: Path) -> None:
+    from ciao.os_support.locks import lock_exclusive
+
+    lock = tmp_path / "server.lock"
+    assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    with lock.open("wb") as handle:
+        lock.chmod(0o600)
+        lock_exclusive(handle.fileno(), blocking=False)
+        assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    assert workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    lock.rename(tmp_path / "other.lock")
+    lock.symlink_to(tmp_path / "other.lock")
+    assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+
+
 def test_linux_unit_repoints_once_when_the_new_path_ends_with_the_old(tmp_path: Path) -> None:
     from ciao.linux_service import render_service
 
@@ -1271,9 +1658,9 @@ def test_rollback_moves_the_folder_back_before_rewriting_it(tmp_path: Path, monk
     seen: list[tuple[str, bool]] = []
     real = workspace_move.rewrite_workspace_state
 
-    def recording(root: Path, old: str, new: str) -> None:
+    def recording(root: Path, old: str, new: str, **kwargs: Any) -> None:
         seen.append((new, Path(new).is_dir()))
-        real(root, old, new)
+        real(root, old, new, **kwargs)
 
     monkeypatch.setattr(workspace_move, "rewrite_workspace_state", recording)
     result, _service, _posts = _run(tmp_path, _Host(start_ok=False))

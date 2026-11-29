@@ -42,10 +42,13 @@ import sqlite3
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ciao.config import WorkspaceConfig, shared_brain_row
 from ciao.vault_index import ARCHIVED_WORKSPACES_DIR
+
+if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +318,9 @@ def _remove_empty_archive_folder(folder: Path) -> None:
         logger.warning("Could not clean up %s after a failed archive", folder)
 
 
-def unregister(config: Any, name: str, *, owner: Any = None) -> None:
+def unregister(
+    config: Any, name: str, *, owner: Any = None, retirement: PreparedQueueRetirement | None = None,
+) -> None:
     """Drop *name* from the registry, in memory and on disk, or from neither.
 
     A failed save puts the entry back (in its original position) before
@@ -328,7 +333,10 @@ def unregister(config: Any, name: str, *, owner: Any = None) -> None:
         previous = dict(config.workspaces)
         config.workspaces.pop(name, None)
         try:
-            persist_workspaces(config, owner=owner)
+            if retirement is None:
+                persist_workspaces(config, owner=owner)
+            else:
+                config.persist_workspace_registry(owner=owner, retirement=retirement)
         except BaseException:
             config.workspaces.clear()
             config.workspaces.update(previous)

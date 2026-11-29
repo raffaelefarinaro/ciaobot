@@ -82,6 +82,30 @@ def test_apply_repoints_only_the_vault_root_and_leaves_notes_alone(tmp_path: Pat
     assert result["operation"] in {p.name.removeprefix("done-").removesuffix(".json") for p in state_dir(install).glob("done-*.json")}
 
 
+@pytest.mark.asyncio
+async def test_apply_reconciles_a_witness_without_copying_it_into_the_rebind(tmp_path: Path) -> None:
+    from ciao.memory_queue_capture import CaptureStore
+    from ciao.memory_queue_maintenance import prepare_queue_retirement
+    from tests.test_memory_queue_maintenance import Clock, stage, workspace, write_registry
+
+    install, _old, new, registry = make_install(tmp_path)
+    runtime = registry.parent
+    work = workspace("retiring", name="work")
+    await stage(CaptureStore(runtime, work, clock=Clock()), work, "event")
+    rows = rows_of(registry)
+    rows[0]["lifetime_id"] = "active"
+    rows[1]["lifetime_id"] = work.lifetime_id
+    write_registry(runtime, json.dumps(rows).encode())
+    with acquire_registry_at(runtime) as owner:
+        prepared = prepare_queue_retirement(owner, work)
+        assert prepared is not None
+        prepared.commit_registry(json.dumps(rows[:1]).encode(), owner=owner, expected=owner.current)
+    plan = review(install, "personal", new)
+    apply(install, "personal", new, token=plan.token)
+    assert rows_of(registry) == [{**rows[0], "vault_root": str(new)}]
+    assert len(list((runtime / "memory-queue").glob(".retired-*"))) == 1
+
+
 def test_refuses_stale_token_without_any_mutation(tmp_path: Path) -> None:
     install, old, new, registry = make_install(tmp_path)
     before = registry.read_bytes()

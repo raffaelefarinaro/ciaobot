@@ -1555,7 +1555,12 @@ async def _run_server_locked(
 
     bind_watch = asyncio.create_task(_mark_bound_when_serving(server, tracker))
     try:
-        await _serve_with_shared_brain(server, config)
+        from ciao.memory_queue_maintenance import retired_queue_maintenance
+
+        async with retired_queue_maintenance(
+            config.state_path.parent, enabled=not getattr(config, "bootstrap_mode", False),
+        ):
+            await _serve_with_shared_brain(server, config)
     except RestartRequested as exc:
         return int(exc.args[0]) if exc.args else RESTART_EXIT_CODE
     except OSError as exc:

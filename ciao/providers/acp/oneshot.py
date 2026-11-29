@@ -20,7 +20,7 @@ from ciao.models import AssistantTextDelta, ResultEvent
 from ciao.providers.acp.connection import AcpConnection, AgentStartError
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.provider import AgentClient
-from ciao.providers.acp.session import AcpSession
+from ciao.providers.acp.session import AcpSession, ModelNotConfirmed
 from ciao.providers.acp.spec import AgentSpec
 from ciao.providers.oneshot import OneShotError
 from ciao.redact import redact_text
@@ -38,6 +38,7 @@ async def run_acp_oneshot(
     model: str,
     env: Mapping[str, str],
     session_meta: Mapping[str, Any] = _NO_META,
+    require_selected_model: bool = False,
 ) -> str:
     """Return the agent's top-level text for one prompt.
 
@@ -74,7 +75,10 @@ async def run_acp_oneshot(
                     session_meta=session_meta,
                 )
                 client.session = session
-                await session.apply(mode="plan", model=model, thinking="")
+                await session.apply(
+                    mode="plan", model=model, thinking="",
+                    require_selected_model=require_selected_model,
+                )
                 text: list[str] = []
                 blocks: list[dict[str, Any]] = [
                     {"type": "text", "text": f"{system_prompt}\n\n{prompt}"},
@@ -90,6 +94,8 @@ async def run_acp_oneshot(
                                 f"{spec.id} one-shot ended without a reply.", transient=False
                             )
                 return "".join(text)
+            except ModelNotConfirmed:
+                raise OneShotError("Could not confirm the selected model.") from None
             except (asyncio.CancelledError, OneShotError):
                 raise
             except Exception as exc:  # noqa: BLE001 — any transport or adapter failure is one fixed detail

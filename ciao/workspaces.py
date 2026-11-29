@@ -19,7 +19,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar, cast
 
 from ciao import provider_registry
 from ciao.claude_trim import coerce_claude_trim
@@ -40,7 +40,12 @@ from ciao.os_support.files import open_fd, replace_file
 from ciao.os_support.locks import lock_exclusive, lock_shared, unlock
 from ciao.os_support.private import is_private_descriptor_strict, make_private_dir
 
+if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
+
 WORKSPACE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+QUEUE_RETIREMENT_WITNESS = "_memory_queue_retirement"
+_QUEUE_RETIREMENT_KEY = re.compile(re.escape(json.dumps(QUEUE_RETIREMENT_WITNESS).encode()) + rb"\s*:")
 _REGISTRY_LOCKS: dict[int, threading.RLock] = {}
 _REGISTRY_LOCKS_GUARD = threading.Lock()
 
@@ -93,6 +98,7 @@ class WorkspaceRegistryOwnership:
         self.closed = False
         self.path = Path(key) / "workspaces.json"
         self.current = _read_registry_bytes(self.path)
+        self._opened = self.current
 
     def __enter__(self) -> WorkspaceRegistryOwnership:
         return self
@@ -101,8 +107,25 @@ class WorkspaceRegistryOwnership:
         self.close()
 
     def replace(self, payload: bytes | None, *, expected: bytes | None) -> None:
+        if payload != expected:
+            self.preserve_queue_retirements(expected=expected)
+        self._replace(payload, expected=expected)
+
+    def preserve_queue_retirements(self, *, expected: bytes | None) -> None:
+        # The witness is only published by the canonical registry serializer.
+        if expected is not None and _QUEUE_RETIREMENT_KEY.search(expected):
+            from ciao.memory_queue_maintenance import preserve_retirement_witnesses
+
+            self._check_current(expected)
+            # Only a witness inherited at claim entry can be reconciled here.
+            preserve_retirement_witnesses(self, reconcile=expected == self._opened)
+
+    def _check_current(self, expected: bytes | None) -> None:
         if self.closed or self.current != expected or _read_registry_bytes(self.path) != expected:
             raise WorkspaceRegistryConflict("workspace registry changed since it was loaded")
+
+    def _replace(self, payload: bytes | None, *, expected: bytes | None) -> None:
+        self._check_current(expected)
         path = self.path
         if payload is None:
             path.unlink(missing_ok=True)
@@ -119,8 +142,9 @@ class WorkspaceRegistryOwnership:
                 os.fsync(stream.fileno())
             replace_file(temp, path)
             self.current = payload
-        finally:
+        except BaseException:
             temp.unlink(missing_ok=True)
+            raise
 
     def close(self) -> None:
         if self.closed:
@@ -215,11 +239,15 @@ def _read_registry_bytes(path: Path) -> bytes | None:
 def replace_workspace_registry(
     config: Any, payload: bytes, *, expected: bytes | None,
     owner: WorkspaceRegistryOwnership,
-) -> None:
+    retirement: PreparedQueueRetirement | None = None,
+) -> bytes:
     """Compare and atomically replace the registry under its interprocess claim."""
     if owner.closed or owner.key != str(Path(config.state_path).resolve().parent):
         raise WorkspaceRegistryConflict("workspace registry ownership is invalid")
+    if retirement is not None:
+        return retirement.commit_registry(payload, owner=owner, expected=expected)
     owner.replace(payload, expected=expected)
+    return payload
 
 
 def registry_rows(data: Any) -> list[dict[str, Any]]:
@@ -380,7 +408,9 @@ def restore_registry_entries(
             if row is None:
                 return False
             if fields is None:
-                if row != expected_row:
+                if {key: value for key, value in row.items() if key != QUEUE_RETIREMENT_WITNESS} != {
+                    key: value for key, value in expected_row.items() if key != QUEUE_RETIREMENT_WITNESS
+                }:
                     return False
             elif not all((key in row) == (key in expected_row) and row.get(key) == expected_row.get(key) for key in fields):
                 return False
@@ -407,6 +437,9 @@ def restore_registry_entries(
             else:
                 rewritten.append(row)
         if changed:
+            for row in rewritten:
+                if isinstance(row, dict):
+                    row.pop(QUEUE_RETIREMENT_WITNESS, None)
             payload = (json.dumps(rewritten, indent=2) + "\n").encode("utf-8")
             try:
                 owner.replace(payload, expected=owner.current)
@@ -471,6 +504,8 @@ def patch_shared_brain_lifetime(config: Any, workspace: str, link: Any, *, owner
     if raw != getattr(config, "_workspace_registry_bytes", None):
         raise WorkspaceRegistryConflict("workspace registry changed before lifetime initialization")
     item["lifetime_id"] = link.lifetime_id
+    for row in registry_rows(data):
+        row.pop(QUEUE_RETIREMENT_WITNESS, None)
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
     replace_workspace_registry(config, payload, expected=raw, owner=owner)
     config._workspace_registry_bytes = payload

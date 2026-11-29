@@ -757,6 +757,115 @@ applies to every provider and caller: a prompt asking for JSON does not
 establish a schema contract. Handle malformed JSON and JSON with the wrong
 shape through the caller's failure path.
 
+One-shot plan mode and an empty working directory do not establish a
+tool-free session. `require_selected_model=True` refuses to send the prompt
+if the adapter cannot confirm the requested model (including resolution of
+a supported tier alias); it does not change tool availability.
+
+#### Memory Queue extraction foundation
+
+`CaptureStore` is separate from the attended memory-pass coordinator. A future
+producer must call it only on a newly observed source event with authoritative
+workspace lifetime, object and event IDs, the event's resolved model route,
+and already selected evidence. Each store requires a persisted
+`WorkspaceConfig.lifetime_id`; its private partition is independent of the
+workspace name and no operation opens another lifetime's receipts. On access
+the partition lock clears its single staging file if a writer died before
+replacement. It does not look at historical files. Duplicate delivery
+returns the first receipt, including the initial privacy decision and route.
+Explicitly private events keep a receipt without evidence. Other evidence is
+bounded and redacted on a best-effort basis; callers still own source selection.
+
+`run_extraction` requires an exact route in an engine-supplied transport
+registry. `unavailable` leaves the capture intact. A durable claim keeps the
+snapshot until settlement and a per-capture process lock prevents overlapping
+dispatch. After a process exit or ambiguous timeout, the next invocation may
+make one recovery attempt using the same snapshot, route, and request ID.
+Only the current attempt can settle and stage proposals. If the retry budget
+is exhausted, `interrupted` retains the evidence for reconciliation. Remote
+deduplication after uncertain delivery requires the registered transport to
+honor the request ID; it is not provided by the local lock. There is no
+application operation.
+If cancellation wins before control enters the transport, the worker restores
+the attempt budget under the capture lease before releasing it.
+
+Register an adapter only once it can exclude native tools, MCP, and executable
+hooks or extensions **before** evidence enters the session and confirm the
+selected model. The worker's typed callback and output validator cannot provide
+that guarantee inside an agent process. The current production registry is
+unwired. The existing attended extraction and upgrade behavior are unchanged.
+
+`CaptureStore.groups()` is the internal, lifetime-scoped review projection: the
+group ID identifies a workspace lifetime and source object (including source kind); each
+entry keeps the event identity and the proposal's stable ID and revision.
+Approve only marks `approved_unapplied`; `record_applied` separately records
+success from a trusted future apply path. A stale write is refused unless it
+repeats the last matching decision. This does not replace the existing PWA
+proposal-file or Unsure feeds.
+
+`CaptureStore.sweep()` archives only unresolved inferred proposals in its partition
+at least seven days after the latest qualifying evidence and only with a
+successful low-value care result for that exact revision. Adding a distinct,
+same-workspace evidence capture advances the revision, invalidates care, and
+preserves any explicit or conflicting protection from the linked source.
+Unavailable and failed care do not establish eligibility. Explicit,
+conflicting, snoozed and approved-unapplied proposals are exempt; a due snooze
+returns to pending and needs a fresh care review. Thirty days after actual
+archive, statement text and supporting evidence references are dropped.
+Dismissed and applied decision records and existing Changes/undo history are
+outside this retention path. There is no scheduled invocation yet, and no
+upgrade migration for the undeployed prototype format.
+
+Retired-lifetime maintenance is separate from active queue reads. The workspace
+archive route prepares a private intent only for an existing partition whose
+active lifetime matches the persisted registry. The route holds the app edit
+lock, linked checkout claims and the registry claim, in that order. Both
+archive and maintenance take the registry claim before the queue root lock
+and take the partition lock last when mutating receipts.
+
+The archive's final unregister publishes the witness in the same atomic
+registry replacement, after the folder, schedule, chat and webhook steps.
+A failure before replacement follows normal archive compensation. Once
+replacement succeeds, a directory flush failure leaves the archive committed
+in the running engine and leaves the witness for recovery. The next fresh
+registry claim confirms only the exact witnessed replacement and flushes the
+registry directory before publishing a private receipt. An active lifetime
+discards an abandoned or rolled-back intent. Registry absence and synced
+`archive.json` cannot confirm retirement.
+
+`WorkspaceRegistryOwnership.replace` accounts for current witnesses before
+overwriting the registry; each needs a durable receipt matching its transaction
+and exact registry digest. If an intent is missing or unreadable and there is
+no matching receipt, the writer is refused and the witnessed bytes stay in
+place for recovery. Writers that copy registry rows omit the witness from
+their new payload. Restore registers a fresh lifetime.
+
+Whole-install relocation rewrites the registry under that same guard after
+the engine stops and the install is renamed. It claims the runtime at its
+current location, including an external runtime that did not move. Detached
+moves use the service's runtime setting or `<workspace>/.runtime`; app moves
+use the pointer's runtime. Workspace `.env` cannot override either. On Linux
+the manual worker reads systemd's loaded environment as an assignment array
+and checks the service MainPID's kernel `fdinfo` record for the exclusive
+flock on the expected runtime lock inode. After repointing it rechecks the
+loaded binding before starting the unit. Forward and rollback startup both
+require that flock proof for the current MainPID and a matching HTTP startup ID.
+Linux shutdown requires a stopped systemd unit with no main or control PID
+and a free runtime flock. An unrelated HTTP listener cannot block restoring
+the folder and service definition, but cannot confirm a healthy restart either.
+Environment injection sources the mover cannot verify are refused. If the
+rewrite is refused, the existing move rollback puts the install back and
+uses the source runtime for any reverse rewrite. A Linux move launched as
+root performs the registry step as the service account.
+
+`sweep_retired_queues` reconciles pending intents, then checks the current
+registry and validates the whole retired partition before changing any row.
+The engine runs it off-loop at serving startup and hourly outside bootstrap.
+It keeps retired snoozes intact, uses the same due dates, and reports only
+counts. When a later row fails, the report counts completed writes and marks
+the partition deferred for retry. Active sweeps, extraction and application
+are not scheduled by this lifecycle.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the

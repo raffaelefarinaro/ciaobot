@@ -30,6 +30,7 @@ Scenario JSON (every key optional):
 - ``delete_error``: fail ``session/delete`` with that message.
 - ``new_hang``: never answer ``session/new`` (the request blocks until the client goes away).
 - ``config_error``: fail ``session/set_config_option`` with that message.
+- ``config_set_response``: config options returned after setting an option.
 - ``stderr``: lines written to stderr at startup.
 - ``initialize_delay_ms``: sleep before answering ``initialize``.
 - ``exit_during_initialize``: exit 1 when ``initialize`` arrives.
@@ -197,7 +198,9 @@ class FakeAgent:
             raise acp.RequestError(-32602, str(self.scenario["config_error"]))
         from acp.schema import SetSessionConfigOptionResponse
         return SetSessionConfigOptionResponse.model_validate(
-            {"configOptions": self.scenario.get("config_options", [])})
+            {"configOptions": self.scenario.get(
+                "config_set_response", self.scenario.get("config_options", []),
+            )})
 
     async def close_session(self, session_id: str, **kwargs: Any) -> Any:
         self.log("session/close", {"sessionId": session_id})

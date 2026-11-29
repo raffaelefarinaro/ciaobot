@@ -617,7 +617,9 @@ def _forward(
             moved = True
             _advance(op, root, "rewriting")
             for old in paths.source_spellings():
-                workspace_move.rewrite_workspace_state(target, old, str(target))
+                workspace_move.rewrite_workspace_state(
+                    target, old, str(target), registry_runtime=paths.runtime_for(target),
+                )
             workspace_move.copy_claude_sessions(source, target, home=claude_home)
             for old in paths.source_spellings():
                 workspace_move.rekey_claude_json(old, str(target), home=claude_home)
@@ -707,7 +709,8 @@ def _rewrite_back(paths: _Paths, errors: list[str]) -> None:
     as the one resolved source spelling (the same folder)."""
     try:
         workspace_move.rewrite_workspace_state(
-            paths.source, str(paths.target), str(paths.source)
+            paths.source, str(paths.target), str(paths.source),
+            registry_runtime=paths.runtime_for(paths.source),
         )
     except Exception as exc:  # noqa: BLE001
         errors.append(f"rewriting the folder's paths back: {exc}")
