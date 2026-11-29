@@ -34,6 +34,13 @@ export const Normal: Story = {
 }
 export const Destructive: Story = {
   args: { title: 'Delete task', message: 'Delete this task permanently? This cannot be undone.', confirmLabel: 'Delete', destructive: true },
+  play: async ({ canvas, userEvent }) => {
+    await waitFor(() => expect(canvas.getByRole('button', { name: 'Cancel' })).toHaveFocus())
+    const status = canvas.getByText(/Waiting for an answer/)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(status.textContent).toContain('Result: false'))
+    await waitFor(() => expect(canvas.queryByRole('dialog')).toBeNull())
+  },
 }
 export const Reason: Story = {
   args: { ...Destructive.args, withReason: true },

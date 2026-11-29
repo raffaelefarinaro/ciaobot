@@ -7,9 +7,13 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
   page.on('request', request => {
     if (/\/assets\/ChatSearchDialog-[^/]+\.js/.test(new URL(request.url()).pathname)) searchChunks.push(request.url())
   })
-  await page.route('**/api/chats/search', route => route.fulfill({
-    json: { items: [], next_cursor: null, skipped_large_transcripts: false },
-  }))
+  const cursors: (string | undefined)[] = []
+  await page.route('**/api/chats/search', route => {
+    cursors.push(route.request().postDataJSON().cursor)
+    return route.fulfill({
+      json: { items: [], next_cursor: cursors.length === 1 ? 'second' : null, skipped_large_transcripts: false },
+    })
+  })
   await page.route('**/api/projects', async route => {
     const response = await route.fetch()
     const projects = await response.json()
@@ -30,7 +34,9 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
   await expect(dialog).toBeVisible()
   expect(searchChunks).toHaveLength(1)
   await dialog.getByRole('combobox').fill('storybook launch')
-  await expect(dialog.getByText('No matching chats.')).toBeVisible()
+  await expect(dialog.getByText(/^No literal matches\./)).toBeVisible()
+  expect(cursors).toEqual([undefined, 'second'])
+  await expect(dialog.getByRole('button', { name: 'Check next batch' })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Ask Ciaobot to look' }).click()
   await expect(page).toHaveURL(/\/chat\/search-draft$/)
   await expect(page.locator(COMPOSER)).toHaveValue(/storybook launch/)
@@ -83,10 +89,16 @@ for (const width of [390, 195]) {
     const ask = dialog.getByRole('button', { name: 'Ask Ciaobot to look' })
     await expect(ask).toBeVisible()
     const close = dialog.getByRole('button', { name: 'Close' })
-    const box = await close.boundingBox()
-    expect(box!.width).toBeGreaterThanOrEqual(44)
-    expect(box!.height).toBeGreaterThanOrEqual(44)
+    const clear = dialog.getByRole('button', { name: 'Clear search' })
+    for (const control of [close, clear]) {
+      const box = await control.boundingBox()
+      expect(box!.width).toBeGreaterThanOrEqual(44)
+      expect(box!.height).toBeGreaterThanOrEqual(44)
+    }
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await clear.click()
+    await expect(dialog.getByRole('combobox')).toBeFocused()
+    await expect(dialog.getByRole('combobox')).toHaveValue('')
     await page.keyboard.press('Escape')
     await expect(opener).toBeFocused()
   })

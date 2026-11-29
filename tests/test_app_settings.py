@@ -135,7 +135,6 @@ def test_update_persists_and_roundtrips(tmp_path):
         "log_level": "debug",
         "backup_enabled": True,
         "backup_paused": False,
-        "resume_after_restart": True,
     }
     # Fresh instance sees the persisted value.
     assert AppSettingsStore(path).settings.log_level == "debug"
@@ -157,17 +156,14 @@ def test_a_persisted_dev_mode_key_is_ignored_and_dropped_on_next_save(tmp_path):
     assert saved["log_level"] == "debug"
 
 
-def test_resume_after_restart_defaults_on_and_round_trips(tmp_path):
+def test_saved_restart_resume_opt_out_is_ignored_and_dropped_on_save(tmp_path):
     path = tmp_path / "app_settings.json"
+    path.write_text('{"resume_after_restart": false, "log_level": "debug"}')
     store = AppSettingsStore(path)
-    assert store.settings.resume_after_restart is True
-
-    store.update({"resume_after_restart": False})
-    assert json.loads(path.read_text())["resume_after_restart"] is False
-    assert AppSettingsStore(path).settings.resume_after_restart is False
-
-    with pytest.raises(ValueError, match="must be a boolean"):
-        store.update({"resume_after_restart": "no"})
+    assert not hasattr(store.settings, "resume_after_restart")
+    assert store.settings.log_level == "debug"
+    store.update({"theme": "dark"})
+    assert "resume_after_restart" not in json.loads(path.read_text())
 
 
 def test_update_rejects_a_non_string_value(tmp_path):
@@ -276,7 +272,6 @@ def test_provider_routine_models_persist_and_apply(tmp_path):
     assert json.loads(path.read_text()) == {
         "backup_enabled": True,
         "backup_paused": False,
-        "resume_after_restart": True,
         "provider_insights_models": {"opencode": "anthropic/claude-sonnet-4-6"},
         "provider_default_thinking": {"claude": "high"},
     }
@@ -406,7 +401,6 @@ def test_server_settings_default_and_apply(tmp_path):
         {"pwa_host": "not a host!"},
         {"log_level": "chatty"},
         {"app_repo": "relative/checkout"},
-        {"resume_after_restart": "yes"},
     ],
 )
 def test_server_settings_reject_bad_values(tmp_path, change):
@@ -458,11 +452,11 @@ def test_a_rejected_patch_applies_none_of_its_keys(tmp_path):
     store = AppSettingsStore(path)
 
     with pytest.raises(ValueError):
-        store.update({"resume_after_restart": False, "pwa_host": "bad host"})
+        store.update({"backup_enabled": False, "pwa_host": "bad host"})
 
-    assert store.settings.resume_after_restart is True
+    assert store.settings.backup_enabled is True
     store.update({"log_level": "debug"})
-    assert AppSettingsStore(path).settings.resume_after_restart is True
+    assert AppSettingsStore(path).settings.backup_enabled is True
 
 
 def test_the_import_runs_once_even_when_there_is_nothing_to_import(tmp_path):

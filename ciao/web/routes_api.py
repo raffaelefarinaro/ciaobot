@@ -6352,7 +6352,6 @@ _ROUTINES_SETTINGS_KEYS = frozenset({
     "pwa_host",
     "log_level",
     "app_repo",
-    "resume_after_restart",
 })
 
 
@@ -6382,8 +6381,6 @@ def _routines_payload(config, app_settings) -> dict:
         "pwa_host": s.pwa_host,
         "log_level": s.log_level,
         "app_repo": s.app_repo,
-        # Settings → General: resume a chat whose turn a restart cut off (#2128).
-        "resume_after_restart": s.resume_after_restart,
         "server_defaults": {
             "pwa_host": DEFAULT_PWA_HOST,
             "log_level": DEFAULT_LOG_LEVEL,

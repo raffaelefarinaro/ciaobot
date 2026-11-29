@@ -2054,7 +2054,6 @@ async function confirmDeleteChat(chatId: string) {
   if (!await askConfirm('Delete this chat permanently? It cannot be recovered.', {
     title: 'Delete chat',
     confirmLabel: 'Delete chat',
-    destructive: true,
   })) return
   try {
     await store.deleteChat(chatId)
@@ -2546,12 +2545,17 @@ async function confirmDeleteChat(chatId: string) {
     overflow: hidden;
   }
 
+  /* An open menu owns the row's action slots for as long as it is open. Opening
+     it moves focus into portalled content, so the header is neither hovered nor
+     focus-within; restoring only ⋯ would collapse + and drag the anchor 44px
+     right, taking the menu with it. Reserve both, exactly as hover does. */
   .project-header:hover .project-actions-btn,
   .project-header:focus-within .project-actions-btn,
   .project-actions-btn:focus,
   .project-actions-btn[data-state='open'],
   .project-header:hover .add-chat-btn,
   .project-header:focus-within .add-chat-btn,
+  .project-header:has(.project-actions-btn[data-state='open']) .add-chat-btn,
   .add-chat-btn:focus {
     width: var(--touch);
     min-width: var(--touch);

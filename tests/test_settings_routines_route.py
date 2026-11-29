@@ -165,19 +165,13 @@ def test_patch_applies_provider_default_models(tmp_path):
     }
 
 
-def test_resume_after_restart_is_read_and_patched(monkeypatch, tmp_path):
+def test_retired_restart_resume_setting_is_not_exposed_or_accepted(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, _config = _make_client(tmp_path)
-    assert client.get("/api/settings/routines").json()["resume_after_restart"] is True
+    assert "resume_after_restart" not in client.get("/api/settings/routines").json()
 
     resp = client.patch(
         "/api/settings/routines", json={"resume_after_restart": False}
-    )
-    assert resp.status_code == 200
-    assert resp.json()["resume_after_restart"] is False
-
-    resp = client.patch(
-        "/api/settings/routines", json={"resume_after_restart": "off"}
     )
     assert resp.status_code == 400
 

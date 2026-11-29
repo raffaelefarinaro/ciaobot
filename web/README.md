@@ -7,7 +7,7 @@ recorded schedule, loop and webhook turns. Usage counts user-confirmed Queue
 notes from committed receipts in the selected period. The count does not include
 Care, skill edits, unresolved attempts, or pre-Queue history.
 
-The sidebar's **Search chats** dialog searches saved titles and visible transcript text in the selected workspace. It sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on each row, and opens archived results through the existing read-only chat flow. Search results are fetched a page at a time; an empty bounded page says when more chats remain and offers the next batch. When there are no displayed matches, **Ask Ciaobot to look** creates a separate, editable unsent draft in the owning workspace. The draft asks the agent to use workspace-scoped chat list/read commands, try related words and cite candidates; it does not claim a semantic index or automatic exhaustive search. Creation failure keeps the query, and a navigation or workspace change during creation leaves the saved draft in its original workspace without navigating back. A populated Home composer or staged attachment also prevents automatic navigation, preserving that Home draft.
+The sidebar's **Search chats** dialog searches saved titles and visible transcript text in the selected workspace. It sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on each row, and opens archived results through the existing read-only chat flow. It follows each continuation cursor automatically, showing matches as they arrive and retrying from the failed request on demand. After a completed literal search with no matches, **Ask Ciaobot to look** creates a separate, editable unsent draft in the owning workspace. The draft asks the agent to use workspace-scoped chat list/read commands, try related words and cite candidates; it does not claim a semantic index or automatic exhaustive search. Creation failure keeps the query, and a navigation or workspace change during creation leaves the saved draft in its original workspace without navigating back. A populated Home composer or staged attachment also prevents automatic navigation, preserving that Home draft.
 The dialog is loaded on first open and then kept mounted so its normal focus restoration still applies; Home does not fetch its code on startup.
 An attended search creation never shares its result with a Home creation: a Home request waits and creates its own chat. If saving the local search draft fails, a retry in the same browser session checks the unfinished chat and its server history before reusing it; it refuses a changed or mounted chat, or a draft, staged attachments or messages added in the meantime. This is a fresh read, not an atomic cross-device lock.
 
@@ -756,13 +756,17 @@ heading bars and project indentation as the loaded sidebar.
 - **Native file drops.** The Mac app on its own engine offers **Attach a copy**
   and **Use in place**. Copy is the default outside an explicit zone; folders
   only work in place. Drop zones show the result before the drop and do not
-  intercept page input. A named picker provides the same in-place action
-  without drag. A browser or an app connected to another host offers copy
-  only; the [native bridge](../mac/docs/reference.md) and
+  intercept page input. One paperclip **Attach** button in the composer opens a
+  menu with both choices: **Attach a copy** uploads, and **Use in place** opens
+  the app's picker for the same path action without drag. A browser or an app
+  connected to another host offers copy only, with the paperclip opening its
+  file picker directly; the [native bridge](../mac/docs/reference.md) and
   [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
-  An in-place chip labels that no copy was made. Warn that outside paths
-  are shared with the agent and read under the chat's permission mode;
-  use the specific secrets-folder notice for known credential folders.
+  An in-place chip labels that no copy was made and names an outside path in
+  its tooltip; an ordinary successful in-place attachment raises no toast, and
+  the credentials-folder warning still does. Reading an outside path still
+  follows the chat's permission mode; use the specific secrets-folder notice
+  for known credential folders.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
   work rather than timing it: `knownPathRulesBuildCount()` says how often the
@@ -894,8 +898,7 @@ heading bars and project indentation as the loaded sidebar.
   and an "Up to date" status when nothing is in progress), then the
   capability-help section linking to the public feature guide, then Use Ciaobot
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
-  by default), Resume after restart (`settings/SettingsRestartResume.vue`, the `resume_after_restart` routine setting), Start at sign-in and Open
-  source. Appearance is
+  by default), Start at sign-in and Open source. Appearance is
   the Appearance card alone: Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
@@ -974,6 +977,7 @@ establish:
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
 | `managed-memory-queue.spec.ts` | At 390px, approval and cancel do not publish a note; a separate confirmation submits the displayed revision and body, and an uncertain publication can be checked with the same request. |
 | `sidebar-overflow.spec.ts` | That the sidebar's chat list never scrolls sideways, with project rows idle or hovered. |
+| `sidebar-project-menu-anchor.spec.ts` | That an open project ⋯ menu keeps its anchor while the row loses hover or, opened from the keyboard, focus: opening moves focus into portalled content, so the header is neither hovered nor focus-within, and a fine-pointer row that collapsed only + would drag its trigger and the menu 44px sideways. Measured as relative boxes with the pointer moved away and the menu still open, for pointer and keyboard, plus the touch row's 44px controls. |
 | `narrow-viewport.spec.ts` | Layout at 390px. jsdom has no layout engine: every rect is 0x0 and `scrollWidth` is always 0, so neither the unbreakable-flex-child trap nor a tap target under `--touch: 44px` is visible from a mount. The memory-insight journey also measures the row that carries a second control (the retry beside the open control), which is the one place a row can grow past the pane. Selecting a reply measures the opposite case: the action footer is not in the layout until the message is selected, and selection must leave the transcript's `scrollTop` alone; the fixture's opt-in `comment` shape then measures that the selected card's accent outline does not bleed across the turn gap onto the comment-reference card below it. Structured question cases measure the always-visible, hit-testable answer footer and usable scroll region at portrait, landscape and enlarged text, and check composer/keyboard focus. |
 | `browser-zoom.spec.ts` | Reflow under page zoom and at the largest in-app font scale, and that the viewport meta never disables pinch zoom. |
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |

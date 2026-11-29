@@ -43,6 +43,25 @@ export const AcpUsage: Story = {
     expect(meter.textContent).toContain('2.5% used')
     expect(meter.getAttribute('title')).toBe('25k of 1M tokens')
     expect(canvas.getByRole('button', { name: 'Compact' })).toBeTruthy()
+
+    // The heading and its quiet action share one type line: the same font box
+    // top and height, so only weight and colour tell them apart.
+    const textBox = (element: Element) => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const rect = range.getBoundingClientRect()
+      return { top: rect.top, height: rect.height }
+    }
+    const heading = textBox(canvas.getByRole('heading', { name: 'Context' }))
+    const action = textBox(canvas.getByRole('button', { name: 'Compact' }))
+    expect(Math.abs(heading.top - action.top)).toBeLessThan(1)
+    expect(Math.abs(heading.height - action.height)).toBeLessThan(1)
+
+    // Always loaded's one label line means its chevron centres on the row.
+    const summary = canvas.getByText('Always loaded').closest('summary')!
+    const row = summary.getBoundingClientRect()
+    const chevron = summary.querySelector('.agent-context-chevron')!.getBoundingClientRect()
+    expect(Math.abs(chevron.top + chevron.height / 2 - (row.top + row.height / 2))).toBeLessThan(1)
   },
 }
 export const Compacting: Story = {

@@ -171,9 +171,9 @@ describe('two ChatPanels on screen', () => {
     await flushPromises()
 
     const png = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
-    const input = a.find('.image-btn input').element as HTMLInputElement
+    const input = a.find('.composer-attach-input').element as HTMLInputElement
     Object.defineProperty(input, 'files', { value: [png], configurable: true })
-    await a.find('.image-btn input').trigger('change')
+    await a.find('.composer-attach-input').trigger('change')
     await a.find('textarea.chat-input').setValue('hi')
 
     expect(upload).toHaveBeenCalled()

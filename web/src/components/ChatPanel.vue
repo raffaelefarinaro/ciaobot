@@ -1259,22 +1259,15 @@
                  and a menu to open it in Automations or stop it. Renders nothing
                  when the chat has no loop. -->
             <ChatLoopChip :chat-id="chat.chat_id" :archived="chat.archived" />
-            <label class="image-btn" :title="dropHostKind === 'native' ? 'Attach a copy of files' : 'Attach files'" :aria-label="dropHostKind === 'native' ? 'Attach a copy of files' : 'Attach files'">
-              <input type="file" multiple hidden @change="handleFileSelect" />
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-            </label>
-            <!-- The keyboard path to "Use in place": only the Mac app on its own
-                 engine can hand over a path, so only there is it shown. -->
-            <button
-              v-if="dropHostKind === 'native'"
-              type="button"
-              class="image-btn in-place-btn"
-              title="Use a file or folder in place: the agent gets its path, nothing is copied"
-              aria-label="Use a file or folder in place (path only, nothing copied)"
-              @click="pickInPlace"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 14h6"/><path d="M13.5 11.5 16 14l-2.5 2.5"/></svg>
-            </button>
+            <input ref="attachInput" class="composer-attach-input" type="file" multiple hidden @change="handleFileSelect" />
+            <!-- One paperclip for both ways in: a copy uploads, use in place
+                 hands over a path. A browser cannot see a path, so it stays a
+                 direct file picker there. -->
+            <ComposerAttachButton
+              :in-place-available="dropHostKind === 'native'"
+              @copy="openAttachPicker"
+              @in-place="pickInPlace"
+            />
             <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
               :chat-id="chatId"
@@ -1498,6 +1491,7 @@ import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
+import ComposerAttachButton from './ComposerAttachButton.vue'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -1775,6 +1769,12 @@ const canSend = computed(() => !modeWritePending.value && hasComposerContent.val
 // button queues/sends the draft.
 const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
 const composerBarEl = ref<HTMLElement | null>(null)
+// The one hidden picker both the Attach menu's copy choice and the browser's
+// direct Attach button open.
+const attachInput = ref<HTMLInputElement | null>(null)
+function openAttachPicker(): void {
+  attachInput.value?.click()
+}
 const primaryActionTitle = computed(() => {
   if (showStopAction.value) return 'Stop'
   if (modeWritePending.value) return 'Wait for the permission mode to save'

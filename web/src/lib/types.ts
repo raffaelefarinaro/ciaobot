@@ -957,7 +957,6 @@ export interface RoutineSettings {
   app_repo?: string
   // Settings → General: a chat whose turn a restart or crash cut off gets one
   // "Continue after restart" turn at the next start. Missing = on.
-  resume_after_restart?: boolean
   server_defaults?: {
     pwa_host: string
     log_level: string

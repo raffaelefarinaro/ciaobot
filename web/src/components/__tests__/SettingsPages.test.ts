@@ -127,7 +127,7 @@ describe('Settings pages', () => {
     try {
       const urls = calledUrls(home.get)
       expect(urls).toContain('/api/package/status')
-      expect(urls).toContain('/api/settings/routines')
+      expect(urls).not.toContain('/api/settings/routines')
       expect(urls).not.toContain('/api/auth/settings')
       expect(urls).not.toContain('/api/local/status')
     } finally {

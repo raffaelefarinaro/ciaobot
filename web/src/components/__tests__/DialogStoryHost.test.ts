@@ -29,14 +29,18 @@ describe('dialog story singleton lifecycle', () => {
     }
   })
 
-  it('opens after the real host mounts and reports production Enter behavior', async () => {
+  it('opens after the real host mounts and lets the focused Cancel action cancel', async () => {
     const wrapper = host()
     await flushPromises()
     const cancel = document.querySelector<HTMLButtonElement>('.confirm-action--cancel')!
     expect(document.activeElement).toBe(cancel)
-    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    // jsdom does not generate the native click for Enter. The browser story
+    // exercises that activation; here ensure the key is not intercepted.
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    expect(cancel.dispatchEvent(enter)).toBe(true)
+    cancel.click()
     await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toBe('Result: true')
+    expect(wrapper.get('[role="status"]').text()).toBe('Result: false')
     expect(pendingConfirm.value).toBeNull()
   })
 

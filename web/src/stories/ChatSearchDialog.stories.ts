@@ -48,7 +48,7 @@ export const NoMatches: Story = {
   play: async () => {
     await userEvent.click(screen.getByRole('button', { name: 'Search chats' }))
     await userEvent.type(screen.getByRole('combobox'), 'storybook query')
-    await waitFor(() => expect(screen.getByText('No matching chats.')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText(/^No literal matches\./)).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Ask Ciaobot to look' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
   },

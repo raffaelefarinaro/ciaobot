@@ -664,6 +664,22 @@ describe('SettingsWorkspaceModels', () => {
     expect(form().default_provider).toBe('claude')
   })
 
+  it('labels the default harness choices with their CLI names and retains other registry options', async () => {
+    store.workspaceProviderOptions = [
+      { value: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code' },
+      { value: 'opencode', label: 'OpenCode', short_label: 'OpenCode' },
+      { value: 'codex', label: 'OpenAI (via Codex)', short_label: 'Codex' },
+      { value: 'example', label: 'Example CLI' },
+    ]
+    const view = await mountCard()
+    const group = view.get('[role="radiogroup"]')
+    expect(view.get(`#${group.attributes('aria-labelledby')}`).text()).toBe('Default harness')
+    const options = group.findAll('[role="radio"]')
+    expect(options.map(option => option.text())).toEqual(['Claude Code', 'OpenCode', 'Codex', 'Example CLI'])
+    await options[2].trigger('click')
+    expect(form().default_provider).toBe('codex')
+  })
+
   it('edits make the form dirty and Discard restores', async () => {
     const view = await mountCard()
     expect(admin.workspaceDirty(form())).toBe(false)
