@@ -1718,7 +1718,7 @@ def _link_folder_in_peer(install, folder):
 def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_path, monkeypatch):
     import multiprocessing
     from contextlib import asynccontextmanager
-    from ciao import repo_link, shared_brain
+    from ciao import shared_brain
 
     stale, _, _ = _client(tmp_path)
     folder = _away(tmp_path)
@@ -1743,10 +1743,7 @@ def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_pa
         pytest.fail("Git validation ran on an ordinary folder")
 
     monkeypatch.setattr(shared_brain, "_checkout_claim", after_peer_commit)
-    for module, seam in ((repo_link, "_git"), (shared_brain, "validate_repo_path"),
-                         (shared_brain, "_link_origin"), (shared_brain, "_git"),
-                         (shared_brain, "_git_async"), (shared_brain, "run_git")):
-        monkeypatch.setattr(module, seam, unexpected_git)
+    monkeypatch.setattr(shared_brain, "_checkout_origin", unexpected_git)
 
     payload = {"shared_brains": [{"path": str(alias), "kind": "git"}]}
     response = stale.patch("/api/workspaces/work", json=payload)
@@ -1758,26 +1755,26 @@ def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_pa
 
 
 def test_git_discovery_runs_under_checkout_and_registry_ownership(tmp_path, monkeypatch):
-    from ciao import repo_link, shared_brain
+    from ciao import shared_brain
     from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
 
     monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
     client, config, _ = _client(tmp_path)
     checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
-    original = repo_link._git
+    original = shared_brain._checkout_origin
     observed = []
 
-    def discovery(path, *args):
-        observed.append(path)
+    def discovery(path):
+        observed.append(Path(path))
+        with pytest.raises(WorkspaceRegistryBusy), shared_brain.checkout_claims_nowait([path], config):
+            pytest.fail("checkout claim was free at Git discovery")
         with pytest.raises(WorkspaceRegistryBusy):
-            with shared_brain.checkout_claims_nowait([str(path)], config):
-                pytest.fail("checkout claim was free at Git discovery")
-        with pytest.raises(WorkspaceRegistryBusy):
-            with acquire_workspace_registry(config):
-                pytest.fail("registry claim was free at Git discovery")
-        return original(path, *args)
+            owner = acquire_workspace_registry(config)
+            owner.close()
+            pytest.fail("registry claim was free at Git discovery")
+        return original(path)
 
-    monkeypatch.setattr(repo_link, "_git", discovery)
+    monkeypatch.setattr(shared_brain, "_checkout_origin", discovery)
     response = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout), "kind": "git"}]})
     assert response.status_code == 200, response.text
     assert observed == [checkout.resolve()]

@@ -725,6 +725,90 @@ async def test_update_row10_merge_failed_leaves_head(pair: SimpleNamespace) -> N
 
 
 @pytest.mark.asyncio
+async def test_fast_forward_preserves_ignored_file_and_head(pair: SimpleNamespace) -> None:
+    (pair.clone / ".git" / "info" / "exclude").write_text("local-settings.md\n", encoding="utf-8")
+    ignored = pair.clone / "local-settings.md"
+    ignored.write_text("keep this local file\n", encoding="utf-8")
+    assert git(pair.clone, "status", "--porcelain", "--ignored") == "!! local-settings.md"
+    head = git(pair.clone, "rev-parse", "HEAD")
+    remote_tip = push_from_seed(pair, "local-settings.md")
+
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+
+    _assert_result(result, "failed", "merge_failed")
+    assert git(pair.clone, "rev-parse", "HEAD") == head
+    assert git(pair.clone, "rev-parse", "origin/main") == remote_tip
+    assert ignored.read_text(encoding="utf-8") == "keep this local file\n"
+
+
+@pytest.mark.asyncio
+async def test_tracking_ref_lock_failure_leaves_head_and_can_retry(pair: SimpleNamespace) -> None:
+    config = FakeConfig(pair.root)
+    link = link_of(pair.clone)
+    head = git(pair.clone, "rev-parse", "HEAD")
+    remote_tip = push_from_seed(pair, "new-note.md")
+    lock = pair.clone / ".git" / "refs" / "remotes" / "origin" / "main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+
+    try:
+        _assert_result(await sb.update_brain(link, config), "failed", "fetch_failed")
+        assert git(pair.clone, "rev-parse", "HEAD") == head
+        assert git(pair.clone, "rev-parse", "origin/main") == head
+        # Objects were already imported, but the tracking ref's compare-and-set failed.
+        assert git(pair.clone, "cat-file", "-t", remote_tip) == "commit"
+        assert not (pair.clone / ".git" / sb._FETCH_STAMP).exists()
+    finally:
+        lock.unlink()
+
+    _assert_result(await sb.update_brain(link, config), "updated", "")
+    assert git(pair.clone, "rev-parse", "HEAD") == remote_tip
+    assert git(pair.clone, "rev-parse", "origin/main") == remote_tip
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_git_dir", [False, True], ids=["worktree", "git-dir"])
+@pytest.mark.parametrize("replace_after", ["fetch", "unbundle", "update-ref", "pre_merge"])
+async def test_same_origin_and_tip_replacement_cannot_receive_an_offline_write(
+    pair: SimpleNamespace, monkeypatch, replace_git_dir: bool, replace_after: str,
+) -> None:
+    replaced = pair.clone / ".git" if replace_git_dir else pair.clone
+    replacement = pair.root / "replacement"
+    shutil.copytree(replaced, replacement)
+    old_tip = git(pair.clone, "rev-parse", "HEAD")
+    push_from_seed(pair, "new-note.md")
+    original = sb.run_git
+    swapped = False
+    upstream_checks = 0
+
+    async def replace_at_seam(workspace, *args, timeout=None, env=None):
+        nonlocal swapped, upstream_checks
+        if workspace == pair.clone and swapped:
+            assert not {"unbundle", "update-ref", "merge"}.intersection(args), args
+        result = await original(workspace, *args, timeout=timeout, env=env)
+        if workspace == pair.clone and "--symbolic-full-name" in args:
+            upstream_checks += 1
+        if not swapped and (
+            replace_after in args
+            or (replace_after == "pre_merge" and upstream_checks == 2)
+        ):
+            replaced.rename(pair.root / "original")
+            replacement.rename(replaced)
+            swapped = True
+        return result
+
+    monkeypatch.setattr(sb, "run_git", replace_at_seam)
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+
+    assert swapped
+    _assert_result(result, "failed", "moved")
+    assert git(pair.clone, "remote", "get-url", "origin") == GITHUB_URL
+    assert git(pair.clone, "rev-parse", "HEAD") == old_tip
+    assert git(pair.clone, "rev-parse", "origin/main") == old_tip
+    assert not (pair.clone / ".git" / sb._FETCH_STAMP).exists()
+
+
+@pytest.mark.asyncio
 async def test_update_never_runs_a_rewriting_git_command(pair: SimpleNamespace, monkeypatch) -> None:
     calls = record_git(monkeypatch)
     push_from_seed(pair, "remote.md")

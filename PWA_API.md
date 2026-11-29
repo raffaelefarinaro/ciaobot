@@ -854,9 +854,10 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # cannot be approved by a stale form. The persisted exact destination is checked
 # before each fetch. A private temporary Git repository fetches the tracked
 # branch with no checkout config, HTTPS redirects, user Git rewrites or SSH
-# aliases. It only downloads history if the branch tip changed. A local bundle
-# import and an offline fast-forward update the
-# checkout. Other remote-tracking branches are not refreshed.
+# aliases. It only downloads history if the branch tip changed. The offline
+# import rechecks the same checkout and Git directory before each write. A
+# fast-forward leaves colliding ignored files intact and refuses the merge.
+# Other remote-tracking branches are not refreshed.
 # `enabled` (boolean, default true;
 # a save that omits it on a retained row keeps its value) turns the brain off for
 # chats and the memory pass without removing it. Ciaobot never claims that cloud sync finished.

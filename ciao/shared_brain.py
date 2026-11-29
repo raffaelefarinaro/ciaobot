@@ -18,11 +18,11 @@ import stat
 import subprocess
 import tempfile
 import unicodedata
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Literal, TypedDict
+from typing import Any, Iterator, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from ciao import job_runs
@@ -816,6 +816,8 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
                     if owner is not None:
                         owner.close()
                 result = await _update_unlocked(config, Path(key), [link, *registrations])
+        except folder_io.FolderChanged:
+            result = _result("failed", "moved")
         except OSError:
             result = _result("failed", "lock_unavailable")
     _last_update[key] = result
@@ -852,26 +854,49 @@ def _same_registration(row: dict[str, Any], link: SharedBrainLink) -> bool:
     )
 
 
-def _stamp_fetch(folder: Path) -> None:
-    fd, _ = folder_io.open_chain("/", (*folder.parts[1:], ".git", _FETCH_STAMP))
-    try:
-        stamp = os.open(
-            _FETCH_STAMP, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=fd,
-        )
+@dataclass(frozen=True, slots=True)
+class _CheckoutPin:
+    folder: Path
+    git_fd: int
+    chain: list[folder_io.DirectoryIdentity]
+
+    def verify(self) -> None:
+        folder_io.revalidate_chain("/", (*self.folder.parts[1:], ".git", "."), self.chain)
+
+
+@contextmanager
+def _pin_checkout(folder: Path) -> Iterator[_CheckoutPin]:
+    """Keep the worktree and its Git directory inodes alive across transport."""
+    with ExitStack() as cleanup:
+        root_fd, chain = folder_io.open_chain("/", (*folder.parts[1:], ".git"))
+        cleanup.callback(os.close, root_fd)
         try:
-            info = os.fstat(stamp)
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                os.utime(stamp)
-        finally:
-            os.close(stamp)
+            git_fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=root_fd)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise folder_io.FolderChanged("the checkout's Git directory changed") from exc
+        cleanup.callback(os.close, git_fd)
+        pin = _CheckoutPin(folder, git_fd, [*chain, folder_io.DirectoryIdentity.from_stat(os.fstat(git_fd))])
+        pin.verify()
+        yield pin
+
+
+def _stamp_fetch(git_fd: int) -> None:
+    stamp = os.open(
+        _FETCH_STAMP, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=git_fd,
+    )
+    try:
+        info = os.fstat(stamp)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            os.utime(stamp)
     finally:
-        os.close(fd)
+        os.close(stamp)
 
 
 async def _fetch_reviewed(
-    config: Any, folder: Path, origin: str, upstream: str, previous: str,
+    config: Any, pin: _CheckoutPin, origin: str, upstream: str, previous: str,
 ) -> tuple[int, str, str]:
     """Fetch one branch with trusted metadata, then import its bundle offline."""
+    folder = pin.folder
     code, object_format, err = await _git_async(folder, "rev-parse", "--show-object-format")
     object_format = object_format.strip()
     if code or object_format not in ("sha1", "sha256"):
@@ -922,6 +947,7 @@ async def _fetch_reviewed(
 
         # The checkout was not involved in transport. Recheck local policy
         # before any import; a change during the fetch must not write to it.
+        pin.verify()
         try:
             if path_problem(config, str(folder)) or _origin_from_listing(
                 await asyncio.to_thread(_vetted_entries, folder),
@@ -930,18 +956,21 @@ async def _fetch_reviewed(
         except (ValueError, OSError):
             return 1, "", "The checkout settings changed during the fetch"
         if fetched != previous:
+            pin.verify()
             code, _, err = await _git_async(
                 folder, "bundle", "unbundle", bundle, timeout=FETCH_TIMEOUT_S,
             )
             if code:
                 return code, "", err
+            pin.verify()
             code, _, err = await _git_async(
                 folder, "update-ref", "--no-deref", upstream, fetched, previous,
             )
             if code:
                 return code, "", err
+        pin.verify()
         try:
-            await asyncio.to_thread(_stamp_fetch, folder)
+            _stamp_fetch(pin.git_fd)
         except OSError:
             logger.warning("Could not record a shared brain's fetch time")
         return 0, fetched, ""
@@ -955,6 +984,14 @@ async def _update_unlocked(
     problem = path_problem(config, str(folder))
     if problem:
         return _result("failed", problem)
+    with _pin_checkout(folder) as pin:
+        return await _update_pinned(config, pin, registrations)
+
+
+async def _update_pinned(
+    config: Any, pin: _CheckoutPin, registrations: list[SharedBrainLink],
+) -> dict[str, Any]:
+    folder = pin.folder
     try:
         entries = await asyncio.to_thread(_vetted_entries, folder)
     except (ValueError, OSError):
@@ -983,7 +1020,8 @@ async def _update_unlocked(
     previous = previous.strip()
     if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", previous):
         return _result("skipped", "no_upstream")
-    code, fetched, err = await _fetch_reviewed(config, folder, origin, upstream, previous)
+    pin.verify()
+    code, fetched, err = await _fetch_reviewed(config, pin, origin, upstream, previous)
     if code == -1 and err == GIT_TIMEOUT_DETAIL:
         return _result("failed", "timeout", err)
     if code != 0:
@@ -1010,7 +1048,8 @@ async def _update_unlocked(
     code, current_upstream, _ = await _git_async(folder, "rev-parse", "--symbolic-full-name", "@{u}")
     if code or git_output_line(current_upstream) != upstream:
         return _result("skipped", "branch_changed")
-    code, _, err = await _git_async(folder, "merge", "--ff-only", fetched)
+    pin.verify()
+    code, _, err = await _git_async(folder, "merge", "--ff-only", "--no-overwrite-ignore", fetched)
     if code != 0:
         return _result("failed", "merge_failed", err)
     return _result("updated")
