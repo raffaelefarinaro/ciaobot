@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import type { AgentAssetsResponse } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 
 const responses: Record<string, unknown> = {
@@ -140,6 +141,42 @@ describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empt
       host.remove()
     }
   })
+})
+
+it.each([
+  { validTab: 'subagents', invalidTab: 'commands', name: 'researcher', origin: 'Global' },
+  { validTab: 'commands', invalidTab: 'subagents', name: 'deploy', origin: 'Installed' },
+])('shows workspace health and valid $validTab when $invalidTab is malformed', async ({ validTab, invalidTab, name, origin }) => {
+  const assets = responses['/api/agent-assets'] as AgentAssetsResponse
+  const mixed = {
+    ...assets,
+    [invalidTab]: null,
+    health: { status: 'warn', checks: [{ id: 'asset-links', title: 'Asset links need repair', status: 'warn' }] },
+  }
+  vi.mocked(api.get).mockImplementation(async (raw: string) => {
+    const path = raw.split('?')[0]
+    return (path === '/api/agent-assets' ? mixed : (responses[path] ?? {})) as never
+  })
+  const { app, router, host } = await mountSettings(validTab)
+  try {
+    expect(badgesOf(host, name)).toEqual([origin])
+    expect(host.querySelector('.settings-rail-assets')?.textContent).toContain(`${origin}1`)
+
+    await router.push(`/settings/${invalidTab}`)
+    await vi.waitFor(() => {
+      expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
+      expect(host.querySelector('.settings-rail-assets')?.textContent).toContain(`Could not read ${invalidTab}.`)
+    })
+
+    await router.push('/settings/advanced')
+    await vi.waitFor(() => {
+      expect(host.querySelector('.health-title')?.textContent).toBe('Asset links need repair')
+      expect(host.querySelector('.settings-rail')?.textContent).toContain('Needs attention')
+    })
+  } finally {
+    app.unmount()
+    host.remove()
+  }
 })
 
 describe('Settings asset rows show one origin badge', () => {

@@ -908,8 +908,8 @@
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
           <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" variant="assets" :count="3" />
-          <template v-else-if="agentAssetsError">
-            <p class="hint hint--warn">{{ agentAssetsError }}</p>
+          <template v-else-if="agentAssetListError('subagents')">
+            <p class="hint hint--warn">{{ agentAssetListError('subagents') }}</p>
           </template>
           <template v-else>
             <p v-if="!subagentAssets.length" class="set-empty">
@@ -1026,8 +1026,8 @@
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
           <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" variant="assets" :count="3" />
-          <template v-else-if="agentAssetsError">
-            <p class="hint hint--warn">{{ agentAssetsError }}</p>
+          <template v-else-if="agentAssetListError('commands')">
+            <p class="hint hint--warn">{{ agentAssetListError('commands') }}</p>
           </template>
           <template v-else>
             <p v-if="!commandAssets.length" class="set-empty">
@@ -1309,7 +1309,7 @@ import type {
   ProviderConfigSettings,
   ProviderConnection,
   RoutineSettings,
-  SkillInventory,
+  SkillInventoryItem,
   SlashCommand,
   SubagentAsset,
   WorkspaceHealthResponse,
@@ -1619,7 +1619,7 @@ const hasDeployError = computed(() => {
   return !successOrPending.some(str => val.includes(str))
 })
 
-const skillsInventory = ref<SkillInventory['skills']>([])
+const skillsInventory = ref<SkillInventoryItem[]>([])
 let skillsLoadSequence = 0
 let commandsLoadSequence = 0
 let agentAssetsLoadSequence = 0
@@ -1628,7 +1628,12 @@ const skillsError = ref('')
 const commands = ref<SlashCommand[]>([])
 const commandsLoaded = ref(false)
 const commandsError = ref('')
-const agentAssets = ref<AgentAssetsResponse | null>(null)
+type AgentAssetList = 'subagents' | 'commands'
+const agentAssets = ref<{
+  subagents: SubagentAsset[] | null
+  commands: CommandAsset[] | null
+  health?: WorkspaceHealthResponse
+} | null>(null)
 const agentAssetsLoaded = ref(false)
 const agentAssetsError = ref('')
 
@@ -2045,21 +2050,24 @@ const assetScope = computed(() => {
 // rather than implying the list covers the whole install.
 const assetWorkspaceLabel = computed(() => projectStore.activeWorkspace || 'selected')
 
-function readAssetList<T>(response: unknown, field: 'skills' | 'subagents' | 'commands'): T[] {
+function readAssetInventory(response: unknown): Record<string, unknown> {
   if (!response || typeof response !== 'object' || Array.isArray(response)) {
     throw new Error('Invalid asset inventory response.')
   }
   const inventory = response as Record<string, unknown>
   if (typeof inventory.error === 'string' && inventory.error) throw new Error(inventory.error)
+  return inventory
+}
 
+function readAssetList<T>(inventory: Record<string, unknown>, field: AgentAssetList | 'skills'): T[] | null {
   const list = inventory[field]
   // An older or partial inventory can omit the list. A present, malformed
-  // list is a read error, so neither the body nor the rail asserts a zero.
+  // list is invalid independently of the other lists and workspace health.
   if (list === undefined) return []
   if (!Array.isArray(list) || list.some((row: unknown) => (
     row === null || typeof row !== 'object' || !('name' in row) || typeof row.name !== 'string'
   ))) {
-    throw new Error(`Invalid ${field} list.`)
+    return null
   }
   return list as T[]
 }
@@ -2072,7 +2080,9 @@ async function fetchSkills() {
   try {
     const inventory = await api.get<unknown>(`/api/admin/skills${scope}`)
     if (sequence === skillsLoadSequence && scope === assetScope.value) {
-      skillsInventory.value = readAssetList(inventory, 'skills')
+      const skills = readAssetList<SkillInventoryItem>(readAssetInventory(inventory), 'skills')
+      if (!skills) throw new Error('Invalid skills list.')
+      skillsInventory.value = skills
     }
   } catch (e) {
     if (sequence === skillsLoadSequence && scope === assetScope.value) {
@@ -2110,10 +2120,11 @@ async function fetchAgentAssets() {
   try {
     const assets = await api.get<AgentAssetsResponse>(`/api/agent-assets${scope}`)
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
+      const inventory = readAssetInventory(assets)
       agentAssets.value = {
-        ...assets,
-        subagents: readAssetList(assets, 'subagents'),
-        commands: readAssetList(assets, 'commands'),
+        health: assets.health,
+        subagents: readAssetList(inventory, 'subagents'),
+        commands: readAssetList(inventory, 'commands'),
       }
     }
   } catch (e) {
@@ -2150,6 +2161,11 @@ const customSkills = computed(() => skillsInventory.value.filter(skill => skill.
 const subagentAssets = computed(() => agentAssets.value?.subagents ?? [])
 const commandAssets = computed(() => agentAssets.value?.commands ?? [])
 
+function agentAssetListError(field: AgentAssetList): string {
+  if (agentAssetsError.value) return agentAssetsError.value
+  return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
+}
+
 type AssetRail = { custom: number; builtin: number; global: number; installed: number; other: number; folder: string }
 const assetRailTitle = computed(() => {
   if (currentTab.value === 'skills') return 'Skills'
@@ -2182,11 +2198,11 @@ const assetRail = computed<AssetRail | null>(() => {
     if (!skillsLoaded.value || skillsError.value) return null
     return { custom: customSkills.value.length, builtin: stockSkills.value.length, global: 0, installed: 0, other: 0, folder: 'skills/' }
   }
-  if (!agentAssetsLoaded.value || agentAssetsError.value) return null
-  if (currentTab.value === 'subagents') {
+  if (!agentAssetsLoaded.value) return null
+  if (currentTab.value === 'subagents' && !agentAssetListError('subagents')) {
     return { ...originCounts(subagentAssets.value), folder: 'subagents/' }
   }
-  if (currentTab.value === 'commands') {
+  if (currentTab.value === 'commands' && !agentAssetListError('commands')) {
     return { ...originCounts(commandAssets.value), folder: 'commands/' }
   }
   return null
