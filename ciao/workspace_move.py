@@ -1378,22 +1378,11 @@ def _drain_request(post: PostJson, url: str, step: str, owner: str) -> dict[str,
         raise MoveError(f"the running engine gave no usable answer to the {step}: {exc}") from exc
 
 
-def _workspace_runtime_root(
-    workspace: Path, *, override: str | None = None, home: Path | None = None,
-) -> Path:
-    """Resolve the detached service override or the workspace's ``.env`` runtime."""
-    from ciao.macos_service import read_dotenv
-
-    runtime_raw = (override or read_dotenv(workspace / ".env").get("CIAO_RUNTIME_ROOT", "")).strip()
-    if home is not None and (runtime_raw == "~" or runtime_raw.startswith("~/")):
-        runtime_raw = str(home / runtime_raw[2:])
-    runtime = Path(runtime_raw or ".runtime").expanduser()
-    return (workspace / runtime).resolve()
-
-
 def _server_lock_held(workspace: Path) -> bool:
-    """Whether a process holds ``workspace``'s engine ``server.lock``."""
-    return _runtime_lock_held(_workspace_runtime_root(workspace))
+    """Check the default runtime; app-mode also checks its pointer runtime."""
+    from ciao.config import resolve_engine_runtime_root
+
+    return _runtime_lock_held(resolve_engine_runtime_root(workspace))
 
 
 def _runtime_lock_held(runtime: Path) -> bool:
@@ -1587,11 +1576,13 @@ def run_move(
     # Drain, then stop. Nothing has changed on disk yet, so a failure here
     # leaves the engine where it was, admitting turns again.
     try:
+        from ciao.config import resolve_engine_runtime_root
+
         override = (
             service.runtime_override()
             if isinstance(service, (LinuxServiceDefinition, MacServiceDefinition)) else None
         )
-        source_runtime = _workspace_runtime_root(source, override=override, home=claude_home)
+        source_runtime = resolve_engine_runtime_root(source, override or "", home=claude_home)
         target_runtime = Path(rewrite_prefix(str(source_runtime), str(source.resolve()), str(target)))
         registry_user = service.user() if isinstance(service, LinuxServiceDefinition) else None
         engine_runtime = source_runtime

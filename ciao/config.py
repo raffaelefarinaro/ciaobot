@@ -198,6 +198,16 @@ def without_ignored_dotenv_keys(values: Mapping[str, str | None]) -> dict[str, s
     }
 
 
+def resolve_engine_runtime_root(
+    workspace: Path, process_runtime: str = "", *, home: Path | None = None,
+) -> Path:
+    """Resolve the runtime from a process setting, never from workspace dotenv."""
+    runtime = process_runtime.strip()
+    if home is not None and (runtime == "~" or runtime.startswith("~/")):
+        runtime = str(home / runtime[2:])
+    return (workspace / Path(runtime or ".runtime").expanduser()).resolve()
+
+
 def _workspace_env(source: Any) -> str:
     """``CIAO_WORKSPACE`` as a usable path, or "" — never raw whitespace.
 
@@ -1780,15 +1790,13 @@ class CiaoConfig:
         bootstrap_mode = not _workspace_env(source)
         if bootstrap_mode:
             workspace_root = _bootstrap_workspace(source)
-            runtime_default = workspace_root / ".runtime"
             pwa_auth_token = _read_or_create_secret(
-                runtime_default / "bootstrap-auth-token"
+                workspace_root / ".runtime" / "bootstrap-auth-token"
             )
         else:
             workspace_root = Path(
                 _workspace_env(source) or "."
             ).expanduser().resolve()
-            runtime_default = Path(".runtime")
             if not pwa_auth_token:
                 # A workspace .env with no password (hand-written; setup always
                 # writes one). Sessions still have to be signed, so persist a
@@ -1807,12 +1815,7 @@ class CiaoConfig:
             vault_root = vault_root.resolve()
         else:
             vault_root = (workspace_root / "memory-vault").resolve()
-        runtime_root = Path(
-            source.get("CIAO_RUNTIME_ROOT", "").strip() or str(runtime_default)
-        ).expanduser()
-        if not runtime_root.is_absolute():
-            runtime_root = workspace_root / runtime_root
-        runtime_root = runtime_root.resolve()
+        runtime_root = resolve_engine_runtime_root(workspace_root, source.get("CIAO_RUNTIME_ROOT", ""))
         state_path = runtime_root / "state.json"
         media_root = runtime_root / "telegram_media"  # keep old path for existing media
         # The runtime registry is the only source of the workspace list: it is
@@ -1975,11 +1978,7 @@ def configured_runtime_root(env: Mapping[str, str]) -> Path:
     """Resolve the engine runtime directory using the installed-workspace contract."""
     source = installed_workspace_env(env)
     workspace = Path(_workspace_env(source) or ".").expanduser().resolve()
-    raw_runtime = str(source.get("CIAO_RUNTIME_ROOT", "") or ".runtime").strip()
-    runtime = Path(raw_runtime).expanduser()
-    if not runtime.is_absolute():
-        runtime = workspace / runtime
-    return runtime.resolve()
+    return resolve_engine_runtime_root(workspace, source.get("CIAO_RUNTIME_ROOT", ""))
 
 
 # Backward-compatible alias used by project_chats.py and other modules

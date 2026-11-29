@@ -438,12 +438,12 @@ def _run(
     host: _Host,
     *,
     drained: bool = True,
-    service_type: type[_Service] = _Service,
+    service_type: Callable[[Path, Path], workspace_move.ServiceDefinition] = _Service,
     prepare: Any = None,
     post_override: Callable[[str], dict[str, Any]] | None = None,
     get_override: Callable[[str], dict[str, Any] | None] | None = None,
     platform: str | None = None,
-) -> tuple[workspace_move.MoveOperation, _Service, list[str]]:
+) -> tuple[workspace_move.MoveOperation, workspace_move.ServiceDefinition, list[str]]:
     source = _workspace(tmp_path / "old")
     if prepare is not None:
         prepare(source)
@@ -494,7 +494,7 @@ def test_run_move_moves_repoints_and_restarts(tmp_path: Path) -> None:
     assert workspace_move.read_operation(tmp_path / "state").phase == "done"
 
 
-@pytest.mark.parametrize("layout", ["default", "inside", "external"])
+@pytest.mark.parametrize("layout", ["default", "inside", "external", "stale_dotenv"])
 @pytest.mark.parametrize("outcome", ["done", "rolled_back", "corrupt"])
 def test_install_move_preserves_pending_queue_retirement(tmp_path: Path, layout: str, outcome: str) -> None:
     import asyncio
@@ -513,14 +513,28 @@ def test_install_move_preserves_pending_queue_retirement(tmp_path: Path, layout:
         "default": source / ".runtime",
         "inside": source / "engine" / "runtime",
         "external": tmp_path / "engine-runtime",
+        "stale_dotenv": source / ".runtime",
     }[layout]
+    stale_registry = tmp_path / "stale-runtime" / "workspaces.json"
+    stale_bytes = json.dumps([{"name": "decoy", "vault_root": str(source / "decoy")}]).encode()
     before: bytes
     capture_id: str
 
+    def service(path: Path, root: Path) -> workspace_move.LinuxServiceDefinition:
+        unit = f"[Service]\nWorkingDirectory={root}\n"
+        if layout in ("inside", "external"):
+            unit += f'Environment="CIAO_RUNTIME_ROOT={runtime}"\n'
+        path.write_text(unit)
+        return workspace_move.LinuxServiceDefinition(
+            path, systemctl=lambda *args: SimpleNamespace(returncode=0),
+        )
+
     def prepare(_source: Path) -> None:
         nonlocal before, capture_id
-        if layout != "default":
-            (source / ".env").write_text(f"CIAO_WORKSPACE=.\nCIAO_RUNTIME_ROOT={runtime}\n")
+        if layout == "stale_dotenv":
+            stale_registry.parent.mkdir()
+            stale_registry.write_bytes(stale_bytes)
+            (source / ".env").write_text(f"CIAO_WORKSPACE=.\nCIAO_RUNTIME_ROOT={stale_registry.parent}\n")
         runtime.mkdir(parents=True, exist_ok=True)
         store = CaptureStore(runtime, retired, clock=clock)
         capture, proposal = asyncio.run(stage(store, retired, "event"))
@@ -537,7 +551,13 @@ def test_install_move_preserves_pending_queue_retirement(tmp_path: Path, layout:
             intent, = (runtime / "memory-queue").glob(".retirement-intent-*")
             intent.write_text("unreadable")
 
-    result, _, _ = _run(tmp_path, _Host(start_ok=outcome != "rolled_back"), prepare=prepare)
+    result, _, _ = _run(
+        tmp_path, _Host(start_ok=outcome != "rolled_back"), prepare=prepare,
+        service_type=service, platform="linux",
+    )
+    if layout == "stale_dotenv":
+        assert stale_registry.read_bytes() == stale_bytes
+        assert not (stale_registry.parent / "locks").exists()
     assert result.phase == ("rolled_back" if outcome == "corrupt" else outcome), result.error
     if outcome == "corrupt":
         assert (runtime / "workspaces.json").read_bytes() == before
@@ -944,6 +964,7 @@ def test_run_move_waits_for_the_engine_to_release_its_lock(tmp_path: Path) -> No
     held: list[Any] = []
 
     def hold_lock(source: Path) -> None:
+        (source / ".env").write_text(f"CIAO_RUNTIME_ROOT={tmp_path / 'stale-runtime'}\n")
         handle = (source / ".runtime" / "server.lock").open("a+")
         lock_exclusive(handle.fileno(), blocking=False)
         held.append(handle)
