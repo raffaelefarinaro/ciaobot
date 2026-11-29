@@ -9,6 +9,16 @@
       <div class="page-grid settings-grid">
       <div ref="mainEl" class="page-main settings-main">
 
+      <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
+        <p class="section-title">Unsaved changes for {{ draft.name }}</p>
+        <p class="hint" role="alert">This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.</p>
+        <label class="settings-field">
+          <span class="ws-label">Saved draft for {{ draft.name }}</span>
+          <textarea class="routine-input" rows="6" readonly :value="draft.content" />
+        </label>
+        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">Dismiss draft</button>
+      </div>
+
       <!-- HOME TAB -->
       <template v-if="currentTab === 'home'">
         <!-- Package update. The first section of General. Up to date with nothing
@@ -710,6 +720,11 @@
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
           <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
         </div>
+        <div v-if="workspaceAdmin.workspacesError.value" class="card">
+          <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
+          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">Retry workspaces</button>
+        </div>
+        <SettingsClaudeTrim />
       </template>
 
       <!-- The active workspace and the workspace registry are separate pages. -->
@@ -1268,6 +1283,7 @@ import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
+import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { settingsTabLabel } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
@@ -2561,6 +2577,10 @@ function ensureWorkspaceList(): Promise<void> {
   workspaceListLoad ??= fetchWorkspacesList()
   return workspaceListLoad
 }
+function retryWorkspaceList(): void {
+  workspaceListLoad = null
+  void ensureWorkspaceList()
+}
 function loadSettingsTab(tab: string): Promise<void> {
   const scoped = ['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(tab)
   const key = scoped ? `${tab}:${projectStore.activeWorkspace}` : tab
@@ -2589,7 +2609,7 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), fetchAgentAssets()]
       break
     case 'providers':
-      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels()]
+      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
       reads = [ensureWorkspaceList()]
@@ -2632,12 +2652,26 @@ watch(currentTab, tab => {
 })
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
+  workspaceAdmin.invalidateWorkspaceDraft()
   tabLoads.delete('workspace')
   tabLoads.delete('workspaces')
+  for (const key of tabLoads.keys()) {
+    if (key.startsWith('providers:')) tabLoads.delete(key)
+  }
   workspaceListLoad = null
-  if (currentTab.value === 'workspace') void loadSettingsTab('workspace')
-  if (currentTab.value === 'workspaces') void loadSettingsTab('workspaces')
-})
+  const form = workspaceAdmin.activeWorkspaceForm.value
+  if (currentTab.value === 'workspaces' || ((!form || !workspaceAdmin.workspaceDirty(form)) && (currentTab.value === 'workspace' || currentTab.value === 'providers'))) {
+    void loadSettingsTab(currentTab.value)
+  }
+}, { flush: 'sync' })
+
+watch(
+  () => {
+    const form = workspaceAdmin.activeWorkspaceForm.value
+    return !!form && workspaceAdmin.workspaceDirty(form)
+  },
+  (dirty, wasDirty) => { if (wasDirty && !dirty && workspaceAdmin.workspaceRegistryStale.value) retryWorkspaceList() },
+)
 
 watch(() => projectStore.activeWorkspace, () => {
   workspaceTransition++

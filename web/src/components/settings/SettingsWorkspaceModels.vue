@@ -114,12 +114,13 @@
       <p class="hint hint--compact models-hint">
         Switching the provider shows that provider's overrides; each provider keeps its own.
       </p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to every card above it.</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Providers.</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
         <button
           type="button"
           class="btn-primary btn-small workspace-save"
-          :disabled="workspacesSaving === form.name || archivingWorkspace === form.name"
+          :disabled="workspaceRegistryStale || workspacesSaving === form.name || archivingWorkspace === form.name"
           @click="saveWorkspace(form.name)"
         >{{ workspacesSaving === form.name ? 'Saving...' : 'Save changes' }}</button>
         <button
@@ -157,6 +158,7 @@ const {
   activeWorkspaceForm: form,
   workspaceProviderOptions,
   workspacesSaving,
+  workspaceRegistryStale,
   archivingWorkspace,
   workspaceDirty,
   saveWorkspace,

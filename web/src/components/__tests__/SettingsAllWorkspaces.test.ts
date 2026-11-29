@@ -125,6 +125,7 @@ describe('Settings > All workspaces', () => {
       await flushPromises()
       expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
       expect(wrapper.find('.workspace-save').exists()).toBe(true)
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
     } finally {
       wrapper.unmount()
     }
@@ -192,7 +193,7 @@ describe('Settings > All workspaces', () => {
       path === '/api/workspaces' ? held : original(path))
     const { wrapper } = await mountManage()
     try {
-      expect(wrapper.get('[role="status"][aria-label="Loading workspaces"]').exists()).toBe(true)
+      expect(wrapper.find('[role="status"][aria-label="Loading workspaces"]').exists()).toBe(true)
       expect(rows(wrapper)).toHaveLength(0)
       release(state.workspaces)
       await flushPromises()
@@ -337,7 +338,7 @@ describe('Settings > All workspaces', () => {
       const panel = wrapper.get('#new-workspace')
       const labels = panel.findAll('.ws-label').map(l => l.text())
       expect(labels).toEqual(['Name', 'Accent color', 'Agent CLI/Runtime'])
-      expect(panel.text()).toContain('Workspace settings can be edited after the new workspace is open')
+      expect(panel.text()).toContain('Claude context trimming is set afterwards in Settings › Providers')
       expect(panel.findAll('button').map(b => b.text())).toContain('Create and open')
     } finally {
       wrapper.unmount()

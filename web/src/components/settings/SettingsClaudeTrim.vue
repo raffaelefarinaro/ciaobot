@@ -9,7 +9,7 @@
     </div>
     <div class="trim-body">
       <p class="hint hint--compact trim-scope-note">
-        Claude chats only; OpenCode chats ignore these. A change takes effect on each chat's next turn, when Claude restarts with the new set.
+        Workspace: {{ form.name }}. Claude chats only; OpenCode chats ignore these. A change takes effect on each chat's next turn, when Claude restarts with the new set.
       </p>
       <section v-for="group in groups" :key="group.id" class="trim-group" :aria-labelledby="`trim-group-${group.id}`">
         <details v-if="group.collapsible" class="trim-disclosure">
@@ -83,15 +83,21 @@
       <div class="trim-actions">
         <button type="button" class="btn-small trim-reset" :disabled="!hasOverrides || saving" @click="resetTrim">Reset to defaults</button>
       </div>
+      <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ workspacesResult }}</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Overview.</p>
+      <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
+        <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? 'Saving...' : 'Save changes' }}</button>
+        <button type="button" class="btn-small workspace-discard" :disabled="saving" @click="discardWorkspace(form.name)">Discard</button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-// Workspace > Overview > "Claude context trimming": which Claude Code harness
+// Providers > "Claude context trimming": which Claude Code harness
 // tools, bundled skills and features this workspace's Claude chats leave out,
-// plus extra denied tools. It edits the same draft as the rest of the page;
-// the Save changes row in the Chats and models card below sends it.
+// plus extra denied tools. It edits the same workspace draft as Overview.
 import { computed, inject } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
@@ -102,7 +108,7 @@ import type { ClaudeTrimOption } from '../../lib/types'
 
 const admin = inject(WORKSPACE_ADMIN_KEY)
 if (!admin) throw new Error('SettingsClaudeTrim needs the workspace admin SettingsView provides')
-const { activeWorkspaceForm: form, workspacesSaving } = admin
+const { activeWorkspaceForm: form, workspacesSaving, workspacesResult, workspaceRegistryStale, archivingWorkspace, workspaceDirty, saveWorkspace, discardWorkspace } = admin
 const projectStore = useProjectStore()
 
 const options = computed(() => projectStore.claudeTrimOptions)

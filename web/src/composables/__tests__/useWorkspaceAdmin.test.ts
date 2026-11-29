@@ -37,6 +37,36 @@ function setup(initial: WorkspaceInfo) {
 describe('useWorkspaceAdmin saveWorkspace provider_overrides', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('blocks edits made during an explicit refresh until the draft is discarded', async () => {
+    const { admin, update } = setup(ws())
+    await admin.fetchWorkspacesList()
+    let release!: (value: unknown) => void
+    useProjectStore().fetchWorkspaces = vi.fn().mockImplementation(() => new Promise(resolve => { release = resolve })) as never
+    const refresh = admin.fetchWorkspacesList()
+    admin.workspaceForms.value[0].color = 'emerald'
+    await admin.saveWorkspace('work')
+    expect(update).not.toHaveBeenCalled()
+    release({ workspaces: [ws()] })
+    await refresh
+    expect(admin.workspaceRegistryStale.value).toBe(true)
+    expect(admin.workspaceForms.value[0].color).toBe('emerald')
+  })
+
+  it('does not let an older explicit refresh clear a newer pending refresh', async () => {
+    const { admin } = setup(ws())
+    await admin.fetchWorkspacesList()
+    const releases: Array<(value: unknown) => void> = []
+    useProjectStore().fetchWorkspaces = vi.fn().mockImplementation(() => new Promise(resolve => { releases.push(resolve) })) as never
+    const older = admin.fetchWorkspacesList()
+    const newer = admin.fetchWorkspacesList()
+    releases[0]({ workspaces: [ws()] })
+    await older
+    expect(admin.workspaceRegistryStale.value).toBe(true)
+    releases[1]({ workspaces: [ws()] })
+    await newer
+    expect(admin.workspaceRegistryStale.value).toBe(false)
+  })
+
   it('omits provider_overrides when unchanged', async () => {
     const { admin, update } = setup(ws({ claude: { model: 'sonnet' } }))
     await admin.fetchWorkspacesList()

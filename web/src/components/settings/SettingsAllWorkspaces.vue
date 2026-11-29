@@ -25,7 +25,7 @@
         <div>
           <p class="workspace-title">New workspace</p>
           <p class="hint hint--compact">
-            Saved to <code>.runtime/workspaces.json</code> and applied immediately. Workspace settings can be edited after the new workspace is open.
+            Saved to <code>.runtime/workspaces.json</code> and applied immediately. Claude context trimming is set afterwards in Settings › Providers, once the new workspace is open.
           </p>
         </div>
       </div>

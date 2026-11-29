@@ -278,6 +278,37 @@ describe('Settings > Workspaces archive', () => {
     }
   })
 
+  it('does not recover a draft the user confirmed discarding before archive', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { useProjectStore } = await import('../../stores/projects')
+    useProjectStore().activeWorkspace = 'work'
+    vi.mocked(api.post).mockImplementation((path: string) => {
+      if (path === '/api/workspaces/work/archive') {
+        state.workspaces = workspaces(['personal'])
+        return Promise.resolve({ ...state.workspaces as object, archived: { path: 'archived/work' } })
+      }
+      return Promise.resolve({})
+    })
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('[aria-label="Archive workspace work"]').trigger('click')
+      await nextTick()
+      expect(pendingConfirm.value?.title).toBe('Unsaved workspace changes')
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(pendingConfirm.value?.title).toBe('Archive workspace')
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="removed-workspace-draft"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.post).mockReset()
+      vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
+    }
+  })
+
   it('cancelling the confirmation archives nothing', async () => {
     const { api } = await import('../../lib/api')
     const { pendingConfirm } = await import('../../lib/confirm')
