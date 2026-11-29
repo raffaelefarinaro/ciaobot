@@ -3633,6 +3633,10 @@ class ProjectChatManager:
                 chat_id, chat.project_id, target.project_id,
             )
             chat.project_id = target.project_id
+            # Rehoming restores access, but the old project's workspace is
+            # unknown. A turn interrupted there cannot resume in the new scope.
+            if restart_resume.interrupted(chat):
+                chat.turn_owner = ""
             rehomed += 1
         if rehomed:
             self._save(reason="orphaned_chat_rehome")
@@ -9931,24 +9935,37 @@ class ProjectChatManager:
         self._save()
         armed = 0
         for chat in interrupted:
+            scope = self._restart_resume_scope(chat)
+            if scope is None:
+                logger.info("Not resuming chat %s after restart: workspace unknown", chat.chat_id)
+                continue
             reason = restart_resume.skip_reason(chat)
             if reason:
                 logger.info("Not resuming chat %s after restart: %s", chat.chat_id, reason)
                 continue
             self._spawn_detached(
-                self._deferred_restart_resume(chat.chat_id, chat.user_turn_count),
+                self._deferred_restart_resume(chat.chat_id, chat.user_turn_count, scope),
                 f"restart-resume-{chat.chat_id}",
             )
             armed += 1
         return armed
 
-    async def _deferred_restart_resume(self, chat_id: str, turn_count: int) -> None:
+    def _restart_resume_scope(self, chat: ChatInfo) -> tuple[str, str] | None:
+        project = self._projects.get(chat.project_id)
+        if project is None or not self._is_known_workspace(project.workspace):
+            return None
+        return project.project_id, project.workspace
+
+    async def _deferred_restart_resume(
+        self, chat_id: str, turn_count: int, scope: tuple[str, str]
+    ) -> None:
         """Send the one "Continue after restart" turn, unless the chat moved on."""
         await asyncio.sleep(restart_resume.RESUME_DELAY_SECONDS)
         chat = self._chats.get(chat_id)
         if (
             chat is None
             or chat.user_turn_count != turn_count
+            or self._restart_resume_scope(chat) != scope
             or self._broker.get(chat_id) is not None
             or self._restart_draining
             or restart_resume.skip_reason(chat)

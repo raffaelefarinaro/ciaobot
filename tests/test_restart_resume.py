@@ -253,3 +253,43 @@ async def test_a_chat_that_moved_on_before_the_resume_fires_is_left_alone(
     await _flush_armed_resumes(monkeypatch, reloaded)
 
     assert recorder.calls == []
+
+
+async def test_boot_rehomes_an_orphan_without_resuming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("resume", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="resume-test")
+    chat.user_turn_count = 1
+    chat.turn_owner = "1-dead"
+    del pcm._projects[project.project_id]
+    pcm._save()
+
+    reloaded = _make_manager(tmp_path)
+    recorder = _FakeStreams()
+    reloaded.start_stream = recorder  # type: ignore[method-assign]
+    recovered_chat = reloaded.get_chat(chat.chat_id)
+    assert recovered_chat is not None
+    assert recovered_chat.project_id != project.project_id
+    assert reloaded.resume_interrupted_turns() == 0
+    await _flush_armed_resumes(monkeypatch, reloaded)
+    assert recorder.calls == []
+    assert recovered_chat.turn_owner == ""
+
+
+async def test_delayed_resume_rechecks_project_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("resume", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="resume-test")
+    chat.user_turn_count = 1
+    chat.turn_owner = "1-dead"
+    recorder = _FakeStreams()
+    pcm.start_stream = recorder  # type: ignore[method-assign]
+
+    assert pcm.resume_interrupted_turns() == 1
+    project.workspace = "work"
+    await _flush_armed_resumes(monkeypatch, pcm)
+    assert recorder.calls == []
