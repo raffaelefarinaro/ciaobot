@@ -1,8 +1,5 @@
-// Settings tabs, in rail order, in two groups: Ciaobot (engine-wide) and the
-// active workspace (its name and tile, filled in by the sidebar), which starts
-// with its Overview page (/settings/workspace, singular): the active
-// workspace's cards followed by the list of all workspaces; there is no other
-// workspace page. /settings is the General tab (route kept as-is).
+// Ciaobot settings, the install-wide workspace registry, and the active
+// workspace's settings. /settings remains the General tab.
 export type SettingsNavItem = { readonly to: string; readonly label: string }
 export type SettingsNavGroup = {
   readonly id: 'engine' | 'workspace'
@@ -28,7 +25,10 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   ] },
 ]
 
-export const SETTINGS_NAV: readonly SettingsNavItem[] = SETTINGS_NAV_GROUPS.flatMap(group => group.items)
+export const WORKSPACES_NAV: SettingsNavItem = { to: '/settings/workspaces', label: 'Workspaces' }
+export const SETTINGS_NAV: readonly SettingsNavItem[] = [
+  ...SETTINGS_NAV_GROUPS[0].items, WORKSPACES_NAV, ...SETTINGS_NAV_GROUPS[1].items,
+]
 
 // The label of the tab a settings path shows, for the pane header. A path
 // outside the list (an old or unknown tab) falls back to "Settings".

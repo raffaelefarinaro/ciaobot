@@ -360,38 +360,12 @@
       </div>
     </template>
 
-    <template v-if="!collapsed && mode === 'settings'">
-      <nav class="settings-nav-list" aria-label="Settings sections">
-        <div
-          v-for="group in SETTINGS_NAV_GROUPS"
-          :key="group.id"
-          class="settings-nav-group"
-          role="group"
-          :aria-labelledby="`settings-nav-heading-${group.id}`"
-        >
-          <h2
-            :id="`settings-nav-heading-${group.id}`"
-            class="sidebar-list-label settings-nav-heading"
-            :data-workspace-color="group.label === null ? activeWorkspaceAccent(store.workspaces, store.activeWorkspace) : undefined"
-          >
-            <template v-if="group.label !== null">{{ group.label }}</template>
-            <template v-else>
-              <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace) }}</span>
-              <span class="settings-nav-heading-name">{{ workspaceLabel(store.activeWorkspace) || 'Workspace' }}</span>
-            </template>
-          </h2>
-          <SidebarRow
-            v-for="item in group.items"
-            :key="item.to"
-            :to="item.to"
-            class="settings-nav-item"
-            :text="item.label"
-            :active="route.path === item.to"
-            :aria-current="route.path === item.to ? 'page' : undefined"
-          />
-        </div>
-      </nav>
-    </template>
+    <SettingsSidebarNav
+      v-if="!collapsed && mode === 'settings'"
+      :label="workspaceLabel(store.activeWorkspace)"
+      :mark="workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace)"
+      :color="activeWorkspaceAccent(store.workspaces, store.activeWorkspace)"
+    />
 
     <!-- Memory lists its sections the way Settings lists its tabs: one level
          of navigation, each a route. The map's own filters (search,
@@ -924,7 +898,7 @@
           <span class="workspace-scope-name">Workspace settings</span>
         </router-link>
         <router-link
-          to="/settings/workspace#new-workspace"
+          to="/settings/workspaces#new-workspace"
           role="menuitem"
           class="workspace-scope-option workspace-scope-new"
           @click="closeWorkspaceMenu(false)"
@@ -984,7 +958,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1029,7 +1003,6 @@ import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
-import { SETTINGS_NAV_GROUPS } from '../lib/settingsNav'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
 import { askConfirm } from '../lib/confirm'
 import { projectDeleteMessage, projectDeleteToastBody } from '../lib/projectDelete'
@@ -1039,6 +1012,26 @@ import { askPrompt } from '../lib/prompt'
 import { writeClipboard } from '../lib/codeCopy'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
+const SettingsSidebarNav = defineAsyncComponent({
+  loader: () => import('./SettingsSidebarNav.vue'),
+  delay: 0,
+  loadingComponent: { render: () => h('div', { class: 'settings-nav-list', role: 'status' }, 'Loading settings navigation…') },
+  errorComponent: {
+    render: () => h('div', { class: 'settings-nav-list', role: 'alert' }, [
+      'Settings navigation could not load.',
+      h('button', {
+        type: 'button',
+        class: 'btn-small',
+        onClick: async () => {
+          if (await askConfirm('Reload Ciaobot? Unsaved changes in this page will be lost.', {
+            title: 'Reload Ciaobot',
+            confirmLabel: 'Reload',
+          })) window.location.reload()
+        },
+      }, 'Reload Ciaobot'),
+    ]),
+  },
+})
 const props = defineProps<{
   collapsed: boolean
   mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'
@@ -3299,25 +3292,6 @@ async function confirmDeleteChat(chatId: string) {
 }
 .settings-nav-list .sidebar-list-label {
   margin: 0;
-}
-.settings-nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.settings-nav-group + .settings-nav-group {
-  margin-top: 12px;
-}
-.settings-nav-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.settings-nav-heading-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* Memory's sections: Settings' rows (SidebarRow) with a count at the row's end.
    The fill alone marks the open section, as for chats. */

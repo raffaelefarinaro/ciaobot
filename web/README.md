@@ -186,6 +186,15 @@ After changes that touch running static assets (anything that lands in `ciao/web
 
 ## Layout
 
+Settings lists **Workspaces** independently of the active workspace heading. The
+registry page (`/settings/workspaces`) owns creation, ordering, archiving and
+restoration; `/settings/workspace` remains the selected workspace's Overview.
+The old `/settings/workspace#new-workspace` link redirects to the registry form.
+The Settings sidebar navigation loads on first entry to Settings rather than
+adding its code and styles to Home's initial shell. A slow load shows a status;
+if the chunk fails, the rail offers a browser reload after warning that unsaved
+changes will be lost.
+
 The expanded sidebar places the six destinations above one contextual scroller (including Settings and Memory filters), with workspace selection in a fixed footer. Its upward menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
 
 Onboarding's Access stage chooses the runtime approval mode and states, with the agent CLI's permission-docs link, that bypass is full user access (`lib/permissionDocs.ts`). It writes only explicit changes through workspace settings; an unset permission mode remains unknown/engine default and is never presented as a known guarantee.
@@ -227,7 +236,7 @@ web/
     components/settings/  panels split out of SettingsView.vue (the host's start-at-sign-in row is
                            SettingsEngineLogin.vue; SettingsWorkspaceOverview.vue is the Workspace > Overview page;
                            SettingsWorkspaceModels.vue is its Chats and models card;
-                           SettingsClaudeTrim.vue is its Claude context trimming card (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the same draft, saved by Chats and models' Save changes);
+                           SettingsClaudeTrim.vue is the Providers page’s workspace-scoped Claude context trimming card (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
                            SettingsAllWorkspaces.vue is Overview's last card: boxed
                            rows, the short New workspace form and Archived; rows reorder by
                            drag, Alt/Option+Up/Down on the handle, or Move up / Move down in
@@ -818,15 +827,13 @@ heading bars and project indentation as the loaded sidebar.
   opener's own ×; Back only leaves it.
 - **Workspace > Overview (`/settings/workspace`).** The first item of the
   workspace rail group is the page for `projectStore.activeWorkspace`:
-  `SettingsWorkspaceOverview.vue` draws the Workspace, Claude context trimming and
-  Chats and models cards (one editor, one Save changes /
+  `SettingsWorkspaceOverview.vue` draws the Workspace and Chats and models cards (one editor, one Save changes /
   Discard row, in the last form card, Chats and models), then Shared brains, Update
   task history and, for an archivable workspace, Archive this workspace. The
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards and the All workspaces card share one load. Overview
-  also renders `SettingsAllWorkspaces.vue`, the list of every workspace. A workspace switch
+  it, so the Overview cards, Providers trim card and the separate Workspaces page share one load. `SettingsAllWorkspaces.vue` renders the saved registry at `/settings/workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.
   `SettingsWorkspaceModels.vue` (Chats and models) edits the same form: the
@@ -862,11 +869,11 @@ heading bars and project indentation as the loaded sidebar.
   Ciaobot (General, Appearance, Access & devices, Providers, Advanced) and the
   active workspace, headed by its name and tinted initial tile. The
   workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: All workspaces (on Overview) reorders it with
+  order is the server registry's list order: Settings → Workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
-  1-9 shortcuts read `store.workspaceOptions` in that order. Providers is one card, so its page rail
-  shows Status only, with no "On this page" list.
+  1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
+  provider connections and the active workspace's Claude context trimming.
   The "On this page" navigation is built from the rendered sections in DOM order,
   so it follows that order. The MCP tab is one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"

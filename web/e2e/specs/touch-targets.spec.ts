@@ -8,15 +8,15 @@ import { BOOTED, COMPOSER, boot, isolate, openChatDetails, quiesce, TOUCH_FLOOR 
  */
 const TOUCH_MIN = 44
 // The workspace settings page is behind `workspacesLoaded`; measure the loaded
-// cards, not the skeleton that satisfies the settings shell (#2274). The list
-// renders in the same branch as the Overview cards and is the stronger wait.
+// cards, not the skeleton that satisfies the settings shell (#2274).
 const WORKSPACE_READY = '.workspace-row'
 const TABS: Array<[string, string]> = [
   ['/settings', '.settings-main'],
   ['/settings/appearance', '.settings-main'],
   ['/settings/access', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspace', '#workspace-name-input'],
+  ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/skills', '.settings-main'],
   ['/settings/subagents', '.settings-main'],
@@ -52,7 +52,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
 const POPUP_SURFACES: Array<[string, string]> = [
   ...MAIN_SURFACES,
   ['/chat/alpha-chat-1', COMPOSER],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
 ]
@@ -185,7 +185,7 @@ const TRIGGER_CAP = 80
 const KNOWN_TRIGGERS: Record<string, string[]> = {
   '/': ['Model for the new chat'],
   '/chat/alpha-chat-1': ['More chat actions'],
-  '/settings/workspace': ['New workspace', 'Actions for workspace'],
+  '/settings/workspaces': ['New workspace', 'Actions for workspace'],
 }
 // Triggers a surface may legitimately fail to click because another element
 // covers them. This was one whole-run cap of 3; each surface is now its own
@@ -609,7 +609,7 @@ test.describe('touch targets', () => {
   }
 
   /**
-   * #2274's regression: on /settings/workspace the New workspace button and
+   * #2274's regression: on /settings/workspaces the New workspace button and
    * every row's actions menu live in a card behind `workspacesLoaded`. Until
    * GET /api/workspaces answers, the page shows a SkeletonLoader that
    * satisfies `.settings-main` and animation quiescence - quiesce only waits
@@ -626,7 +626,7 @@ test.describe('touch targets', () => {
    * existing per-trigger assertion.
    */
   test('#2274: New workspace is reached when /api/workspaces is still pending at boot', async ({ page }) => {
-    const route = '/settings/workspace'
+    const route = '/settings/workspaces'
     // One gate per boot, created before that boot navigates. A request captures
     // the gate current when it starts, so a later boot can neither release an
     // earlier document's fetch nor be released by it.
@@ -662,7 +662,7 @@ test.describe('touch targets', () => {
       enumerated += 1
     }
     const expectLoadingCard = async (where: string) => {
-      await expect(page.getByRole('status', { name: 'Loading workspace' }), `${where}: the skeleton is on screen`)
+      await expect(page.getByRole('status', { name: 'Loading workspaces' }), `${where}: the skeleton is on screen`)
         .toBeVisible()
       await expect(page.locator(WORKSPACE_READY), `${where}: no workspace row before the response`).toHaveCount(0)
       await expect(page.locator('[data-touch-trigger]'), `${where}: nothing is tagged yet`).toHaveCount(0)
@@ -778,7 +778,7 @@ test.describe('touch targets', () => {
   })
 
   test('the workspace reorder handle and Move up / Move down are at least 44×44 on touch', async ({ page }) => {
-    await boot(page, '/settings/workspace', WORKSPACE_READY)
+    await boot(page, '/settings/workspaces', WORKSPACE_READY)
     const handle = page.locator('[data-workspace-handle="beta"]')
     await expect(handle).toBeVisible()
     const box = await handle.boundingBox()

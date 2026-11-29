@@ -43,6 +43,12 @@ export function useWorkspaceAdmin(deps: {
 
   const workspacesLoaded = ref(false)
   const workspacesError = ref('')
+  const workspaceRegistryStale = ref(false)
+  let workspaceRegistryGeneration = 0
+  function invalidateWorkspaceDraft(): void {
+    workspaceRegistryGeneration++
+    workspaceRegistryStale.value = true
+  }
   const workspacesSaving = ref<string | null>(null)
   const workspacesResult = ref('')
   const archivingWorkspace = ref<string | null>(null)
@@ -92,6 +98,9 @@ export function useWorkspaceAdmin(deps: {
   }
 
   const workspaceForms = ref<WorkspaceForm[]>([])
+  // An acknowledged PATCH remains tied to its submitted form until a
+  // successful, current registry read reconciles that exact draft.
+  const acknowledgedDrafts = new WeakMap<WorkspaceForm, { content: string; nameDraft: string }>()
   const newWorkspaceForm = ref<WorkspaceForm>(blankWorkspaceForm())
 
   // The baseline is the saved form, so Save appears only once something
@@ -101,6 +110,7 @@ export function useWorkspaceAdmin(deps: {
   // `form.name`, not bound to it: `form.name` is the form's identity (baseline,
   // key, PATCH path), and changing it mid-edit would re-key the card and lose focus.
   const workspaceNameDraft = ref('')
+  const removedWorkspaceDrafts = ref<Array<{ name: string; content: string }>>([])
 
   // Shown on the Overview when a created workspace could not be opened
   // because unsaved changes to the active one were kept.
@@ -141,19 +151,34 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function fetchWorkspacesList() {
+    const generation = ++workspaceRegistryGeneration
+    if (workspacesLoaded.value) workspaceRegistryStale.value = true
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
+      if (generation !== workspaceRegistryGeneration) return
       primaryWorkspace.value = res?.primary ?? null
-      workspaceForms.value = projectStore.workspaces.map(workspaceToForm)
-      workspaceBaseline.value = Object.fromEntries(
-        workspaceForms.value.map((form) => [form.name, JSON.stringify(form)]),
-      )
+      const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
+      const savedDraft = active ? acknowledgedDrafts.get(active) : undefined
+      const sameSubmittedDraft = !!active && !!savedDraft
+      const laterEdit = sameSubmittedDraft
+        && (JSON.stringify(active) !== savedDraft.content || workspaceNameDraft.value !== savedDraft.nameDraft)
+      const keepDraft = active && (laterEdit || (!sameSubmittedDraft && workspaceDirty(active)))
+      const baseline = workspaceBaseline.value
+      const fresh = projectStore.workspaces.map(workspaceToForm)
+      const retainedBaseline = laterEdit ? savedDraft!.content : active ? baseline[active.name] : undefined
+      workspaceForms.value = fresh.map(form => keepDraft && form.name === active.name ? active : form)
+      workspaceBaseline.value = Object.fromEntries(fresh.map(form => [
+        form.name, keepDraft && form.name === active.name ? (retainedBaseline ?? JSON.stringify(form)) : JSON.stringify(form),
+      ]))
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
+      const freshActive = fresh.find(form => form.name === active?.name)
+      workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== retainedBaseline)
+      if (active && savedDraft && freshActive) acknowledgedDrafts.delete(active)
     } catch (e) {
-      workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
+      if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
-      workspacesLoaded.value = true
+      if (generation === workspaceRegistryGeneration) workspacesLoaded.value = true
     }
   }
 
@@ -169,9 +194,14 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function saveWorkspace(name: string) {
+    if (workspaceRegistryStale.value) return
     const form = workspaceForms.value.find((f) => f.name === name)
     if (!form) return
+    const saved = JSON.parse(workspaceBaseline.value[name]) as WorkspaceForm
     const target = workspaceNameDraft.value.trim()
+    const generation = workspaceRegistryGeneration
+    const content = JSON.stringify(form)
+    const nameDraft = workspaceNameDraft.value
     const renaming = target !== name
     // An empty name would otherwise be read by the server as "no rename" and
     // dropped silently, so refuse it here.
@@ -184,6 +214,9 @@ export function useWorkspaceAdmin(deps: {
       confirmLabel: 'Rename',
       destructive: false,
     })) return
+    if (workspaceRegistryStale.value || generation !== workspaceRegistryGeneration
+      || projectStore.activeWorkspace !== name || workspaceForms.value.find(f => f.name === name) !== form
+      || JSON.stringify(form) !== content || workspaceNameDraft.value !== nameDraft) return
     workspacesSaving.value = name
     workspacesResult.value = ''
     try {
@@ -193,23 +226,20 @@ export function useWorkspaceAdmin(deps: {
         // Send what the form holds. Overwriting it with the workspace name
         // silently discarded any vault path the user had set, and reset an
         // adopted workspace's `memory-vault/<name>` root to a bare name.
-        vault_root: form.vault_root.trim() || target,
-        default_provider: form.default_provider,
-        disallowed_tools: disallowedToolsPayload(form.disallowed_tools),
-        color: form.color,
+        ...(form.vault_root !== saved.vault_root ? { vault_root: form.vault_root.trim() || target } : {}),
+        ...(form.default_provider !== saved.default_provider ? { default_provider: form.default_provider } : {}),
+        ...(form.disallowed_tools !== saved.disallowed_tools ? { disallowed_tools: disallowedToolsPayload(form.disallowed_tools) } : {}),
+        ...(form.color !== saved.color ? { color: form.color } : {}),
         // Sent whole only when changed; an emptied map goes as {} and clears.
-        ...(JSON.stringify(form.provider_overrides) !== JSON.stringify(normalizeOverrides(
-          projectStore.workspaces.find(w => w.name === name)?.provider_overrides,
-        ))
+        ...(JSON.stringify(form.provider_overrides) !== JSON.stringify(saved.provider_overrides)
           ? { provider_overrides: form.provider_overrides }
           : {}),
         // Sent whole only when changed; Reset to defaults goes as {} and clears.
-        ...(JSON.stringify(form.claude_trim) !== JSON.stringify(normalizeClaudeTrim(
-          projectStore.workspaces.find(w => w.name === name)?.claude_trim,
-        ))
+        ...(JSON.stringify(form.claude_trim) !== JSON.stringify(saved.claude_trim)
           ? { claude_trim: form.claude_trim }
           : {}),
       })
+      acknowledgedDrafts.set(form, { content, nameDraft })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
       await fetchWorkspacesList()
     } catch (e) {
@@ -280,6 +310,7 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function archiveWorkspace(name: string) {
+    if (name === projectStore.activeWorkspace && !await confirmWorkspaceSwitch(name)) return
     if (!await askConfirm(archiveConfirmMessage(name), {
       title: 'Archive workspace',
       confirmLabel: 'Archive workspace',
@@ -353,10 +384,22 @@ export function useWorkspaceAdmin(deps: {
   watch(
     () => projectStore.activeWorkspace,
     (next, prev) => {
-      if (prev && prev !== next) discardWorkspace(prev)
+      if (prev && prev !== next) {
+        const form = workspaceForms.value.find(f => f.name === prev)
+        const removed = !projectStore.workspaces.some(w => w.name === prev)
+        const dirty = form && (workspaceBaseline.value[prev] !== JSON.stringify(form) || workspaceNameDraft.value.trim() !== prev)
+        const savedRename = workspacesSaving.value === prev && next === workspaceNameDraft.value.trim() && next !== prev
+        if (form && removed && dirty && !savedRename && archivingWorkspace.value !== prev) {
+          removedWorkspaceDrafts.value.push({
+            name: prev,
+            content: JSON.stringify({ ...form, name: prev, workspace_name_draft: workspaceNameDraft.value }, null, 2),
+          })
+        }
+        discardWorkspace(prev)
+      }
       workspaceNameDraft.value = next || ''
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   // A switch the user starts while the active workspace has unsaved edits asks
@@ -379,6 +422,8 @@ export function useWorkspaceAdmin(deps: {
     workspaceProviderFieldLabel,
     workspacesLoaded,
     workspacesError,
+    workspaceRegistryStale,
+    invalidateWorkspaceDraft,
     workspacesSaving,
     workspacesResult,
     archivingWorkspace,
@@ -392,6 +437,7 @@ export function useWorkspaceAdmin(deps: {
     newWorkspaceForm,
     workspaceBaseline,
     workspaceNameDraft,
+    removedWorkspaceDrafts,
     workspaceLinkStatus,
     defaultWorkspaceProvider,
     blankWorkspaceForm,

@@ -1,11 +1,18 @@
 <template>
-  <div v-if="workspacesLoaded && !workspacesError" class="card">
+  <div v-if="!workspacesLoaded" class="card">
+    <SettingsListSkeleton label="Loading workspaces" variant="archived" :count="3" />
+  </div>
+  <div v-else-if="workspacesError" class="card">
+    <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
+    <button class="btn-small" type="button" @click="retryWorkspaces">Retry workspaces</button>
+  </div>
+  <div v-else class="card">
     <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
     <div class="settings-card-header settings-card-header--split">
       <div>
         <p class="section-title">All workspaces</p>
         <p class="hint">
-          Each workspace keeps its own projects, chats, memory and model defaults. Add, reorder or archive them here; the cards above edit the current one.
+          Each workspace keeps its own projects, chats, memory and model defaults. Add, reorder or archive them here.
         </p>
       </div>
       <button class="btn-small" :aria-expanded="showNewWorkspace" @click="showNewWorkspace = !showNewWorkspace">
@@ -18,7 +25,7 @@
         <div>
           <p class="workspace-title">New workspace</p>
           <p class="hint hint--compact">
-            Saved to <code>.runtime/workspaces.json</code> and applied immediately. Claude context trimming is set afterwards in the cards above, once the new workspace is open.
+            Saved to <code>.runtime/workspaces.json</code> and applied immediately. Claude context trimming is set afterwards in Settings › Providers, once the new workspace is open.
           </p>
         </div>
       </div>
@@ -80,6 +87,7 @@
           <div class="workspace-row-heading">
             <p class="workspace-title">{{ form.name }}</p>
             <span v-if="form.name === primaryWorkspace" class="set-tag">Main workspace</span>
+            <span v-if="form.name === activeWorkspaceName" class="workspace-row-current">Current</span>
             <span v-if="index < 9" class="workspace-row-key">Key {{ index + 1 }}</span>
           </div>
           <p class="set-row-sub">{{ workspaceSummary(form) }}</p>
@@ -91,8 +99,8 @@
             class="set-link"
             :aria-label="`Settings for workspace ${form.name}`"
             @click="openWorkspaceSettings(form.name)"
-          >Settings &uarr;</button>
-          <span v-else class="workspace-row-current" aria-label="Current workspace">Current</span>
+          >Settings</button>
+          <button v-else type="button" class="set-link" :aria-label="`Settings for current workspace ${form.name}`" @click="openWorkspaceSettings(form.name)">Settings</button>
           <DropdownMenuRoot
             :open="settingsMenu === `ws:${form.name}`"
             :modal="false"
@@ -216,7 +224,7 @@ import { moveAnnouncement, moveName } from '../../lib/workspaceOrder'
 import { useProjectStore } from '../../stores/projects'
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 
-// All workspaces: the last card of Workspace > Overview (/settings/workspace).
+// The install-wide workspace registry, separate from the active Overview.
 // Every workspace as a boxed row, the short New workspace form and the
 // Archived list. Rows reorder by drag, Alt+Arrow on the handle or the row
 // menu; the order is engine-wide and is the switcher order and the 1-9
@@ -236,7 +244,7 @@ const {
   archivedLoadError,
   restoringArchiveId,
   showNewWorkspace,
-  workspaceForms,
+  workspaceToForm,
   newWorkspaceForm,
   workspaceProviderFieldLabel,
   workspaceProviderOptions,
@@ -249,19 +257,23 @@ const {
   createNewWorkspace,
   archiveWorkspace,
   fetchArchivedWorkspaces,
+  fetchWorkspacesList,
   formatArchivedAt,
   restoreWorkspace,
 } = admin
 
 const projectStore = useProjectStore()
 const activeWorkspaceName = computed(() => projectStore.activeWorkspace)
+function retryWorkspaces() {
+  workspacesLoaded.value = false
+  void fetchWorkspacesList()
+}
 
-// The rows follow the store's order (the persisted one); each row's draft form
-// stays the same object when it moves.
+// Registry rows show saved store values, independently of the active draft.
 const orderedForms = computed(() => {
   const position = new Map(projectStore.workspaceOptions.map((w, i) => [w.name, i]))
   const rank = (name: string) => position.get(name) ?? Number.MAX_SAFE_INTEGER
-  return workspaceForms.value
+  return projectStore.workspaces.map(workspaceToForm)
     .map((form, i) => ({ form, i }))
     .sort((a, b) => rank(a.form.name) - rank(b.form.name) || a.i - b.i)
     .map(({ form }) => form)

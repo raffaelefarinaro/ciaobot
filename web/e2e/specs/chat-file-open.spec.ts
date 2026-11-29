@@ -109,7 +109,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -136,10 +136,49 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(compressedHomeBytes).toBeLessThan(280_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
+  await page.getByRole('link', { name: 'settings', exact: true }).click()
+  await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)
   expect(optionalRequests.some(path => /\/(?:FileViewerModal|PinnedFilePanel)-/.test(path))).toBe(false)
   await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
   await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
+})
+
+test('a slow or failed Settings navigation chunk offers confirmed reload', async ({ page }, testInfo) => {
+  await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let attempts = 0
+  await page.route(/\/assets\/SettingsSidebarNav-.*\.js$/, async route => {
+    attempts++
+    if (attempts === 1) {
+      await gate
+      await route.abort()
+    } else {
+      await route.continue()
+    }
+  })
+  try {
+    await boot(page)
+    await page.getByRole('link', { name: 'settings', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Loading settings navigation' })).toBeVisible()
+    release()
+    const error = page.getByRole('alert').filter({ hasText: 'Settings navigation could not load' })
+    await expect(error).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('settings-nav-error.png') })
+    await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Reload Ciaobot' })
+    await expect(dialog).toContainText('Unsaved changes')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(error).toBeVisible()
+    await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
+    await dialog.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
+    expect(attempts).toBeGreaterThan(1)
+  } finally {
+    release()
+  }
 })

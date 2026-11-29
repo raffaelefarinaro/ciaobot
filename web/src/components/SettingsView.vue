@@ -9,6 +9,16 @@
       <div class="page-grid settings-grid">
       <div ref="mainEl" class="page-main settings-main">
 
+      <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
+        <p class="section-title">Unsaved changes for {{ draft.name }}</p>
+        <p class="hint" role="alert">This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.</p>
+        <label class="settings-field">
+          <span class="ws-label">Saved draft for {{ draft.name }}</span>
+          <textarea class="routine-input" rows="6" readonly :value="draft.content" />
+        </label>
+        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">Dismiss draft</button>
+      </div>
+
       <!-- HOME TAB -->
       <template v-if="currentTab === 'home'">
         <!-- Package update. The first section of General. Up to date with nothing
@@ -340,7 +350,7 @@
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
               The folder Ciaobot runs from: routines, skills, scripts, runtime state and the <code>.env</code> file.
-              Chat workspaces (the sidebar switcher) are managed in Settings, Overview, under All workspaces.
+              Chat workspaces (the sidebar switcher) are managed in Settings, Workspaces.
             </p>
           </div>
           <code class="workspace-root-path">{{ routines.workspace_context.workspace_root }}</code>
@@ -710,11 +720,19 @@
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
           <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
         </div>
+        <div v-if="workspaceAdmin.workspacesError.value" class="card">
+          <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
+          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">Retry workspaces</button>
+        </div>
+        <SettingsClaudeTrim />
       </template>
 
-      <!-- WORKSPACE OVERVIEW TAB (the active workspace's cards, then every workspace; /settings/workspace) -->
+      <!-- The active workspace and the workspace registry are separate pages. -->
       <template v-if="currentTab === 'workspace'">
         <SettingsWorkspaceOverview />
+      </template>
+      <template v-if="currentTab === 'workspaces'">
+        <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
       </template>
 
@@ -1265,6 +1283,7 @@ import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
+import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { settingsTabLabel } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
@@ -2445,15 +2464,19 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
-// The sidebar's "New workspace" links to /settings/workspace#new-workspace:
-// open the form and bring it into view instead of landing on the list.
+// Keep the previously shared new-workspace address working after moving the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
   ([hash, tab, loaded]) => {
     if (hash !== '#new-workspace') return
+    if (tab === 'workspace') {
+      void router.replace({ path: '/settings/workspaces', query: route.query, hash })
+      return
+    }
+    if (tab !== 'workspaces') return
     showNewWorkspace.value = true
     // The form renders once the list has loaded, so wait for that to focus it.
-    if (tab !== 'workspace' || !loaded) return
+    if (!loaded) return
     void nextTick(() => {
       document.querySelector('.workspace-card--new')?.scrollIntoView?.({ block: 'start' })
       document.querySelector<HTMLInputElement>('.workspace-card--new input')?.focus()
@@ -2554,6 +2577,10 @@ function ensureWorkspaceList(): Promise<void> {
   workspaceListLoad ??= fetchWorkspacesList()
   return workspaceListLoad
 }
+function retryWorkspaceList(): void {
+  workspaceListLoad = null
+  void ensureWorkspaceList()
+}
 function loadSettingsTab(tab: string): Promise<void> {
   const scoped = ['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(tab)
   const key = scoped ? `${tab}:${projectStore.activeWorkspace}` : tab
@@ -2582,11 +2609,12 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), fetchAgentAssets()]
       break
     case 'providers':
-      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels()]
+      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
-      // Not scoped: the list covers every workspace. Handover
-      // reloads itself when the active workspace changes.
+      reads = [ensureWorkspaceList()]
+      break
+    case 'workspaces':
       reads = [ensureWorkspaceList(), fetchArchivedWorkspaces()]
       break
     case 'skills':
@@ -2619,12 +2647,30 @@ onMounted(() => {
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
+watch(currentTab, tab => {
+  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
+})
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
+  workspaceAdmin.invalidateWorkspaceDraft()
   tabLoads.delete('workspace')
+  tabLoads.delete('workspaces')
+  for (const key of tabLoads.keys()) {
+    if (key.startsWith('providers:')) tabLoads.delete(key)
+  }
   workspaceListLoad = null
-  if (currentTab.value === 'workspace') void loadSettingsTab('workspace')
-})
+  if (['workspace', 'workspaces', 'providers'].includes(currentTab.value)) {
+    void loadSettingsTab(currentTab.value)
+  }
+}, { flush: 'sync' })
+
+watch(
+  () => {
+    const form = workspaceAdmin.activeWorkspaceForm.value
+    return !!form && workspaceAdmin.workspaceDirty(form)
+  },
+  (dirty, wasDirty) => { if (wasDirty && !dirty && workspaceAdmin.workspaceRegistryStale.value) retryWorkspaceList() },
+)
 
 watch(() => projectStore.activeWorkspace, () => {
   workspaceTransition++

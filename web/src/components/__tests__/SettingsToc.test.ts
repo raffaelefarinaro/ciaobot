@@ -91,7 +91,6 @@ it('lists Overview cards on the rail', async () => {
       'Chats and models',
       'Shared brains',
       'Archive this workspace',
-      'All workspaces',
     ])
   } finally {
     wrapper.unmount()

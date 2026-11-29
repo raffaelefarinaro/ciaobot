@@ -8,6 +8,7 @@ import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR }
  * can say whether the cards fit at phone width and the keys reach the control.
  */
 const OVERVIEW = '/settings/workspace'
+const WORKSPACES = '/settings/workspaces'
 const READY = '.settings-main .section-title'
 
 test.describe('workspace overview', () => {
@@ -23,9 +24,10 @@ test.describe('workspace overview', () => {
     const rail = page.locator('.settings-toc-item')
     await expect(rail.first()).toBeVisible()
     const labels = await rail.allTextContents()
-    for (const title of ['Workspace', 'Shared brains', 'All workspaces']) {
+    for (const title of ['Workspace', 'Shared brains']) {
       expect(labels).toContain(title)
     }
+    expect(labels).not.toContain('All workspaces')
     expect(labels).not.toContain('Google account')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
@@ -40,8 +42,7 @@ test.describe('workspace overview', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await boot(page, OVERVIEW, READY)
     await expect(page.locator('.page-tag')).toContainText('Overview')
-    // Workspaces is not a rail item any more.
-    await expect(page.locator('.settings-nav, nav').getByRole('link', { name: 'Workspaces', exact: true })).toHaveCount(0)
+    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'Workspaces', exact: true })).toBeVisible()
 
     await activeWorkspaceButton(page).click()
     const items = page.locator('#workspace-scope-menu [role="menuitem"]')
@@ -64,25 +65,49 @@ test.describe('workspace overview', () => {
 
   test('Rename in All workspaces focuses the name field', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
-    await boot(page, OVERVIEW, READY)
+    await boot(page, WORKSPACES, '.workspace-row')
     await page.getByRole('button', { name: /^Actions for workspace /i }).nth(1).click()
     await page.getByRole('menuitem', { name: /^Rename workspace /i }).click()
     await expect(page).toHaveURL(/\/settings\/workspace#workspace-name$/)
     await expect(page.locator('#workspace-name-input')).toBeFocused()
   })
 
-  test('the All workspaces card ends the page and Settings \u2191 returns to the top', async ({ page }) => {
+  test('Settings on a workspace opens its Overview at the top', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 700 })
-    await boot(page, OVERVIEW, READY)
+    await boot(page, WORKSPACES, '.workspace-row')
     const link = page.getByRole('button', { name: /^Settings for workspace / }).first()
     await link.scrollIntoViewIfNeeded()
     const body = page.locator('.pane-body')
-    expect(await body.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
     const label = (await link.getAttribute('aria-label')) ?? ''
     const name = label.replace('Settings for workspace ', '')
     await link.click()
     await expect(page.locator('.page-tag')).toContainText(new RegExp(name, 'i'))
     await expect.poll(() => body.evaluate(el => el.scrollTop)).toBe(0)
+  })
+
+  test('the old new-workspace link opens the registry form', async ({ page }) => {
+    await boot(page, '/settings/workspace#new-workspace', '.workspace-card--new')
+    await expect(page).toHaveURL(/\/settings\/workspaces#new-workspace$/)
+    await expect(page.locator('.workspace-card--new input')).toBeFocused()
+  })
+
+  test('workspace navigation keeps keyboard focus visible at 200% equivalent reflow', async ({ page }, testInfo) => {
+    // A 1280px window at 200% page zoom has a 640px CSS viewport.
+    await page.setViewportSize({ width: 640, height: 450 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await boot(page, WORKSPACES, '.workspace-row')
+    await page.getByRole('button', { name: 'Open sidebar' }).click()
+    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workspaces', exact: true })
+    await expect.poll(async () => (await registry.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0)
+    await registry.focus()
+    await page.keyboard.press('Tab')
+    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Overview', exact: true })
+    await expect(overview).toBeFocused()
+    expect(await overview.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none')
+    expect((await overview.boundingBox())!.x).toBeGreaterThanOrEqual(0)
+    await page.screenshot({ path: testInfo.outputPath('workspace-focus-200-equivalent.png') })
+    const { overflow } = await horizontalOverflow(page)
+    expect(overflow).toBeLessThanOrEqual(0)
   })
 
   for (const [width, height] of [[390, 844], [640, 450]] as const) {

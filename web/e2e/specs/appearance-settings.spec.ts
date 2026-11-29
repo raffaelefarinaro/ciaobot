@@ -244,7 +244,7 @@ test('on a touch device every control is at least 44px and the page does not scr
 
 test('the more-colours swatch reveals the extra accent presets', async ({ page }, testInfo) => {
   await isolate(page, `accent-more-${testInfo.workerIndex}`)
-  await boot(page, '/settings/workspace', '.settings-main .section-title')
+  await boot(page, '/settings/workspaces', '.workspace-row')
   await page.getByRole('button', { name: 'New workspace' }).click()
   const swatches = page.locator('#new-workspace .workspace-color-swatch[role=radio]')
   await expect(swatches).toHaveCount(5)
@@ -260,7 +260,7 @@ test('on a touch device every accent swatch, including the plus, is at least 44p
   const page = await context.newPage()
   try {
     await isolate(page, `accent-touch-${testInfo.workerIndex}`)
-    await boot(page, '/settings/workspace', '.settings-main .section-title')
+    await boot(page, '/settings/workspaces', '.workspace-row')
     await page.getByRole('button', { name: 'New workspace' }).click()
     await page.locator('#new-workspace').getByRole('button', { name: 'More colours' }).click()
     const sizes = await page.$$eval('#new-workspace .workspace-color-swatch', (els) =>

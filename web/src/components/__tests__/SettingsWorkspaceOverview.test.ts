@@ -99,7 +99,6 @@ describe('Settings > Workspace Overview', () => {
         'Chats and models',
         'Shared brains',
         'Archive this workspace',
-        'All workspaces',
       ])
       expect(nameValue(wrapper)).toBe('work')
       expect(wrapper.find('.workspace-tile').exists()).toBe(true)
@@ -176,6 +175,25 @@ describe('Settings > Workspace Overview', () => {
       expect(await switched).toBe(false)
       expect(store.activeWorkspace).toBe('work')
       expect(nameValue(wrapper)).toBe('work-renamed')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not archive the active workspace when its dirty draft is kept', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, store } = await mountOverview('work')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('[aria-label="Archive workspace work"]').trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.message).toBe('Discard unsaved changes to work?')
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(api.post).not.toHaveBeenCalledWith('/api/workspaces/work/archive')
     } finally {
       wrapper.unmount()
     }
