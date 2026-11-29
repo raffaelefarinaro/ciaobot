@@ -1,7 +1,9 @@
+import ctypes
 import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from dataclasses import replace
@@ -27,14 +29,14 @@ def note(root: Path, relative: str, body: str) -> None:
     path.write_text(body, encoding="utf-8")
 
 
-def approved_identity(path: Path) -> tuple[int, int, int]:
+def approved_identity(path: Path) -> graph.folder_io.RegistrationIdentity:
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         identity = graph.folder_io.directory_registration_identity(fd)
     finally:
         os.close(fd)
     if identity is None:
-        pytest.skip("filesystem does not expose directory birth time")
+        pytest.skip("filesystem does not expose a directory registration identity")
     return identity
 
 
@@ -422,6 +424,108 @@ def test_unpinned_link_is_not_silently_approved_and_replaced_folder_is_refused(s
     assert data["citations_truncated"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS registration identity")
+@pytest.mark.parametrize("change", ["device", "volume", "file_id", "birth_time", "unsupported", "legacy"])
+def test_macos_registration_pin_gates_note_reads(setup, monkeypatch, change):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "A.md", "# Shared note")
+    note(config.agent_vault_root("personal"), "Home.md", "# Own note\n\n[shared](team:A.md)\n")
+    workspace = config.workspaces["personal"]
+    link = workspace.shared_brains[0]
+    actual = os.stat(team)
+    real_fstat = os.fstat
+
+    if change == "device":
+        # Capture a pin with a different device number, then scan using a
+        # coherent current-boot descriptor chain and mount.
+        with monkeypatch.context() as capture:
+            capture.setattr(os, "fstat", lambda fd: SimpleNamespace(
+                st_dev=actual.st_dev + 1, st_ino=actual.st_ino, st_birthtime=actual.st_birthtime,
+            ))
+            pin = approved_identity(team)
+        workspace.shared_brains[0] = replace(link, directory_identity=pin)
+    elif change == "legacy":
+        legacy = (actual.st_dev, actual.st_ino, round(actual.st_birthtime * 1_000_000_000))
+        workspace.shared_brains[0] = replace(link, directory_identity=legacy)
+    else:
+        volume, file_id, birth_ns = approved_identity(team)
+        other_volume = "11111111-1111-4111-8111-111111111111"
+        if volume == other_volume:
+            other_volume = "22222222-2222-4222-8222-222222222222"
+        observed = {
+            "volume": (other_volume, file_id, birth_ns),
+            "file_id": (volume, file_id + 1, birth_ns),
+            "birth_time": (volume, file_id, birth_ns + 1),
+            "unsupported": None,
+        }[change]
+        real_identity = graph.folder_io.directory_registration_identity
+
+        def registration_identity(fd):
+            return observed if real_fstat(fd).st_ino == actual.st_ino else real_identity(fd)
+
+        monkeypatch.setattr(graph.folder_io, "directory_registration_identity", registration_identity)
+
+    config.persist_workspace_registry()
+    client = signed_in(TestClient(create_app(config)))
+    if change != "device":
+        monkeypatch.setattr(graph.Directory, "read", lambda *args: pytest.fail("read an unproved root"))
+    response = client.get(f"{URL}?workspace=personal")
+    assert response.status_code == 200
+    data = response.json()
+    brain = data["brains"][0]
+    if change == "device":
+        assert brain["status"] == "available"
+        assert [node["title"] for node in brain["nodes"]] == ["Shared note"]
+        assert len(data["citations"]) == 1
+    else:
+        assert brain["status"] == "unavailable"
+        assert brain["nodes"] == data["citations"] == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS registration identity")
+@pytest.mark.parametrize("invalid", [
+    "missing_symbol", "failure", "short", "long", "missing_uuid", "zero_uuid", "unknown_capability",
+    "unsupported_capability", "missing_file_id", "missing_birth", "bad_time",
+])
+def test_macos_bad_attributes_cannot_authorize_note_reads(setup, monkeypatch, invalid):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Must not be read")
+    real_fgetattrlist = graph.folder_io._fgetattrlist
+    team_inode = roots["team"].stat().st_ino
+    header = struct.Struct("=I5I")
+
+    def fgetattrlist(fd, request, buffer, size, options):
+        if os.fstat(fd).st_ino != team_inode:
+            return real_fgetattrlist(fd, request, buffer, size, options)
+        _, _, common, volume, *_ = struct.unpack_from("=HH5I", request)
+        if volume:
+            if invalid == "failure":
+                return -1
+            payload = struct.pack(
+                "=I12xI12x16s", int(invalid != "unsupported_capability"),
+                int(invalid != "unknown_capability"), bytes([int(invalid != "zero_uuid")]) * 16,
+            )
+            if invalid == "missing_uuid":
+                volume &= ~0x00040000
+        else:
+            payload = struct.pack("=qqQ", 1, 1_000_000_000 if invalid == "bad_time" else 2, 3)
+            if invalid == "missing_file_id":
+                common &= ~0x02000000
+            if invalid == "missing_birth":
+                common &= ~0x00000200
+        length = size + {"short": -1, "long": 1}.get(invalid, 0)
+        ctypes.memmove(buffer, header.pack(length, common, volume, 0, 0, 0) + payload, size)
+        return 0
+
+    monkeypatch.setattr(graph.folder_io, "_fgetattrlist", None if invalid == "missing_symbol" else fgetattrlist)
+    monkeypatch.setattr(graph.Directory, "read", lambda *args: pytest.fail("read an unproved root"))
+    client = signed_in(TestClient(create_app(config)))
+    response = client.get(f"{URL}?workspace=personal")
+    assert response.status_code == 200
+    assert response.json()["brains"][0]["status"] == "unavailable"
+
+
 def test_guard_uses_disk_registry_and_case_folds_protected_paths(setup, monkeypatch):
     config, roots = setup
     team = roots["team"]
@@ -705,11 +809,21 @@ def test_link_without_birth_time_still_registers_but_cannot_read_graph(setup, mo
     assert data["citations_truncated"]
 
 
-def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup, monkeypatch):
+@pytest.fixture
+def linux_mount_platform(setup, monkeypatch):
+    # Simulate only the Linux mount policy on macOS; the fixture already
+    # registered its directories with the real platform's pin format.
+    if sys.platform == "darwin":
+        monkeypatch.setattr(
+            graph.folder_io, "directory_registration_identity", graph.folder_io._darwin_registration_identity,
+        )
+    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
+
+
+def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup, monkeypatch, linux_mount_platform):
     config, roots = setup
     note(roots["team"], "A.md", "# Content from registered root")
     client = signed_in(TestClient(create_app(config)))
-    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
     mount_root = b"/protected-vault/descendant"
     device = roots["team"].stat().st_dev
@@ -733,7 +847,7 @@ def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup
     assert [node["title"] for node in data["brains"][0]["nodes"]] == ["Content from registered root"]
 
 
-def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(setup, monkeypatch):
+def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(setup, monkeypatch, linux_mount_platform):
     config, roots = setup
     note(roots["team"], "A.md", "# Linked filesystem content")
     protected = roots["other"] / "Protected Vault"
@@ -746,7 +860,6 @@ def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(s
     })
     disk_config.persist_workspace_registry()
     client = signed_in(TestClient(create_app(config)))
-    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
     device = roots["team"].stat().st_dev
     backing = b"%d:%d" % (os.major(device), os.minor(device))
@@ -790,7 +903,7 @@ def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(s
     assert data["brains"][0]["nodes"] == []
 
 
-def test_linux_mount_scope_requires_provable_ancestry_for_disjoint_placements(setup, monkeypatch):
+def test_linux_mount_scope_requires_provable_ancestry_for_disjoint_placements(setup, monkeypatch, linux_mount_platform):
     config, roots = setup
     note(roots["team"], "A.md", "# Linked filesystem content")
     branch = roots["other"] / "external"
@@ -799,7 +912,6 @@ def test_linux_mount_scope_requires_provable_ancestry_for_disjoint_placements(se
     unrelated = roots["other"] / "unrelated"
     unrelated.mkdir()
     client = signed_in(TestClient(create_app(config)))
-    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
     device = roots["team"].stat().st_dev
     backing = b"%d:%d" % (os.major(device), os.minor(device))
