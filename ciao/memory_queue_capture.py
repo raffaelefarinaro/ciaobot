@@ -391,15 +391,20 @@ class CaptureStore:
 
     def sweep(self) -> RetentionChanges:
         """Run retention only; each changed receipt is atomically replaced once."""
+        awakened = archived = purged = 0
         with self._locked() as directory:
-            return self._sweep_partition(directory, self._lifetime_id, utc_time(self._clock()))
+            for completed in self._sweep_partition(directory, self._lifetime_id, utc_time(self._clock())):
+                awakened += completed.awakened
+                archived += completed.archived
+                purged += completed.purged
+        return RetentionChanges(awakened, archived, purged)
 
     @staticmethod
     def _sweep_partition(
         directory: int, lifetime_id: str, now: datetime, *, wake_snoozes: bool = True,
-    ) -> RetentionChanges:
-        awakened = archived = purged = 0
-        writes: list[tuple[str, Capture]] = []
+    ) -> Iterator[RetentionChanges]:
+        """Validate first, then yield the counts of each durably completed write."""
+        writes: list[tuple[str, Capture, RetentionChanges]] = []
         for capture_id, row in CaptureStore._proposal_rows(directory, lifetime_id):
             updated = tuple(
                 advance_retention(proposal, now) if wake_snoozes or proposal.status != "snoozed" else proposal
@@ -407,18 +412,22 @@ class CaptureStore:
             )
             if updated == row.proposals:
                 continue
-            writes.append((capture_id, row.model_copy(update={"proposals": updated})))
+            awakened = archived = purged = 0
             for before, after in zip(row.proposals, updated, strict=True):
                 if before is not after:
                     awakened += after.status == "pending"
                     archived += after.status == "archived"
                     purged += after.status == "purged"
+            writes.append((
+                capture_id, row.model_copy(update={"proposals": updated}),
+                RetentionChanges(awakened, archived, purged),
+            ))
         # Validate the whole partition before changing any row: one wrong
         # owner or corrupt capture makes its identity untrustworthy.
         _discard_staging(directory)
-        for capture_id, updated_row in writes:
+        for capture_id, updated_row, completed in writes:
             CaptureStore._write(directory, capture_id, updated_row)
-        return RetentionChanges(awakened, archived, purged)
+            yield completed
 
     def _claim(self, capture_id: str) -> tuple[Capture, int | None]:
         """Lease the attempt across dispatch; only a dead or finished worker releases it."""

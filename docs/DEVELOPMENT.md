@@ -818,16 +818,21 @@ upgrade migration for the undeployed prototype format.
 
 Retired-lifetime maintenance is separate from active queue reads. Under the
 archive transaction's existing registry ownership, `prepare_queue_retirement`
-verifies the retiring persisted lifetime while active. Its `confirm()` hook is
-for after successful unregistration and after the last compensation point.
-The proof is owner-private runtime metadata; synced `archive.json` cannot
-authorize a sweep. `sweep_retired_queues` requires positive proof, a trustworthy
-current registry that excludes that lifetime, and consistent receipt identities
-throughout the partition before changing any row. It returns counts only and
-uses the same due dates, leaving snoozed states intact even after their wake time.
-If unregistration succeeds but confirmation is interrupted, the partition is
-left untouched rather than inferring retirement from absence. These hooks
-are not wired to the workspace archive handler or scheduled maintenance yet.
+verifies the active lifetime and durably writes a private intent. At the last
+compensation point, `commit_registry` writes a unique witness in the same
+atomic registry replacement that unregisters the workspace. Reconciliation
+under a fresh claim confirms only the exact witnessed replacement; an active
+lifetime discards the abandoned or rolled-back intent. Registry absence or
+synced `archive.json` cannot confirm retirement. Future registry edits must
+use `claim_registry_after_queue_reconciliation` to preserve recoverable proof
+before overwriting witnessed bytes; if that proof cannot be committed, the
+claim refuses the edit. None of those production hooks are wired yet.
+
+`sweep_retired_queues` reconciles pending intents, then checks the current
+registry and validates the whole retired partition before changing any row.
+It keeps retired snoozes intact, uses the same due dates, and returns counts
+only. When a later row fails, the report counts already completed writes and
+marks the partition deferred for retry.
 
 ### Provider context and native memory
 

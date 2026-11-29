@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from ciao import memory_queue_maintenance
 from ciao.config import WorkspaceConfig
 from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef, run_extraction
-from ciao.memory_queue_maintenance import prepare_queue_retirement, sweep_retired_queues
+from ciao.memory_queue_maintenance import (
+    claim_registry_after_queue_reconciliation,
+    prepare_queue_retirement,
+    reconcile_queue_retirements,
+    sweep_retired_queues,
+)
 from ciao.workspaces import WorkspaceRegistryConflict, acquire_registry_at
 
 
@@ -57,8 +65,9 @@ def retire(runtime: Path, before: WorkspaceConfig, retained: WorkspaceConfig) ->
     write_registry(runtime, registry(before, retained))
     with acquire_registry_at(runtime) as owner:
         retirement = prepare_queue_retirement(owner, before)
-        owner.replace(registry(retained), expected=owner.current)
-        assert retirement.confirm()
+        assert retirement is not None
+        retirement.commit_registry(registry(retained))
+    assert reconcile_queue_retirements(runtime).confirmed == 1
 
 
 @pytest.mark.asyncio
@@ -143,9 +152,10 @@ async def test_requires_positive_retirement_and_trustworthy_current_registry(tmp
         with pytest.raises(WorkspaceRegistryConflict, match="retirement identity"):
             prepare_queue_retirement(owner, replacement)
         pending = prepare_queue_retirement(owner, old)
-        assert not pending.confirm()
+        assert pending is not None
+        assert reconcile_queue_retirements(tmp_path).deferred == 1  # archive still owns the registry
     with pytest.raises(WorkspaceRegistryConflict, match="ownership"):
-        pending.confirm()
+        pending.commit_registry(registry(primary))
     retire(tmp_path, old, primary)
     assert sweep_retired_queues(tmp_path, clock=clock).archived == 1
     clock.now += timedelta(days=31)
@@ -195,3 +205,142 @@ async def test_malformed_retired_receipt_or_partition_prevents_purge(tmp_path: P
     (root / f"ws-{digest}" / f"{other.capture_id}.json").write_text("corrupt")
     assert sweep_retired_queues(tmp_path, clock=clock).purged == 0
     assert store.get(good.capture_id).proposals[0].statement == "Review detail."
+
+
+@pytest.mark.parametrize("interruption", ["commit", "rollback", "restore"])
+@pytest.mark.asyncio
+async def test_recovers_after_registry_commit_only_if_transaction_was_not_rolled_back(
+    tmp_path: Path, interruption: str,
+) -> None:
+    clock = Clock()
+    old = workspace("old")
+    primary = workspace("keep", name="primary")
+    store = CaptureStore(tmp_path, old, clock=clock)
+    source, proposal_id = await stage(store, old, "event")
+    store.record_care_review(proposal_id, expected_revision=1, run_id="care", result="low_value",
+                             finished_at=clock.now)
+    write_registry(tmp_path, registry(old, primary))
+
+    child = subprocess.run([sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from ciao.config import WorkspaceConfig
+from ciao.memory_queue_maintenance import prepare_queue_retirement, reconcile_queue_retirements
+from ciao.workspaces import acquire_registry_at
+
+runtime = Path(sys.argv[1])
+workspace = WorkspaceConfig(name="same-name", vault_root="same-name", lifetime_id="old",
+                            _lifetime_persisted=True)
+with acquire_registry_at(runtime) as owner:
+    original = owner.current
+    prepared = prepare_queue_retirement(owner, workspace)
+    prepared.commit_registry(sys.argv[2].encode())
+    if sys.argv[3] == "rollback":
+        assert reconcile_queue_retirements(runtime).deferred == 1
+        owner.replace(original, expected=owner.current)
+    os._exit(17)
+""", str(tmp_path), registry(primary).decode(), interruption],
+        check=False, timeout=10,
+    )
+    assert child.returncode == 17
+    root = tmp_path / "memory-queue"
+    assert len(list(root.glob(".retirement-intent-*"))) == 1
+    assert list(root.glob(".retired-*")) == []
+
+    clock.now += timedelta(days=7)
+    if interruption == "rollback":
+        assert sweep_retired_queues(tmp_path, clock=clock).archived == 0
+        assert list(root.glob(".retirement-intent-*")) == []
+        # Even the same post-archive workspace rows, written by an unrelated
+        # transaction, cannot promote the rolled-back intent.
+        write_registry(tmp_path, registry(primary))
+        assert sweep_retired_queues(tmp_path, clock=clock).archived == 0
+        assert list(root.glob(".retired-*")) == []
+        assert store.get(source.capture_id).proposals[0].statement == "Review detail."
+    else:
+        if interruption == "restore":
+            replacement = workspace("replacement")
+            # The next writer reconciles under the same claim as its edit,
+            # before replacing the witnessed registry bytes.
+            with claim_registry_after_queue_reconciliation(tmp_path) as owner:
+                owner.replace(registry(primary, replacement), expected=owner.current)
+            with pytest.raises(FileNotFoundError):
+                CaptureStore(tmp_path, replacement, clock=clock).get(source.capture_id)
+        assert sweep_retired_queues(tmp_path, clock=clock).archived == 1
+        assert len(list(root.glob(".retired-*"))) == 1
+        assert list(root.glob(".retirement-intent-*")) == []
+        write_registry(tmp_path, registry(primary, workspace("replacement")))
+        clock.now += timedelta(days=30)
+        assert sweep_retired_queues(tmp_path, clock=clock).purged == 1
+        assert store.get(source.capture_id).proposals[0].statement is None
+
+
+@pytest.mark.asyncio
+async def test_next_writer_preserves_witness_when_receipt_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = workspace("old")
+    primary = workspace("keep", name="primary")
+    await stage(CaptureStore(tmp_path, old, clock=Clock()), old, "event")
+    write_registry(tmp_path, registry(old, primary))
+    with acquire_registry_at(tmp_path) as owner:
+        intent = prepare_queue_retirement(owner, old)
+        assert intent is not None
+        witnessed = intent.commit_registry(registry(primary))
+
+    real_replace = memory_queue_maintenance._atomic_replace
+
+    def fail_receipt(directory: int, name: str, data: bytes) -> None:
+        if name.startswith(".retired-"):
+            raise OSError("could not commit retirement receipt")
+        real_replace(directory, name, data)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(memory_queue_maintenance, "_atomic_replace", fail_receipt)
+        with pytest.raises(WorkspaceRegistryConflict, match="preserve a witnessed"):
+            with claim_registry_after_queue_reconciliation(tmp_path):
+                pytest.fail("writer must not discard the only retirement witness")
+    assert (tmp_path / "workspaces.json").read_bytes() == witnessed
+    with claim_registry_after_queue_reconciliation(tmp_path) as owner:
+        owner.replace(registry(primary, workspace("replacement")), expected=owner.current)
+
+
+@pytest.mark.parametrize("status", ["archived", "purged"])
+@pytest.mark.asyncio
+async def test_second_write_failure_preserves_first_completed_count_and_defers_remainder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str,
+) -> None:
+    clock = Clock()
+    old = workspace("old")
+    store = CaptureStore(tmp_path, old, clock=clock)
+    sources = []
+    for event in ("one", "two"):
+        source, proposal_id = await stage(store, old, event)
+        sources.append(source)
+        store.record_care_review(proposal_id, expected_revision=1, run_id="care", result="low_value",
+                                 finished_at=clock.now)
+    retire(tmp_path, old, workspace("keep", name="primary"))
+    clock.now += timedelta(days=7)
+    if status == "purged":
+        assert sweep_retired_queues(tmp_path, clock=clock).archived == 2
+        clock.now += timedelta(days=30)
+
+    write = CaptureStore._write
+    attempted = 0
+
+    def write_once(*args):
+        nonlocal attempted
+        attempted += 1
+        if attempted == 2:
+            raise OSError("simulated write failure")
+        write(*args)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(CaptureStore, "_write", staticmethod(write_once))
+        partial = sweep_retired_queues(tmp_path, clock=clock)
+    assert getattr(partial, status) == 1
+    assert partial.deferred == 1
+    assert sum(store.get(source.capture_id).proposals[0].status == status for source in sources) == 1
+    retry = sweep_retired_queues(tmp_path, clock=clock)
+    assert getattr(retry, status) == 1 and retry.deferred == 0
