@@ -559,7 +559,7 @@ def resolve_links(
         try:
             folder_fd, chain = open_chain("/", parts)
             try:
-                directory_identity = directory_registration_identity(os.fstat(folder_fd))
+                directory_identity = directory_registration_identity(folder_fd)
                 approval = None
                 if kind == "folder":
                     identity = f"folder:{path}"

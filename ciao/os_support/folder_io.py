@@ -51,6 +51,7 @@ import errno
 import os
 import secrets
 import stat
+import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -229,9 +230,41 @@ def ancestor_stamps(parent_fd: int, max_levels: int = 512) -> tuple[tuple[int, i
         os.close(current)
 
 
-def directory_registration_identity(info: os.stat_result) -> tuple[int, int, int]:
-    """Directory identity for a persisted registration, with birth time where available."""
-    birth_ns = getattr(info, "st_birthtime_ns", 0)
+def _linux_birthtime_ns(fd: int) -> int | None:
+    # Linux statx UAPI: a 256-byte result with stx_mask at byte 0 and the
+    # stx_btime timestamp at byte 80. AT_EMPTY_PATH queries the open fd.
+    at_empty_path = 0x1000
+    statx_btime = 0x0800
+    libc = ctypes.CDLL(None)
+    try:
+        statx = libc.statx
+    except AttributeError:
+        return None
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    statx.restype = ctypes.c_int
+    result = ctypes.create_string_buffer(256)
+    if statx(fd, b"", at_empty_path, statx_btime, result) != 0:
+        return None
+    (mask,) = struct.unpack_from("=I", result)
+    if not mask & statx_btime:
+        return None
+    seconds, nanoseconds = struct.unpack_from("=qI", result, 80)
+    return seconds * 1_000_000_000 + nanoseconds if nanoseconds < 1_000_000_000 else None
+
+
+def directory_registration_identity(fd: int) -> tuple[int, int, int] | None:
+    """Device, inode and birth time, or no proof if birth time is unavailable."""
+    info = os.fstat(fd)
+    birth_ns = getattr(info, "st_birthtime_ns", None)
+    if birth_ns is None:
+        birth_seconds = getattr(info, "st_birthtime", None)
+        if birth_seconds is not None:
+            # Darwin's CPython exposes native fstat birth time as seconds.
+            birth_ns = round(birth_seconds * 1_000_000_000)
+        elif sys.platform == "linux":
+            birth_ns = _linux_birthtime_ns(fd)
+    if birth_ns is None or birth_ns <= 0:
+        return None
     return info.st_dev, info.st_ino, int(birth_ns)
 
 
@@ -264,6 +297,32 @@ def mount_identity(fd: int) -> int:
                     return int(line.split(b":", 1)[1])
         raise OSError(errno.EINVAL, "could not verify the descriptor mount")
     return os.fstat(fd).st_dev
+
+
+def _linux_mount_root(mount: int) -> bytes:
+    # The filesystem root column is separate from the visible mount point.
+    # A bind of a protected descendant can have a perfectly ordinary visible
+    # ancestry but carries its original non-root path in this column.
+    limit = 1024 * 1024
+    with open("/proc/self/mountinfo", "rb") as info:
+        data = info.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(errno.EINVAL, "mount table exceeds the verification limit")
+    mount_key = str(mount).encode("ascii")
+    matches = []
+    for line in data.splitlines():
+        fields = line.split(b" ", 6)
+        if len(fields) == 7 and fields[0] == mount_key and b" - " in line:
+            matches.append(fields[3])
+    if len(matches) != 1:
+        raise OSError(errno.EINVAL, "could not verify the descriptor's mount backing root")
+    return matches[0]
+
+
+def require_full_filesystem_mount(mount: int) -> None:
+    """On Linux, refuse subtree mounts whose backing ancestry cannot be proved."""
+    if sys.platform == "linux" and _linux_mount_root(mount) != b"/":
+        raise FolderChanged(errno.EPERM, "linked folder is backed by an ambiguous subtree mount")
 
 
 def open_directory_nofollow(path: str) -> int:

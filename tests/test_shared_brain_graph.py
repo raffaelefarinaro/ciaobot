@@ -1,6 +1,11 @@
+import io
 import os
+import shutil
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -18,6 +23,17 @@ def note(root: Path, relative: str, body: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
+
+
+def approved_identity(path: Path) -> tuple[int, int, int]:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        identity = graph.folder_io.directory_registration_identity(fd)
+    finally:
+        os.close(fd)
+    if identity is None:
+        pytest.skip("filesystem does not expose directory birth time")
+    return identity
 
 
 @pytest.fixture
@@ -43,7 +59,7 @@ def setup(tmp_path):
                         name=name, path=str(roots[name]), identity=f"folder:{roots[name]}",
                         kind="folder", enabled=name != "disabled",
                         directory_identity=(
-                            graph.folder_io.directory_registration_identity(roots[name].stat())
+                            approved_identity(roots[name])
                             if roots[name].exists() else None
                         ),
                     )
@@ -431,7 +447,7 @@ def test_operator_link_records_identity_in_registry_and_retains_it_on_toggle(set
     assert response.status_code == 200
     assert "directory_identity" not in response.text
     pinned = config.workspaces["personal"].shared_brains[0].directory_identity
-    assert pinned == graph.folder_io.directory_registration_identity(team.stat())
+    assert pinned == approved_identity(team)
     assert client.get(f"{URL}?workspace=personal").json()["brains"][0]["status"] == "available"
     assert client.patch(settings, json={"shared_brains": [{**row, "enabled": False}]}).status_code == 200
     assert config.workspaces["personal"].shared_brains[0].directory_identity == pinned
@@ -529,3 +545,118 @@ def test_same_device_child_mount_is_refused_before_note_content(setup, monkeypat
     data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
     assert data["brains"][0]["status"] == "unavailable"
     assert data["citations_truncated"]
+
+
+def test_overlong_markdown_reference_definition_cannot_supply_an_edge(setup):
+    config, roots = setup
+    team = roots["team"]
+    note(
+        team, "A.md",
+        '# Referring note\n\n[Too long][bad] and [Good][good].\n\n'
+        f'[bad]: B.md "{"x" * graph.MAX_LINK_LINE_CHARS}"\n[good]: C.md\n',
+    )
+    note(team, "B.md", "# Not linked")
+    note(team, "C.md", "# Real target")
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    brain = data["brains"][0]
+    source, _, target = brain["nodes"]
+    assert brain["edges"] == [{"source": source["id"], "target": target["id"]}]
+    assert brain["truncated"]
+
+
+def test_legacy_zero_birth_time_is_not_a_persisted_approval(setup):
+    config, _ = setup
+    workspace = config.workspaces["personal"]
+    link = workspace.shared_brains[0]
+    assert link.directory_identity is not None
+    stale = replace(link, directory_identity=(*link.directory_identity[:2], 0))
+    from ciao.config import shared_brain_row, shared_brains_from_rows
+
+    assert shared_brains_from_rows([shared_brain_row(stale)])[0].directory_identity is None
+
+
+def test_link_without_birth_time_still_registers_but_cannot_read_graph(setup, monkeypatch):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Cannot prove this root")
+    client = signed_in(TestClient(create_app(config)))
+    settings = "/api/workspaces/personal"
+    assert client.patch(settings, json={"shared_brains": []}).status_code == 200
+    monkeypatch.setattr(graph.shared_brain, "directory_registration_identity", lambda fd: None)
+    row = {"name": "team", "kind": "folder", "path": str(roots["team"])}
+    assert client.patch(settings, json={"shared_brains": [row]}).status_code == 200
+    assert config.workspaces["personal"].shared_brains[0].directory_identity is None
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read an unproved root"))
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]
+
+
+def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup, monkeypatch):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Content from registered root")
+    client = signed_in(TestClient(create_app(config)))
+    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
+    mount_root = b"/protected-vault/descendant"
+
+    def proc_open(path, mode):
+        assert path == "/proc/self/mountinfo" and mode == "rb"
+        return io.BytesIO(b"34 1 8:1 / / rw - ext4 /dev/root rw\n35 34 8:1 " + mount_root
+                          + b" /visible-link rw - ext4 /dev/root rw\n")
+
+    monkeypatch.setattr(graph.folder_io, "open", proc_open, raising=False)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read a bind alias root"))
+        data = client.get(f"{URL}?workspace=personal").json()
+        assert data["brains"][0]["status"] == "unavailable"
+        assert data["citations_truncated"]
+
+    mount_root = b"/"
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "available"
+    assert [node["title"] for node in data["brains"][0]["nodes"]] == ["Content from registered root"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the Linux mount namespace and kernel mountinfo")
+def test_linux_kernel_bind_mount_reports_a_subtree_root(tmp_path):
+    unshare = shutil.which("unshare")
+    mount = shutil.which("mount")
+    if not unshare or not mount:
+        pytest.skip("unshare and mount tools are required")
+    namespace = [unshare, "--user", "--map-root-user", "--mount", "--"]
+    if subprocess.run([*namespace, "true"], capture_output=True, timeout=10).returncode:
+        pytest.skip("unprivileged user and mount namespaces are not available")
+    protected = tmp_path / "vault" / "descendant"
+    protected.mkdir(parents=True)
+    alias = tmp_path / "linked"
+    alias.mkdir()
+    script = """
+import os
+import subprocess
+import sys
+from ciao.os_support import folder_io
+
+mount, protected, alias = sys.argv[1:]
+if subprocess.run([mount, "--bind", protected, alias], capture_output=True).returncode:
+    sys.exit(77)
+assert os.path.samefile(protected, alias)
+fd = os.open(alias, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    mount_id = folder_io.mount_identity(fd)
+    assert folder_io._linux_mount_root(mount_id).endswith(b"/vault/descendant")
+    try:
+        folder_io.require_full_filesystem_mount(mount_id)
+    except folder_io.FolderChanged:
+        pass
+    else:
+        raise AssertionError("actual Linux bind mount was accepted")
+finally:
+    os.close(fd)
+"""
+    result = subprocess.run(
+        [*namespace, sys.executable, "-c", script, mount, str(protected), str(alias)],
+        capture_output=True, text=True, timeout=15,
+    )
+    if result.returncode == 77:
+        pytest.skip("the namespace does not permit a scratch bind mount")
+    assert result.returncode == 0, result.stderr

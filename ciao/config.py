@@ -690,6 +690,7 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             and len(directory_identity) == 3
             and all(type(value) is int and value >= 0 for value in directory_identity)
             and directory_identity[1] > 0
+            and directory_identity[2] > 0
         ):
             pinned_identity = (directory_identity[0], directory_identity[1], directory_identity[2])
         links.append(SharedBrainLink(

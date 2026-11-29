@@ -288,12 +288,16 @@ type SharedBrainGraph = {
 `connections` joins the workspace name to each enabled
 brain ID, including unavailable ones; these edges mean “linked in Settings.”
 Neither these connections nor `citations` contribute to the `degree` of a
-shared note. `available` means the opened folder matches the filesystem
-identity recorded when it was linked and does not overlap a protected
-workspace, vault or runtime root. Legacy and archive-restored links that lack
-that local evidence remain usable in Settings and chat; unlink and relink
-them in Settings to populate the map. The endpoint does not silently approve
-the folder now at an old path.
+shared note. `available` means the opened folder matches the device, inode
+and birth time recorded when it was linked and does not overlap a protected
+workspace, vault or runtime root. Linux obtains birth time from descriptor
+`statx` where supported. Linux also requires the opened mount to report `/`
+as its backing root; ambiguous subtree mounts, including bind aliases of
+subdirectories and subvolumes reported as subtree mounts, are unavailable.
+Legacy and archive-restored links that lack local identity evidence remain
+usable in Settings and chat. Relink them in Settings on a supported filesystem
+to populate the map. The endpoint does not silently approve the folder now
+at an old path, and filesystems without birth-time evidence remain unavailable.
 Git links must also have their own `.git` directory and an unchanged,
 unambiguous local `remote.origin.url` matching the registered origin. Git
 parses only the bounded `.git/config` bytes provided on stdin, with includes
@@ -328,7 +332,8 @@ notes. Per root, traversal considers up to 2,048 directory entries and 12
 directory levels (relative paths at most 512 characters), and opens up to
 192 candidate notes per shared brain or 384 for the own-vault sample. Notes
 larger than 32 KiB are skipped; frontmatter above 8,192 characters and Markdown
-blocks with a line over 2,048 characters are skipped for edges. Git config
+blocks or reference definitions with a physical line over 2,048 characters
+are skipped for edges. Git config
 is capped at 32 KiB. Shared `.md` and
 `.markdown` files are supported; the own-vault sample uses `.md` to match the
 personal map. Hidden paths, generated and bookkeeping files, and hardlinks,

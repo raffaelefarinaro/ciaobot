@@ -33,7 +33,7 @@ MAX_GIT_CONFIG_BYTES = 32 * 1024
 MAX_EDGES = 192
 MAX_CITATIONS = 192
 _SUFFIXES = (".md", ".markdown")
-_MARKDOWN = MarkdownIt("commonmark", {"html": True, "linkify": False})
+_MARKDOWN = MarkdownIt("commonmark", {"html": True, "linkify": False, "store_labels": True})
 
 
 class Edge(TypedDict):
@@ -225,21 +225,36 @@ def _markdown_details(body: str, scan: Scan) -> tuple[str, list[str], list[str]]
     citations: list[str] = []
     # Tokenize the intact document: dropping a long line before block parsing
     # can remove a fence or comment opener and turn its contents into examples.
-    tokens = _MARKDOWN.parse(body)
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    overlong_lines = {index for index, line in enumerate(lines) if len(line) > MAX_LINK_LINE_CHARS}
+
+    def overlong_span(span: list[int] | None) -> bool:
+        return span is not None and any(index in overlong_lines for index in range(span[0], span[1]))
+
+    env: dict = {}
+    tokens = _MARKDOWN.parse(body, env)
+    overlong_references = {
+        label for label, definition in env.get("references", {}).items()
+        if overlong_span(definition.get("map"))
+    }
+    scan.truncated |= bool(overlong_references)
     for index, token in enumerate(tokens):
         if token.type != "inline" or not token.children:
             continue
         parts = token.children
         if index and tokens[index - 1].type == "heading_open" and tokens[index - 1].tag == "h1" and not heading:
             heading = "".join(part.content for part in parts if part.type in {"text", "code_inline", "image"})
-        if any(len(line) > MAX_LINK_LINE_CHARS for line in token.content.split("\n")):
+        if overlong_span(token.map):
             scan.truncated = True
             continue
         # A Source line is a text label followed by exactly one inline code
         # token. An actual Markdown link can contain code in its label.
         line_parts: list[Token] = []
         for part in parts:
-            if part.type == "link_open" and part.markup != "autolink":
+            if (
+                part.type == "link_open" and part.markup != "autolink"
+                and part.meta.get("label") not in overlong_references
+            ):
                 href = part.attrGet("href")
                 if isinstance(href, str):
                     destinations.append(href)
@@ -397,7 +412,9 @@ def _scan(
         git_config = None
         if link is not None and protected is not None:
             protected.require_disjoint(root, directory.chain[::-1])
-            if folder_io.directory_registration_identity(os.fstat(fd)) != link.directory_identity:
+            folder_io.require_full_filesystem_mount(directory.mount)
+            identity = folder_io.directory_registration_identity(fd)
+            if identity is None or identity != link.directory_identity:
                 raise ValueError("the registered folder was replaced or was never pinned")
             if link.kind == "git":
                 git_config = _git_origin(directory)
@@ -408,6 +425,8 @@ def _scan(
         if git_config is not None and git_config != _git_origin(directory):
             raise ValueError("the registered origin config changed during the read")
         directory.verify()
+        if link is not None:
+            folder_io.require_full_filesystem_mount(directory.mount)
     finally:
         os.close(fd)
     return scan
