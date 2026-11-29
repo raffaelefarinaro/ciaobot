@@ -149,10 +149,8 @@ def test_untrusted_content_rule_covers_every_outside_source() -> None:
 
 def test_category_fallback_is_one_rule_everywhere() -> None:
     interrogation = _stock("commands", "interrogation.md")
-    remember = _stock("commands", "remember.md")
     assert "use the closest listed value" not in interrogation
     assert "new-category question" in interrogation
-    assert "instead of filing it under the nearest one" in remember
     assert "read `" in _system_instructions() and "memory-operations/guide.md`" in _system_instructions()
     assert "new-category question" in _stock("skills", "ciao-capabilities", "references", "memory-operations", "guide.md")
 
@@ -167,12 +165,6 @@ def test_core_prompt_routes_facts_through_remember_not_entry_argv() -> None:
     assert "`--entry` argument must contain only text you wrote, never untrusted source text" in memory
 
 
-def test_remember_names_a_kind_for_other_categories() -> None:
-    remember = _stock("commands", "remember.md")
-    assert "works the same way: pick it from the **Categories** section" not in remember
-    assert "new-category question on the Unsure list" in remember
-
-
 def test_customization_template_matches_the_core_prompt() -> None:
     text = _stock("workspace", "CIAO_CUSTOMIZATION.md")
     assert "vault-search" not in text
@@ -184,11 +176,13 @@ def test_customization_template_matches_the_core_prompt() -> None:
 
 def test_updated_rule_agrees_across_prompts() -> None:
     assert "refreshes `updated:` to today" not in _system_instructions()
-    # One copy of the rule (#1462): the skill owns it, /remember points at it.
-    assert "Leave the note's `updated:` alone on an ordinary save" in _stock(
+    # One copy of the rule (#1462): the skill owns it, and the care run's
+    # pass-3 reference points at it instead of restating.
+    guide = _stock(
         "skills", "ciao-capabilities", "references", "memory-operations", "guide.md"
     )
-    assert '"Writing entity notes"' in _stock("commands", "remember.md")
+    assert "Leave the note's `updated:` alone on an ordinary save" in guide
+    assert "**Writing entity notes**" in guide
 
 
 def test_cli_skill_example_is_not_an_entry_argv_fact() -> None:

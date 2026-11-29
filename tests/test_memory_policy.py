@@ -4,10 +4,10 @@ The review that produced this file (AI-01) found four surfaces disagreeing:
 the architecture claimed new memory needs review while archive-time extraction
 called ``auto_promote_memory=True`` (that auto-apply went away with the one-shot
 pipeline in #627, so this file's rewrite in the same PR retired the contrast
-rather than pinning it); the memory agent and the ``/remember`` command claimed
-the typed path enforces the region cap while ``update_region`` documents and
-implements an advisory one; and the unattended capsule said "do not ask" without
-saying what to do with work that requires approval.
+rather than pinning it); the memory agent and the since-retired ``/remember``
+command claimed the typed path enforces the region cap while ``update_region``
+documents and implements an advisory one; and the unattended capsule said "do
+not ask" without saying what to do with work that requires approval.
 
 ``ciao/memory_policy.py`` is now the single statement of that policy. These
 tests pin it to every shipped copy — the capsule, the stock assets, the MCP
@@ -106,13 +106,6 @@ def test_stock_memory_skill_states_the_advisory_cap() -> None:
     assert "enforces the cap" not in role
 
 
-def test_remember_command_no_longer_claims_enforcement() -> None:
-    command = _stock("commands/remember.md")
-    assert "enforces the cap" not in command
-    assert "region cap is advisory on every path" in command
-    assert "over_cap" in command
-
-
 def test_stock_prompts_route_categories_to_the_vocabulary_block() -> None:
     """Every surface that writes a note must name the block that lists them.
 
@@ -124,7 +117,6 @@ def test_stock_prompts_route_categories_to_the_vocabulary_block() -> None:
     """
     for relative in (
         "skills/ciao-capabilities/references/memory-operations/guide.md",
-        "commands/remember.md",
         "commands/interrogation.md",
     ):
         asset = _stock(relative)
@@ -201,15 +193,14 @@ def test_the_memory_skill_never_edits_or_settles_unattended() -> None:
     assert "`upstream-issue` proposal file" in skill
 
 
-def test_the_remember_command_states_the_provenance_rule() -> None:
+def test_the_durable_memory_guide_states_the_provenance_rule() -> None:
     """A direct lesson write carries only provenance ids that actually exist."""
-    command = _stock("commands/remember.md")
-    lesson_write = command.split("**For a reusable lesson**", 1)[1].split("\n   - specific", 1)[0]
-    assert "ciao memory learn --text-file <file>" in lesson_write
-    assert "`--source <chat-id>` only when the actual source chat id is available" in lesson_write
-    assert "`--request <id>` only when the actual request id is available" in lesson_write
-    assert "Never invent ids, turns, archive paths or excerpts" in lesson_write
-    assert "dedupes repeated sightings" in lesson_write
+    guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
+    lesson_write = guide.split("**Reusable how-to across projects**", 1)[1].split("\n", 1)[0]
+    assert "ciao memory learn --text-file FILE" in lesson_write
+    assert "`--source` only when it is available" in lesson_write
+    assert "never invent an id, turn or archive path" in lesson_write
+    assert "increments the structured entry's count rather than duplicating it" in lesson_write
 
 
 def test_the_capabilities_catalog_describes_the_memory_backup() -> None:
@@ -256,7 +247,7 @@ def test_the_routing_contract_is_documented() -> None:
     assert "An inventory match is a candidate, not proof" in doc
     assert "No skill or guide edit is made unattended" in doc
     assert "`x3+` recurrence is a" in doc
-    assert "`/remember` keeps a real origin" in doc
+    assert "A direct memory instruction keeps a real origin" in doc
     assert "`req:<id>`" in doc
 
 
@@ -310,7 +301,12 @@ def test_every_noun_verb_in_the_unattended_care_prompt_is_a_real_agent_cli_verb(
 
 
 def test_stock_memory_assets_route_repo_facts() -> None:
-    assert "linked code repository" in _stock("commands/remember.md")
+    """A fact for a linked repository's guide is the owner's to approve."""
+    procedures = _stock(
+        "skills/ciao-capabilities/references/memory-operations/references/unsure-and-proposals.md"
+    )
+    assert "`repo <path>:`" in procedures
+    assert "linked repository's AGENTS.md" in procedures
 
 
 def test_the_capabilities_catalog_names_the_vault_ignore_file() -> None:

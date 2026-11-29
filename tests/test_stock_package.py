@@ -16,7 +16,6 @@ from ciao.skills_inventory import MAX_SKILL_BYTES
 
 EXPECTED_COMMANDS = {
     "interrogation.md",
-    "remember.md",
 }
 
 EXPECTED_SYSTEM_SCHEDULES = {
@@ -580,17 +579,27 @@ def test_legacy_observation_prompt_contract(heading: str, receipt: dict | None, 
     assert "An Active duplicate of a resolved observation stays out of review" in gate
 
 
-def test_explicit_import_and_remember_share_admission_without_losing_direct_writes() -> None:
+def test_import_prompt_shares_admission_with_the_durable_memory_procedures() -> None:
     imported = _skill_text("import-conversations")
-    remember = resources.files("ciao.stock").joinpath("commands/remember.md").read_text(encoding="utf-8")
-    for prompt in (imported, remember):
+    root = resources.files("ciao.stock").joinpath(
+        "skills/ciao-capabilities/references/memory-operations"
+    )
+    admission = "\n".join(
+        [
+            root.joinpath("guide.md").read_text(encoding="utf-8"),
+            root.joinpath("references", "step-preamble.md").read_text(encoding="utf-8"),
+            root.joinpath("references", "unsure-and-proposals.md").read_text(encoding="utf-8"),
+        ]
+    )
+    for prompt in (imported, admission):
         assert "future decision" in prompt
         assert "minimum sensitive detail" in prompt
         assert "discussion-only" in prompt
     assert "File each confident fact where it belongs" in imported
     assert "independent, comparable occurrences" in imported
-    assert "The user asked you to remember it, so write it where it belongs now" in remember
-    assert "needs no repeat sighting" in remember
+    # An explicit instruction needs no repeat sighting, stated once on the
+    # automated path now that the /remember command no longer carries it.
+    assert "A single explicit durable instruction or confirmed correction can suffice" in admission
 
 
 def test_stock_package_ships_no_gws_skills() -> None:

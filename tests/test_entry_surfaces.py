@@ -284,33 +284,25 @@ def test_the_authoring_guidance_names_the_entry_contract() -> None:
         .joinpath("skills/ciao-capabilities/references/memory-operations/guide.md")
         .read_text(encoding="utf-8")
     )
-    command = (
-        resources.files("ciao.stock")
-        .joinpath("commands/remember.md")
-        .read_text(encoding="utf-8")
-    )
-    # One copy of the rules (#1462): the skill carries them, and the command and
-    # the care run's pass-3 reference point at that section instead of restating.
+    # One copy of the rules (#1462): the skill carries them, and the care run's
+    # pass-3 reference points at that section instead of restating. The retired
+    # /remember command used to be the second copy this test pinned.
     assert "one fact per bullet" in skill.lower()
     assert "after actually going and checking" in skill
-    assert "you did not earn" not in command  # not restated in the command
     assert "updated:" in skill
-    assert 'follow the "Writing entity notes" steps in the durable-memory guide' in command
     assert "Writing entity notes" in skill
     assert "uncovered" in skill
 
 
-def test_remember_command_uses_the_engine_resolved_guide_from_core_prompt() -> None:
+def test_the_core_prompt_resolves_the_durable_memory_guide() -> None:
     from importlib import resources
     from pathlib import Path
 
     from ciao.core_prompt import unified_core
 
-    command = resources.files("ciao.stock").joinpath("commands/remember.md").read_text(encoding="utf-8")
     guide = Path(str(resources.files("ciao.stock").joinpath(
         "skills/ciao-capabilities/references/memory-operations/guide.md"
     ))).resolve()
     actual_prompt = unified_core()
-    assert "engine-packaged durable-memory guide named in the Ciaobot system instructions" in command
     assert str(guide) in actual_prompt
-    assert "relative to the installed `ciao-capabilities`" not in command
+    assert "relative to the installed `ciao-capabilities`" not in actual_prompt

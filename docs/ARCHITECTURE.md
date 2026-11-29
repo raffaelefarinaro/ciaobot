@@ -642,8 +642,8 @@ fact out of an automation turn.
 ### Lesson routing contract
 
 Where a reusable lesson goes, and what each route is allowed to do. A lesson is
-the general case; the memory pass, `/remember` and the care run all produce
-them.
+the general case; the memory pass, an explicit memory instruction in a chat, and
+the care run all produce them.
 
 | The lesson applies to… | Destination | What may happen |
 | --- | --- | --- |
@@ -662,12 +662,13 @@ may write a proposal file and report it; it may not edit a skill, edit
 this, and `ciao proposal-check` (`ciao/proposal_files.py`) holds the file format.
 `x3+` recurrence is a **routing priority**, not permission.
 
-**`/remember` keeps a real origin.** A `/remember` of a lesson usually happens in
-a chat that is never archived, so there is no transcript turn to cite. The direct
-`ciao memory learn --request ID` write records the user-request identifier as
-`req:<id>` provenance, and the learning model deduplicates on it — so a retry of
-the same `/remember` cannot inflate a recurrence count. It does not manufacture
-an archive or cite a conversation that never happened.
+**A direct memory instruction keeps a real origin.** A lesson the user asks to
+keep usually comes from a chat that is never archived, so there is no transcript
+turn to cite. The direct `ciao memory learn --request ID` write records the
+user-request identifier as `req:<id>` provenance, and the learning model
+deduplicates on it — so a retry of the same instruction cannot inflate a
+recurrence count. It does not manufacture an archive or cite a conversation that
+never happened.
 
 **Legacy sidecars.** Workspace Care can route eligible pending records from the old review files. It reads legacy decision sidecars only to avoid reopening a settled item, preserves those files as history, and leaves records with missing or unknown status in place.
 

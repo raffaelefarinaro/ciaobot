@@ -379,11 +379,11 @@ def render_learning_append(
     ``source`` and ``request`` are the two ways a sighting identifies where it
     was seen, and they are not interchangeable. ``source`` is a chat or archive:
     a stored transcript somebody can re-read. ``request`` is a user-request
-    identifier, for the ``/remember`` that has no archived turn behind it —
+    identifier, for the memory instruction that has no archived turn behind it —
     a lesson the user asked to be kept while they were typing it. The second
     exists because the alternative was manufacturing an archive, and a
     manufactured turn is a citation to a conversation that never happened.
-    A ``/remember`` inside an archived chat may carry both; the citation shows
+    An instruction inside an archived chat may carry both; the citation shows
     the archive and the dedupe keys on the request, which is the narrower
     identity.
 
@@ -542,7 +542,7 @@ def append_learning(
     descriptor-relative destination and unique temp file. The default keeps
     the existing writer behavior for other callers.
 
-    ``request`` is the ``/remember`` provenance (see
+    ``request`` is that provenance (see
     :func:`render_learning_append`): a user-request identifier for a sighting
     that has no archived turn behind it. It is passed straight into the
     :class:`~ciao.learning_records.LearningObservation`, so the line renders a
