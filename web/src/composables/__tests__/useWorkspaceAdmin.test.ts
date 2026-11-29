@@ -37,6 +37,42 @@ function setup(initial: WorkspaceInfo) {
 describe('useWorkspaceAdmin saveWorkspace provider_overrides', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it.each(['pink', 'violet'] as const)('keeps a later %s edit against the acknowledged emerald save', async later => {
+    const { admin, update } = setup({ ...ws(), color: 'pink' })
+    await admin.fetchWorkspacesList()
+    let finish!: () => void
+    update.mockImplementation(() => new Promise(resolve => { finish = () => resolve({}) }))
+    const form = admin.workspaceForms.value[0]
+    form.color = 'emerald'
+    const save = admin.saveWorkspace('work')
+    form.color = later
+    useProjectStore().workspaces = [{ ...ws(), color: 'emerald' }]
+    finish()
+    await save
+    expect(admin.workspaceForms.value[0].color).toBe(later)
+    expect(admin.workspaceDirty(admin.workspaceForms.value[0])).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(false)
+    update.mockResolvedValue({})
+    await admin.saveWorkspace('work')
+    expect(update.mock.calls[1][1]).toMatchObject({ color: later })
+  })
+
+  it('keeps a later edit fenced if the refreshed value differs from the acknowledgement', async () => {
+    const { admin, update } = setup({ ...ws(), color: 'pink' })
+    await admin.fetchWorkspacesList()
+    let finish!: () => void
+    update.mockImplementation(() => new Promise(resolve => { finish = () => resolve({}) }))
+    const form = admin.workspaceForms.value[0]
+    form.color = 'emerald'
+    const save = admin.saveWorkspace('work')
+    form.color = 'violet'
+    useProjectStore().workspaces = [{ ...ws(), color: 'cyan' }]
+    finish()
+    await save
+    expect(admin.workspaceForms.value[0].color).toBe('violet')
+    expect(admin.workspaceRegistryStale.value).toBe(true)
+  })
+
   it('unblocks a dirty draft after an unchanged registry refresh', async () => {
     const { admin } = setup(ws())
     await admin.fetchWorkspacesList()

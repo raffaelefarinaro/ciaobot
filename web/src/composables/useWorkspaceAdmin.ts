@@ -156,18 +156,20 @@ export function useWorkspaceAdmin(deps: {
       if (generation !== workspaceRegistryGeneration) return
       primaryWorkspace.value = res?.primary ?? null
       const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
-      const accepted = active && savedDraft && active === savedDraft.form
-        && JSON.stringify(active) === savedDraft.content && workspaceNameDraft.value === savedDraft.nameDraft
-      const keepDraft = active && workspaceDirty(active) && !accepted
+      const sameSubmittedDraft = !!active && !!savedDraft && active === savedDraft.form
+      const laterEdit = sameSubmittedDraft
+        && (JSON.stringify(active) !== savedDraft.content || workspaceNameDraft.value !== savedDraft.nameDraft)
+      const keepDraft = active && (laterEdit || (!sameSubmittedDraft && workspaceDirty(active)))
       const baseline = workspaceBaseline.value
       const fresh = projectStore.workspaces.map(workspaceToForm)
+      const retainedBaseline = laterEdit ? savedDraft!.content : active ? baseline[active.name] : undefined
       workspaceForms.value = fresh.map(form => keepDraft && form.name === active.name ? active : form)
       workspaceBaseline.value = Object.fromEntries(fresh.map(form => [
-        form.name, keepDraft && form.name === active.name ? baseline[form.name] : JSON.stringify(form),
+        form.name, keepDraft && form.name === active.name ? (retainedBaseline ?? JSON.stringify(form)) : JSON.stringify(form),
       ]))
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
       const freshActive = fresh.find(form => form.name === active?.name)
-      workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== baseline[active.name])
+      workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== retainedBaseline)
     } catch (e) {
       if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
