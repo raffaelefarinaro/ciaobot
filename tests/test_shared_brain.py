@@ -139,7 +139,10 @@ ENVS: list = []
 
 def link_of(path: Path | str) -> SharedBrainLink:
     """A link to a pair fixture's clone; its hosted origin reads as github.com/x/notes."""
-    return SharedBrainLink(name="notes", path=str(Path(path)), identity="github.com/x/notes")
+    return SharedBrainLink(
+        name="notes", path=str(Path(path)), identity="github.com/x/notes",
+        sync_approval=sb._sync_approval(str(Path(path)), GITHUB_URL),
+    )
 
 
 @pytest.fixture
@@ -437,31 +440,94 @@ def test_validate_returns_resolved_sibling_and_empty(root: Path) -> None:
         sb.validate_brain_path(config, str(sibling) + "\n")
 
 
+def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Path) -> None:
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "Team Notes", "https://git:opaque-password@github.com/Acme/Not-The-Folder-Name.git")
+    nested = checkout / "Nested Notes"
+    nested.mkdir()
+    preview = sb.preview_link(config, str(checkout), [])
+    assert preview["kind"] == "git" and preview["name"] == "team-notes"
+    assert (sync := preview["sync"]) is not None
+    assert sync["origin"] == "https://github.com/Acme/Not-The-Folder-Name.git"
+    assert sb.preview_link(config, str(nested), []) == {
+        "path": str(nested), "kind": "folder", "name": "nested-notes", "sync": None,
+        "sync_unavailable": "",
+    }
+
+    (local,) = sb.resolve_links(config, "work", [{"path": str(checkout)}], [])
+    assert local.kind == "folder"
+    git(checkout, "remote", "set-url", "origin", "ssh://git@github.com/acme/not-the-folder-name")
+    with pytest.raises(ValueError, match="review"):
+        sb.resolve_links(config, "work", [
+            {"path": str(checkout), "kind": "git", "sync_approval": sync["approval"]},
+        ], [])
+
+
+@pytest.mark.asyncio
+async def test_reviewed_update_refuses_origin_with_same_canonical_identity(pair, monkeypatch):
+    config = FakeConfig(pair.root)
+    (link,) = sb.resolve_links(config, "work", [{"path": str(pair.clone), "kind": "git"}], [])
+    from ciao.config import shared_brain_row, shared_brains_from_rows
+
+    (reloaded,) = shared_brains_from_rows([shared_brain_row(link)])
+    assert reloaded.sync_approval == link.sync_approval and reloaded.sync_approval is not None
+    changed = "https://github.com/x/Notes"
+    assert sb.canonical_identity(changed) == reloaded.identity
+    git(pair.clone, "remote", "set-url", "origin", changed)
+    calls = record_git(monkeypatch)
+    assert (await sb.update_brain(reloaded, config))["reason"] == "origin_changed"
+    assert not [args for args in calls if {"ls-remote", "fetch"}.intersection(args)]
+
+
+def test_preview_never_reads_git_for_a_registered_local_only_path(root, monkeypatch):
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "team", GITHUB_URL)
+    (link,) = sb.resolve_links(config, "local", [{"path": str(checkout), "kind": "folder"}], [])
+    config.workspaces["local"] = SimpleNamespace(shared_brains=[link])
+    monkeypatch.setattr(sb, "_checkout_origin", lambda *_: pytest.fail("local-only policy did not stop Git"))
+    candidate = sb.preview_link(config, str(checkout), [])
+    assert candidate["sync"] is None and "local access only" in candidate["sync_unavailable"]
+
+
+def test_preview_rejects_linked_or_overlong_git_config(root, monkeypatch):
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "team", GITHUB_URL)
+    git_config = checkout / ".git" / "config"
+    outside = root / "unrelated"
+    git_config.rename(outside)
+    git_config.symlink_to(outside)
+    monkeypatch.setattr(sb, "run_git_sync_bounded", lambda *_a, **_kw: pytest.fail("unsafe config reached Git"))
+    assert sb.preview_link(config, str(checkout), [])["sync"] is None
+    git_config.unlink()
+    git_config.write_bytes(b"x" * (sb.MAX_CONFIG_BYTES + 1))
+    assert sb.preview_link(config, str(checkout), [])["sync"] is None
+
+
 def test_resolve_links_names_identity_and_limits(root: Path, monkeypatch) -> None:
     config = FakeConfig(root)
     acme = make_checkout(root / "acme", "https://github.com/acme/notes")
     other = make_checkout(root / "other", "https://github.com/other/notes")
     dupe = make_checkout(root / "dupe", "git@github.com:Acme/Notes.git")
     bare = make_checkout(root / "bare")
-    rows = [{"path": str(acme)}, {"path": str(other)}]
+    rows = [{"kind": "git", "path": str(acme)}, {"kind": "git", "path": str(other)}]
     links = sb.resolve_links(config, "work", rows, [])
     assert [link.name for link in links] == ["notes", "notes-2"]
     assert links[0].identity == "github.com/acme/notes"
 
     with pytest.raises(ValueError, match="same repository"):
-        sb.resolve_links(config, "work", [{"path": str(acme)}, {"path": str(dupe)}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme)}, {"kind": "git", "path": str(dupe)}], [])
     with pytest.raises(ValueError, match="already used"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "a"}, {"path": str(other), "name": "a"}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "a"}, {"kind": "git", "path": str(other), "name": "a"}], [])
     with pytest.raises(ValueError, match="name must"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "Bad Name"}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "Bad Name"}], [])
     with pytest.raises(ValueError, match="origin"):
-        sb.resolve_links(config, "work", [{"path": str(bare)}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(bare)}], [])
     extra = [make_checkout(root / f"r{i}", f"https://github.com/x/r{i}") for i in range(6)]
     with pytest.raises(ValueError, match="at most"):
         sb.resolve_links(config, "work", [{"path": str(p)} for p in extra], [])
 
     # An existing path keeps its link and runs no git call.
-    existing = sb.resolve_links(config, "work", [{"path": str(acme)}], [])
+    existing = sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme)}], [])
     calls: list[tuple] = []
     real_git = sb._git
 
@@ -473,7 +539,7 @@ def test_resolve_links_names_identity_and_limits(root: Path, monkeypatch) -> Non
     kept = sb.resolve_links(config, "work", [{"path": str(acme)}], existing)
     assert kept == existing and calls == []
     with pytest.raises(ValueError, match="already linked"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "renamed"}], existing)
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "renamed"}], existing)
 
 
 def test_removing_one_link_leaves_the_others_the_folder_and_the_vault(pair: SimpleNamespace, monkeypatch) -> None:
@@ -483,10 +549,10 @@ def test_removing_one_link_leaves_the_others_the_folder_and_the_vault(pair: Simp
     vault_note.write_text("private\n", encoding="utf-8")
     other = make_checkout(pair.root / "other", "https://github.com/x/other")
     clone_link = SharedBrainLink(name="clone", path=str(pair.clone.resolve()), identity="github.com/x/notes")
-    links = sb.resolve_links(config, "work", [{"path": str(other)}], [clone_link])
+    links = sb.resolve_links(config, "work", [{"kind": "git", "path": str(other)}], [clone_link])
     assert links[0].name == "other"
     head = git(pair.clone, "rev-parse", "HEAD")
-    kept = sb.resolve_links(config, "work", [{"path": str(other)}], [clone_link, *links])
+    kept = sb.resolve_links(config, "work", [{"kind": "git", "path": str(other)}], [clone_link, *links])
     assert kept == links  # the clone's row is gone, the other link is the same object
     assert kept[0] is not clone_link
     assert git(pair.clone, "rev-parse", "HEAD") == head
@@ -570,7 +636,7 @@ async def test_update_row3_no_upstream(pair: SimpleNamespace) -> None:
 @pytest.mark.asyncio
 async def test_update_row4_fetch_failed_redacts_and_caps(pair: SimpleNamespace, monkeypatch) -> None:
     async def failing(workspace, *args, timeout=None, env=None):
-        if "fetch" in args:
+        if {"ls-remote", "fetch"}.intersection(args):
             return (128, "", "fatal: cannot reach https://user:SECRETVALUE123@host/x " + "y" * 900)
         return await real_run_git(workspace, *args, timeout=timeout, env=env)
 
@@ -584,7 +650,7 @@ async def test_update_row4_fetch_failed_redacts_and_caps(pair: SimpleNamespace, 
 @pytest.mark.asyncio
 async def test_update_row5_fetch_timeout(pair: SimpleNamespace, monkeypatch) -> None:
     async def timing_out(workspace, *args, timeout=None, env=None):
-        if "fetch" in args:
+        if {"ls-remote", "fetch"}.intersection(args):
             return (-1, "", GIT_TIMEOUT_DETAIL)
         return await real_run_git(workspace, *args, timeout=timeout, env=env)
 
@@ -594,14 +660,16 @@ async def test_update_row5_fetch_timeout(pair: SimpleNamespace, monkeypatch) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dirty", [False, True])
-async def test_update_row6_ahead_or_equal_is_up_to_date(pair: SimpleNamespace, dirty: bool) -> None:
+async def test_update_row6_ahead_or_equal_is_up_to_date(pair: SimpleNamespace, dirty: bool, monkeypatch) -> None:
     (pair.clone / "local.md").write_text("mine\n", encoding="utf-8")
     git(pair.clone, "add", ".")
     git(pair.clone, "commit", "-q", "-m", "local")
     if dirty:
         (pair.clone / "a.md").write_text("uncommitted\n", encoding="utf-8")
     head = git(pair.clone, "rev-parse", "HEAD")
+    calls = record_git(monkeypatch)
     _assert_result(await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root)), "up_to_date", "")
+    assert any("ls-remote" in args for args in calls) and not any("fetch" in args for args in calls)
     assert git(pair.clone, "rev-parse", "HEAD") == head
     assert (git(pair.clone, "status", "--porcelain") != "") is dirty
 
@@ -654,6 +722,135 @@ async def test_update_row10_merge_failed_leaves_head(pair: SimpleNamespace) -> N
     _assert_result(result, "failed", "merge_failed")
     assert git(pair.clone, "rev-parse", "HEAD") == head
     assert (pair.clone / "collide.md").read_text(encoding="utf-8") == "untracked local\n"
+
+
+@pytest.mark.asyncio
+async def test_fast_forward_preserves_ignored_file_and_head(pair: SimpleNamespace) -> None:
+    (pair.clone / ".git" / "info" / "exclude").write_text("local-settings.md\n", encoding="utf-8")
+    ignored = pair.clone / "local-settings.md"
+    ignored.write_text("keep this local file\n", encoding="utf-8")
+    assert git(pair.clone, "status", "--porcelain", "--ignored") == "!! local-settings.md"
+    head = git(pair.clone, "rev-parse", "HEAD")
+    remote_tip = push_from_seed(pair, "local-settings.md")
+
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+
+    _assert_result(result, "failed", "merge_failed")
+    assert git(pair.clone, "rev-parse", "HEAD") == head
+    assert git(pair.clone, "rev-parse", "origin/main") == remote_tip
+    assert ignored.read_text(encoding="utf-8") == "keep this local file\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("settings", "native_active", "reason"), [
+    ("worktreeConfig =", False, "origin_changed"),
+    ('worktreeConfig = ""', False, "origin_changed"),
+    ("worktreeConfig = false", False, "origin_changed"),
+    ("worktreeConfig", True, ""),
+    ("worktreeConfig = true", True, ""),
+    ("worktreeConfig = 2", True, ""),
+    ("worktreeConfig = malformed", None, "unsafe_config"),
+    ("worktreeConfig = false\n\tworktreeConfig = true", True, "unsafe_config"),
+])
+async def test_worktree_origin_follows_native_git_activation(
+    pair: SimpleNamespace, monkeypatch, settings: str, native_active: bool | None, reason: str,
+) -> None:
+    git(pair.clone, "config", "--unset", "remote.origin.url")
+    metadata = pair.clone / ".git"
+    with (metadata / "config").open("a", encoding="utf-8") as stream:
+        stream.write(f"\n[extensions]\n\t{settings}\n")
+    (metadata / "config.worktree").write_text(
+        f'[remote "origin"]\n\turl = {GITHUB_URL}\n', encoding="utf-8",
+    )
+    native = subprocess.run(
+        ["git", "-C", str(pair.clone), "config", "--get", "remote.origin.url"],
+        env=sb._reviewed_git_env(pair.clone), capture_output=True, text=True, check=False,
+    )
+    if native_active is None:
+        assert native.returncode > 1
+    elif native_active:
+        assert native.returncode == 0 and native.stdout.strip() == GITHUB_URL
+    else:
+        assert native.returncode == 1 and native.stdout == ""
+    head = git(pair.seed, "rev-parse", "HEAD")
+    tip = push_from_seed(pair, "worktree-origin.md")
+    calls = record_git(monkeypatch)
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+    if reason:
+        assert result["reason"] == reason
+        assert not any({"ls-remote", "fetch"}.intersection(args) for args in calls)
+        assert not (pair.clone / "worktree-origin.md").exists()
+    else:
+        _assert_result(result, "updated", "")
+        assert git(pair.clone, "rev-parse", "HEAD") == tip
+        assert git(pair.clone, "rev-parse", "HEAD^") == head
+
+
+@pytest.mark.asyncio
+async def test_tracking_ref_lock_failure_leaves_head_and_can_retry(pair: SimpleNamespace) -> None:
+    config = FakeConfig(pair.root)
+    link = link_of(pair.clone)
+    head = git(pair.clone, "rev-parse", "HEAD")
+    remote_tip = push_from_seed(pair, "new-note.md")
+    lock = pair.clone / ".git" / "refs" / "remotes" / "origin" / "main.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+
+    try:
+        _assert_result(await sb.update_brain(link, config), "failed", "fetch_failed")
+        assert git(pair.clone, "rev-parse", "HEAD") == head
+        assert git(pair.clone, "rev-parse", "origin/main") == head
+        # Objects were already imported, but the tracking ref's compare-and-set failed.
+        assert git(pair.clone, "cat-file", "-t", remote_tip) == "commit"
+        assert not (pair.clone / ".git" / sb._FETCH_STAMP).exists()
+    finally:
+        lock.unlink()
+
+    _assert_result(await sb.update_brain(link, config), "updated", "")
+    assert git(pair.clone, "rev-parse", "HEAD") == remote_tip
+    assert git(pair.clone, "rev-parse", "origin/main") == remote_tip
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_git_dir", [False, True], ids=["worktree", "git-dir"])
+@pytest.mark.parametrize("replace_after", ["fetch", "unbundle", "update-ref", "pre_merge"])
+async def test_same_origin_and_tip_replacement_cannot_receive_an_offline_write(
+    pair: SimpleNamespace, monkeypatch, replace_git_dir: bool, replace_after: str,
+) -> None:
+    replaced = pair.clone / ".git" if replace_git_dir else pair.clone
+    replacement = pair.root / "replacement"
+    shutil.copytree(replaced, replacement)
+    old_tip = git(pair.clone, "rev-parse", "HEAD")
+    push_from_seed(pair, "new-note.md")
+    original = sb.run_git
+    swapped = False
+    upstream_checks = 0
+
+    async def replace_at_seam(workspace, *args, timeout=None, env=None):
+        nonlocal swapped, upstream_checks
+        if workspace == pair.clone and swapped:
+            assert not {"unbundle", "update-ref", "merge"}.intersection(args), args
+        result = await original(workspace, *args, timeout=timeout, env=env)
+        if workspace == pair.clone and "--symbolic-full-name" in args:
+            upstream_checks += 1
+        if not swapped and (
+            replace_after in args
+            or (replace_after == "pre_merge" and upstream_checks == 2)
+        ):
+            replaced.rename(pair.root / "original")
+            replacement.rename(replaced)
+            swapped = True
+        return result
+
+    monkeypatch.setattr(sb, "run_git", replace_at_seam)
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+
+    assert swapped
+    _assert_result(result, "failed", "moved")
+    assert git(pair.clone, "remote", "get-url", "origin") == GITHUB_URL
+    assert git(pair.clone, "rev-parse", "HEAD") == old_tip
+    assert git(pair.clone, "rev-parse", "origin/main") == old_tip
+    assert not (pair.clone / ".git" / sb._FETCH_STAMP).exists()
 
 
 @pytest.mark.asyncio
@@ -749,10 +946,14 @@ async def test_one_failing_brain_does_not_block_the_others(pair: SimpleNamespace
     push_from_seed(pair, "remote.md")  # both clones are now behind
 
     real = sb.run_git
+    attempts = 0
 
     async def timing_out_first(workspace, *args, timeout=None, env=None):
-        if "fetch" in args and str(workspace) == str(pair.clone):
-            return (-1, "", GIT_TIMEOUT_DETAIL)
+        nonlocal attempts
+        if {"ls-remote", "fetch"}.intersection(args):
+            attempts += 1
+            if attempts == 1:
+                return (-1, "", GIT_TIMEOUT_DETAIL)
         return await real(workspace, *args, timeout=timeout, env=env)
 
     monkeypatch.setattr(sb, "run_git", timing_out_first)
@@ -837,7 +1038,7 @@ async def test_folder_whose_git_was_removed_under_a_parent_repo_is_not_updated(
     result = await sb.update_brain(link_of(brain), FakeConfig(pair.root))
 
     assert result["outcome"] == "failed" and result["reason"] == "not_a_checkout"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
     assert git(parent, "rev-parse", "HEAD") == parent_head
 
 
@@ -1057,7 +1258,7 @@ async def test_link_refuses_a_checkout_whose_config_runs_programs(
     checkout = make_checkout(root / "hostile", "https://github.com/x/hostile")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1074,14 +1275,94 @@ async def test_fetch_and_merge_run_hardened(pair: SimpleNamespace, monkeypatch) 
     assert (await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root)))["outcome"] == "updated"
     fetch = next(c for c in calls if "fetch" in c[0])
     merge = next(c for c in calls if "merge" in c[0])
+    fetch_args, fetch_env = fetch
+    assert "ciao-reviewed" in fetch_args and GITHUB_URL not in fetch_args
+    assert fetch_env["GIT_CONFIG_VALUE_0"] == GITHUB_URL
+    assert fetch_env["GIT_CONFIG_GLOBAL"] == os.devnull and fetch_env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert (fetch_env["GIT_CONFIG_KEY_1"], fetch_env["GIT_CONFIG_VALUE_1"]) == ("http.followRedirects", "false")
     for argv, env in (fetch, merge):
         for pair_ in ("credential.helper=", "maintenance.auto=false", "gc.auto=0"):
             assert pair_ in argv
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes"
+        if "fetch" in argv:
+            assert env["GIT_SSH_COMMAND"] == f"ssh -F {os.devnull} -o BatchMode=yes"
+            assert env["GIT_CEILING_DIRECTORIES"] != str(pair.clone.parent)
+        else:
+            assert env["GIT_ALLOW_PROTOCOL"] == ""
+            assert env["GIT_CEILING_DIRECTORIES"] == str(pair.clone.parent)
         assert env["GIT_ASKPASS"] == ""
         assert "SSH_ASKPASS" not in env
-        assert env["GIT_CEILING_DIRECTORIES"] == str(pair.clone.parent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore_settings", [True, False])
+async def test_network_fetch_resolves_reviewed_destination_outside_checkout(pair, monkeypatch, restore_settings):
+    previous = git(pair.clone, "rev-parse", "HEAD")
+    remote_tip = push_from_seed(pair, "approved.md")
+    unrelated = pair.root / "unapproved.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(unrelated)], check=True)
+    rewrite = f"url.{unrelated}.insteadOf"
+    original = sb.run_git
+    destinations = []
+
+    async def observe(workspace, *args, timeout=None, env=None):
+        if not {"ls-remote", "fetch"}.intersection(args):
+            return await original(workspace, *args, timeout=timeout, env=env)
+        # This setting appears after vetting, at the real transport seam.
+        # Trace the upload-pack Git actually starts, with networking disabled.
+        git(pair.clone, "config", rewrite, GITHUB_URL)
+        try:
+            assert git(pair.clone, "remote", "get-url", "origin") == str(unrelated)
+            assert workspace != pair.clone
+            result = await original(
+                workspace, *args, timeout=timeout,
+                env={**env, "GIT_TRACE": "1", "GIT_ALLOW_PROTOCOL": "file"},
+            )
+            assert result[0] == 0, result[2]
+            upload = next(line for line in result[2].splitlines() if "run_command:" in line and "upload-pack" in line)
+            assert str(pair.origin) in upload and str(unrelated) not in upload
+            destinations.append(upload)
+            return result
+        finally:
+            if restore_settings:
+                git(pair.clone, "config", "--unset", rewrite)
+
+    monkeypatch.setattr(sb, "run_git", observe)
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+    assert len(destinations) == 2
+    assert result["outcome"] == ("updated" if restore_settings else "failed")
+    assert git(pair.clone, "rev-parse", "HEAD") == (remote_tip if restore_settings else previous)
+    assert git(pair.clone, "rev-parse", "origin/main") == (remote_tip if restore_settings else previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_first", [True, False])
+@pytest.mark.parametrize("other_origin", [None, "https://github.com/x/Notes"])
+async def test_duplicate_checkout_uses_any_current_exact_approval(pair, valid_first, other_origin):
+    from ciao.config import shared_brain_row
+
+    config = FakeConfig(pair.root)
+    valid = link_of(pair.clone)
+    stale = SharedBrainLink(
+        "other", valid.path, valid.identity,
+        sync_approval=sb._sync_approval(valid.path, other_origin) if other_origin else None,
+    )
+    registered = [("work", valid), ("personal", stale)]
+    if not valid_first:
+        registered.reverse()
+    config.workspaces = {
+        workspace: SimpleNamespace(shared_brains=[link]) for workspace, link in registered
+    }
+    registry = config.state_path.parent / "workspaces.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps([
+        {"name": workspace, "shared_brains": [shared_brain_row(link)]}
+        for workspace, link in registered
+    ]))
+    config._workspace_registry_bytes = registry.read_bytes()
+    remote_tip = push_from_seed(pair, "approved-by-one.md")
+    assert await sb._run_pass(config, sb._linked_links(config)) == {"updated": 1}
+    assert git(pair.clone, "rev-parse", "HEAD") == remote_tip
 
 
 def test_canonical_identity_error_is_redacted() -> None:
@@ -1161,7 +1442,7 @@ def test_link_refuses_worktree_scoped_program_config(root: Path, key: str, value
     git(checkout, "config", "extensions.worktreeConfig", "true")
     git(checkout, "config", "--worktree", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.parametrize(
@@ -1181,7 +1462,7 @@ def test_link_refuses_more_program_and_redirect_keys(root: Path, key: str, value
     checkout = make_checkout(root / "more-hostile", "https://github.com/x/more")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1191,7 +1472,7 @@ async def test_update_refuses_config_tampered_after_linking(pair: SimpleNamespac
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
     assert result["outcome"] == "failed" and result["reason"] == "unsafe_config"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 @pytest.mark.asyncio
@@ -1207,7 +1488,7 @@ async def test_restored_row_with_hostile_config_is_refused_at_update(
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link, FakeConfig(pair.root))
     assert result["reason"] == "unsafe_config"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 def test_brain_state_reports_unsafe_config(pair: SimpleNamespace) -> None:
@@ -1222,7 +1503,7 @@ async def test_a_git_checkout_ending_in_space_links_inspects_and_updates(pair: S
     spaced = pair.root / "clone "
     pair.clone.rename(spaced)
     config = FakeConfig(pair.root)
-    (link,) = sb.resolve_links(config, "work", [{"path": str(spaced)}], [])
+    (link,) = sb.resolve_links(config, "work", [{"path": str(spaced), "kind": "git"}], [])
     assert link.path == str(spaced.resolve())
 
     state = sb._brain_state_owned(link, config)
@@ -1242,11 +1523,11 @@ async def test_git_dir_pointer_is_refused_at_update_and_link(pair: SimpleNamespa
     git(pair.clone, "worktree", "add", "-q", str(worktree), "-b", "wt-branch")
     assert (worktree / ".git").is_file()
     with pytest.raises(ValueError, match="fresh clone"):
-        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(worktree)}], [])
+        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(worktree), "kind": "git"}], [])
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(worktree), FakeConfig(pair.root))
     assert result["reason"] == "not_a_checkout"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 @pytest.mark.asyncio
@@ -1343,7 +1624,7 @@ def test_link_refuses_an_unlisted_scheme_origin(root: Path, url: str) -> None:
     checkout = make_checkout(root / "scheme-origin")
     git(checkout, "remote", "add", "origin", url)
     with pytest.raises(ValueError, match="unsupported remote address|unrecognised remote address"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1355,7 +1636,7 @@ async def test_update_refuses_origin_moved_to_an_unlisted_scheme(
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
     assert result["reason"] == "origin_changed"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 @pytest.mark.asyncio
@@ -1366,7 +1647,7 @@ async def test_update_refuses_origin_pointing_at_another_repository(
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
     assert result["reason"] == "origin_changed"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 @pytest.mark.asyncio
@@ -1379,9 +1660,9 @@ async def test_case_variant_remote_subsection_is_refused_with_no_fetch(
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
     assert result["reason"] == "unsafe_config"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(pair.clone)}], [])
+        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(pair.clone), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1390,27 +1671,34 @@ async def test_branch_remote_other_than_origin_is_refused(pair: SimpleNamespace,
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
     assert result["reason"] == "unsafe_config"
-    assert not [a for a in calls if "fetch" in a or "merge" in a]
+    assert not [a for a in calls if {"ls-remote", "fetch", "merge"}.intersection(a)]
 
 
 @pytest.mark.asyncio
 async def test_config_is_vetted_before_any_other_git_command(pair: SimpleNamespace, monkeypatch) -> None:
-    calls = record_git(monkeypatch)
+    events: list[str] = []
+    read_config = sb.run_git_sync_bounded
+    run = sb.run_git
+
+    def bounded(path, *args, **kwargs):
+        assert path == Path("/") and "--no-includes" in args and kwargs["stdin"] is not None
+        events.append("config")
+        return read_config(path, *args, **kwargs)
+
+    async def command(path, *args, **kwargs):
+        events.append("checkout")
+        return await run(path, *args, **kwargs)
+
+    monkeypatch.setattr(sb, "run_git_sync_bounded", bounded)
+    monkeypatch.setattr(sb, "run_git", command)
     await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
-    assert calls and "--show-scope" in calls[0]
+    assert events[:2] == ["config", "checkout"]
 
 
 def test_brain_state_vets_config_before_other_git(pair: SimpleNamespace, monkeypatch) -> None:
-    seen: list[list[str]] = []
-    real = sb._git
-
-    def spy(path, *args):
-        seen.append(list(args))
-        return real(path, *args)
-
-    monkeypatch.setattr(sb, "_git", spy)
-    sb._brain_state_owned(link_of(pair.clone), FakeConfig(pair.root))
-    assert seen and "--show-scope" in seen[0]
+    git(pair.clone, "config", "core.sshCommand", "other")
+    monkeypatch.setattr(sb, "_git", lambda *_: pytest.fail("checkout command ran before config was vetted"))
+    assert sb._brain_state_owned(link_of(pair.clone), FakeConfig(pair.root))["problem"] == "unsafe_config"
 
 
 def test_hardening_pins_the_protocol_allowlist() -> None:
@@ -1435,7 +1723,7 @@ def test_narrowed_allowlist_refuses_newly_dropped_keys(root: Path, key: str, val
     checkout = make_checkout(root / "narrow", "https://github.com/x/narrow")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 def test_clone_of_a_local_bare_repo_with_https_origin_still_links(root: Path) -> None:
@@ -1449,28 +1737,37 @@ def test_clone_of_a_local_bare_repo_with_https_origin_still_links(root: Path) ->
     clone = root / "clone2"
     subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
     git(clone, "remote", "set-url", "origin", "https://github.com/acme/notes.git")
-    (link,) = sb.resolve_links(FakeConfig(root), "work", [{"path": str(clone)}], [])
+    (link,) = sb.resolve_links(FakeConfig(root), "work", [{"path": str(clone), "kind": "git"}], [])
     assert link.identity == "github.com/acme/notes"
 
 
 @pytest.mark.asyncio
-async def test_queued_git_update_rechecks_registry_after_folder_adoption(tmp_path, monkeypatch):
+@pytest.mark.parametrize("remove_registry", [False, True])
+async def test_queued_git_update_rechecks_registry_after_folder_adoption(tmp_path, monkeypatch, remove_registry):
+    from ciao.config import shared_brain_row
+
     config = FakeConfig(tmp_path)
-    checkout = tmp_path / "external"
-    checkout.mkdir()
+    checkout = make_checkout((tmp_path / "external").resolve(), GITHUB_URL)
     link = link_of(checkout)
     registry = config.state_path.parent / "workspaces.json"
     registry.parent.mkdir(parents=True)
-    registry.write_text("[]")
+    registry.write_text(json.dumps([{"name": "work", "shared_brains": [shared_brain_row(link)]}]))
     config._workspace_registry_bytes = registry.read_bytes()
     lock = sb._checkout_lock(str(checkout))
-    monkeypatch.setattr(sb, "_update_unlocked", lambda *args: pytest.fail("Git ran on a folder"))
+    async def forbidden_git(*_args, **_kwargs):
+        pytest.fail("Git ran after checkout ownership changed")
+
+    monkeypatch.setattr(sb, "run_git", forbidden_git)
+    monkeypatch.setattr(sb, "_vetted_entries", lambda *_: pytest.fail("Checkout metadata was read"))
     async with lock:
         waiting = asyncio.create_task(sb.update_brain(link, config))
         await asyncio.sleep(0)
-        registry.write_text(json.dumps([{"name": "work", "shared_brains": [
-            {"path": str(checkout), "kind": "folder"}
-        ]}]))
+        if remove_registry:
+            registry.unlink()
+        else:
+            registry.write_text(json.dumps([{"name": "work", "shared_brains": [
+                {"path": str(checkout), "kind": "folder"}
+            ]}]))
     assert (await waiting)["reason"] == "registry_changed"
 
 
@@ -1506,4 +1803,4 @@ def test_link_refuses_a_non_hosted_pushurl(root: Path) -> None:
     checkout = make_checkout(root / "hostile-push", "https://github.com/x/notes")
     git(checkout, "config", "remote.origin.pushurl", "file:///tmp/evil")
     with pytest.raises(ValueError, match="pushurl must be an https, ssh or scp address"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])

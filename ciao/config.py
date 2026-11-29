@@ -571,6 +571,11 @@ class SharedBrainLink:
     kind: str = "git"
     # Off keeps the registration but hides the brain from chats and the memory pass.
     enabled: bool = True
+    # Private proof of the exact destination approved at link time.
+    sync_approval: str | None = None
+    # Private filesystem evidence captured when the operator links a directory.
+    # A link without this evidence cannot authorize graph reads.
+    directory_identity: tuple[int, int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -616,11 +621,7 @@ def _has_control(text: str) -> bool:
 
 
 def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
-    """The private registry shape of one link, sparse for a link on the default.
-
-    A legacy-equivalent link (review, never granted) writes exactly the row it
-    always did. ``lifetime_id`` stays private to the registry/archive.
-    """
+    """Private registry shape. Filesystem approval is local to the registry."""
     row: dict[str, Any] = {
         "name": link.name,
         "path": link.path,
@@ -630,6 +631,10 @@ def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
     }
     if not link.enabled:
         row["enabled"] = False
+    if link.sync_approval is not None:
+        row["sync_approval"] = link.sync_approval
+    if link.directory_identity is not None:
+        row["directory_identity"] = list(link.directory_identity)
     return row
 
 
@@ -653,6 +658,7 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
         name, path, identity = row.get("name"), row.get("path"), row.get("identity")
         kind = row.get("kind", "git")
         lifetime_id = row.get("lifetime_id")
+        approval = row.get("sync_approval")
         if not (isinstance(name, str) and isinstance(path, str) and isinstance(identity, str)):
             continue
         sound = (
@@ -662,6 +668,10 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             and not _has_control(identity)
             and bool(identity.strip())
             and kind in ("git", "folder")
+            and (
+                "sync_approval" not in row
+                or (kind == "git" and isinstance(approval, str) and re.fullmatch(r"[0-9a-f]{64}", approval))
+            )
         )
         clash = {f"name:{name}", f"path:{path}", f"id:{identity}"} & seen
         if not sound or clash:
@@ -673,11 +683,23 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             else secrets.token_urlsafe(24)
         )
         enabled = row.get("enabled", True)
+        directory_identity = row.get("directory_identity")
+        pinned_identity = None
+        if (
+            isinstance(directory_identity, list)
+            and len(directory_identity) == 3
+            and all(type(value) is int and value >= 0 for value in directory_identity)
+            and directory_identity[1] > 0
+            and directory_identity[2] > 0
+        ):
+            pinned_identity = (directory_identity[0], directory_identity[1], directory_identity[2])
         links.append(SharedBrainLink(
             name=name, path=path, identity=identity,
             lifetime_id=effective_lifetime,
             kind=kind,
             enabled=enabled if isinstance(enabled, bool) else True,
+            sync_approval=approval,
+            directory_identity=pinned_identity,
         ))
     return links
 

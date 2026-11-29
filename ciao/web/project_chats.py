@@ -6454,8 +6454,8 @@ class ProjectChatManager:
     def _shared_brain_context(self, chat: ChatInfo, project: ProjectInfo | None) -> tuple[str, str]:
         """(stable ``[Shared brains]`` block, digest fingerprint), ("", "") when none.
 
-        Runs on every turn, so it touches the disk only with ``is_dir`` and one
-        ``fetched_at`` stat per brain: no git subprocess (see ``_linked_repo_context``).
+        Runs on every turn, so it touches the disk only with ``is_dir`` and
+        bounded fetch-stamp stats per brain: no git subprocess (see ``_linked_repo_context``).
         The fingerprint is name, path and reachability, never the update date.
         """
         pairs = self._shared_brain_pairs(chat, project)

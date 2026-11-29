@@ -382,6 +382,8 @@ function reorderWorkspaces(state, order) {
 const SHARED_BRAIN_PLAIN_FOLDERS = new Set([
   '/synthetic/local-folder',
   '/synthetic/unavailable-folder',
+  '/synthetic/Reading Notes',
+  '/synthetic/.hidden-notes',
 ])
 // Synthetic checkouts the fixture accepts, with the repository each one points to.
 // Anything else is "Not a git repository", as the engine says for a folder with no checkout.
@@ -401,6 +403,42 @@ const SHARED_BRAIN_FOLDERS = {
 // ciao/config.py SHARED_BRAIN_NAME_PATTERN, and the engine's cap (MAX_BRAINS_PER_WORKSPACE).
 const SHARED_BRAIN_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const SHARED_BRAIN_LIMIT = 5
+
+const SHARED_BRAIN_BROWSE_PATHS = [
+  ...SHARED_BRAIN_PLAIN_FOLDERS, ...Object.keys(SHARED_BRAIN_FOLDERS), '/synthetic/Ciaobot install',
+]
+
+function sharedBrainFolders(path) {
+  const root = path === '~' || path === '/synthetic'
+  return {
+    path: root ? '/synthetic' : path,
+    display_path: root ? '~' : path,
+    parent: root ? null : '/synthetic',
+    dirs: root ? SHARED_BRAIN_BROWSE_PATHS.map(path => ({ path, name: path.split('/').pop() })).filter(row => !row.name.startsWith('.')) : [],
+  }
+}
+
+function sharedBrainPreview(state, workspace, path) {
+  if (path === '/synthetic/Ciaobot install') {
+    return { error: `Shared brain folder must be outside the Ciaobot install and its vaults: ${path}` }
+  }
+  if (!SHARED_BRAIN_BROWSE_PATHS.includes(path)) return { error: `Shared brain folder does not exist: ${path}` }
+  const existing = state.sharedBrains?.[workspace] ?? []
+  if (existing.some(brain => brain.path === path)) return { error: 'This folder is already linked' }
+  const identity = SHARED_BRAIN_FOLDERS[path]
+  const duplicate = identity && existing.some(brain => brain.identity === identity)
+  return {
+    path,
+    name: derivedSharedBrainName(path.toLowerCase(), new Set(existing.map(brain => brain.name))),
+    kind: identity ? 'git' : 'folder',
+    sync: identity && !duplicate ? { origin: `https://${identity}`, approval: `reviewed:${path}` } : null,
+    sync_unavailable: duplicate ? 'This repository already has a Git link in this workspace' : '',
+  }
+}
+
+function sharedBrainRevision(state, workspace) {
+  return `fixture-${workspace}-${state.sharedBrainRevisions?.[workspace] ?? 0}`
+}
 
 /** A name from the repository, as ciao/shared_brain.py _derived_name makes it, suffixed when taken. */
 function derivedSharedBrainName(identity, taken) {
@@ -432,7 +470,7 @@ function saveSharedBrains(state, name, rows) {
     if (paths.has(path)) return `Shared brain folder is listed twice: ${path}`
     paths.add(path)
     const kept = byPath.get(path)
-    const kind = row?.kind === 'folder' ? 'folder' : 'git'
+    const kind = row?.kind ?? kept?.kind ?? 'folder'
     if (kept) {
       if (kind !== kept.kind) {
         return `Shared brain '${kept.name}' is already linked as ${kept.kind}; unlink and add it again to change kind`
@@ -447,11 +485,14 @@ function saveSharedBrains(state, name, rows) {
     }
     let identity
     if (kind === 'folder') {
-      if (!SHARED_BRAIN_PLAIN_FOLDERS.has(path)) return `Shared brain folder does not exist: ${path}`
+      if (!SHARED_BRAIN_PLAIN_FOLDERS.has(path) && !SHARED_BRAIN_FOLDERS[path]) return `Shared brain folder does not exist: ${path}`
       identity = `folder:${path}`
     } else {
       identity = SHARED_BRAIN_FOLDERS[path]
       if (!identity) return `Not a git repository: ${path}`
+      if (row.sync_approval && row.sync_approval !== `reviewed:${path}`) {
+        return 'The folder or Git origin changed; review it before enabling updates'
+      }
     }
     if (identities.has(identity)) return `${path} is the same repository as shared brain '${identities.get(identity)}'`
     if (requested) {
@@ -464,6 +505,8 @@ function saveSharedBrains(state, name, rows) {
     out.push({ name: brainName, path, identity, kind, enabled: row?.enabled !== false })
   }
   state.sharedBrains = { ...(state.sharedBrains || {}), [name]: out }
+  state.sharedBrainRevisions ??= {}
+  state.sharedBrainRevisions[name] = (state.sharedBrainRevisions[name] ?? 0) + 1
   return null
 }
 
@@ -968,7 +1011,11 @@ const GET_PATTERNS = [
     return { workspace: WORKSPACES[0].name, task: { ...row, body: row.body ?? 'Find his comment and draft a reply.' } }
   }],
   [/^\/api\/projects\/[^/]+\/chats$/, projectChats],
-  [/^\/api\/workspaces\/([^/]+)\/shared-brains$/, (req, url) => ({ shared_brains: sharedBrainStates(sessionOf(req), decodeURIComponent(url.pathname.split('/')[3] || '')) })],
+  [/^\/api\/workspaces\/([^/]+)\/shared-brains$/, (req, url) => {
+    const state = sessionOf(req)
+    const workspace = decodeURIComponent(url.pathname.split('/')[3] || '')
+    return { shared_brains: sharedBrainStates(state, workspace), revision: sharedBrainRevision(state, workspace) }
+  }],
 ]
 
 /**
@@ -1276,6 +1323,19 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname.startsWith('/api/')) {
     if (req.method === 'GET') {
+      if (pathname === '/api/shared-brain-folders') {
+        return sendJson(res, sharedBrainFolders(url.searchParams.get('path') || '~'))
+      }
+      const preview = /^\/api\/workspaces\/([^/]+)\/shared-brains\/preview$/.exec(pathname)
+      if (preview) {
+        const state = sessionOf(req)
+        const name = decodeURIComponent(preview[1])
+        if (url.searchParams.get('revision') !== sharedBrainRevision(state, name)) {
+          return sendJson(res, { error: 'Shared brains changed. Review the refreshed list and try again.' }, 409)
+        }
+        const answer = sharedBrainPreview(state, name, url.searchParams.get('path'))
+        return sendJson(res, answer, answer.error ? 400 : 200)
+      }
       const handler = GET_ROUTES[pathname]
         || GET_PATTERNS.find(([pattern]) => pattern.test(pathname))?.[1]
       return sendJson(res, handler ? handler(req, url) : {})
@@ -1341,6 +1401,10 @@ const server = http.createServer(async (req, res) => {
       const name = decodeURIComponent(workspacePatch[1])
       // The shared-brain list is saved whole; an invalid list changes nothing and answers 400.
       if (body && WORKSPACES.some(w => w.name === name) && Array.isArray(body.shared_brains)) {
+        const expected = body.shared_brains_if
+        if (expected && expected !== sharedBrainRevision(state, name)) {
+          return sendJson(res, { error: 'Shared brains changed. Review the refreshed list and try again.' }, 409)
+        }
         const refused = saveSharedBrains(state, name, body.shared_brains)
         if (refused) return sendJson(res, { error: refused }, 400)
       }

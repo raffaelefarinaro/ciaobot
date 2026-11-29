@@ -49,10 +49,14 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import secrets
 import stat
+import struct
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
 from ciao.os_support.private import is_private_descriptor_strict
@@ -226,6 +230,146 @@ def ancestor_stamps(parent_fd: int, max_levels: int = 512) -> tuple[tuple[int, i
         return tuple(stamps)
     finally:
         os.close(current)
+
+
+def _linux_birthtime_ns(fd: int) -> int | None:
+    # Linux statx UAPI: a 256-byte result with stx_mask at byte 0 and the
+    # stx_btime timestamp at byte 80. AT_EMPTY_PATH queries the open fd.
+    at_empty_path = 0x1000
+    statx_btime = 0x0800
+    libc = ctypes.CDLL(None)
+    try:
+        statx = libc.statx
+    except AttributeError:
+        return None
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    statx.restype = ctypes.c_int
+    result = ctypes.create_string_buffer(256)
+    if statx(fd, b"", at_empty_path, statx_btime, result) != 0:
+        return None
+    (mask,) = struct.unpack_from("=I", result)
+    if not mask & statx_btime:
+        return None
+    seconds, nanoseconds = struct.unpack_from("=qI", result, 80)
+    return seconds * 1_000_000_000 + nanoseconds if nanoseconds < 1_000_000_000 else None
+
+
+def directory_registration_identity(fd: int) -> tuple[int, int, int] | None:
+    """Device, inode and birth time, or no proof if birth time is unavailable."""
+    info = os.fstat(fd)
+    birth_ns = getattr(info, "st_birthtime_ns", None)
+    if birth_ns is None:
+        birth_seconds = getattr(info, "st_birthtime", None)
+        if birth_seconds is not None:
+            # Darwin's CPython exposes native fstat birth time as seconds.
+            birth_ns = round(birth_seconds * 1_000_000_000)
+        elif sys.platform == "linux":
+            birth_ns = _linux_birthtime_ns(fd)
+    if birth_ns is None or birth_ns <= 0:
+        return None
+    return info.st_dev, info.st_ino, int(birth_ns)
+
+
+def directory_ancestry(fd: int, max_levels: int = 128) -> tuple[DirectoryIdentity, ...]:
+    """Kernel identities from the open directory to the filesystem root."""
+    current = os.dup(fd)
+    identities: list[DirectoryIdentity] = []
+    try:
+        for _ in range(max_levels):
+            identity = DirectoryIdentity.from_stat(os.fstat(current))
+            if identities and identity == identities[-1]:
+                return tuple(identities)
+            if identity in identities:
+                break
+            identities.append(identity)
+            upper = os.open("..", _directory_flags(), dir_fd=current)
+            os.close(current)
+            current = upper
+        raise FolderChanged(errno.ELOOP, "could not verify the directory ancestry")
+    finally:
+        os.close(current)
+
+
+def mount_identity(fd: int) -> int:
+    """The opened object's mount, including same-device Linux bind mounts."""
+    if sys.platform == "linux":
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+            for line in info.read(1024).splitlines():
+                if line.startswith(b"mnt_id:"):
+                    return int(line.split(b":", 1)[1])
+        raise OSError(errno.EINVAL, "could not verify the descriptor mount")
+    return os.fstat(fd).st_dev
+
+
+@dataclass(frozen=True, slots=True)
+class _LinuxMount:
+    parent: int
+    filesystem: bytes
+    root: bytes
+    placement: bytes
+
+
+def _linux_mount_table() -> dict[int, _LinuxMount]:
+    limit = 1024 * 1024
+    with open("/proc/self/mountinfo", "rb") as info:
+        data = info.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(errno.EINVAL, "mount table exceeds the verification limit")
+    mounts: dict[int, _LinuxMount] = {}
+    for line in data.splitlines():
+        header, marker, _ = line.partition(b" - ")
+        fields = header.split(b" ")
+        if not marker or len(fields) < 6 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise OSError(errno.EINVAL, "could not parse the mount table")
+        mount = int(fields[0])
+        if mount in mounts:
+            raise OSError(errno.EINVAL, "ambiguous mount identity")
+        mounts[mount] = _LinuxMount(int(fields[1]), fields[2], fields[3], fields[4])
+    return mounts
+
+
+_MOUNT_PATH_ESCAPES = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
+
+
+def _linux_mount_path(placement: bytes) -> Path:
+    try:
+        decoded = re.sub(rb"\\(.{0,3})", lambda match: _MOUNT_PATH_ESCAPES[match[1]], placement)
+    except KeyError as exc:
+        raise OSError(errno.EINVAL, "invalid mount placement escape") from exc
+    path = Path(os.fsdecode(decoded))
+    if path.anchor != "/" or ".." in path.parts:
+        raise OSError(errno.EINVAL, "invalid mount placement path")
+    return path
+
+
+def full_filesystem_mounts(fd: int, mount: int) -> tuple[Path, ...]:
+    """Report Linux placements of the backing filesystem; refuse ambiguous ancestry."""
+    if sys.platform != "linux":
+        return ()
+    mounts = _linux_mount_table()
+    selected = mounts.get(mount)
+    device = os.fstat(fd).st_dev
+    filesystem = b"%d:%d" % (os.major(device), os.minor(device))
+    if selected is None or selected.filesystem != filesystem:
+        raise FolderChanged(errno.EPERM, "could not find the linked folder's opened mount")
+    if selected.root != b"/":
+        raise FolderChanged(errno.EPERM, "linked folder is backed by an ambiguous subtree mount")
+    related = {key: row for key, row in mounts.items() if row.filesystem == selected.filesystem}
+    verified: set[int] = set()
+    for placement in related.values():
+        current = placement
+        seen: set[int] = set()
+        while current.parent not in verified:
+            parent_id = current.parent
+            parent = mounts.get(parent_id)
+            if current.placement == b"/" and (parent is None or parent is current):
+                break  # The namespace root's parent can be itself or not visible.
+            if parent is None or parent_id in seen or parent.root != b"/":
+                raise FolderChanged(errno.EPERM, "could not prove the ancestry of a filesystem placement")
+            seen.add(parent_id)
+            current = parent
+        verified.update(seen)
+    return tuple(dict.fromkeys(_linux_mount_path(row.placement) for row in related.values()))
 
 
 def open_directory_nofollow(path: str) -> int:
@@ -572,7 +716,10 @@ def open_regular(parent_fd: int, name: str) -> int:
         raise
 
 
-def read_regular(parent_fd: int, name: str, limit: int) -> tuple[bytes, os.stat_result]:
+def read_regular(
+    parent_fd: int, name: str, limit: int, *,
+    validate_open: Callable[[int, os.stat_result], None] | None = None,
+) -> tuple[bytes, os.stat_result]:
     """Read one existing regular file read-only: no-follow, never blocking on a special file.
 
     Returns at most ``limit`` bytes and the ``fstat`` of the descriptor that was
@@ -583,6 +730,8 @@ def read_regular(parent_fd: int, name: str, limit: int) -> tuple[bytes, os.stat_
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode):
             raise OSError(errno.EINVAL, "the note is not a regular file")
+        if validate_open is not None:
+            validate_open(fd, opened)
         return read_all(fd, limit), opened
     finally:
         os.close(fd)

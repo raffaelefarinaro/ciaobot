@@ -55,7 +55,7 @@
           <p v-if="!brain.enabled" class="hint hint--compact shared-brain-off">
             Off: chats and the memory pass leave this brain out. It stays registered.
           </p>
-          <p class="shared-brain-identity">{{ brain.identity }}</p>
+          <p v-if="brain.kind === 'git'" class="shared-brain-identity">{{ brain.identity }}</p>
           <p class="shared-brain-path">{{ brain.path }}</p>
           <p class="shared-brain-kind">{{ kindLabel(brain) }}</p>
           <p
@@ -76,67 +76,65 @@
       </ul>
       <p v-else class="hint">No shared brains are linked to this workspace yet.</p>
 
-      <p v-if="kindDraft === 'git'" class="hint hint--compact">
-        To set up a Git repository, create and seed it with the access you want, then clone it on this computer outside the Ciaobot install and vaults. Give the clone a valid SSH or HTTPS origin and tracked branch, then link its absolute folder path here. Ciaobot does not create or clone repositories for you. It pulls the checkout's tracked branch with fast-forward-only updates. Public HTTPS can be used to read updates. Private HTTPS credential helpers are not used.
-      </p>
-      <p v-else class="hint hint--compact">
-        Folder links are read in place. Ciaobot never pulls, fetches or updates them; changes on disk appear as they are. Availability is checked on this computer when Ciaobot uses the folder, and a locally available folder does not confirm that Google Drive, iCloud or another sync service has finished syncing.
-      </p>
+      <p v-if="saveError" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ saveError }}</p>
 
-      <p v-if="saveError" class="action-result action-result--error" role="alert">{{ saveError }}</p>
-
-      <form v-if="brains.length < MAX_SHARED_BRAINS" class="shared-brain-form" @submit.prevent="linkFolder">
-        <label class="shared-brain-field">
-          <span class="shared-brain-label" id="shared-brain-kind-label">Link type</span>
-          <select
-            v-model="kindDraft"
-            class="routine-input shared-brain-input"
-            aria-labelledby="shared-brain-kind-label"
-            aria-describedby="shared-brain-kind-hint"
-            :disabled="saving || listStale"
-          >
-            <option value="folder">Folder</option>
-            <option value="git">Git repository</option>
-          </select>
-        </label>
-        <p id="shared-brain-kind-hint" class="hint hint--compact">
-          Folders are read in place and are not synced by Ciaobot. Git repositories are updated with fast-forward-only pulls.
-        </p>
-        <label class="shared-brain-field">
-          <span class="shared-brain-label">Folder path</span>
-          <input
-            v-model="pathDraft"
-            type="text"
-            class="routine-input shared-brain-input"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="/absolute/path/to/team-notes"
-            :disabled="saving || listStale"
-          />
-        </label>
-        <label class="shared-brain-field">
-          <span class="shared-brain-label">Name (optional)</span>
-          <input
-            v-model="nameDraft"
-            type="text"
-            class="routine-input shared-brain-input"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="kindDraft === 'git' ? 'taken from the repository' : 'taken from the folder'"
-            :disabled="saving || listStale"
-          />
-        </label>
-        <p class="hint hint--compact">The name cannot be changed later. Remove the brain and add it again to rename it.</p>
-        <div class="action-row settings-actions">
-          <button
-            type="submit"
-            class="btn-small"
-            :disabled="saving || listStale || !pathDraft.trim()"
-            :aria-busy="saving ? 'true' : undefined"
-          >{{ saving ? 'Linking...' : (kindDraft === 'git' ? 'Link Git repository' : 'Link folder') }}</button>
+      <div v-if="brains.length < MAX_SHARED_BRAINS" class="shared-brain-form">
+        <form v-if="candidate" class="shared-brain-review" @submit.prevent="linkFolder">
+          <div ref="review" tabindex="-1">
+            <p class="shared-brain-name">Name from folder: {{ candidate.name }}</p>
+            <p class="shared-brain-path">{{ candidate.path }}</p>
+          </div>
+          <template v-if="candidate.sync">
+            <p class="hint hint--compact">Git checkout · {{ automaticUpdates ? 'Automatic updates on link' : 'Local only by default' }}</p>
+            <label class="shared-brain-sync">
+              <input v-model="automaticUpdates" type="checkbox" :disabled="saving || listStale" />
+              <span>
+                Automatically pull Git updates
+                <span class="hint">Ciaobot will contact <strong>{{ candidate.sync.origin }}</strong> now and about every 30 minutes, and fast-forward this checkout when safe.</span>
+              </span>
+            </label>
+          </template>
+          <p v-else class="hint hint--compact">
+            {{ candidate.kind === 'git' ? 'Git checkout' : candidate.kind === 'git_metadata' ? 'Git metadata found' : 'Folder' }} · Local only.
+            {{ candidate.sync_unavailable }}
+          </p>
+          <div class="action-row settings-actions">
+            <button type="submit" class="btn-small" :disabled="saving || listStale">
+              {{ saving ? 'Linking…' : 'Link folder' }}
+            </button>
+            <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="openPicker">
+              Change folder
+            </button>
+            <button type="button" class="btn-secondary btn-small" :disabled="saving" @click="closePicker">Cancel</button>
+          </div>
+        </form>
+        <template v-else-if="picking">
+          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">Choose a folder on the computer running Ciaobot.</p>
+          <DirectoryNavigation :listing="folderListing" :loading="browsing" :disabled="inspecting" @navigate="browse" />
+          <form class="shared-brain-direct" @submit.prevent="browse(directPath, true)">
+            <label>
+              <span class="hint">Or enter an absolute folder path</span>
+              <input v-model="directPath" class="routine-input" type="text" autocomplete="off" spellcheck="false" />
+            </label>
+            <button type="submit" class="btn-secondary btn-small" :disabled="!directPath || browsing || inspecting">Open path</button>
+          </form>
+          <p v-if="pickerError" class="action-result action-result--error" role="alert">{{ pickerError }}</p>
+          <div class="action-row settings-actions">
+            <button
+              type="button"
+              class="btn-small"
+              :disabled="!folderListing || browsing || inspecting || Boolean(browseError) || listStale"
+              @click="inspectFolder"
+            >{{ inspecting ? 'Checking folder…' : 'Use this folder' }}</button>
+            <button v-if="browseError" type="button" class="btn-secondary btn-small" @click="browse(browseError)">Try again</button>
+            <button type="button" class="btn-secondary btn-small" @click="closePicker">Cancel</button>
+          </div>
+        </template>
+        <div v-else class="action-row settings-actions">
+          <button ref="choose" type="button" class="btn-small" :disabled="saving || listStale" @click="openPicker">Choose folder</button>
         </div>
-      </form>
-      <p v-else class="hint hint--compact" role="status">
+      </div>
+      <p v-else ref="atLimit" class="hint hint--compact" role="status" tabindex="-1">
         You can connect up to {{ MAX_SHARED_BRAINS }} shared brains. Remove one to add another.
       </p>
     </template>
@@ -144,14 +142,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import DirectoryNavigation, { type DirectoryListing } from '../DirectoryNavigation.vue'
 import { api } from '../../lib/api'
 import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
 import { MAX_SHARED_BRAINS, SHARED_BRAIN_PRIVACY, sharedBrainStatus } from '../../lib/sharedBrain'
 import { useProjectStore } from '../../stores/projects'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
-import type { SharedBrainRow, SharedBrainState, SharedBrainsResponse } from '../../lib/types'
+import type { SharedBrainPreview, SharedBrainRow, SharedBrainState, SharedBrainsResponse } from '../../lib/types'
 
 // The card owns its data: it reads the linked brains on mount and whenever the
 // active workspace changes, and saves the whole list through the workspace
@@ -168,11 +167,25 @@ const saving = ref(false)
 // older than the workspace, so adding or removing from it would resend a stale list.
 const listStale = ref(false)
 const saveError = ref('')
-const pathDraft = ref('')
-const nameDraft = ref('')
-
-const kindDraft = ref<'git' | 'folder'>('folder')
+const revision = ref('')
+const choose = ref<HTMLButtonElement | null>(null)
+const saveAlert = ref<HTMLElement | null>(null)
+const atLimit = ref<HTMLElement | null>(null)
+const pickerHeading = ref<HTMLElement | null>(null)
+const review = ref<HTMLElement | null>(null)
+const folderListing = ref<DirectoryListing | null>(null)
+const directPath = ref('')
+const candidate = ref<SharedBrainPreview | null>(null)
+let reviewedRevision = ''
+const picking = ref(false)
+const browsing = ref(false)
+const inspecting = ref(false)
+const pickerError = ref('')
+const browseError = ref('')
+const automaticUpdates = ref(false)
 let ticket = 0
+let pickerTicket = 0
+let workspaceEpoch = 0
 
 function statusOf(brain: SharedBrainState) {
   return sharedBrainStatus(brain)
@@ -196,7 +209,9 @@ async function load(): Promise<void> {
   try {
     const res = await api.get<SharedBrainsResponse>(`/api/workspaces/${encodeURIComponent(ws)}/shared-brains`)
     if (mine !== ticket) return
-    brains.value = res?.shared_brains ?? []
+    if (!res?.revision) throw new Error('The engine did not provide a shared brain revision.')
+    brains.value = res.shared_brains
+    revision.value = res.revision
     loadError.value = ''
     listStale.value = false
   } catch (e) {
@@ -207,36 +222,141 @@ async function load(): Promise<void> {
   }
 }
 
-async function save(rows: SharedBrainRow[]): Promise<boolean> {
+async function refreshConflict(error: unknown, epoch: number): Promise<void> {
+  saveError.value = apiErrorMessage(error, 'Shared brains changed. Review the refreshed list and try again.')
+  listStale.value = true
+  resetPicker()
+  await load()
+  await nextTick()
+  if (epoch === workspaceEpoch) saveAlert.value?.focus()
+}
+
+async function save(rows: SharedBrainRow[], expected = revision.value): Promise<boolean> {
+  if (!expected) return false
   const ws = workspace.value
+  const epoch = workspaceEpoch
   saving.value = true
   saveError.value = ''
-  let ok = false
   try {
-    await projectStore.updateWorkspace(ws, { shared_brains: rows })
-    ok = true
+    await projectStore.updateWorkspace(ws, {
+      shared_brains: rows,
+      shared_brains_if: expected,
+    })
+    if (epoch !== workspaceEpoch) return false
+    listStale.value = true
+    return true
   } catch (e) {
-    if (ws === workspace.value) saveError.value = apiErrorMessage(e, 'The shared brains could not be saved.')
+    if (epoch === workspaceEpoch) {
+      saveError.value = apiErrorMessage(e, 'The shared brains could not be saved.')
+      if ((e as { status?: number } | null)?.status === 409) {
+        await refreshConflict(e, epoch)
+      }
+    }
+    return false
   } finally {
-    // Unconditional: a save that outlives its workspace must not leave the new one disabled.
-    saving.value = false
+    if (epoch === workspaceEpoch) saving.value = false
   }
-  if (ok && ws === workspace.value) listStale.value = true
-  return ok && ws === workspace.value
+}
+
+function resetPicker(): void {
+  ++pickerTicket
+  picking.value = false
+  folderListing.value = null
+  directPath.value = ''
+  candidate.value = null
+  reviewedRevision = ''
+  browsing.value = false
+  inspecting.value = false
+  pickerError.value = ''
+  browseError.value = ''
+  automaticUpdates.value = false
+}
+
+async function closePicker(): Promise<void> {
+  resetPicker()
+  saveError.value = ''
+  await nextTick()
+  choose.value?.focus()
+}
+
+async function openPicker(): Promise<void> {
+  candidate.value = null
+  automaticUpdates.value = false
+  saveError.value = ''
+  picking.value = true
+  if (!folderListing.value) void browse('~')
+  await nextTick()
+  pickerHeading.value?.focus()
+}
+
+async function browse(path: string, typed = false): Promise<void> {
+  if (browsing.value || inspecting.value) return
+  const mine = ++pickerTicket
+  browsing.value = true
+  pickerError.value = ''
+  browseError.value = ''
+  try {
+    const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(path)}`)
+    if (mine === pickerTicket) {
+      folderListing.value = listing
+      if (typed && directPath.value === path) {
+        directPath.value = ''
+        pickerHeading.value?.focus()
+      }
+    }
+  } catch (e) {
+    if (mine === pickerTicket) {
+      browseError.value = path
+      pickerError.value = apiErrorMessage(e, 'Could not read this folder.')
+    }
+  } finally {
+    if (mine === pickerTicket) browsing.value = false
+  }
+}
+
+async function inspectFolder(): Promise<void> {
+  const path = folderListing.value?.path
+  if (!path || browsing.value || inspecting.value || listStale.value) return
+  const mine = ++pickerTicket
+  const epoch = workspaceEpoch
+  const expected = revision.value
+  inspecting.value = true
+  pickerError.value = ''
+  try {
+    const result = await api.get<SharedBrainPreview>(
+      `/api/workspaces/${encodeURIComponent(workspace.value)}/shared-brains/preview`
+        + `?${new URLSearchParams({ path, revision: expected })}`,
+    )
+    if (mine !== pickerTicket) return
+    candidate.value = result
+    reviewedRevision = expected
+    await nextTick()
+    review.value?.focus()
+  } catch (e) {
+    if (mine === pickerTicket) {
+      if ((e as { status?: number } | null)?.status === 409) await refreshConflict(e, epoch)
+      else pickerError.value = apiErrorMessage(e, 'Could not check this folder.')
+    }
+  } finally {
+    if (mine === pickerTicket) inspecting.value = false
+  }
 }
 
 async function linkFolder(): Promise<void> {
-  // Exact: a trailing or leading space can name a different existing folder.
-  const path = pathDraft.value
-  if (!path.trim() || saving.value || listStale.value) return
-  const name = nameDraft.value.trim()
-  const row: SharedBrainRow = name ? { path, name, kind: kindDraft.value } : { path, kind: kindDraft.value }
-  const ok = await save([...currentRows(), row])
+  const selected = candidate.value
+  const epoch = workspaceEpoch
+  if (!selected || saving.value || listStale.value) return
+  const row: SharedBrainRow = { path: selected.path, name: selected.name, kind: 'folder' }
+  if (automaticUpdates.value && selected.sync) {
+    row.kind = 'git'
+    row.sync_approval = selected.sync.approval
+  }
+  const ok = await save([...currentRows(), row], reviewedRevision)
   if (!ok) return
-  pathDraft.value = ''
-  nameDraft.value = ''
-  kindDraft.value = 'folder'
+  resetPicker()
   await load()
+  await nextTick()
+  if (epoch === workspaceEpoch) (choose.value ?? atLimit.value)?.focus()
 }
 
 async function toggleBrain(brain: SharedBrainState): Promise<void> {
@@ -247,11 +367,12 @@ async function toggleBrain(brain: SharedBrainState): Promise<void> {
 
 async function removeBrain(brain: SharedBrainState): Promise<void> {
   if (saving.value || listStale.value) return
+  const epoch = workspaceEpoch
   const ok = await askConfirm(
     `Disconnect ${brain.name}? Only this brain is disconnected. The folder, the other shared brains and your private notes are left untouched.`,
     { title: 'Disconnect this shared brain?', confirmLabel: 'Remove', destructive: true },
   )
-  if (!ok || saving.value || listStale.value) return
+  if (!ok || epoch !== workspaceEpoch || saving.value || listStale.value) return
   const rows = currentRows().filter((row) => row.path !== brain.path)
   const ok2 = await save(rows)
   if (ok2) await load()
@@ -260,14 +381,14 @@ async function removeBrain(brain: SharedBrainState): Promise<void> {
 onMounted(load)
 watch(workspace, () => {
   // Another workspace's list must never stand in for this one's.
+  ++workspaceEpoch
+  resetPicker()
   brains.value = null
   loadError.value = ''
   listStale.value = false
   saving.value = false
   saveError.value = ''
-  pathDraft.value = ''
-  nameDraft.value = ''
-  kindDraft.value = 'folder'
+  revision.value = ''
   void load()
 })
 </script>
@@ -299,14 +420,18 @@ watch(workspace, () => {
 .shared-brain-status--warn { color: var(--warning); }
 .shared-brain-status--error { color: var(--error-text); }
 .shared-brain-stale { margin: 0 0 var(--space-2); }
-.shared-brain-form { display: grid; gap: var(--space-3); margin-top: var(--space-3); min-width: 0; }
-.shared-brain-field { display: grid; gap: var(--space-1); min-width: 0; }
-.shared-brain-label { color: var(--fg); font-size: var(--text-sm); }
-.shared-brain-input { width: 100%; min-width: 0; font-family: var(--font-mono); }
+.shared-brain-form, .shared-brain-review { display: grid; gap: var(--space-3); min-width: 0; }
+.shared-brain-form { margin-top: var(--space-3); }
+.shared-brain-direct { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
+.shared-brain-direct label { flex: 1 1 12rem; min-width: 0; }
+.shared-brain-direct input { display: block; width: 100%; }
+.shared-brain-sync { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); }
+.shared-brain-sync input { flex: none; accent-color: var(--accent); }
+.shared-brain-sync .hint { display: block; margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
-  .shared-brain-input { min-height: var(--touch); font-size: 16px; }
-  .shared-brain-form select { min-height: var(--touch); }
+  .shared-brain-direct input { min-height: var(--touch); font-size: 16px; }
+  .shared-brain-sync { min-height: var(--touch); min-width: var(--touch); }
   .shared-brain-head .set-link,
-    .shared-brain-form .btn-small { min-height: var(--touch); min-width: var(--touch); }
+  .shared-brain-form .btn-small { min-height: var(--touch); min-width: var(--touch); }
 }
 </style>

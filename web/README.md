@@ -16,6 +16,21 @@ The sidebar's **Search chats** dialog searches saved titles and visible transcri
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+The Memory Map keeps its personal Graph and List intact; **Connected brains**
+opens a separate read-only overview on demand. It draws personal and registered
+shared clusters, dashed Settings connections, dotted note links and solid accent
+citations only when both endpoints are shown. The graph shows one selected
+citation at a time, with a named keyboard-accessible selector and marked
+endpoints, so shared routes cannot imply extra connections. Citations run
+through the gaps between marker rows and outside the clusters.
+The text disclosure qualifies each endpoint by its cluster and lists the
+same notes and relationships. Shared notes have no file actions. Disabled,
+unavailable and partial scans are named; the overview samples at most 192
+visible personal notes. Requests are scoped to the active workspace and a
+newer refresh or unmount invalidates older replies.
+Opening a file in the Memory Map returns from Connected brains or List to the
+personal Graph before delivering the pending focus to the reattached canvas.
+
 The file viewer is Vue-first. Text, Markdown, CSV, PDF/PPTX (via a binary preview), and HTML artifacts all render through native Vue components (`HtmlArtifactViewer.vue`, `CsvViewer.vue`, plus text/iframe previews). Diagrams live inside HTML artifacts as inline SVG; `.excalidraw` is no longer a viewer type. History and Diff operate on the raw file snapshots.
 
 Chat-originated file opens resolve a canonical absolute path through
@@ -928,7 +943,7 @@ establish:
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands. The `1`-`9` shortcuts must follow the visible sidebar order and stay inert while a text field is focused; jsdom reports a focused textarea that no keystroke is routed to. Also walks Tab through the primary nav, which is how a click-only control gets caught. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
-| `shared-brain-settings.spec.ts` | The Shared brains card on Settings › Workspace › Overview at 390px: the Link type selector is usable, the path field is 16px and controls are 44px under touch, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
+| `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace › Overview: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
 | `sidebar-overflow.spec.ts` | That the sidebar's chat list never scrolls sideways, with project rows idle or hovered. |

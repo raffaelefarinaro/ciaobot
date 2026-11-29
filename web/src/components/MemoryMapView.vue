@@ -74,18 +74,20 @@
           <div class="mm-seg mm-seg--sm" role="group" aria-label="View">
             <button
               type="button"
-              :class="{ active: mm.view === 'graph' }"
-              :aria-pressed="mm.view === 'graph'"
+              :class="{ active: !connectedMap && mm.view === 'graph' }"
+              :aria-pressed="!connectedMap && mm.view === 'graph'"
               title="Show the vault as a graph"
-              @click="setMapView('graph')"
+              @click="connectedMap = false; setMapView('graph')"
             >Graph</button>
             <button
               type="button"
-              :class="{ active: mm.view === 'list' }"
-              :aria-pressed="mm.view === 'list'"
+              :class="{ active: !connectedMap && mm.view === 'list' }"
+              :aria-pressed="!connectedMap && mm.view === 'list'"
               title="Show the vault as a sortable list"
-              @click="setMapView('list')"
+              @click="connectedMap = false; setMapView('list')"
             >List</button>
+            <button type="button" :class="{ active: connectedMap }" :aria-pressed="connectedMap"
+              @click="connectedMap = true">Connected brains</button>
           </div>
           <select
             id="mm-orphan-filter"
@@ -130,6 +132,7 @@
         </div>
         <SkeletonLoader v-if="mm.loading" label="Loading vault graph" variant="graph" />
         <div v-else-if="mm.loadError" class="mm-empty">{{ mm.loadError }}</div>
+        <SharedBrainMap v-else-if="connectedMap" :workspace="store.activeWorkspace" :nodes="mm.visibleNodes" :edges="mm.edges" />
         <template v-else-if="mm.view === 'graph'">
         <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" aria-label="Vault graph">
           <canvas
@@ -318,6 +321,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import PaneHeader from './PaneHeader.vue'
+import SharedBrainMap from './SharedBrainMap.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryGuideBudget from './MemoryGuideBudget.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
@@ -370,6 +374,8 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const store = useProjectStore()
 const mm = useMemoryMapStore()
+const connectedMap = ref(false)
+watch(() => store.activeWorkspace, () => { connectedMap.value = false }, { flush: 'sync' })
 
 // ---------- note tile resizer ----------
 // Mirrors the chat's pinned-file split: draggable, persisted, snaps to default.
@@ -733,7 +739,12 @@ function deliverPendingFocus() {
 // route that is already active and remounts nothing. `ctx` stands in for "the
 // canvas is attached", which is what `deliverPendingFocus` needs.
 watch(() => mm.pendingFocus, (path) => {
-  if (path && ctx) deliverPendingFocus()
+  if (!path) return
+  connectedMap.value = false
+  setMapView('graph')
+  // A mounted canvas can handle a same-route handoff immediately. Otherwise
+  // attachCanvas delivers it after the new graph has been placed.
+  if (ctx && canvasEl.value?.isConnected) deliverPendingFocus()
 })
 // A category/search filter change can bring previously-hidden nodes back
 // into the simulation; wake it so they settle instead of sitting inert at
@@ -760,7 +771,19 @@ watch([() => mm.orphanFilter, () => mm.staleFilter], async () => {
 })
 watch(canvasEl, (el) => {
   if (el) nextTick(() => attachCanvas())
-})
+  else {
+    ctx = null
+    ro?.disconnect()
+    ro = null
+    if (rafId) cancelAnimationFrame(rafId)
+    if (redrawRafId) cancelAnimationFrame(redrawRafId)
+    if (animRafId) cancelAnimationFrame(animRafId)
+    rafId = redrawRafId = animRafId = 0
+    camTween = null
+    pulse = null
+    gesture.cancel()
+  }
+}, { flush: 'sync' })
 
 // ---------- raw mirror for the physics loop ----------
 // The layout reads x/y/vx/vy of every node against every other node, so one

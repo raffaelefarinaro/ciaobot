@@ -107,6 +107,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/file-content` | Read one snapshot's content |
 | GET | `/api/vault-markdown-paths` | List workspace-relative markdown paths (file viewer resolves Obsidian wikilinks) |
 | GET | `/api/vault/backlinks` | List notes whose wikilinks resolve to a given markdown path |
+| GET | `/api/vault/shared-brain-graph` | Read-only, bounded [shared note clusters and citations](#shared-brain-graph) for a required `?workspace=<name>`. Complements the existing `/api/vault/graph`. |
 | GET | `/api/vault/graph` | Vault-wide note graph (frontmatter `related:` + `[[wikilinks]]`) for the Memory Map page; optional `?workspace=` scopes to one logical workspace | Each node also carries `check`: the managed verification's state for its current revision, and a check that already answers it **clears** the node's `stale` flag (a note checked inside its 30-day cooldown, or one a proposal is waiting on, is not unchecked however old its own `updated:` reads), so the map does not send the operator to a queue that has deliberately stopped asking. `check.settled` says the revision is answered, `check.pending` that a proposal is waiting for a person, and `check.conflicted` that the pinned proposal can no longer be applied and the note is due again; `check: null` means nobody has checked it.
 | GET | `/api/care-report` | Read-only Workspace care status for `?workspace=<name>` (400 for an unknown workspace): `<vault>/Workspace/Care-Report.md` parsed into {status (`ok`, `missing` = never run, `too_large` over 64 KB, `unreadable`: a symlink at any step, a directory, a FIFO or another non-regular file; the file is opened with `O_NOFOLLOW`/`O_NONBLOCK` relative to the vault and checked with `fstat`), modified_at, updated, weekly_done, weekly_retry[{id, runs}], interrupted_ids, nothing_due, malformed, steps[{id, state (`done`/`blocked`/`open`), what, evidence, verify, step_file}], needs_you[{title (the item's first sentence), detail, path (the vault-relative file from the item's `(path: …)` tail, or, for an item with no tail and an even number of backticks, its first quoted span that passes the same check (a stray tick, an over-long or space-padded span gives none) and is `AGENTS.md` or a file under a folder (backticks are then removed from title and detail); `AGENTS.md` for the workspace guide, `""` when absent or unsafe: absolute, `~`, drive-letter, backslash, empty, `.` or `..` segments are dropped), open_path (that file as the file viewer opens it, `""` for the guide or no path), section (the heading of the report that holds the item's details, from `; section: <heading>` after the tail's path or a `(section: <heading>)` tail alone: plain words up to 80 characters with leading `#` marks dropped, `""` when absent or holding a character a path may not), proposal_status (for a `Workspace/Proposals/<slug>.md` path, the file's front matter `status` read now with the same no-follow bounded read, else `""`; the page hides an item whose proposal is `applied` or `rejected`)}], notes (the `## Notes` bullets, at most 20), counts{total, done, blocked, open}, report_path, unsure_path, schedule{id, enabled, last_status, last_run_at} or null, running{since, step, index, total} or null}. `running` comes from the care schedule's `last_status: "running"`; its step is the first open `- [ ]` line only when the report was written after that dispatch. Step lines count only before the first `##` heading. 409 `{"error": "vault unavailable"}` when the vault cannot be resolved (the detail is logged, never returned). Never writes; a proposal's Reject on the care page re-reads this route and the file, and only when both still say `draft` or `ready` is it `POST /api/workspace-file` with the file's text and only its `status:` line changed; "Run care again" is `POST /api/schedule-run/{schedule.id}`, which answers 409 `already running` for the care schedule while its `last_status` is `running` |
 | GET, POST | `/api/memory/unsure` | The workspace's Unsure list, `<vault>/Workspace/Unsure.md`, for Memory · Unsure. GET `?workspace=<name>` answers {workspace, path (workspace-relative, for the file viewer and a pinned chat), found (false when there is no list yet), items[{id, checked, kind (``, `observation`, `drop`, `restore`, `category`, `repo`, `rule`; lower case only), qualifier (the region, repository path or rule key), title (the first sentence of the item), text, reason, source, date, destination (the line's `to:` field: a vault note path or a region; `""` when the line has none), destination_ok (true only when `destination` is `profile` or `memory`, or a vault-relative `.md` path with no leading `/` or `~`, no `..`, `.` or dot segment, no control character, not under `Workspace/` or `automations/` and not `AGENTS.md`, compared after NFKC and casefolding with trailing dots and spaces dropped; the page shows any other value as not allowed and never approves it), section (the heading the line sits under, `""` for none), proposal (the last quoted span after the first sentence, straight or curly quotes, or the whole text when it is one quoted span: the line approving writes, or the entry a drop removes or a restore puts back; `""` when none), raw, malformed}], counts{waiting, ticked}}. Lines are split on `\n` only (one trailing `\r` stays with its line; U+2028, NEL, VT and FF do not end a line). Every `- [ ]`/`- [x]` line and every plain bullet outside fenced code is an item, in file order; a plain bullet or an empty tick line is `malformed: true` and still listed; headings and prose are never items. `id` is `<first 16 hex of the SHA-256 of the exact line>-<n>`, `n` counting identical lines from 0, so two identical lines never change together. POST `{"workspace", "op": "tick" \| "untick" \| "remove", "id"}` (body at most 32 KB; a larger `Content-Length` is refused before reading) changes that one item line: `tick` writes `[x]`, `untick` `[ ]`, `remove` deletes the line. POST `{"workspace", "op": "restore", "line", "before"?, "after"?, "section"?}` is the page's Undo of a dismissal: it adds one unticked `- [ ]` item line (starting at its bullet, `- [ ] ` or `* [ ] ` with plain spaces, with text, at most 4,000 characters, no character in Unicode categories Cc (tab included), Cf, Zl or Zp, nothing credential-shaped; anything else is 400 `bad_request`) after the item whose id is `after` or before the one whose id is `before`, whichever is still under the heading `section`, else at the end of that heading's part, else at the end, and changes nothing when the list already holds the exact line. It runs under the same file lock as the engine's own appends (`ciao.unsure_list`), waiting at most 2 s, and replaces the file through `ciao.file_kernel.write_queue_atomically` (the folder opened without following links and re-checked before the rename, a fresh `O_EXCL`/`O_NOFOLLOW` temp file, fsync, the file's mode kept), then answers the list as written. Every refusal is `{error, code}`: 409 `line_changed` (no item line has that id any more; read the list again), 423 `care_running` (the workspace's care schedule has `last_status: "running"`), 422 `not_plain_file` (`Workspace` or the file is a link, the file is hard-linked or not a regular file, or it resolves outside the vault), 413 `too_large` (file over 256 KB or body over 32 KB), 503 `busy` (lock held past 2 s), 503 `vault_unavailable`, 400 `bad_request` (unknown workspace, op or id, or a tick on a plain bullet), 500 `io_error`. The client names a workspace, never a path, and line text is never logged. A ticked line is applied by the next Workspace care run (`curation-pass-1-unsure.md`). Residual: the care run's agent edits the file with its own file tools, which do not take the lock; the 423 covers a run the scheduler marks running, but an attended chat editing `Unsure.md` at the same moment as a page action can still overwrite it (the agent is told to re-read the file right before each edit) |
@@ -172,8 +173,10 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/stats` | Usage statistics for one workspace: `?workspace=<name>` (required, a registered workspace, else 400) and `?range=today\|yesterday\|7\|30\|90\|365` (default 30, anything else 400). Calendar days use the engine's local timezone; today compares with yesterday, yesterday with the day before. `range_days` is 1 for both. The fixed 364-day `daily_messages` heatmap is independent of the selection. Chat and message figures include recorded schedule, loop and webhook turns, excluding helpers, retries and internal wakes; unattributed older unattended turns cannot be counted reliably. Returns `{workspace, range_days, generated_at, today, totals, previous, daily_messages, projects, hours, models}` computed from existing stores (`ciao/usage_stats.py`); completed local days are cached in memory, today is live. |
 | GET | `/api/agent/status` | Agent CLI surface status: `{ready, operations, telemetry_path, version}` for the Settings → Agent CLI panel |
 | GET | `/api/workspaces` | List configured logical workspaces |
+| GET | `/api/shared-brain-folders` | Signed-in folder navigation on the engine host. `?path=` defaults to home; returns `{path, display_path, parent, dirs: [{name, path}], home}` with visible subdirectories. Absolute paths are used exactly, including explicitly entered hidden paths. |
+| GET | `/api/workspaces/{name}/shared-brains/preview` | Read-only inspection with `?path=&revision=`. The revision comes from the shared-brain list; a stale workspace or list returns 409. Returns `{path, name, kind, sync, sync_unavailable}` with a folder-derived name, `kind` of `folder`, verified `git` or unverified `git_metadata`, and `sync` of `{origin, approval}` or `null`. The shown origin preserves the transport, port and path spelling and omits credentials. Does not link or fetch. Send `sync_approval` with the revision only after the operator opts into Git updates. |
 | POST | `/api/workspaces/{name}` | Add or update a logical workspace config. A genuinely new workspace registers workspace-scoped onboarding at `runtime` before registry persistence and adds `onboarding_target: {kind: "workspace", name}` to the response; updating an existing workspace does not register progress. Restore does not create progress; reusing an archived name is a new creation. |
-| GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, enabled, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}]}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
+| GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, enabled, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}], revision}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `approval_needed` when the checkout has no saved approval, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
 | POST | `/api/workspaces/reorder` | Persist a new workspace order: body `{order: [name, ...]}` must list every registered (non-archived) workspace exactly once, else 400. The order is the registry's list order: it drives the switcher, the 1-9 shortcuts and every workspace list. Returns the `GET /api/workspaces` payload. When no workspace is named `personal` the first one is the main workspace and stays first: an order that would change it is refused with 409. A restored workspace is appended last |
 | POST | `/api/workspaces/{name}/archive` | Archive a workspace: unregister it, archive its chats, take its user schedules (chat-owned loops are not taken: they are deleted with their chat in the same pass), and move its folder intact into `<install>/.archived-workspaces/<name>-<YYYYMMDD-HHMMSS>/`. Refuses the primary or last workspace, a workspace with a running chat or one still stopping (before anything moves), and layouts it cannot move safely (409). If search cleanup fails after archival, the response includes the archive ID, an error, and a null search-row count (503 for a busy connected index, otherwise 500). After resolving the error, restore that archive and archive the workspace again to retry cleanup. |
 | DELETE | `/api/workspaces/{name}` | Alias of `POST /api/workspaces/{name}/archive`, kept for existing scripts; it no longer deletes anything |
@@ -253,6 +256,106 @@ included. Ollama appears when the CLI lists its connection, not merely because a
 local model is discoverable. If a workspace startup is quarantined, the operator
 must ensure the old server/tree is stopped before restarting the engine; restart
 alone does not prove termination.
+
+## Shared brain graph
+
+`GET /api/vault/shared-brain-graph?workspace=personal` requires a signed-in
+session and returns `Cache-Control: no-store`. Missing workspace is `400`,
+unknown workspace `404`, a changed registration `409` (retry), and an
+unreadable registry `503`. Errors have `{"error": "<message>"}`.
+
+```ts
+type Edge = {source: string; target: string}
+type SharedBrainGraph = {
+  workspace: string
+  brains: Array<{
+    id: string
+    name: string
+    kind: 'folder' | 'git'
+    status: 'available' | 'disabled' | 'unavailable'
+    truncated: boolean
+    nodes: Array<{id: string; title: string; type: string; degree: number}>
+    edges: Edge[]
+  }>
+  connections: Edge[]
+  citations: Edge[]
+  citations_truncated: boolean
+}
+```
+
+`brains` is in registration order. Disabled rows carry empty arrays and
+`truncated: false`; unavailable rows carry empty arrays and `truncated: true`.
+`connections` joins the workspace name to each enabled
+brain ID, including unavailable ones; these edges mean “linked in Settings.”
+Neither these connections nor `citations` contribute to the `degree` of a
+shared note. `available` means the opened folder matches the device, inode
+and birth time recorded when it was linked and does not overlap a protected
+workspace, vault or runtime root. Linux obtains birth time from descriptor
+`statx` where supported. Linux also requires the opened mount to report `/`
+as its backing root and checks all placements of the same backing filesystem
+against protected roots from the pinned registry. A placement beneath a
+protected root or ambiguous mount ancestry makes the brain unavailable, even
+when its linked path is outside that root. This includes subtree binds and
+subvolumes reported as subtree mounts. An alternate placement whose parent
+cannot be traversed, or whose mount ancestry passes through a subtree mount
+(including a Btrfs subvolume), cannot be proved disjoint. The graph then
+returns the brain as `unavailable` with no notes. If the parent and mountpoint
+metadata can be verified, the mountpoint's contents do not need to be readable.
+A subtree mount outside the ancestry of all placements of the backing
+filesystem does not affect the result.
+
+Released 1.10.x had workspace vaults and no shared-brain links to migrate.
+An archive restore does not approve a folder for map reads or approve Git
+updates. To populate the map again, unlink and add the folder in Settings on
+a supported filesystem. The endpoint never approves the folder now at a
+previous path, and filesystems without birth-time evidence remain unavailable.
+Git links must also have their own `.git` directory and an unambiguous
+`remote.origin.url` matching the exact approved destination. Git parses only
+bounded snapshots of `.git/config` and active `.git/config.worktree` from
+stdin, with includes disabled. Git interprets `extensions.worktreeConfig`:
+a bare setting enables the extra file, an explicitly empty value disables it,
+and malformed or duplicate settings are refused. The endpoint does not run
+Git against the checkout or contact a remote.
+
+`brains[].edges` are undirected relationships between returned notes of the
+same brain, from exact `related:`/`relatedTo:` paths (an omitted extension is
+accepted only when unique in a complete scan) or relative Markdown links.
+`citations` are directed, between notes in distinct scanned brains or from the
+workspace's own vault to a shared note. Accepted spellings are
+`related: ['team:Guide/Onboarding.md']`,
+`[Onboarding](team:Guide/Onboarding.md)`, and a dedicated
+`` Source: `team:Guide/Onboarding.md` `` line (optionally a bullet). A citation
+must name the currently linked brain and the exact case-sensitive, root-relative
+filename including extension. Markdown link destinations decode URL path
+escapes; frontmatter and `Source:` use the literal filename. Code blocks,
+inline code examples and HTML comments do not create edges. Both ends must be
+sampled; an own-vault source ID uses the
+existing `/api/vault/graph` note ID, and clients should only draw it when the
+node exists in the current graph response. `citations_truncated` means an
+enabled brain was unavailable, the sample was partial, or the citation edge
+budget was exceeded. It can be true even when no notes or citations were
+returned.
+
+Shared IDs are opaque and scoped to the link lifetime. The only text exposed
+for shared notes is a display title (up to 160 characters) and type (48); no
+note body, absolute paths, checkout identity, or file open/edit/delete handles.
+
+Caps: five registered brains, 96 nodes and 192 internal edges per brain, and
+192 citations per response. The own-vault citation sample is capped at 192
+notes. Per root, traversal considers up to 2,048 directory entries and 12
+directory levels (relative paths at most 512 characters), and opens up to
+192 candidate notes per shared brain or 384 for the own-vault sample. Notes
+larger than 32 KiB are skipped; frontmatter above 8,192 characters and Markdown
+blocks or reference definitions with a physical line over 2,048 characters
+are skipped for edges. Git config
+is capped at 32 KiB. Shared `.md` and
+`.markdown` files are supported; the own-vault sample uses `.md` to match the
+personal map. Hidden paths, generated and bookkeeping files, and hardlinks,
+symlinks, other non-regular files, and descendants crossing another mount
+are refused. `.ciaoignore` is read with the same
+32 KiB cap, within a 64-rule, 128-character-per-rule budget (at most one `**`
+and one other `*` per pattern); an unreadable or over-budget ignore file makes
+the affected shared brain unavailable rather than including files it may exclude.
 
 ## Agent recipes
 
@@ -845,21 +948,35 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # claude_trim_options}. provider_options rows are {value, label, short_label}:
 # short_label is the CLI's short name ("Claude Code") that chips show. Each workspace also reports shared_brains ([{name, path, identity, kind, enabled}],
 # always present, [] when none): the Git checkouts or ordinary folders it links as
-# shared brains. A save that omits kind keeps the linked row's kind; a raw new row
-# that omits kind defaults to Git for backward compatibility, while the Settings form
-# always sends its chosen kind (Folder by default). `enabled` (boolean, default true;
+# shared brains. A save that omits kind keeps the linked row's kind; new rows
+# default to local-only `folder`. A new `kind: "git"` row explicitly opts into
+# updates at the checkout's current exact origin. The Settings picker includes
+# `sync_approval` from the reviewed origin so a changed checkout path or origin
+# cannot be approved by a stale form. The persisted exact destination is checked
+# before each fetch. A private temporary Git repository fetches the tracked
+# branch with no checkout config, HTTPS redirects, user Git rewrites or SSH
+# aliases. It only downloads history if the branch tip changed. The offline
+# import rechecks the same checkout and Git directory before each write. A
+# fast-forward leaves colliding ignored files intact and refuses the merge.
+# Other remote-tracking branches are not refreshed.
+# `enabled` (boolean, default true;
 # a save that omits it on a retained row keeps its value) turns the brain off for
 # chats and the memory pass without removing it. Ciaobot never claims that cloud sync finished.
 # Operator-only: set it with the same PATCH and a whole-list body such as
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
-# [] removes all. At most 5; Git paths must be checkouts with an origin remote;
+# [] removes all. The Settings PATCH sends the opaque `revision` from
+# `GET /api/workspaces/{name}/shared-brains` as `shared_brains_if`.
+# A stale workspace or link revision returns 409 without creating a workspace
+# or changing the registry. At most 5; Git paths must be checkouts with an origin remote;
 # folder paths must be accessible ordinary directories. Paths are used exactly:
 # leading and trailing spaces are not trimmed because they can name a different
 # folder. Duplicate roots are refused. A bad row is a 400 that
 # saves nothing. A save that omits the key keeps them. Removing one row deletes
 # only that link; the folder and the vault are untouched. Each newly added Git path
 # gets one update right away; then a background loop fast-forwards each clean
-# checkout every 30 minutes. Folder links are never passed to Git. Each workspace also reports provider_overrides
+# checkout every 30 minutes. Archive restore keeps the registration but does not
+# authorize Git updates; relink to approve them. Folder links are never passed to
+# Git. Each workspace also reports provider_overrides
 # ({provider: {model, thinking, permission_mode, insights_model}}, sparse,
 # {} when none): this workspace's overrides of the Settings -> Providers
 # defaults for new chats and schedule runs on that provider. Empty or missing

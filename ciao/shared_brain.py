@@ -2,11 +2,9 @@
 
 The user clones a team's notes folder; Ciaobot only links it (by absolute path),
 names it, reads its state and keeps it current with a fast-forward-only pull.
-The engine never clones, never connects to a URL itself and never rewrites a
-folder: no reset, rebase, stash, checkout, clean or push. Every update first
-vets the folder's own git config, then that it is still its own checkout, still
-outside the install and vaults, and still fetches from the identity it was linked
-with.
+Every update vets the checkout and verifies its exact approved destination.
+Network fetches run in a private temporary Git repository, and only an offline
+bundle import and fast-forward-only merge write to the linked checkout.
 """
 
 from __future__ import annotations
@@ -16,16 +14,21 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import subprocess
-from dataclasses import replace
+import tempfile
+import unicodedata
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Literal
+from typing import Any, Callable, Iterator, Literal, TypedDict
+from urllib.parse import urlsplit, urlunsplit
 
 from ciao import job_runs
 from ciao.config import SHARED_BRAIN_NAME_PATTERN, SharedBrainLink
-from ciao.git_proc import EXACT_BYTES, GIT_TIMEOUT_DETAIL, git_output_line, run_git
+from ciao.git_proc import EXACT_BYTES, GIT_TIMEOUT_DETAIL, git_output_line, run_git, run_git_sync_bounded
+from ciao.os_support import folder_io
 from ciao.os_support.files import open_fd
 from ciao.os_support.locks import await_exclusive, lock_exclusive
 from ciao.os_support.private import (
@@ -33,6 +36,7 @@ from ciao.os_support.private import (
     make_private_dir,
 )
 from ciao.os_support.child_env import child_env
+from ciao.os_support.folder_io import directory_registration_identity, open_chain, revalidate_chain
 from ciao.redact import redact_text
 from ciao.repo_link import validate_repo_path
 
@@ -42,7 +46,10 @@ UPDATE_INTERVAL_S = 1800
 FIRST_UPDATE_DELAY_S = 60
 FETCH_TIMEOUT_S = 60.0
 GIT_TIMEOUT_S = 5.0
+_FETCH_STAMP = "ciaobot-fetch"
+_STAGED_REF = "refs/heads/ciao-incoming"
 MAX_REASON_CHARS = 300
+MAX_CONFIG_BYTES = 64 * 1024
 MAX_BRAINS_PER_WORKSPACE = 5
 MAX_BRAINS_PER_PASS = 20
 NAME_PATTERN = SHARED_BRAIN_NAME_PATTERN
@@ -77,6 +84,7 @@ _SAFE_PLAIN = frozenset({
     "extensions.worktreeconfig", "extensions.objectformat", "extensions.refstorage",
 })
 _ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*"
+_WORKTREE_CONFIG_KEY = "extensions.worktreeconfig"
 _BRANCH_KEY_RE = re.compile(r"branch\..+\.(remote|merge)")
 
 _locks: dict[str, asyncio.Lock] = {}
@@ -108,6 +116,16 @@ def _git_env(folder: Path) -> dict[str, str]:
     return env
 
 
+def _reviewed_git_env(folder: Path) -> dict[str, str]:
+    """Use the reviewed endpoint, without inherited Git redirects or SSH aliases."""
+    return {
+        **_git_env(folder),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_SSH_COMMAND": f"ssh -F {os.devnull} -o BatchMode=yes",
+    }
+
+
 def _git(path: Path, *args: str) -> tuple[int, str]:
     """(returncode, stdout) of a quick sync git call; (1, "") on spawn failure or timeout."""
     try:
@@ -127,9 +145,13 @@ def _git(path: Path, *args: str) -> tuple[int, str]:
     return proc.returncode, proc.stdout
 
 
-async def _git_async(folder: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+async def _git_async(
+    folder: Path, *args: str, timeout: float = GIT_TIMEOUT_S, env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    if env is None:
+        env = {**_reviewed_git_env(folder), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1"}
     return await run_git(
-        folder, *_HARDEN, *args, timeout=timeout, env=_git_env(folder)
+        folder, *_HARDEN, *args, timeout=timeout, env=env,
     )
 
 
@@ -229,14 +251,88 @@ def validate_folder_path(config: Any, raw: str) -> str:
     return resolved
 
 
-def _own_entries(listing: str) -> list[tuple[str, str]]:
-    """(key, value) of every local and worktree setting; global, system and -c are not the folder's own."""
-    entries: list[tuple[str, str]] = []
-    for line in listing.splitlines():
-        scope, _, entry = line.partition("\t")
-        if scope in ("local", "worktree"):
-            key, eq, value = entry.partition("=")
-            entries.append((key, value if eq else ""))
+def _read_config(parent: int, name: str) -> bytes | None:
+    info = folder_io.stat_entry(parent, name)
+    if info is None:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_size > MAX_CONFIG_BYTES or folder_io.is_dataless(info)):
+        raise ValueError("Git configuration cannot be read safely")
+    raw, opened = folder_io.read_regular(parent, name, MAX_CONFIG_BYTES + 1)
+    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("Git configuration changed while opening")
+    return raw
+
+
+def _query_config(raw: bytes, *query: str) -> bytes:
+    # Let Git parse only the checked bytes, with includes off and no repository discovery.
+    with tempfile.TemporaryFile() as snapshot:
+        snapshot.write(raw)
+        snapshot.seek(0)
+        result = run_git_sync_bounded(
+            Path("/"), "config", "--file", "-", "--null", "--no-includes", *query,
+            timeout=GIT_TIMEOUT_S, max_output=MAX_CONFIG_BYTES, env=_reviewed_git_env(Path("/")),
+            stdin=snapshot.fileno(),
+        )
+    if result.returncode or result.truncated or (result.stdout and not result.stdout.endswith(b"\0")):
+        raise ValueError("Git configuration cannot be read safely")
+    return result.stdout
+
+
+def _parse_config(raw: bytes) -> list[tuple[str, str]]:
+    entries = []
+    for entry in _query_config(raw, "--list").decode("utf-8").split("\0")[:-1]:
+        key, _, value = entry.partition("\n")
+        entries.append((key, value))
+    return entries
+
+
+def _config_entries(read: Callable[[str], bytes | None]) -> list[tuple[str, str]]:
+    """Interpret the same active, bounded config files for graph and update."""
+    main = read("config")
+    if main is None:
+        raise ValueError("Git configuration is missing")
+    entries = _parse_config(main)
+    count = sum(key == _WORKTREE_CONFIG_KEY for key, _ in entries)
+    if not count:
+        return entries
+    if count != 1:
+        raise ValueError("Git worktree configuration is ambiguous")
+    # --list alone loses the distinction between a bare key and an explicit
+    # empty value. Let Git apply its boolean semantics to the same snapshot.
+    enabled = _query_config(main, "--type=bool", "--get-all", _WORKTREE_CONFIG_KEY)
+    if enabled == b"false\0":
+        return entries
+    if enabled != b"true\0":
+        raise ValueError("Git worktree configuration cannot be read safely")
+    supplemental = read("config.worktree")
+    if supplemental is not None:
+        extra = _parse_config(supplemental)
+        if any(key == _WORKTREE_CONFIG_KEY for key, _ in extra):
+            raise ValueError("Git worktree configuration is ambiguous")
+        entries += extra
+    return entries
+
+
+def _own_entries(folder: Path) -> list[tuple[str, str]]:
+    """Read only the selected checkout's own configuration files."""
+    _require_own_git_dir(str(folder))
+    parts = (*folder.parts[1:], ".git", ".")
+    fd, chain = folder_io.open_chain("/", parts)
+    try:
+        if folder_io.stat_entry(fd, "commondir") is not None:
+            raise ValueError("Automatic updates need a standalone Git checkout")
+        local = _config_entries(lambda name: _read_config(fd, name))
+        folder_io.revalidate_chain("/", parts, chain)
+        return local
+    finally:
+        os.close(fd)
+
+
+def _vetted_entries(folder: Path) -> list[tuple[str, str]]:
+    entries = _own_entries(folder)
+    if (key := _first_unsafe_key(entries)) is not None:
+        raise ValueError(_refusal_message(key))
     return entries
 
 
@@ -251,17 +347,17 @@ def _entry_allowed(key: str, value: str) -> bool:
     return key in _SAFE_PLAIN or _BRANCH_KEY_RE.fullmatch(key) is not None
 
 
-def _first_unsafe_key(listing: str) -> str | None:
+def _first_unsafe_key(entries: list[tuple[str, str]]) -> str | None:
     """The first of the folder's own settings outside the allowlist, or None."""
-    for key, value in _own_entries(listing):
+    for key, value in entries:
         if not _entry_allowed(key, value):
             return key
     return None
 
 
-def _origin_from_listing(listing: str) -> str:
+def _origin_from_listing(entries: list[tuple[str, str]]) -> str:
     """The folder's own ``remote.origin.url``, or "" when missing or ambiguous."""
-    urls = [value for key, value in _own_entries(listing) if key == "remote.origin.url"]
+    urls = [value for key, value in entries if key == "remote.origin.url"]
     return urls[0] if len(urls) == 1 else ""
 
 
@@ -272,12 +368,9 @@ def _safe_identity(url: str) -> str:
         return ""
 
 
-def _branch_remote_ok(listing: str, branch: str) -> bool:
+def _branch_remote_ok(entries: list[tuple[str, str]], branch: str) -> bool:
     """A branch whose remote is set must fetch from ``origin`` and nothing else."""
-    for key, value in _own_entries(listing):
-        if key == f"branch.{branch}.remote":
-            return value == "origin"
-    return True
+    return all(value == "origin" for key, value in entries if key == f"branch.{branch}.remote")
 
 
 def _refusal_message(key: str) -> str:
@@ -289,30 +382,40 @@ def _refusal_message(key: str) -> str:
 
 def _require_own_git_dir(path: str) -> None:
     """A linked worktree or submodule keeps ``.git`` as a pointer file; refuse it."""
-    if not (Path(path) / ".git").is_dir():
+    marker = Path(path) / ".git"
+    if marker.is_symlink() or not marker.is_dir():
         raise ValueError("this folder is a linked worktree or submodule; use a fresh clone")
 
 
 def _link_origin(path: str) -> str:
     """Vet a new link's own config and return its origin URL (``ValueError`` on refusal)."""
-    _require_own_git_dir(path)
-    code, listing = _git(Path(path), "config", "--list", "--show-scope")
-    if code != 0:
-        raise ValueError(f"could not read the git settings of {path}")
-    key = _first_unsafe_key(listing)
-    if key is not None:
-        raise ValueError(_refusal_message(key))
+    entries = _vetted_entries(Path(path))
     for push_url in (
-        value for key, value in _own_entries(listing) if key == "remote.origin.pushurl"
+        value for key, value in entries if key == "remote.origin.pushurl"
     ):
         try:
             canonical_identity(push_url)
         except ValueError as exc:
-            raise ValueError(
-                f"remote.origin.pushurl must be an https, ssh or scp address: "
-                f"{redact_text(push_url)}"
-            ) from exc
-    return _origin_from_listing(listing)
+            raise ValueError("remote.origin.pushurl must be an https, ssh or scp address") from exc
+    return _origin_from_listing(entries)
+
+
+def _checkout_origin(path: str) -> str:
+    origin = _link_origin(path)
+    code, top = _git(Path(path), "rev-parse", "--show-toplevel")
+    if code or not _is_own_checkout(Path(path), top):
+        raise ValueError("Automatic updates need the root of a Git checkout")
+    return origin
+
+
+def git_config_matches(
+    link: SharedBrainLink, read: Callable[[str], bytes | None],
+) -> bool:
+    """Check the exact approved origin from an already fenced metadata reader."""
+    if link.sync_approval is None:
+        return False
+    entries = _config_entries(read)
+    return _first_unsafe_key(entries) is None and _origin_matches(link, _origin_from_listing(entries))
 
 
 def _derived_name(identity: str, taken: set[str]) -> str:
@@ -324,6 +427,98 @@ def _derived_name(identity: str, taken: set[str]) -> str:
         candidate = f"{base[: 32 - len(suffix)].rstrip('-')}{suffix}"
         n += 1
     return candidate
+
+
+class SyncPreview(TypedDict):
+    origin: str
+    approval: str
+
+
+class LinkPreview(TypedDict):
+    path: str
+    name: str
+    kind: Literal["folder", "git", "git_metadata"]
+    sync: SyncPreview | None
+    sync_unavailable: str
+
+
+def _sync_approval(path: str, origin: str) -> str:
+    return hashlib.sha256(os.fsencode(path) + b"\0" + origin.encode()).hexdigest()
+
+
+def _origin_matches(link: SharedBrainLink, origin: str) -> bool:
+    return (
+        _safe_identity(origin) == link.identity
+        and (link.sync_approval is None or _sync_approval(link.path, origin) == link.sync_approval)
+    )
+
+
+def _reviewed_destination(origin: str) -> str:
+    """The actual configured transport, host, port and case-sensitive path."""
+    if any(ord(char) < 33 or ord(char) == 127 for char in origin) or any(c in origin for c in "?#\\"):
+        raise ValueError("Automatic updates need an origin without spaces, queries or fragments")
+    try:
+        canonical_identity(origin)
+        if "://" not in origin:
+            host, _, path = origin.partition(":")
+            return f"{host.rsplit('@', 1)[-1]}:{path}"
+        parts = urlsplit(origin)
+        _ = parts.port  # malformed host or port must not produce a preview
+        if not parts.hostname or not parts.path or parts.path == "/":
+            raise ValueError
+        return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+    except ValueError:
+        raise ValueError("Automatic updates need a valid HTTPS or SSH origin") from None
+
+
+def _folder_name(path: str, taken: set[str]) -> str:
+    name = Path(path).name
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    if not re.search(r"[a-z0-9]", ascii_name):
+        ascii_name = f"brain-{hashlib.sha256(os.fsencode(name)).hexdigest()[:8]}"
+    return _derived_name(ascii_name, taken)
+
+
+def preview_link(config: Any, raw: str, existing: list[SharedBrainLink]) -> LinkPreview:
+    """Detect the selected folder and derive its name without linking or fetching."""
+    path = validate_folder_path(config, raw)
+    if any(os.path.realpath(link.path) == path for link in existing):
+        raise ValueError("This folder is already linked")
+    if len(existing) >= MAX_BRAINS_PER_WORKSPACE:
+        raise ValueError(f"A workspace can link at most {MAX_BRAINS_PER_WORKSPACE} shared brains")
+    preview: LinkPreview = {
+        "path": path,
+        "name": _folder_name(path, {link.name for link in existing}),
+        "kind": "folder",
+        "sync": None,
+        "sync_unavailable": "",
+    }
+    marker = Path(path) / ".git"
+    if not marker.exists() and not marker.is_symlink():
+        return preview
+    from ciao.workspaces import WorkspaceRegistryConflict, persisted_shared_links, workspace_registry_claim
+
+    try:
+        with checkout_claims_nowait([path], config), workspace_registry_claim(config) as owner:
+            if owner.current != getattr(config, "_workspace_registry_bytes", None):
+                raise WorkspaceRegistryConflict("Workspace registry changed; try again")
+            if conflicts_with_link_kind(config, "", path, "git") or (
+                owner.current is not None and any(
+                    row.get("kind", "git") == "folder" for _, row in persisted_shared_links(owner.current, path)
+                )
+            ):
+                raise ValueError("This path is already registered for local access only")
+            preview["kind"] = "git_metadata"
+            origin = _checkout_origin(path)
+            preview["kind"] = "git"
+            destination = _reviewed_destination(origin)
+            identity = canonical_identity(origin)
+            if any(link.kind == "git" and link.identity == identity for link in existing):
+                raise ValueError("This repository already has a Git link in this workspace")
+            preview["sync"] = {"origin": destination, "approval": _sync_approval(path, origin)}
+    except (ValueError, WorkspaceRegistryConflict) as exc:
+        preview["sync_unavailable"] = str(exc)
+    return preview
 
 
 def conflicts_with_link_kind(config: Any, workspace: str, path: str, kind: str) -> bool:
@@ -356,7 +551,7 @@ def resolve_links(
         key = os.path.realpath(os.path.expanduser(raw_path))
         kind = row.get("kind")
         if kind is None:
-            kind = by_path[key].kind if key in by_path else "git"
+            kind = by_path[key].kind if key in by_path else "folder"
         if kind not in ("git", "folder"):
             raise ValueError("shared brain kind must be 'git' or 'folder'")
         if conflicts_with_link_kind(config, workspace, key, kind):
@@ -380,16 +575,30 @@ def resolve_links(
             identities[kept.identity] = kept.name
             out.append(replace(kept, enabled=row["enabled"]) if "enabled" in row else kept)
             continue
-        if kind == "folder":
-            path = validate_folder_path(config, raw_path)
-            identity = f"folder:{path}"
-        else:
-            path = validate_brain_path(config, raw_path)
-            origin = _link_origin(path)
+        path = validate_folder_path(config, raw_path)
+        parts = (*Path(path).parts[1:], ".")
+        try:
+            folder_fd, chain = open_chain("/", parts)
             try:
-                identity = canonical_identity(origin)
-            except ValueError as exc:
-                raise ValueError(f"{path}: {exc}") from exc
+                directory_identity = directory_registration_identity(folder_fd)
+                approval = None
+                if kind == "folder":
+                    identity = f"folder:{path}"
+                else:
+                    origin = _checkout_origin(path)
+                    try:
+                        identity = canonical_identity(origin)
+                    except ValueError as exc:
+                        raise ValueError(f"{path}: {exc}") from exc
+                    _reviewed_destination(origin)
+                    approval = _sync_approval(path, origin)
+                    if row.get("sync_approval", approval) != approval:
+                        raise ValueError("The folder or Git origin changed; review it before enabling updates")
+                revalidate_chain("/", parts, chain)
+            finally:
+                os.close(folder_fd)
+        except OSError as exc:
+            raise ValueError("Shared brain directory changed while linking; try again") from exc
         if identity in identities:
             raise ValueError(
                 f"{path} is the same repository as shared brain '{identities[identity]}'"
@@ -406,20 +615,26 @@ def resolve_links(
         identities[identity] = name
         out.append(SharedBrainLink(
             name=name, path=path, identity=identity, kind=kind, enabled=row.get("enabled", True),
+            sync_approval=approval,
+            directory_identity=directory_identity,
         ))
     return out
 
 
 def fetched_at(path: str) -> str | None:
-    """ISO UTC mtime of ``<path>/.git/FETCH_HEAD``, or None. One stat, no subprocess."""
+    """Most recent successful fetch stamp, including Git's own ``FETCH_HEAD``."""
     git_dir = Path(path) / ".git"
-    if not git_dir.is_dir():
+    if git_dir.is_symlink() or not git_dir.is_dir():
         return None
-    try:
-        mtime = (git_dir / "FETCH_HEAD").stat().st_mtime
-    except OSError:
-        return None
-    return datetime.fromtimestamp(mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    times = []
+    for name in (_FETCH_STAMP, "FETCH_HEAD"):
+        try:
+            info = (git_dir / name).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            times.append(info.st_mtime)
+    return datetime.fromtimestamp(max(times), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if times else None
 
 
 def path_problem(config: Any, path: str) -> str:
@@ -434,7 +649,8 @@ def path_problem(config: Any, path: str) -> str:
         return "outside_install"
     if not os.path.isdir(path):
         return "missing"
-    if not os.path.isdir(os.path.join(path, ".git")):
+    marker = Path(path) / ".git"
+    if marker.is_symlink() or not marker.is_dir():
         return "not_a_checkout"  # a pointer file, or no repository of its own
     return ""
 
@@ -495,7 +711,7 @@ def brain_state(link: SharedBrainLink, config: Any, workspace: str) -> dict[str,
                 raise WorkspaceRegistryConflict("workspace registry changed")
             matches = persisted_checkout_links(owner.current, link.path)
             if not any(
-                name == workspace and row.get("name") == link.name and row.get("identity") == link.identity
+                name == workspace and _same_registration(row, link)
                 for name, row in matches
             ):
                 raise WorkspaceRegistryConflict("shared brain link changed")
@@ -520,8 +736,9 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
         state["missing"] = problem == "missing"
         return state
     folder = Path(link.path)
-    code, listing = _git(folder, "config", "--list", "--show-scope")
-    if code != 0 or _first_unsafe_key(listing) is not None:
+    try:
+        entries = _vetted_entries(folder)
+    except (ValueError, OSError):
         state["problem"] = "unsafe_config"
         return state
     code, top = _git(folder, "rev-parse", "--show-toplevel")
@@ -530,12 +747,14 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
         return state
     _code, branch = _git(folder, "branch", "--show-current")
     state["branch"] = branch.strip()
-    if not _branch_remote_ok(listing, state["branch"]):
+    if not _branch_remote_ok(entries, state["branch"]):
         state["problem"] = "unsafe_config"
         return state
-    state["origin_changed"] = _safe_identity(_origin_from_listing(listing)) != link.identity
+    state["origin_changed"] = not _origin_matches(link, _origin_from_listing(entries))
     if state["origin_changed"]:
         state["problem"] = "origin_changed"
+    elif link.sync_approval is None:
+        state["problem"] = "approval_needed"
     code, head = _git(folder, "log", "-1", "--format=%h%x00%cs")
     if code == 0 and head.strip():
         sha, _, day = head.strip().partition("\x00")
@@ -619,15 +838,25 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
                 try:
                     owner = await _acquire_registry_claimed(config)
                     raw = owner.current
+                    if raw != getattr(config, "_workspace_registry_bytes", None):
+                        return _result("skipped", "registry_changed")
+                    registrations = [
+                        candidate
+                        for workspace in getattr(config, "workspaces", {}).values()
+                        for candidate in getattr(workspace, "shared_brains", ())
+                        if candidate.path == link.path and candidate.kind == "git"
+                    ]
                     if raw is not None:
-                        if raw != getattr(config, "_workspace_registry_bytes", None):
-                            return _result("skipped", "registry_changed")
                         links = persisted_checkout_links(raw, key)
                         if not any(
-                            row.get("identity") == link.identity and row.get("name") == link.name
+                            _same_registration(row, link)
                             for _, row in links
                         ):
                             return _result("skipped", "registry_changed")
+                        registrations = [
+                            candidate for candidate in registrations
+                            if any(_same_registration(row, candidate) for _, row in links)
+                        ]
                     if conflicts_with_link_kind(config, "", key, "git"):
                         return _result("skipped", "folder")
                 except WorkspaceRegistryConflict:
@@ -635,7 +864,9 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
                 finally:
                     if owner is not None:
                         owner.close()
-                result = await _update_unlocked(config, Path(key), link.identity)
+                result = await _update_unlocked(config, Path(key), [link, *registrations])
+        except folder_io.FolderChanged:
+            result = _result("failed", "moved")
         except OSError:
             result = _result("failed", "lock_unavailable")
     _last_update[key] = result
@@ -664,39 +895,191 @@ async def _acquire_registry_claimed(config: Any, *, blocking: bool = True):
         raise
 
 
-async def _update_unlocked(config: Any, folder: Path, identity: str) -> dict[str, Any]:
+def _same_registration(row: dict[str, Any], link: SharedBrainLink) -> bool:
+    return (
+        row.get("name") == link.name and row.get("identity") == link.identity
+        and row.get("lifetime_id", link.lifetime_id) == link.lifetime_id
+        and row.get("sync_approval") == link.sync_approval
+        and row.get("directory_identity") == (
+            list(link.directory_identity) if link.directory_identity is not None else None
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckoutPin:
+    folder: Path
+    git_fd: int
+    chain: list[folder_io.DirectoryIdentity]
+
+    def verify(self) -> None:
+        folder_io.revalidate_chain("/", (*self.folder.parts[1:], ".git", "."), self.chain)
+
+
+@contextmanager
+def _pin_checkout(folder: Path) -> Iterator[_CheckoutPin]:
+    """Keep the worktree and its Git directory inodes alive across transport."""
+    with ExitStack() as cleanup:
+        root_fd, chain = folder_io.open_chain("/", (*folder.parts[1:], ".git"))
+        cleanup.callback(os.close, root_fd)
+        try:
+            git_fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=root_fd)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise folder_io.FolderChanged("the checkout's Git directory changed") from exc
+        cleanup.callback(os.close, git_fd)
+        pin = _CheckoutPin(folder, git_fd, [*chain, folder_io.DirectoryIdentity.from_stat(os.fstat(git_fd))])
+        pin.verify()
+        yield pin
+
+
+def _stamp_fetch(git_fd: int) -> None:
+    stamp = os.open(
+        _FETCH_STAMP, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=git_fd,
+    )
+    try:
+        info = os.fstat(stamp)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            os.utime(stamp)
+    finally:
+        os.close(stamp)
+
+
+async def _fetch_reviewed(
+    config: Any, pin: _CheckoutPin, origin: str, upstream: str, previous: str,
+) -> tuple[int, str, str]:
+    """Fetch one branch with trusted metadata, then import its bundle offline."""
+    folder = pin.folder
+    code, object_format, err = await _git_async(folder, "rev-parse", "--show-object-format")
+    object_format = object_format.strip()
+    if code or object_format not in ("sha1", "sha256"):
+        return code or 1, "", err or "Unknown Git object format"
+    with tempfile.TemporaryDirectory(prefix="ciaobot-brain-fetch-") as staging:
+        stage = Path(staging).resolve()
+        env = _reviewed_git_env(stage)
+        code, _, err = await _git_async(
+            stage, "init", "--bare", "--template=", f"--object-format={object_format}", env=env,
+        )
+        if code:
+            return code, "", err
+        network = {
+            **env,
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "remote.ciao-reviewed.url",
+            "GIT_CONFIG_VALUE_0": origin,
+            "GIT_CONFIG_KEY_1": "http.followRedirects",
+            "GIT_CONFIG_VALUE_1": "false",
+        }
+        branch = upstream.removeprefix("refs/remotes/origin/")
+        remote_ref = f"refs/heads/{branch}"
+        code, advertised, err = await _git_async(
+            stage, "ls-remote", "--exit-code", "--refs", "ciao-reviewed", remote_ref,
+            timeout=FETCH_TIMEOUT_S, env=network,
+        )
+        if code:
+            return code, "", err
+        fetched = previous
+        if advertised.strip() != f"{previous}\t{remote_ref}":
+            code, _, err = await _git_async(
+                stage, "fetch", "--no-tags", "--no-recurse-submodules", "ciao-reviewed",
+                f"{remote_ref}:{_STAGED_REF}", timeout=FETCH_TIMEOUT_S, env=network,
+            )
+            if code:
+                return code, "", err
+            code, fetched, err = await _git_async(stage, "rev-parse", "--verify", _STAGED_REF, env=env)
+            fetched = fetched.strip()
+            if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fetched):
+                return code or 1, "", err or "The fetched commit could not be verified"
+        bundle = str(stage / "incoming.bundle")
+        if fetched != previous:
+            code, _, err = await _git_async(
+                stage, "bundle", "create", bundle, _STAGED_REF, timeout=FETCH_TIMEOUT_S, env=env,
+            )
+            if code:
+                return code, "", err
+
+        # The checkout was not involved in transport. Recheck local policy
+        # before any import; a change during the fetch must not write to it.
+        pin.verify()
+        try:
+            if path_problem(config, str(folder)) or _origin_from_listing(
+                await asyncio.to_thread(_vetted_entries, folder),
+            ) != origin:
+                return 1, "", "The checkout or its origin changed during the fetch"
+        except (ValueError, OSError):
+            return 1, "", "The checkout settings changed during the fetch"
+        if fetched != previous:
+            pin.verify()
+            code, _, err = await _git_async(
+                folder, "bundle", "unbundle", bundle, timeout=FETCH_TIMEOUT_S,
+            )
+            if code:
+                return code, "", err
+            pin.verify()
+            code, _, err = await _git_async(
+                folder, "update-ref", "--no-deref", upstream, fetched, previous,
+            )
+            if code:
+                return code, "", err
+        pin.verify()
+        try:
+            _stamp_fetch(pin.git_fd)
+        except OSError:
+            logger.warning("Could not record a shared brain's fetch time")
+        return 0, fetched, ""
+
+
+async def _update_unlocked(
+    config: Any, folder: Path, registrations: list[SharedBrainLink],
+) -> dict[str, Any]:
     if not folder.is_dir():
         return _result("failed", "missing")
     problem = path_problem(config, str(folder))
     if problem:
         return _result("failed", problem)
-    code, listing, _ = await _git_async(folder, "config", "--list", "--show-scope")
-    if code != 0 or _first_unsafe_key(listing) is not None:
+    with _pin_checkout(folder) as pin:
+        return await _update_pinned(config, pin, registrations)
+
+
+async def _update_pinned(
+    config: Any, pin: _CheckoutPin, registrations: list[SharedBrainLink],
+) -> dict[str, Any]:
+    folder = pin.folder
+    try:
+        entries = await asyncio.to_thread(_vetted_entries, folder)
+    except (ValueError, OSError):
         return _result("failed", "unsafe_config")
-    if _safe_identity(_origin_from_listing(listing)) != identity:
+    origin = _origin_from_listing(entries)
+    matching = [link for link in registrations if _origin_matches(link, origin)]
+    if not matching:
         return _result("failed", "origin_changed")
+    if not any(link.sync_approval is not None for link in matching):
+        return _result("skipped", "approval_needed")
     code, top, _ = await _git_async(folder, "rev-parse", "--show-toplevel")
     if code != 0 or not _is_own_checkout(folder, top):
         return _result("failed", "not_a_checkout")
     code, branch, _ = await _git_async(folder, "branch", "--show-current")
     if code != 0 or not branch.strip():
         return _result("skipped", "detached")
-    if not _branch_remote_ok(listing, branch.strip()):
+    if not _branch_remote_ok(entries, branch.strip()):
         return _result("failed", "unsafe_config")
-    code, _, _ = await _git_async(
-        folder, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"
+    code, upstream, _ = await _git_async(
+        folder, "rev-parse", "--symbolic-full-name", "@{u}"
     )
-    if code != 0:
+    upstream = git_output_line(upstream)
+    if code or not upstream.startswith("refs/remotes/origin/") or not upstream.removeprefix("refs/remotes/origin/"):
         return _result("skipped", "no_upstream")
-    code, _, err = await _git_async(
-        folder, "fetch", "--no-tags", "--no-recurse-submodules", timeout=FETCH_TIMEOUT_S
-    )
+    code, previous, _ = await _git_async(folder, "rev-parse", "--verify", upstream)
+    previous = previous.strip()
+    if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", previous):
+        return _result("skipped", "no_upstream")
+    pin.verify()
+    code, fetched, err = await _fetch_reviewed(config, pin, origin, upstream, previous)
     if code == -1 and err == GIT_TIMEOUT_DETAIL:
         return _result("failed", "timeout", err)
     if code != 0:
         return _result("failed", "fetch_failed", err)
     code, counts, err = await _git_async(
-        folder, "rev-list", "--left-right", "--count", "HEAD...@{u}"
+        folder, "rev-list", "--left-right", "--count", f"HEAD...{fetched}"
     )
     parts = counts.split()
     if code != 0 or len(parts) != 2:
@@ -711,7 +1094,14 @@ async def _update_unlocked(config: Any, folder: Path, identity: str) -> dict[str
     )
     if code != 0 or status.strip():
         return _result("skipped", "local_changes")
-    code, _, err = await _git_async(folder, "merge", "--ff-only", "@{u}")
+    code, current_branch, _ = await _git_async(folder, "branch", "--show-current")
+    if code or current_branch != branch:
+        return _result("skipped", "branch_changed")
+    code, current_upstream, _ = await _git_async(folder, "rev-parse", "--symbolic-full-name", "@{u}")
+    if code or git_output_line(current_upstream) != upstream:
+        return _result("skipped", "branch_changed")
+    pin.verify()
+    code, _, err = await _git_async(folder, "merge", "--ff-only", "--no-overwrite-ignore", fetched)
     if code != 0:
         return _result("failed", "merge_failed", err)
     return _result("updated")

@@ -147,11 +147,14 @@ from ciao.web.routes_api import (
     status_endpoint,
     reorder_workspaces,
     upsert_workspace_setting,
+    workspace_shared_brain_folders,
+    workspace_shared_brain_preview,
     workspace_shared_brains,
 
     vault_backlinks,
     vault_delete_note,
     vault_graph,
+    vault_shared_brain_graph,
     care_report,
     memory_changes,
     unsure_list,
@@ -385,6 +388,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/workspaces/reorder", reorder_workspaces, methods=["POST"]),
         Route("/api/workspaces/{name}", upsert_workspace_setting, methods=["PATCH"]),
         Route("/api/workspaces/{name}/shared-brains", workspace_shared_brains, methods=["GET"]),
+        Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
+        Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
         # Literal `archived` paths precede the {name} pattern. DELETE is kept as
         # an alias of archive for existing scripts: it no longer deletes.
         Route("/api/workspaces/archived", list_archived_workspaces, methods=["GET"]),
@@ -451,6 +456,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/vault-markdown-paths", vault_markdown_paths, methods=["GET"]),
         Route("/api/vault/backlinks", vault_backlinks, methods=["GET"]),
         Route("/api/vault/graph", vault_graph, methods=["GET"]),
+        Route("/api/vault/shared-brain-graph", vault_shared_brain_graph, methods=["GET"]),
         Route("/api/care-report", care_report, methods=["GET"]),
         Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
         Route("/api/memory/changes", memory_changes, methods=["GET"]),

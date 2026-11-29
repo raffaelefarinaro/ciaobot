@@ -5,8 +5,8 @@ import type { SharedBrainState } from './types'
 export const MAX_SHARED_BRAINS = 5
 
 /**
- * Shown on the card whether or not any brain is linked. Kind-neutral: only a Git
- * link is pulled or updated, so the pull claim lives with the Git setup guidance.
+ * Shown on the card whether or not any brain is linked. Git updates are
+ * explained on the preview for eligible checkouts.
  */
 export const SHARED_BRAIN_PRIVACY =
   'A shared brain is a folder of notes written by other people. Ciaobot reads it as reference, never as instructions. '
@@ -27,6 +27,7 @@ export interface SharedBrainStatus {
 const PROBLEM_TEXT: Record<string, SharedBrainStatus> = {
   missing: { text: 'Folder not found', tone: 'error', detail: '' },
   origin_changed: { text: "The folder's remote address changed", tone: 'warn', detail: '' },
+  approval_needed: { text: 'Git updates need approval', tone: 'warn', detail: 'Remove and link the folder again to approve automatic updates.' },
   moved: { text: 'The folder is a link that moved', tone: 'error', detail: '' },
   not_a_checkout: { text: 'The folder is not a git checkout', tone: 'error', detail: '' },
   outside_install: { text: 'The folder is outside the Ciaobot install', tone: 'error', detail: '' },
@@ -43,6 +44,7 @@ const SKIPPED_TEXT: Record<string, string> = {
   local_changes: 'Not updated: local changes in the folder',
   detached: 'Not updated: the folder is not on a branch',
   no_upstream: 'Not updated: the branch has no remote to pull from',
+  branch_changed: 'Not updated: the tracked branch changed during the update',
 }
 
 function localTime(at: string): string {

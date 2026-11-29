@@ -1971,3 +1971,34 @@ def test_workspace_archive_restore_preserves_folder_shared_brain(tmp_path):
         "folder", link.path, link.identity, False,
     )
     assert restored.lifetime_id != "kept-lifetime"
+
+
+def test_workspace_archive_restore_does_not_restore_git_or_map_authority(tmp_path):
+    from ciao.config import SharedBrainLink
+
+    client, config, _pcm, _store = _app(tmp_path)
+    folder = (tmp_path.parent / f"{tmp_path.name}-git-team").resolve()
+    folder.mkdir()
+    config.workspaces["work"].shared_brains = [
+        SharedBrainLink(
+            "team", str(folder), "github.com/example/team",
+            sync_approval="a" * 64, directory_identity=(1, 2, 3),
+        ),
+    ]
+    response = client.post("/api/workspaces/work/archive")
+    assert response.status_code == 200, response.text
+    archive_id = response.json()["archived"]["id"]
+
+    def add_untrusted_approval(metadata):
+        row = metadata["workspace"]["shared_brains"][0]
+        assert "sync_approval" not in row
+        assert "directory_identity" not in row
+        row["sync_approval"] = "b" * 64
+        row["directory_identity"] = [1, 2, 3]
+
+    _tamper(config, archive_id, add_untrusted_approval)
+    restored = client.post("/api/workspaces/archived/restore", json={"id": archive_id})
+    assert restored.status_code == 200, restored.text
+    (link,) = config.workspaces["work"].shared_brains
+    assert link.kind == "git" and link.sync_approval is None
+    assert link.directory_identity is None

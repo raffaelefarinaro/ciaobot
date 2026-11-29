@@ -154,7 +154,8 @@ def _registry_entry(config: Any, workspace: WorkspaceConfig) -> dict[str, Any]:
         "claude_trim": workspace.claude_trim,
         "color": workspace.color,
         "shared_brains": [
-            shared_brain_row(link) for link in workspace.shared_brains
+            shared_brain_row(replace(link, directory_identity=None, sync_approval=None))
+            for link in workspace.shared_brains
         ],
     }
 
@@ -554,13 +555,13 @@ def restored_settings(config: Any, metadata: dict[str, Any]) -> dict[str, Any]:
         color = coerce_workspace_color(entry.get("color"))
     except ValueError:
         color = DEFAULT_WORKSPACE_COLOR
-    # Links come back only if they are still well formed and still outside the
-    # install and the vaults; a folder that moved is a state, shown after restore.
+    # Restored links may be used in Settings/chat, but synced archive metadata
+    # authorizes neither filesystem reads by the map nor network updates.
     from ciao.config import shared_brains_from_rows  # noqa: PLC0415
     from ciao.shared_brain import overlaps_protected  # noqa: PLC0415
 
     shared_brains = [
-        link
+        replace(link, directory_identity=None, sync_approval=None)
         for link in shared_brains_from_rows(entry.get("shared_brains"))
         if not overlaps_protected(config, link.path)
     ]
@@ -879,8 +880,7 @@ def register_restored(
             disallowed_tools=settings["disallowed_tools"],
             claude_trim=settings["claude_trim"],
             color=settings["color"],
-            # A restored link gets a fresh lifetime, so an index refresh queued
-            # before the archive cannot write into the restored workspace.
+            # A restored link gets a fresh lifetime independent of its old one.
             shared_brains=[
                 replace(link, lifetime_id=secrets.token_urlsafe(24))
                 for link in settings["shared_brains"]

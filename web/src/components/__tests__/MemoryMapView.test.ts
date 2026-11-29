@@ -128,6 +128,55 @@ describe('MemoryMapView keyboard and touch access', () => {
     wrapper.unmount()
   })
 
+  it('keeps the personal graph as the default and opens the connected overview on demand', async () => {
+    apiGet.mockImplementation((url: string) => {
+      if (url.includes('/api/vault/shared-brain-graph')) return Promise.resolve({
+        workspace: 'personal', brains: [], connections: [], citations: [], citations_truncated: false,
+      })
+      if (url.includes('/api/vault/graph')) return Promise.resolve(graphPayload())
+      return Promise.resolve({})
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
+    expect(apiGet.mock.calls.some(([url]) => url.includes('shared-brain-graph'))).toBe(false)
+    const connected = wrapper.findAll('button').find(button => button.text() === 'Connected brains')!
+    await connected.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('No shared brains are linked')
+    expect(connected.attributes('aria-pressed')).toBe('true')
+    await wrapper.findAll('button').find(button => button.text() === 'Graph')!.trigger('click')
+    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each(['connected', 'list'])('restores an attached graph before consuming same-route file focus from %s', async (view) => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({})) as never
+    const wrapper = await mountView()
+    await flushPromises()
+    const mm = useMemoryMapStore()
+    mm.markGraphWarm()
+    const firstCanvas = wrapper.get('canvas').element
+    const button = view === 'connected' ? 'Connected brains' : 'List'
+    await wrapper.findAll('button').find(b => b.text() === button)!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('canvas').exists()).toBe(false)
+    const originalConsume = mm.consumePendingFocus.bind(mm)
+    const consume = vi.spyOn(mm, 'consumePendingFocus').mockImplementation(() => {
+      expect(wrapper.get('canvas').element.isConnected).toBe(true)
+      return originalConsume()
+    })
+    mm.requestFocusOnOpen('b')
+    // The file handoff must not be consumed while the graph is detached.
+    expect(consume).not.toHaveBeenCalled()
+    await flushPromises()
+    expect(wrapper.find('canvas').exists()).toBe(true)
+    expect(wrapper.get('canvas').element).not.toBe(firstCanvas)
+    expect(mm.selectedId).toBe('b')
+    expect(mm.pendingFocus).toBeNull()
+    wrapper.unmount()
+  })
+
   async function mountList() {
     const wrapper = await mountView()
     await flushPromises()
