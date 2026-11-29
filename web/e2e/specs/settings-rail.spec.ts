@@ -102,9 +102,12 @@ test.describe('touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
   test('keeps contextual links and the last result reachable below the main content', async ({ page }) => {
-    await boot(page, '/settings/workspace', '.settings-rail .docked-window')
+    await boot(page, '/settings/workspace', '.settings-rail')
     await expectReflow(pane(page), 'stacked')
-    const skills = page.getByRole('region', { name: 'Workspace tools' }).getByRole('link', { name: /^Skills/ })
+    const rail = page.locator('.settings-rail')
+    await expect(rail.getByRole('navigation', { name: 'Sections on this page' })).toBeHidden()
+    const skills = rail.getByRole('region', { name: 'Workspace tools' }).getByRole('link', { name: /^Skills/ })
+    await expect(skills).toBeVisible()
     const box = await skills.boundingBox()
     expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
