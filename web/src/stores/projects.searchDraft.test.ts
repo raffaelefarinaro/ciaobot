@@ -4,13 +4,17 @@ import { createPinia, setActivePinia } from 'pinia'
 import { readChatDraft, writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from './projects'
 
-const post = vi.hoisted(() => vi.fn())
-vi.mock('../lib/api', () => ({ api: { post, get: vi.fn(), patch: vi.fn(), del: vi.fn() } }))
+const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
+vi.mock('../lib/api', () => ({ api: { post, get, patch: vi.fn(), del: vi.fn() } }))
 vi.mock('../router', () => ({ router: { push: vi.fn(), currentRoute: { value: { params: {}, path: '/' } } } }))
 
 beforeEach(() => {
   localStorage.clear()
   post.mockReset()
+  get.mockReset()
+  get.mockImplementation((url: string) => url.includes('/messages')
+    ? Promise.resolve({ items: [], total: 0 })
+    : Promise.resolve({ chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }))
   setActivePinia(createPinia())
 })
 
@@ -87,14 +91,18 @@ it('does not join a Home creation to an in-flight search draft', async () => {
 it('reuses its partial chat after draft storage fails, without another create or send', async () => {
   const store = useProjectStore()
   store.projects = [{ project_id: 'p', name: 'General', workspace: 'work' }] as never
-  post.mockResolvedValueOnce({ chat_id: 'partial', project_id: 'p', title: 'Find saved chats' })
+  post.mockResolvedValueOnce({ chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false })
   const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
   const options = { requireNew: true, shouldOpen: () => false }
   await expect(store.createChat('p', 'Find saved chats', 'search draft', undefined, options)).rejects.toThrow()
+  const catalogEntry = store.chats[0]
+  const cachedHistory = store.messages.partial
   await expect(store.createChat('p', 'Find saved chats', 'search draft', undefined, options)).rejects.toThrow()
   failure.mockRestore()
   expect((await store.createChat('p', 'Find saved chats', 'search draft', undefined, options)).chat_id).toBe('partial')
   expect(readChatDraft('partial')).toBe('search draft')
+  expect(store.chats[0]).toBe(catalogEntry)
+  expect(store.messages.partial).toBe(cachedHistory)
   expect(post).toHaveBeenCalledTimes(1)
 })
 
@@ -109,4 +117,80 @@ it('never overwrites a draft added to a partial chat before retry', async () => 
   await expect(store.createChat('p', 'Find saved chats', 'search draft', undefined, options)).rejects.toThrow('changed')
   expect(readChatDraft('partial')).toBe('someone else’s draft')
   expect(post).toHaveBeenCalledTimes(1)
+})
+
+it.each(['active', 'mounted', 'beside'])('refuses a %s partial chat while validation is pending', async state => {
+  const store = useProjectStore()
+  const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
+  post.mockResolvedValueOnce(partial)
+  const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+  const options = { requireNew: true, shouldOpen: () => false }
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  failure.mockRestore()
+  let finish!: (value: unknown) => void
+  get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const retry = store.createChat('p', partial.title, 'search draft', undefined, options)
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  let unregister = () => {}
+  if (state === 'active') store.activeChatId = 'partial'
+  if (state === 'beside') store.besideChatId = 'partial'
+  if (state === 'mounted') unregister = store.registerMountedChat('partial')
+  finish(partial)
+  await expect(retry).rejects.toThrow('changed')
+  expect(readChatDraft('partial')).toBe('')
+  unregister()
+})
+
+it.each(['renamed', 'history'])('refuses a partial chat with cross-device %s', async change => {
+  const store = useProjectStore()
+  const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
+  post.mockResolvedValueOnce(partial)
+  const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+  const options = { requireNew: true, shouldOpen: () => false }
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  failure.mockRestore()
+  let finish!: (value: unknown) => void
+  get.mockImplementation((url: string) => url.includes('/messages')
+    ? Promise.resolve({ items: change === 'history' ? [{ role: 'user', content: 'elsewhere' }] : [], total: change === 'history' ? 1 : 0 })
+    : new Promise(resolve => { finish = resolve }))
+  const retry = store.createChat('p', partial.title, 'search draft', undefined, options)
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  finish({ ...partial, title: change === 'renamed' ? 'Renamed elsewhere' : partial.title })
+  await expect(retry).rejects.toThrow('changed')
+  expect(readChatDraft('partial')).toBe('')
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('fails closed if server history cannot be verified', async () => {
+  const store = useProjectStore()
+  const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
+  post.mockResolvedValueOnce(partial)
+  const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+  const options = { requireNew: true, shouldOpen: () => false }
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  failure.mockRestore()
+  get.mockImplementation((url: string) => url.includes('/messages') ? Promise.reject(new Error('offline')) : Promise.resolve(partial))
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  expect(readChatDraft('partial')).toBe('')
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('rechecks the local catalog and history after the server read', async () => {
+  const store = useProjectStore()
+  const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
+  post.mockResolvedValueOnce(partial)
+  const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+  const options = { requireNew: true, shouldOpen: () => false }
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  failure.mockRestore()
+  let finish!: (value: unknown) => void
+  get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const retry = store.createChat('p', partial.title, 'search draft', undefined, options)
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  store.chats[0].title = 'Renamed locally'
+  store.messages.partial = [{ role: 'user', content: 'Keep this' }] as never
+  finish(partial)
+  await expect(retry).rejects.toThrow('changed')
+  expect(store.chats[0].title).toBe('Renamed locally')
+  expect(store.messages.partial[0].content).toBe('Keep this')
 })

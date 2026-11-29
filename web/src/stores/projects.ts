@@ -519,6 +519,15 @@ export const useProjectStore = defineStore('projects', () => {
   // A chat created for an attended draft whose local write failed. Only this
   // browser-created shell is eligible for retry; never overwrite another draft.
   const unsavedAttendedChats = new Map<string, ChatInfo>()
+  const mountedChats = new Map<string, number>()
+  function registerMountedChat(chatId: string): () => void {
+    mountedChats.set(chatId, (mountedChats.get(chatId) ?? 0) + 1)
+    return () => {
+      const remaining = (mountedChats.get(chatId) ?? 1) - 1
+      if (remaining) mountedChats.set(chatId, remaining)
+      else mountedChats.delete(chatId)
+    }
+  }
   // Home's unsent prompt and staged files live in its mounted composer.
   const homeDraftGuards = new Set<() => boolean>()
   function registerHomeDraftGuard(guard: () => boolean): () => void {
@@ -2926,14 +2935,34 @@ export const useProjectStore = defineStore('projects', () => {
         // server otherwise starts the chat on the workspace default.
         const readStart = chatReadStart()
         const partial = options?.requireNew ? unsavedAttendedChats.get(projectId) : undefined
-        // Ensure the in-flight entry is installed before a synchronous retry
-        // validation failure reaches the finally block.
-        if (partial) await Promise.resolve()
-        if (partial && (
-          !chats.value.some(chat => chat.chat_id === partial.chat_id && chat.project_id === projectId && !chat.archived)
-          || readChatDraft(partial.chat_id)
-          || (messages.value[partial.chat_id]?.length ?? 0) > 0
-        )) throw new Error('The unfinished chat has changed; its draft was not replaced.')
+        if (partial) {
+          // Check both server and current local state. Never seed a mounted
+          // composer: it has already read its draft and may contain unsaved text.
+          const id = partial.chat_id
+          const matches = (chat: ChatInfo | undefined) => !!chat && !!partial.created_at && partial.title === title
+            && chat.chat_id === id && chat.project_id === projectId
+            && chat.created_at === partial.created_at && chat.title === partial.title
+            && chat.archived === false && chat.session_id === '' && partial.session_id === ''
+            && (chat.user_turn_count ?? 0) === 0
+            && (chat.last_activity_at ?? '') === (partial.last_activity_at ?? '')
+          const unchangedLocally = () => matches(chats.value.find(chat => chat.chat_id === id))
+            && activeChatId.value !== id && besideChatId.value !== id && !mountedChats.has(id)
+            && !readChatDraft(id) && !(messages.value[id]?.length)
+            && !streaming.value[id] && !projectStreaming.value[id]
+          const changed = () => new Error('The unfinished chat has changed; its draft was not replaced.')
+          // Yield so finally cannot run before the in-flight entry is installed.
+          await Promise.resolve()
+          if (!unchangedLocally()) throw changed()
+          const encoded = encodeURIComponent(id)
+          const remote = await api.get<ChatInfo>(`/api/chats/${encoded}`)
+          const history = await api.get<unknown>(`/api/chats/${encoded}/messages?limit=1`)
+          const empty = Array.isArray(history) ? history.length === 0
+            : !!history && typeof history === 'object'
+              && Array.isArray((history as { items?: unknown }).items)
+              && (history as { items: unknown[] }).items.length === 0
+              && (history as { total?: unknown }).total === 0
+          if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
+        }
         const c = partial ?? await api.post<ChatInfo>(
           `/api/projects/${projectId}/chats`,
           runtime ? { title, model: runtime.model, provider: runtime.provider } : { title },
@@ -2941,8 +2970,10 @@ export const useProjectStore = defineStore('projects', () => {
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
         // the ID-aware helper instead of pushing a possible duplicate.
-        replaceChat(c, readStart)
-        messages.value[c.chat_id] = []
+        if (!partial) {
+          replaceChat(c, readStart)
+          messages.value[c.chat_id] = []
+        }
         // Write before switching: ChatPanel reads the draft once at mount, so
         // this must already be in storage before the new panel mounts below.
         if (seedDraft) {
@@ -2950,7 +2981,7 @@ export const useProjectStore = defineStore('projects', () => {
             ?? activeWorkspace.value
           writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
           if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
-            unsavedAttendedChats.set(projectId, c)
+            unsavedAttendedChats.set(projectId, { ...c })
             throw new Error('Could not save the draft on this device. Try again.')
           }
           if (partial) unsavedAttendedChats.delete(projectId)
@@ -7261,7 +7292,7 @@ export const useProjectStore = defineStore('projects', () => {
     generalProject,
     createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
-    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, openChatFromDeepLink, ensureWorkspaceForChat,
+    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,

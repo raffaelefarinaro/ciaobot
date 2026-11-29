@@ -1673,6 +1673,12 @@ onMounted(() => emit('pane-mounted', paneIdentity()))
 onBeforeUnmount(() => emit('pane-unmounted', paneIdentity()))
 
 const store = useProjectStore()
+let unregisterMountedChat: (() => void) | undefined
+watch(() => props.chatId, chatId => {
+  unregisterMountedChat?.()
+  unregisterMountedChat = store.registerMountedChat(chatId)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { unregisterMountedChat?.() })
 const view = useChatView(() => props.chatId)
 /** Element ids are per pane: the second pane prefixes its own so aria references stay unique. */
 const domId = (name: string) => (props.beside ? `beside-${name}` : name)
