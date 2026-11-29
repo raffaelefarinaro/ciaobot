@@ -1,0 +1,300 @@
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from ciao import shared_brain_graph as graph
+from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
+from ciao.web.app import create_app
+from tests.session import signed_in
+
+
+URL = "/api/vault/shared-brain-graph"
+
+
+def note(root: Path, relative: str, body: str) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+@pytest.fixture
+def setup(tmp_path):
+    install = tmp_path / "install"
+    roots = {name: tmp_path / name for name in ("team", "other", "disabled", "gone")}
+    for name in ("team", "other", "disabled"):
+        roots[name].mkdir()
+    state = install / ".runtime"
+    state.mkdir(parents=True)
+    config = CiaoConfig(
+        pwa_auth_token="test-token",
+        workspace_root=install,
+        vault_root=install / "memory-vault",
+        state_path=state / "state.json",
+        media_root=state / "media",
+        workspaces={
+            workspace: WorkspaceConfig(
+                name=workspace,
+                vault_root=f"memory-vault/{workspace}",
+                shared_brains=[
+                    SharedBrainLink(
+                        name=name, path=str(roots[name]), identity=f"folder:{roots[name]}",
+                        kind="folder", enabled=name != "disabled",
+                    )
+                    for name in names
+                ],
+            )
+            for workspace, names in (("personal", ("team", "disabled", "gone")), ("work", ("other",)))
+        },
+    )
+    config.persist_workspace_registry()
+    return config, roots
+
+
+def test_graph_auth_scope_notes_and_explicit_citations(setup):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Shared A\n\n[real link](pages/B.md)\n\n[broken](Wrong/B.md)\n")
+    note(roots["team"], "pages/B.md", "# Shared B\n")
+    note(roots["other"], "A.md", "# Other A\n")
+    note(roots["disabled"], "Secret.md", "# Disabled title\n")
+    note(
+        config.agent_vault_root("personal"), "Home.md",
+        "---\ntitle: Own note\nrelated: ['team:pages/B.md', 'team:B.md', 'other:A.md']\n---\n"
+        "```\n[Example](team:A.md)\n```\n",
+    )
+    client = TestClient(create_app(config))
+    assert client.get(f"{URL}?workspace=personal").status_code == 401
+    signed_in(client)
+    assert client.get(URL).status_code == 400
+    assert client.get(f"{URL}?workspace=missing").status_code == 404
+
+    response = client.get(f"{URL}?workspace=personal")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["workspace"] == "personal"
+    team, disabled, gone = data["brains"]
+    assert [row["status"] for row in (team, disabled, gone)] == ["available", "disabled", "unavailable"]
+    assert [row["name"] for row in data["brains"]] == ["team", "disabled", "gone"]
+    assert disabled["nodes"] == gone["nodes"] == []
+    a, b = team["nodes"]
+    assert [a["title"], b["title"]] == ["Shared A", "Shared B"]
+    assert team["edges"] == [{"source": a["id"], "target": b["id"]}]
+    assert data["citations"] == [{"source": "personal/memory-vault/Home.md", "target": b["id"]}]
+    assert data["connections"] == [
+        {"source": "personal", "target": team["id"]},
+        {"source": "personal", "target": gone["id"]},
+    ]
+    assert str(config.workspace_root.parent) not in response.text
+    assert "Disabled title" not in response.text
+    assert "Other A" not in response.text
+
+    switched = client.get(f"{URL}?workspace=work").json()
+    assert [node["title"] for node in switched["brains"][0]["nodes"]] == ["Other A"]
+    assert switched["brains"][0]["nodes"][0]["id"] != a["id"]
+    assert switched["citations"] == []
+
+
+def test_traversal_stays_under_the_linked_root(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    note(roots["other"], "Sensitive.md", "# Outside title")
+    note(team, "Visible.md", "# Visible\n\n[escape](../other/Sensitive.md)")
+    (team / "Linked.md").symlink_to(roots["other"] / "Sensitive.md")
+    (team / "linked-tree").symlink_to(roots["other"], target_is_directory=True)
+    os.link(roots["other"] / "Sensitive.md", team / "Hardlink.md")
+    os.mkfifo(team / "Pipe.md")
+    reads = []
+    real_read = graph.folder_io.read_regular
+
+    def observe(fd, name, limit):
+        reads.append(name)
+        return real_read(fd, name, limit)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", observe)
+    client = signed_in(TestClient(create_app(config)))
+    result = client.get(f"{URL}?workspace=personal").json()
+    assert [node["title"] for node in result["brains"][0]["nodes"]] == ["Visible"]
+    assert result["brains"][0]["edges"] == []
+    assert reads == ["Visible.md"]
+
+    team.rename(team.with_name("old-team"))
+    team.symlink_to(roots["other"], target_is_directory=True)
+    reads.clear()
+    result = client.get(f"{URL}?workspace=personal").json()
+    assert result["brains"][0]["status"] == "unavailable"
+    assert reads == []
+
+
+def test_swapped_note_symlink_is_refused_at_open(setup, monkeypatch):
+    config, roots = setup
+    target = roots["team"] / "Note.md"
+    note(roots["team"], target.name, "# Previously safe")
+    note(roots["other"], "Outside.md", "# Outside title")
+    real_read = graph.folder_io.read_regular
+
+    def swap(fd, name, limit):
+        if name == target.name:
+            target.unlink()
+            target.symlink_to(roots["other"] / "Outside.md")
+        return real_read(fd, name, limit)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", swap)
+    result = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal")
+    brain = result.json()["brains"][0]
+    assert brain["nodes"] == []
+    assert brain["truncated"]
+
+
+@pytest.mark.parametrize("change", ["unlink", "disable", "relink"])
+def test_registration_change_during_read_revokes_the_payload(setup, monkeypatch, change):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Private after revocation")
+    real_scan = graph._scan
+    workspace = config.workspaces["personal"]
+    old_link = workspace.shared_brains[0]
+
+    def change_registration(root, **kwargs):
+        scan = real_scan(root, **kwargs)
+        if root == roots["team"]:
+            if change == "unlink":
+                links = workspace.shared_brains[1:]
+            else:
+                updated = replace(old_link, enabled=False) if change == "disable" else replace(
+                    old_link, lifetime_id="replacement-lifetime",
+                )
+                links = [updated, *workspace.shared_brains[1:]]
+            config.workspaces["personal"] = replace(workspace, shared_brains=links)
+            config.persist_workspace_registry()
+        return scan
+
+    monkeypatch.setattr(graph, "_scan", change_registration)
+    client = signed_in(TestClient(create_app(config)))
+    response = client.get(f"{URL}?workspace=personal")
+    assert response.status_code == 409
+    assert response.json() == {"error": "workspace registration changed"}
+
+
+def test_obsolete_link_lifetime_cannot_read_root(setup, monkeypatch):
+    config, _ = setup
+    workspace = config.workspaces["personal"]
+    workspace.shared_brains[0] = replace(workspace.shared_brains[0], lifetime_id="obsolete-lifetime")
+    monkeypatch.setattr(graph, "_scan", lambda *args, **kwargs: pytest.fail("read without a live lifetime"))
+    client = signed_in(TestClient(create_app(config)))
+    assert client.get(f"{URL}?workspace=personal").status_code == 409
+
+
+def test_ignores_and_file_caps_apply_before_reading(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    note(team, ".ciaoignore", "ignored/\n")
+    for index in range(5):
+        note(team, f"ignored/{index}.md", "# Skipped before file budget")
+    note(team, "A-oversized.md", "x" * 129)
+    note(team, "B.md", "# Kept B")
+    note(team, "C.md", "# Kept C")
+    note(team, "D.md", "# Omitted")
+    monkeypatch.setattr(graph, "MAX_FILE_BYTES", 128)
+    monkeypatch.setattr(graph, "MAX_SHARED_NOTES", 2)
+    reads = []
+    real_read = graph.folder_io.read_regular
+
+    def observe(fd, name, limit):
+        reads.append((name, limit))
+        return real_read(fd, name, limit)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", observe)
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert reads == [(".ciaoignore", 129), ("B.md", 129), ("C.md", 129)]
+    assert data["brains"][0]["truncated"]
+    assert [node["title"] for node in data["brains"][0]["nodes"]] == ["Kept B", "Kept C"]
+
+
+def test_citation_and_local_edge_budgets_keep_only_genuine_edges(setup, monkeypatch):
+    config, roots = setup
+    note(roots["team"], "A.md", "# A\n[B](B.md)\n[C](C.md)\n")
+    note(roots["team"], "B.md", "# B")
+    note(roots["team"], "C.md", "# C")
+    note(
+        config.agent_vault_root("personal"), "Home.md",
+        "# Home\n\n~~~\nSource: `team:C.md`\n~~~\n\n"
+        "    [indented code](team:C.md)\n![image](team:C.md)\n"
+        "- Source: `team:A.md`\n[duplicate](team:A.md)\n[citation](team:B.md)\n",
+    )
+    monkeypatch.setattr(graph, "MAX_EDGES", 1)
+    monkeypatch.setattr(graph, "MAX_CITATIONS", 1)
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    brain = data["brains"][0]
+    first, second, omitted = brain["nodes"]
+    assert brain["truncated"]
+    assert brain["edges"] == [{"source": first["id"], "target": second["id"]}]
+    assert [first["degree"], second["degree"], omitted["degree"]] == [1, 1, 0]
+    assert data["citations_truncated"]
+    assert data["citations"] == [{"source": "personal/memory-vault/Home.md", "target": first["id"]}]
+
+
+def test_shared_notes_cite_other_linked_brains_using_exact_paths(setup):
+    config, roots = setup
+    personal = config.workspaces["personal"]
+    personal.shared_brains.append(config.workspaces["work"].shared_brains[0])
+    config.persist_workspace_registry()
+    note(
+        roots["team"], "A.md",
+        "# A\n\n[Exact](other:docs/B.markdown)\n\\[Escaped](other:Code.md)\n"
+        "````\nSource: `other:Code.md`\n`````\n"
+        "`[Example](other:Code.md)`\n![image](other:Code.md)\n"
+        "``[Double ticks](other:Code.md)``\n"
+        "Text ``continued\n[Multiple lines](other:Code.md)\n`ends here``.\n"
+        "[Ambiguous stem](other:B)\n[Wrong case](other:docs/b.markdown)\n"
+        "[Traversal](other:../other/Code.md)\n",
+    )
+    note(roots["other"], "docs/B.markdown", "# Shared B")
+    note(roots["other"], "Code.md", "# No genuine citation")
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    a = data["brains"][0]["nodes"][0]["id"]
+    b = next(node["id"] for node in data["brains"][-1]["nodes"] if node["title"] == "Shared B")
+    assert data["citations"] == [{"source": a, "target": b}]
+    assert not data["citations_truncated"]
+
+
+def test_directory_listing_is_capped_before_opening_candidates(setup, monkeypatch):
+    config, roots = setup
+    for index in range(10):
+        note(roots["team"], f"{index}.md", f"# Note {index}")
+    monkeypatch.setattr(graph, "MAX_ENTRIES", 3)
+    reads = []
+    real_read = graph.folder_io.read_regular
+
+    def observe(fd, name, limit):
+        reads.append(name)
+        return real_read(fd, name, limit)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", observe)
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert len(reads) == 3
+    assert data["brains"][0]["truncated"]
+    assert len(data["brains"][0]["nodes"]) == 3
+
+
+def test_git_brain_requires_a_local_git_directory_without_running_git(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    workspace = config.workspaces["personal"]
+    workspace.shared_brains[0] = replace(
+        workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
+    )
+    config.persist_workspace_registry()
+    monkeypatch.setattr(graph.shared_brain, "_git", lambda *args: pytest.fail("the map ran Git"))
+    note(team, "A.md", "# Local checkout note")
+    note(team, ".git", "gitdir: ../somewhere-else")
+    client = signed_in(TestClient(create_app(config)))
+    assert client.get(f"{URL}?workspace=personal").json()["brains"][0]["status"] == "unavailable"
+
+    (team / ".git").unlink()
+    (team / ".git").mkdir()
+    brain = client.get(f"{URL}?workspace=personal").json()["brains"][0]
+    assert brain["kind"] == "git"
+    assert brain["status"] == "available"
+    assert [node["title"] for node in brain["nodes"]] == ["Local checkout note"]

@@ -4537,6 +4537,37 @@ async def vault_graph(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=503)
 
 
+async def vault_shared_brain_graph(request: Request) -> JSONResponse:
+    """Read the shared note graph for exactly one registered workspace."""
+    from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
+    from ciao.shared_brain_graph import Graph, build_graph
+
+    config = request.app.state.config
+    workspace_name = request.query_params.get("workspace", "").strip()
+    headers = {"Cache-Control": "no-store"}
+    if not workspace_name:
+        return JSONResponse({"error": "workspace is required"}, status_code=400, headers=headers)
+    workspace = config.workspace(workspace_name)
+    if workspace is None:
+        return JSONResponse({"error": "unknown workspace"}, status_code=404, headers=headers)
+    runtime = Path(config.state_path).parent
+
+    def collect() -> tuple[Graph, ConnectedRegistration]:
+        registration = ConnectedRegistration.capture(runtime)
+        return build_graph(config, workspace, registration), registration
+
+    try:
+        graph, registration = await run_read(
+            f"shared-brain-graph:{runtime}:{id(workspace)}", collect,
+        )
+        registration.verify()
+    except ConnectedWorkspaceChanged:
+        return JSONResponse({"error": "workspace registration changed"}, status_code=409, headers=headers)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "workspace registration unavailable"}, status_code=503, headers=headers)
+    return JSONResponse(graph, headers=headers)
+
+
 def _care_display_path(config: CiaoConfig, path: Path) -> str:
     """The path the file viewer opens: workspace-relative when it can be."""
     try:
