@@ -49,12 +49,14 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import re
 import secrets
 import stat
 import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
 from ciao.os_support.private import is_private_descriptor_strict
@@ -299,30 +301,75 @@ def mount_identity(fd: int) -> int:
     return os.fstat(fd).st_dev
 
 
-def _linux_mount_root(mount: int) -> bytes:
-    # The filesystem root column is separate from the visible mount point.
-    # A bind of a protected descendant can have a perfectly ordinary visible
-    # ancestry but carries its original non-root path in this column.
+@dataclass(frozen=True, slots=True)
+class _LinuxMount:
+    parent: int
+    filesystem: bytes
+    root: bytes
+    placement: bytes
+
+
+def _linux_mount_table() -> dict[int, _LinuxMount]:
     limit = 1024 * 1024
     with open("/proc/self/mountinfo", "rb") as info:
         data = info.read(limit + 1)
     if len(data) > limit:
         raise OSError(errno.EINVAL, "mount table exceeds the verification limit")
-    mount_key = str(mount).encode("ascii")
-    matches = []
+    mounts: dict[int, _LinuxMount] = {}
     for line in data.splitlines():
-        fields = line.split(b" ", 6)
-        if len(fields) == 7 and fields[0] == mount_key and b" - " in line:
-            matches.append(fields[3])
-    if len(matches) != 1:
-        raise OSError(errno.EINVAL, "could not verify the descriptor's mount backing root")
-    return matches[0]
+        header, marker, _ = line.partition(b" - ")
+        fields = header.split(b" ")
+        if not marker or len(fields) < 6 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise OSError(errno.EINVAL, "could not parse the mount table")
+        mount = int(fields[0])
+        if mount in mounts:
+            raise OSError(errno.EINVAL, "ambiguous mount identity")
+        mounts[mount] = _LinuxMount(int(fields[1]), fields[2], fields[3], fields[4])
+    return mounts
 
 
-def require_full_filesystem_mount(mount: int) -> None:
-    """On Linux, refuse subtree mounts whose backing ancestry cannot be proved."""
-    if sys.platform == "linux" and _linux_mount_root(mount) != b"/":
+_MOUNT_PATH_ESCAPES = {b"040": b" ", b"011": b"\t", b"012": b"\n", b"134": b"\\"}
+
+
+def _linux_mount_path(placement: bytes) -> Path:
+    try:
+        decoded = re.sub(rb"\\(.{0,3})", lambda match: _MOUNT_PATH_ESCAPES[match[1]], placement)
+    except KeyError as exc:
+        raise OSError(errno.EINVAL, "invalid mount placement escape") from exc
+    path = Path(os.fsdecode(decoded))
+    if path.anchor != "/" or ".." in path.parts:
+        raise OSError(errno.EINVAL, "invalid mount placement path")
+    return path
+
+
+def full_filesystem_mounts(fd: int, mount: int) -> tuple[Path, ...]:
+    """Report Linux placements of the backing filesystem; refuse ambiguous ancestry."""
+    if sys.platform != "linux":
+        return ()
+    mounts = _linux_mount_table()
+    selected = mounts.get(mount)
+    device = os.fstat(fd).st_dev
+    filesystem = b"%d:%d" % (os.major(device), os.minor(device))
+    if selected is None or selected.filesystem != filesystem:
+        raise FolderChanged(errno.EPERM, "could not find the linked folder's opened mount")
+    if selected.root != b"/":
         raise FolderChanged(errno.EPERM, "linked folder is backed by an ambiguous subtree mount")
+    related = {key: row for key, row in mounts.items() if row.filesystem == selected.filesystem}
+    verified: set[int] = set()
+    for placement in related.values():
+        current = placement
+        seen: set[int] = set()
+        while current.parent not in verified:
+            parent_id = current.parent
+            parent = mounts.get(parent_id)
+            if current.placement == b"/" and (parent is None or parent is current):
+                break  # The namespace root's parent can be itself or not visible.
+            if parent is None or parent_id in seen or parent.root != b"/":
+                raise FolderChanged(errno.EPERM, "could not prove the ancestry of a filesystem placement")
+            seen.add(parent_id)
+            current = parent
+        verified.update(seen)
+    return tuple(dict.fromkeys(_linux_mount_path(row.placement) for row in related.values()))
 
 
 def open_directory_nofollow(path: str) -> int:

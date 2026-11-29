@@ -574,7 +574,7 @@ class SharedBrainLink:
     # Private proof of the exact destination approved at link time.
     sync_approval: str | None = None
     # Private filesystem evidence captured when the operator links a directory.
-    # Legacy links remain usable in Settings/chat but cannot authorize graph reads.
+    # A link without this evidence cannot authorize graph reads.
     directory_identity: tuple[int, int, int] | None = None
 
 

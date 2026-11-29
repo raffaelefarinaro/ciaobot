@@ -564,7 +564,7 @@ def test_overlong_markdown_reference_definition_cannot_supply_an_edge(setup):
     assert brain["truncated"]
 
 
-def test_legacy_zero_birth_time_is_not_a_persisted_approval(setup):
+def test_preview_zero_birth_time_is_not_a_persisted_approval(setup):
     config, _ = setup
     workspace = config.workspaces["personal"]
     link = workspace.shared_brains[0]
@@ -598,11 +598,13 @@ def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup
     monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
     mount_root = b"/protected-vault/descendant"
+    device = roots["team"].stat().st_dev
+    backing = b"%d:%d" % (os.major(device), os.minor(device))
 
     def proc_open(path, mode):
         assert path == "/proc/self/mountinfo" and mode == "rb"
-        return io.BytesIO(b"34 1 8:1 / / rw - ext4 /dev/root rw\n35 34 8:1 " + mount_root
-                          + b" /visible-link rw - ext4 /dev/root rw\n")
+        return io.BytesIO(b"34 1 8:1 / / rw - ext4 /dev/root rw\n35 34 " + backing + b" " + mount_root
+                          + b" " + os.fsencode(roots["team"]) + b" rw - ext4 /dev/root rw\n")
 
     monkeypatch.setattr(graph.folder_io, "open", proc_open, raising=False)
     with monkeypatch.context() as scoped:
@@ -617,8 +619,66 @@ def test_linux_mountinfo_fixture_refuses_bound_root_before_reading_content(setup
     assert [node["title"] for node in data["brains"][0]["nodes"]] == ["Content from registered root"]
 
 
+def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(setup, monkeypatch):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Linked filesystem content")
+    protected = roots["other"] / "Protected Vault"
+    (protected / "Nested Mount").mkdir(parents=True)
+    public = roots["other"] / "Unprotected Mount"
+    public.mkdir()
+    disk_config = replace(config, workspaces={
+        **config.workspaces,
+        "work": replace(config.workspaces["work"], vault_root=str(protected)),
+    })
+    disk_config.persist_workspace_registry()
+    client = signed_in(TestClient(create_app(config)))
+    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
+    device = roots["team"].stat().st_dev
+    backing = b"%d:%d" % (os.major(device), os.minor(device))
+    protected_device = backing
+
+    def entry(mount_id, device, path):
+        encoded = os.fsencode(path).replace(b" ", b"\\040")
+        return b"%d 34 %s / %s rw - ext4 /dev/test rw\n" % (mount_id, device, encoded)
+
+    def proc_open(path, mode):
+        assert path == "/proc/self/mountinfo" and mode == "rb"
+        return io.BytesIO(
+            b"34 1 8:1 / / rw - ext4 /dev/root rw\n"
+            + entry(36, protected_device, protected / "Nested Mount")
+            + entry(35, backing, roots["team"])
+            + entry(37, backing, public)
+        )
+
+    monkeypatch.setattr(graph.folder_io, "open", proc_open, raising=False)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read a whole-filesystem alias"))
+        data = client.get(f"{URL}?workspace=personal").json()
+        assert data["brains"][0]["status"] == "unavailable"
+        assert data["citations_truncated"]
+
+    protected_device = backing + b"0"
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "available"
+    assert [node["title"] for node in data["brains"][0]["nodes"]] == ["Linked filesystem content"]
+
+    scan_directory = graph._scan_directory
+
+    def mount_during_read(*args, **kwargs):
+        nonlocal protected_device
+        scan_directory(*args, **kwargs)
+        protected_device = backing
+
+    monkeypatch.setattr(graph, "_scan_directory", mount_during_read)
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["brains"][0]["nodes"] == []
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs the Linux mount namespace and kernel mountinfo")
-def test_linux_kernel_bind_mount_reports_a_subtree_root(tmp_path):
+@pytest.mark.parametrize("placement_kind", ["subtree", "whole-filesystem"])
+def test_linux_kernel_rejects_unsafe_mount_placements(tmp_path, placement_kind):
     unshare = shutil.which("unshare")
     mount = shutil.which("mount")
     if not unshare or not mount:
@@ -635,26 +695,43 @@ import os
 import subprocess
 import sys
 from ciao.os_support import folder_io
+from ciao.shared_brain_graph import ProtectedRoots, _casefolded
+from pathlib import Path
 
-mount, protected, alias = sys.argv[1:]
+mount, protected, alias, kind = sys.argv[1:]
+if kind == "whole-filesystem":
+    if subprocess.run([mount, "-t", "tmpfs", "tmpfs", protected], capture_output=True).returncode:
+        sys.exit(77)
 if subprocess.run([mount, "--bind", protected, alias], capture_output=True).returncode:
     sys.exit(77)
 assert os.path.samefile(protected, alias)
 fd = os.open(alias, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 try:
     mount_id = folder_io.mount_identity(fd)
-    assert folder_io._linux_mount_root(mount_id).endswith(b"/vault/descendant")
-    try:
-        folder_io.require_full_filesystem_mount(mount_id)
-    except folder_io.FolderChanged:
-        pass
+    backing_root = folder_io._linux_mount_table()[mount_id].root
+    if kind == "subtree":
+        assert backing_root.endswith(b"/vault/descendant")
+        try:
+            folder_io.full_filesystem_mounts(fd, mount_id)
+        except folder_io.FolderChanged:
+            pass
+        else:
+            raise AssertionError("actual Linux subtree bind mount was accepted")
     else:
-        raise AssertionError("actual Linux bind mount was accepted")
+        assert backing_root == b"/"
+        assert {Path(protected), Path(alias)} <= set(folder_io.full_filesystem_mounts(fd, mount_id))
+        boundary = ProtectedRoots((_casefolded(Path(protected).parent),), frozenset(), frozenset())
+        try:
+            boundary.require_mount_disjoint(fd, mount_id)
+        except ValueError as exc:
+            assert "mounted inside a protected root" in str(exc)
+        else:
+            raise AssertionError("actual Linux whole-filesystem alias was accepted")
 finally:
     os.close(fd)
 """
     result = subprocess.run(
-        [*namespace, sys.executable, "-c", script, mount, str(protected), str(alias)],
+        [*namespace, sys.executable, "-c", script, mount, str(protected), str(alias), placement_kind],
         capture_output=True, text=True, timeout=15,
     )
     if result.returncode == 77:

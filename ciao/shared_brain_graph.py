@@ -100,6 +100,29 @@ class ProtectedRoots:
     roots: frozenset[folder_io.DirectoryIdentity]
     ancestors: frozenset[folder_io.DirectoryIdentity]
 
+    def require_mount_disjoint(self, fd: int, mount: int) -> None:
+        for placement in folder_io.full_filesystem_mounts(fd, mount):
+            folded = _casefolded(placement)
+            if any(folded[:len(protected)] == protected for protected in self.paths):
+                raise ValueError("shared filesystem is also mounted inside a protected root")
+            parts = _absolute_parts(placement)
+            if not parts:
+                continue  # Any protected root at "/" already failed the path check.
+            parent_fd, chain = folder_io.open_chain("/", parts)
+            try:
+                ancestry = folder_io.directory_ancestry(parent_fd)
+                if ancestry != tuple(reversed(chain)):
+                    raise ValueError("mount placement ancestry changed")
+                named = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                if (
+                    stat.S_ISLNK(named.st_mode)
+                    or folder_io.DirectoryIdentity.from_stat(named) in self.roots
+                    or not self.roots.isdisjoint(ancestry)
+                ):
+                    raise ValueError("shared filesystem overlaps a protected mount placement")
+            finally:
+                os.close(parent_fd)
+
     def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...]) -> None:
         folded = _casefolded(path)
         if (
@@ -162,7 +185,10 @@ class Directory:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=self.fd)
         try:
             identity = folder_io.DirectoryIdentity.from_stat(os.fstat(fd))
-            if not identity.matches(expected) or folder_io.mount_identity(fd) != self.mount or identity in self.protected:
+            if (
+                not identity.matches(expected) or identity.dev != self.chain[-1].dev
+                or folder_io.mount_identity(fd) != self.mount or identity in self.protected
+            ):
                 raise folder_io.FolderChanged("directory changed or crosses a filesystem")
             child = Directory(fd, (*self.parts, name), (*self.chain, identity), self.mount, self.protected)
             child.verify()
@@ -177,7 +203,8 @@ class Directory:
         def validate(fd: int, opened: os.stat_result) -> None:
             if (
                 not identity.matches(opened) or opened.st_nlink != 1 or opened.st_size > limit
-                or folder_io.mount_identity(fd) != self.mount or folder_io.is_dataless(opened)
+                or opened.st_dev != self.chain[-1].dev or folder_io.mount_identity(fd) != self.mount
+                or folder_io.is_dataless(opened)
             ):
                 raise OSError("file is not a single-link note within the approved directory")
             self.verify()
@@ -412,7 +439,7 @@ def _scan(
         git_config = None
         if link is not None and protected is not None:
             protected.require_disjoint(root, directory.chain[::-1])
-            folder_io.require_full_filesystem_mount(directory.mount)
+            protected.require_mount_disjoint(directory.fd, directory.mount)
             identity = folder_io.directory_registration_identity(fd)
             if identity is None or identity != link.directory_identity:
                 raise ValueError("the registered folder was replaced or was never pinned")
@@ -425,8 +452,8 @@ def _scan(
         if git_config is not None and git_config != _git_origin(directory):
             raise ValueError("the registered origin config changed during the read")
         directory.verify()
-        if link is not None:
-            folder_io.require_full_filesystem_mount(directory.mount)
+        if protected is not None:
+            protected.require_mount_disjoint(directory.fd, directory.mount)
     finally:
         os.close(fd)
     return scan

@@ -292,12 +292,17 @@ shared note. `available` means the opened folder matches the device, inode
 and birth time recorded when it was linked and does not overlap a protected
 workspace, vault or runtime root. Linux obtains birth time from descriptor
 `statx` where supported. Linux also requires the opened mount to report `/`
-as its backing root; ambiguous subtree mounts, including bind aliases of
-subdirectories and subvolumes reported as subtree mounts, are unavailable.
-Legacy and archive-restored links that lack local identity evidence remain
-usable in Settings and chat. Relink them in Settings on a supported filesystem
-to populate the map. The endpoint does not silently approve the folder now
-at an old path, and filesystems without birth-time evidence remain unavailable.
+as its backing root and checks all placements of the same backing filesystem
+against protected roots from the pinned registry. A placement beneath a
+protected root or ambiguous mount ancestry makes the brain unavailable, even
+when its linked path is outside that root. This includes subtree binds and
+subvolumes reported as subtree mounts.
+
+Released 1.10.x had workspace vaults and no shared-brain links to migrate.
+For links without local approval from a 2.0 preview or an archive restore,
+unlink the brain and add it again in Settings on a supported filesystem to
+populate the map. The endpoint never approves the folder now at a previous
+path, and filesystems without birth-time evidence remain unavailable.
 Git links must also have their own `.git` directory and an unchanged,
 unambiguous local `remote.origin.url` matching the registered origin. Git
 parses only the bounded `.git/config` bytes provided on stdin, with includes
