@@ -784,6 +784,22 @@ selected model. The worker's typed callback and output validator cannot provide
 that guarantee inside an agent process. The current production registry is
 unwired. The existing attended extraction and upgrade behavior are unchanged.
 
+`CaptureStore.groups(workspace)` is the internal review projection: the group
+ID identifies a workspace and source object (including source kind); each
+entry keeps the event identity and the proposal's stable ID and revision.
+Approve only marks `approved_unapplied`; `record_applied` separately records
+success from a trusted future apply path. A stale write is refused unless it
+repeats the last matching decision. This does not replace the existing PWA
+proposal-file or Unsure feeds.
+
+`CaptureStore.sweep(workspace)` archives seven days after dismissal or
+confirmed application, and purges statement text thirty days after actual
+archive. Explicit and conflicting captures are exempt. Pending, snoozed and
+approved-unapplied items do not age out; a due snooze returns to pending.
+The tombstone retains IDs, outcome and timestamps for deduplication. There is
+no scheduled invocation yet. Schema 2 replaces the undeployed prototype
+format; older prototype receipts are refused rather than replayed.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the

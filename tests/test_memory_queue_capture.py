@@ -118,7 +118,7 @@ async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path:
     assert await task == "proposed"
     settled = store.get(source.capture_id)
     assert settled.source == source
-    assert settled.proposals == ("Keep weekly notes.",)
+    assert [proposal.statement for proposal in settled.proposals] == ["Keep weekly notes."]
     assert not settled.evidence
 
 
