@@ -9,7 +9,7 @@
     </div>
     <div class="models-body">
       <div class="set-subrow">
-        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">Default provider</span>
+        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">Default harness</span>
         <div
           class="set-seg set-subrow-control"
           role="radiogroup"
@@ -26,7 +26,7 @@
             :tabindex="provider === option.value ? 0 : -1"
             :disabled="saving"
             @click="chooseProvider(option.value)"
-          >{{ option.label }}</button>
+          >{{ option.short_label || option.label }}</button>
         </div>
       </div>
 
