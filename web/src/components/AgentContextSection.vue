@@ -325,6 +325,9 @@ const contextPctLabel = computed(() => {
 .agent-context-pct { flex: none; min-width: 6ch; color: var(--fg2); font-variant-numeric: tabular-nums; text-align: right; }
 .agent-context-summary { list-style: none; }
 .agent-context-summary::-webkit-details-marker { display: none; }
+/* The summary is one label line, so its chevron centres on the row; the shared
+   .cd-icon starts at the top for rows whose detail line makes them two. */
+.agent-context-summary .agent-context-chevron { align-self: center; margin-top: 0; }
 .agent-context-chevron { transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
 .agent-context-loaded[open] .agent-context-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
