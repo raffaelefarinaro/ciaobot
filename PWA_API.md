@@ -1130,14 +1130,11 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/
 # default): pwa_host (bind address), log_level, app_repo (source
 # checkout), with server_defaults and server_running (what the running engine
 # bound and logs at; pwa_host and log_level change only at the next start).
-# resume_after_restart (boolean, default true: at startup a chat whose turn a
-# restart or crash cut off gets one `restart_resume` turn).
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routines"
 
 # PATCH accepts only provider_default_models, provider_default_modes,
 # provider_default_thinking, provider_insights_models, pwa_host, log_level,
-# app_repo and resume_after_restart (a
-# non-boolean value is a 400).
+# and app_repo.
 # The retired insights_enabled and verify_vault_answers keys are still accepted but
 # ignored; any other key (including response-only fields) returns 400. Updates
 # are persisted in .runtime/app_settings.json and applied to the

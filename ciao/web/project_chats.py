@@ -9917,12 +9917,11 @@ class ProjectChatManager:
         self._memory_pass.close()
         self._announce_held_for_shutdown()
 
-    def resume_interrupted_turns(self, *, enabled: bool) -> int:
+    def resume_interrupted_turns(self) -> int:
         """At boot, consume every interrupted-turn stamp and arm one resume each.
 
         Every foreign stamp is cleared and saved first, whether or not the chat
-        is resumed, so a turn is resumed at most once and a switched-off
-        setting never leaves stale stamps for later. Returns the number armed.
+        is resumed, so a turn is resumed at most once. Returns the number armed.
         """
         interrupted = [c for c in self._chats.values() if restart_resume.interrupted(c)]
         if not interrupted:
@@ -9930,8 +9929,6 @@ class ProjectChatManager:
         for chat in interrupted:
             chat.turn_owner = ""
         self._save()
-        if not enabled:
-            return 0
         armed = 0
         for chat in interrupted:
             reason = restart_resume.skip_reason(chat)

@@ -147,7 +147,7 @@ async def test_an_interrupted_turn_is_resumed_once_in_the_chats_own_mode(
     recorder = _FakeStreams()
     reloaded.start_stream = recorder  # type: ignore[method-assign]
 
-    assert reloaded.resume_interrupted_turns(enabled=True) == 1
+    assert reloaded.resume_interrupted_turns() == 1
     await _flush_armed_resumes(monkeypatch, reloaded)
 
     assert recorder.calls == [{
@@ -158,7 +158,7 @@ async def test_an_interrupted_turn_is_resumed_once_in_the_chats_own_mode(
     assert reloaded.get_chat(chat.chat_id).turn_owner == ""
     assert _make_manager(tmp_path).get_chat(chat.chat_id).turn_owner == ""
 
-    assert reloaded.resume_interrupted_turns(enabled=True) == 0
+    assert reloaded.resume_interrupted_turns() == 0
     await _flush_armed_resumes(monkeypatch, reloaded)
     assert len(recorder.calls) == 1
 
@@ -178,7 +178,7 @@ async def test_a_resume_that_was_itself_cut_off_is_not_resumed_again(
     recorder = _FakeStreams()
     reloaded.start_stream = recorder  # type: ignore[method-assign]
 
-    assert reloaded.resume_interrupted_turns(enabled=True) == 0
+    assert reloaded.resume_interrupted_turns() == 0
     assert recorder.calls == []
     assert reloaded.get_chat(chat.chat_id).turn_owner == ""
 
@@ -227,27 +227,9 @@ async def test_an_interrupted_chat_is_skipped_when(
     recorder = _FakeStreams()
     pcm.start_stream = recorder  # type: ignore[method-assign]
 
-    assert pcm.resume_interrupted_turns(enabled=True) == 0
+    assert pcm.resume_interrupted_turns() == 0
     assert recorder.calls == []
     assert chat.turn_owner == ""
-
-
-async def test_resume_is_off_when_the_setting_is_off(tmp_path: Path) -> None:
-    pcm = _make_manager(tmp_path)
-    project = pcm.create_project("resume", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="resume-test")
-    chat.user_turn_count = 1
-    chat.turn_owner = "1-dead"
-    pcm._save()
-
-    reloaded = _make_manager(tmp_path)
-    recorder = _FakeStreams()
-    reloaded.start_stream = recorder  # type: ignore[method-assign]
-
-    assert reloaded.resume_interrupted_turns(enabled=False) == 0
-    assert recorder.calls == []
-    assert reloaded.get_chat(chat.chat_id).turn_owner == ""
-    assert _make_manager(tmp_path).get_chat(chat.chat_id).turn_owner == ""
 
 
 async def test_a_chat_that_moved_on_before_the_resume_fires_is_left_alone(
@@ -264,7 +246,7 @@ async def test_a_chat_that_moved_on_before_the_resume_fires_is_left_alone(
     recorder = _FakeStreams()
     reloaded.start_stream = recorder  # type: ignore[method-assign]
 
-    assert reloaded.resume_interrupted_turns(enabled=True) == 1
+    assert reloaded.resume_interrupted_turns() == 1
     moved = reloaded.get_chat(chat.chat_id)
     assert moved is not None
     moved.user_turn_count += 1

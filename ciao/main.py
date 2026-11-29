@@ -1252,9 +1252,7 @@ async def _run_server_locked(
 
         # Resume chats whose turn the previous process never finished (#2128).
         try:
-            resumed = pcm.resume_interrupted_turns(
-                enabled=app_settings.settings.resume_after_restart
-            )
+            resumed = pcm.resume_interrupted_turns()
             if resumed:
                 logger.warning("Resuming %d chat(s) whose turn the restart interrupted", resumed)
         except Exception:

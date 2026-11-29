@@ -95,7 +95,6 @@ _BOOLEAN_FIELDS = {
     "backup_paused",
     "font_scale_migrated",
     "legacy_env_imported",
-    "resume_after_restart",
 }
 # Bookkeeping the store owns; a PATCH never sets it.
 _INTERNAL_FIELDS = {"font_scale_migrated", "legacy_env_imported"}
@@ -225,9 +224,6 @@ class AppSettings:
     # Browser keyboard behavior is engine-owned so a person's clients share it.
     keyboard_shortcuts: dict[str, str] | None = None
     keyboard_send_mode: str = ""
-    # Whether a chat whose turn a restart or crash cut off gets one "Continue
-    # after restart" turn at the next start (#2128). Settings → General.
-    resume_after_restart: bool = True
 
     # Appearance preferences are engine-wide so every device agrees. "" and
     # 0.0 mean "never stored": the first browser to load seeds theme from its

@@ -126,11 +126,6 @@
         <SettingsNotifications />
 
         <SettingsKeyboardShortcuts />
-        <SettingsRestartResume
-          :routines="routines"
-          :routines-saving="routinesSaving"
-          :save-routines="saveRoutines"
-        />
 
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
@@ -1276,7 +1271,6 @@ import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
-import SettingsRestartResume from './settings/SettingsRestartResume.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
@@ -2589,9 +2583,7 @@ function loadSettingsTab(tab: string): Promise<void> {
   let reads: Promise<unknown>[]
   switch (tab) {
     case 'home':
-      // The Updates card reads the package status; Session insights reads the
-      // routines.
-      reads = [fetchPackageStatus(), fetchRoutines()]
+      reads = [fetchPackageStatus()]
       break
     case 'appearance':
       // The card is local: loadAppearanceSettings() runs on mount.
