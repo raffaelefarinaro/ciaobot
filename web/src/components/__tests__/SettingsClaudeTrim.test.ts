@@ -127,6 +127,47 @@ describe('Settings > Providers Claude context trimming card', () => {
     vi.mocked(api.patch).mockClear()
   })
 
+  it('does not PATCH a rename after the registry changes while confirmation is open', async () => {
+    state.workspaces = workspaces()
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('#workspace-name-input').setValue('renamed')
+      await wrapper.get('.workspace-save').trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.title).toBe('Rename workspace')
+      useProjectStore().workspaceRegistryRevision++
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(api.patch).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not erase a newer workspace draft when an earlier save finishes', async () => {
+    const initial = workspaces()
+    state.workspaces = { ...initial, workspaces: [...initial.workspaces, { name: 'work', vault_root: 'work', default_provider: 'claude', color: 'pink' }] }
+    const { api } = await import('../../lib/api')
+    let finish!: (value: unknown) => void
+    vi.mocked(api.patch).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('.workspace-save').trigger('click')
+      await flushPromises()
+      useProjectStore().activeWorkspace = 'work'
+      await flushPromises()
+      await wrapper.get('[role="radio"][aria-label="Violet Iris"]').trigger('click')
+      finish(state.workspaces)
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Violet Iris"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.patch).mockImplementation(() => Promise.resolve(state.workspaces as never))
+    }
+  })
+
   it('saves an accent, then trim, then restores the accent without overwriting trim', async () => {
     state.workspaces = workspaces()
     const { api } = await import('../../lib/api')
@@ -199,7 +240,7 @@ describe('Settings > Providers Claude context trimming card', () => {
       state.failWorkspaces = false
       await wrapper.get('[data-testid="retry-provider-workspaces"]').trigger('click')
       await flushPromises()
-      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
       await wrapper.get('.workspace-discard').trigger('click')
       await flushPromises()
       await trimSwitch(wrapper, 'Notebook editing').trigger('click')
@@ -243,7 +284,7 @@ describe('Settings > Providers Claude context trimming card', () => {
       state.workspaceRead = null
       second(workspaces())
       await flushPromises()
-      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
     } finally { state.workspaceRead = null; wrapper.unmount() }
   })
 
@@ -338,7 +379,7 @@ describe('Settings > Providers Claude context trimming card', () => {
       await wrapper.get('[data-testid="retry-overview-workspaces"]').trigger('click')
       await flushPromises()
       expect((wrapper.get('#workspace-name-input').element as HTMLInputElement).value).toBe('personal-renamed')
-      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
     } finally { wrapper.unmount() }
   })
 

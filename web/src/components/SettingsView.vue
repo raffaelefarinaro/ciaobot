@@ -2659,8 +2659,7 @@ watch(() => projectStore.workspaceRegistryRevision, () => {
     if (key.startsWith('providers:')) tabLoads.delete(key)
   }
   workspaceListLoad = null
-  const form = workspaceAdmin.activeWorkspaceForm.value
-  if (currentTab.value === 'workspaces' || ((!form || !workspaceAdmin.workspaceDirty(form)) && (currentTab.value === 'workspace' || currentTab.value === 'providers'))) {
+  if (['workspace', 'workspaces', 'providers'].includes(currentTab.value)) {
     void loadSettingsTab(currentTab.value)
   }
 }, { flush: 'sync' })

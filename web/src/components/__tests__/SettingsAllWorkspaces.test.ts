@@ -125,7 +125,7 @@ describe('Settings > All workspaces', () => {
       await flushPromises()
       expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
       expect(wrapper.find('.workspace-save').exists()).toBe(true)
-      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
     } finally {
       wrapper.unmount()
     }

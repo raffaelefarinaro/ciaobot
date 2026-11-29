@@ -37,7 +37,16 @@ function setup(initial: WorkspaceInfo) {
 describe('useWorkspaceAdmin saveWorkspace provider_overrides', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('blocks edits made during an explicit refresh until the draft is discarded', async () => {
+  it('unblocks a dirty draft after an unchanged registry refresh', async () => {
+    const { admin } = setup(ws())
+    await admin.fetchWorkspacesList()
+    admin.workspaceForms.value[0].color = 'emerald'
+    await admin.fetchWorkspacesList()
+    expect(admin.workspaceDirty(admin.workspaceForms.value[0])).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(false)
+  })
+
+  it('blocks edits during an explicit refresh until an unchanged baseline is verified', async () => {
     const { admin, update } = setup(ws())
     await admin.fetchWorkspacesList()
     let release!: (value: unknown) => void
@@ -48,7 +57,7 @@ describe('useWorkspaceAdmin saveWorkspace provider_overrides', () => {
     expect(update).not.toHaveBeenCalled()
     release({ workspaces: [ws()] })
     await refresh
-    expect(admin.workspaceRegistryStale.value).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(false)
     expect(admin.workspaceForms.value[0].color).toBe('emerald')
   })
 

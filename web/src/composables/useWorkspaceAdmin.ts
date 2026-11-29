@@ -147,16 +147,18 @@ export function useWorkspaceAdmin(deps: {
     return cleaned.split(',').map((s) => s.trim()).filter(Boolean)
   }
 
-  async function fetchWorkspacesList(acceptSavedDraft = false) {
+  async function fetchWorkspacesList(savedDraft?: { form: WorkspaceForm; content: string; nameDraft: string }) {
     const generation = ++workspaceRegistryGeneration
-    if (workspacesLoaded.value && !acceptSavedDraft) workspaceRegistryStale.value = true
+    if (workspacesLoaded.value) workspaceRegistryStale.value = true
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
       if (generation !== workspaceRegistryGeneration) return
       primaryWorkspace.value = res?.primary ?? null
       const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
-      const keepDraft = !acceptSavedDraft && active && workspaceDirty(active)
+      const accepted = active && savedDraft && active === savedDraft.form
+        && JSON.stringify(active) === savedDraft.content && workspaceNameDraft.value === savedDraft.nameDraft
+      const keepDraft = active && workspaceDirty(active) && !accepted
       const baseline = workspaceBaseline.value
       const fresh = projectStore.workspaces.map(workspaceToForm)
       workspaceForms.value = fresh.map(form => keepDraft && form.name === active.name ? active : form)
@@ -164,7 +166,8 @@ export function useWorkspaceAdmin(deps: {
         form.name, keepDraft && form.name === active.name ? baseline[form.name] : JSON.stringify(form),
       ]))
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
-      workspaceRegistryStale.value = !!keepDraft
+      const freshActive = fresh.find(form => form.name === active?.name)
+      workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== baseline[active.name])
     } catch (e) {
       if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
@@ -189,6 +192,9 @@ export function useWorkspaceAdmin(deps: {
     if (!form) return
     const saved = JSON.parse(workspaceBaseline.value[name]) as WorkspaceForm
     const target = workspaceNameDraft.value.trim()
+    const generation = workspaceRegistryGeneration
+    const content = JSON.stringify(form)
+    const nameDraft = workspaceNameDraft.value
     const renaming = target !== name
     // An empty name would otherwise be read by the server as "no rename" and
     // dropped silently, so refuse it here.
@@ -201,6 +207,9 @@ export function useWorkspaceAdmin(deps: {
       confirmLabel: 'Rename',
       destructive: false,
     })) return
+    if (workspaceRegistryStale.value || generation !== workspaceRegistryGeneration
+      || projectStore.activeWorkspace !== name || workspaceForms.value.find(f => f.name === name) !== form
+      || JSON.stringify(form) !== content || workspaceNameDraft.value !== nameDraft) return
     workspacesSaving.value = name
     workspacesResult.value = ''
     try {
@@ -224,7 +233,7 @@ export function useWorkspaceAdmin(deps: {
           : {}),
       })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
-      await fetchWorkspacesList(true)
+      await fetchWorkspacesList({ form, content, nameDraft })
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be saved.')
       workspacesResult.value = `Error: ${detail}`

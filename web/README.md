@@ -817,7 +817,7 @@ heading bars and project indentation as the loaded sidebar.
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards, Providers trim card and the separate Workspaces page share one load. `SettingsAllWorkspaces.vue` renders the saved registry at `/settings/workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and cannot be saved until discarded and refreshed. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
+  it, so the Overview cards, Providers trim card and the separate Workspaces page share one load. `SettingsAllWorkspaces.vue` renders the saved registry at `/settings/workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.
   `SettingsWorkspaceModels.vue` (Chats and models) edits the same form: the
@@ -853,11 +853,11 @@ heading bars and project indentation as the loaded sidebar.
   Ciaobot (General, Appearance, Access & devices, Providers, Advanced) and the
   active workspace, headed by its name and tinted initial tile. The
   workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: All workspaces (on Overview) reorders it with
+  order is the server registry's list order: Settings → Workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
-  1-9 shortcuts read `store.workspaceOptions` in that order. Providers is one card, so its page rail
-  shows Status only, with no "On this page" list.
+  1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
+  provider connections and the active workspace's Claude context trimming.
   The "On this page" navigation is built from the rendered sections in DOM order,
   so it follows that order. The MCP tab is one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"
