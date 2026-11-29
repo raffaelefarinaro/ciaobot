@@ -15,6 +15,7 @@ from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
+from ciao.shared_brain_review import ReviewRotation
 from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
@@ -33,7 +34,10 @@ def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(tmp_path: Path) -> None:
+async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tmp_path = tmp_path.resolve()
     install = tmp_path / "install"
     install.mkdir()
     _, config, manager, _ = _app(install)
@@ -51,7 +55,21 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(tmp_p
     ))
     config.persist_workspace_registry()
     assert _review_managed_queue(config, workspace, "cancelled", lambda: False) == {}
+    assert not list(config.state_path.parent.glob("shared-brain-care-*.json"))
+
+    def fail_capture(*args, **kwargs):
+        raise OSError("synthetic Queue write failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "capture", fail_capture)
+        assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "unavailable"
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    rotation = ReviewRotation(checkpoint)
+    assert rotation.receipt("clean") is None
+    assert CaptureStore(config.state_path.parent, workspace).review_page() == ([], None)
+
     assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    assert rotation.receipt("clean")
     assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
     app = create_app(config)
     app.state.project_chat_manager = manager
@@ -93,7 +111,8 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(tmp_p
     assert not request.unattended and "Useful synthetic team evidence." in request.prompt
     assert "REDACT_ME_NOW" not in request.prompt and "review.md" not in request.prompt
     assert request.prompt.count("</queue-evidence>") == 1
-    assert request.display_prompt == QUEUE_DRAFT_STARTER
+    assert request.display_prompt.endswith(QUEUE_DRAFT_STARTER)
+    assert "Useful synthetic team evidence." not in request.display_prompt
     assert note.read_bytes() == source
 
     note.write_text("Changed content.", encoding="utf-8")
@@ -101,6 +120,25 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(tmp_p
     assert stale.status_code == 409
     assert client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id}).status_code == 409
     assert client.get(queue_path).json()["proposals"] == []
+    assert _review_managed_queue(config, workspace, "next", lambda: True)["external_care"] == "completed"
+    new_capture, = [row for row in client.get(queue_path).json()["captures"] if row["id"] != capture_id]
+    assert new_capture["group_id"] == capture["group_id"] and new_capture["event_id"] != capture["event_id"]
+    staged = client.post(queue_path, json={
+        "action": "stage", "capture_id": new_capture["id"], "statement": "Review complete.",
+    })
+    assert staged.status_code == 200, staged.text
+    proposal = staged.json()
+    approved = client.post(queue_path, json={
+        "action": "approve", "proposal_id": proposal["id"], "revision": proposal["revision"],
+    })
+    assert approved.json()["status"] == "approved_unapplied"
+    refused = client.post(queue_path, headers={"Origin": "http://localhost"}, json={
+        "action": "create_note", "proposal_id": proposal["id"], "revision": approved.json()["revision"],
+        "title": "Attempted copy", "body": "Review complete.",
+    })
+    assert refused.status_code == 409, refused.text
+    assert list(brain.iterdir()) == [note] and note.read_text() == "Changed content."
+    assert not list(config.workspace_vault_root("work").glob("Memory - *.md"))
 
 
 @pytest.mark.asyncio
