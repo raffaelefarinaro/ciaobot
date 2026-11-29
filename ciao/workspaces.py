@@ -645,7 +645,7 @@ def workspace_to_dict(workspace: WorkspaceConfig, config: Any) -> dict:
     }
 
 
-_SHARED_BRAINS_SHAPE = "shared_brains must be a list of {path, name, kind, enabled}"
+_SHARED_BRAINS_SHAPE = "shared_brains must be a list of {path, name, kind, enabled, sync_approval}"
 
 
 def _shared_brain_rows(raw: object) -> list[dict[str, Any]]:
@@ -671,6 +671,10 @@ def _shared_brain_rows(raw: object) -> list[dict[str, Any]]:
             row["kind"] = kind
         if "enabled" in item:
             row["enabled"] = enabled
+        if "sync_approval" in item:
+            if kind != "git" or not isinstance(item["sync_approval"], str):
+                raise ValueError(_SHARED_BRAINS_SHAPE)
+            row["sync_approval"] = item["sync_approval"]
         rows.append(row)
     return rows
 
@@ -707,7 +711,7 @@ def check_requested_brain_kinds(
     if owner.current is None:
         return
     retained = {os.path.realpath(link.path): link.kind for link in existing}
-    kinds = {row["path"]: row.get("kind", retained.get(row["path"], "git")) for row in requested}
+    kinds = {row["path"]: row.get("kind", retained.get(row["path"], "folder")) for row in requested}
     for workspace in registry_rows(json.loads(owner.current)):
         links = workspace.get("shared_brains", [])
         if not isinstance(links, list):

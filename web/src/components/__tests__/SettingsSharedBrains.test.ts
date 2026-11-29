@@ -85,13 +85,21 @@ function button(view: VueWrapper, label: string) {
   return view.findAll('button').find((b) => b.text() === label)
 }
 
-function field(view: VueWrapper, label: string) {
-  const row = view.findAll('label').find((l) => l.find('.shared-brain-label').text() === label)
-  return row ? row.find('input') : view.find('input[data-absent]')
+const CANDIDATE = {
+  path: '/x/y', name: 'y', kind: 'git', sync: { origin: 'github.com/x/y', approval: 'reviewed' },
 }
 
-function kindSelect(view: VueWrapper) {
-  return view.find('select[aria-labelledby="shared-brain-kind-label"]')
+async function selectFolder(view: VueWrapper) {
+  apiGet.mockResolvedValueOnce({ path: '/x/y', display_path: '/x/y', parent: '/x', dirs: [] })
+  await button(view, 'Choose folder')!.trigger('click')
+  await flushPromises()
+  apiGet.mockResolvedValueOnce(CANDIDATE)
+  await button(view, 'Use this folder')!.trigger('click')
+  await flushPromises()
+}
+
+function savedList(...states: SharedBrainState[]) {
+  return states.map(({ path, name, identity, kind, enabled }) => ({ path, name, identity, kind, enabled }))
 }
 
 let projectStore: ReturnType<typeof useProjectStore>
@@ -123,26 +131,10 @@ describe('SettingsSharedBrains loading and failures', () => {
   it('shows the privacy sentence with no brains and with brains', async () => {
     const empty = await mountCard()
     expect(empty.text()).toContain(SHARED_BRAIN_PRIVACY)
-    expect(empty.text()).toContain('Folder links are read in place')
-    expect(empty.text()).toContain('does not confirm that Google Drive, iCloud or another sync service has finished syncing')
-    expect(empty.text()).not.toContain('To set up a Git repository')
     expect(SHARED_BRAIN_PRIVACY).not.toContain('pulls')
-
-    const type = kindSelect(empty)
-    await type.setValue('git')
-    expect(empty.text()).toContain('To set up a Git repository')
-    expect(empty.text()).toContain('clone it on this computer outside the Ciaobot install and vaults')
-    expect(empty.text()).toContain('Private HTTPS credential helpers are not used')
-    expect(empty.text()).toContain('Public HTTPS can be used to read updates')
-    await type.setValue('folder')
-    expect(empty.text()).not.toContain('To set up a Git repository')
     apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
     const listed = await mountCard()
     expect(listed.text()).toContain(SHARED_BRAIN_PRIVACY)
-    expect(listed.text()).not.toContain('To set up a Git repository')
-    await kindSelect(listed).setValue('git')
-    expect(listed.text()).toContain('To set up a Git repository')
-    expect(listed.text()).toContain('Public HTTPS can be used to read updates')
   })
 
   it('shows the checked-out commit and dirty state separately from a skipped update', async () => {
@@ -171,7 +163,7 @@ describe('SettingsSharedBrains loading and failures', () => {
     mounted.push(view)
     await flushPromises()
     expect(view.find('[role="status"]').text()).toContain('Checking the shared brains')
-    expect(field(view, 'Folder path').exists()).toBe(false)
+    expect(button(view, 'Choose folder')).toBeUndefined()
   })
 
   it('a first-load failure shows the error and a retry that loads', async () => {
@@ -186,82 +178,48 @@ describe('SettingsSharedBrains loading and failures', () => {
 })
 
 describe('SettingsSharedBrains linking', () => {
-  it('offers Folder and Git choices and sends the selected kind with the new row', async () => {
+  it('shows the detected checkout and its derived name, with updates off', async () => {
     const view = await mountCard()
-    const select = kindSelect(view)
-    expect(select.exists()).toBe(true)
-    expect(select.text()).toContain('Folder')
-    expect(select.text()).not.toContain('reference only')
-    expect(select.text()).toContain('Git repository')
-    expect((select.element as HTMLSelectElement).value).toBe('folder')
-    expect(button(view, 'Link folder')!.text()).toBe('Link folder')
+    await selectFolder(view)
+    expect(view.text()).toContain('Name from folder: y')
+    expect(view.text()).toContain('github.com/x/y')
+    expect(view.text()).toContain('every 30 minutes')
+    expect((view.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+  })
 
-    await select.setValue('git')
-    expect(button(view, 'Link Git repository')!.text()).toBe('Link Git repository')
-    await field(view, 'Folder path').setValue('/x/y')
+  it('keeps the existing list and adds the derived name without approval by default', async () => {
+    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    const view = await mountCard()
+    await selectFolder(view)
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: '/x/y', kind: 'git' }],
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
+      shared_brains_if: savedList(TEAM),
     })
-    expect(apiGet).toHaveBeenCalledTimes(2)
+    expect(apiGet).toHaveBeenCalledTimes(4)
   })
 
-  it('sends spaces, brackets, Unicode and a trailing space in a folder path verbatim', async () => {
-    const path = '/Users/me/Team Notes [draft] café '
+  it('sends the reviewed origin approval only after the user enables updates', async () => {
     const view = await mountCard()
-    await field(view, 'Folder path').setValue(path)
+    await selectFolder(view)
+    await view.get('input[type="checkbox"]').setValue(true)
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path, kind: 'folder' }],
+      shared_brains: [{ path: '/x/y', name: 'y', kind: 'git', sync_approval: 'reviewed' }],
+      shared_brains_if: [],
     })
   })
 
-  it('preserves every existing row kind when linking or removing another row', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, LOCAL] })
+  it("shows the engine's refusal and keeps the selected folder", async () => {
+    updateWorkspace.mockRejectedValueOnce(apiError('Folder changed', { error: 'Folder changed' }))
     const view = await mountCard()
-    await field(view, 'Folder path').setValue('/x/y')
+    await selectFolder(view)
     await view.find('form').trigger('submit')
     await flushPromises()
-    expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [
-        { path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true },
-        { path: LOCAL.path, name: LOCAL.name, kind: 'folder', enabled: true },
-        { path: '/x/y', kind: 'folder' },
-      ],
-    })
-
-    updateWorkspace.mockClear()
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, LOCAL] })
-    const removeView = await mountCard()
-    askConfirm.mockResolvedValueOnce(true)
-    await removeView.findAll('.shared-brain-row')[0].findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
-    await flushPromises()
-    expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: LOCAL.path, name: LOCAL.name, kind: 'folder', enabled: true }],
-    })
-  })
-
-  it('sends the name when one is typed', async () => {
-    const view = await mountCard()
-    await kindSelect(view).setValue('git')
-    await field(view, 'Folder path').setValue('/x/y')
-    await field(view, 'Name (optional)').setValue(' notes ')
-    await view.find('form').trigger('submit')
-    await flushPromises()
-    expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [{ path: '/x/y', name: 'notes', kind: 'git' }] })
-  })
-
-  it("shows the engine's refusal inline in an alert and keeps the typed text", async () => {
-    updateWorkspace.mockRejectedValueOnce(apiError('Not a git repository: /x/y', { error: 'Not a git repository: /x/y' }))
-    const view = await mountCard()
-    await kindSelect(view).setValue('git')
-    await field(view, 'Folder path').setValue('/x/y')
-    await view.find('form').trigger('submit')
-    await flushPromises()
-    expect(view.find('[role="alert"]').text()).toContain('Not a git repository: /x/y')
-    expect((field(view, 'Folder path').element as HTMLInputElement).value).toBe('/x/y')
+    expect(view.find('[role="alert"]').text()).toContain('Folder changed')
+    expect(view.text()).toContain('Name from folder: y')
   })
 })
 
@@ -310,18 +268,13 @@ describe('SettingsSharedBrains listed brains', () => {
     expect(rows[0].text()).toContain('Checked-out commit abc1234')
     expect(rows[1].find('.shared-brain-status').text()).toBe('Folder is locally available. Read in place, never updated.')
     expect(rows[1].text()).not.toContain('Checked-out commit')
-    expect(view.text()).toContain('Folder links are read in place')
-    expect(view.text()).not.toContain('To set up a Git repository')
-    await kindSelect(view).setValue('git')
-    expect(view.text()).toContain('To set up a Git repository')
-    expect(view.text()).not.toContain('Folder links are read in place')
   })
 
   it('hides the add form at the limit of five brains', async () => {
     const five = Array.from({ length: 5 }, (_, i) => state({ name: `brain-${i}`, path: `/p/${i}` }))
     apiGet.mockResolvedValueOnce({ shared_brains: five })
     const view = await mountCard()
-    expect(field(view, 'Folder path').exists()).toBe(false)
+    expect(button(view, 'Choose folder')).toBeUndefined()
     expect(view.text()).toContain('You can connect up to 5 shared brains. Remove one to add another.')
   })
 
@@ -338,7 +291,7 @@ describe('SettingsSharedBrains listed brains', () => {
     apiGet.mockResolvedValueOnce({ shared_brains: [OTHER] })
     await view.findAll('.shared-brain-row')[0].findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
     await flushPromises()
-    expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [{ path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true }] })
+    expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [{ path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true }], shared_brains_if: savedList(TEAM, OTHER) })
   })
 
   it('turns one brain off and back on without touching the others, and says it is off', async () => {
@@ -350,7 +303,7 @@ describe('SettingsSharedBrains listed brains', () => {
     expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [
       { path: TEAM.path, name: TEAM.name, kind: 'git', enabled: false },
       { path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true },
-    ] })
+    ], shared_brains_if: savedList(TEAM, OTHER) })
     const first = view.findAll('.shared-brain-row')[0]
     expect(first.find('.shared-brain-off').text()).toContain('Off')
     expect(first.find('button[aria-pressed="false"]').text()).toBe('Turn on')
@@ -386,6 +339,7 @@ describe('SettingsSharedBrains listed brains', () => {
         { path: TEAM.path, name: 'team-notes', kind: 'git', enabled: true },
         { path: third.path, name: 'third-notes', kind: 'git', enabled: true },
       ],
+      shared_brains_if: savedList(TEAM, OTHER, third),
     })
   })
 })
@@ -407,7 +361,7 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     updateWorkspace.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve }))
     apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
     const view = await mountCard()
-    await field(view, 'Folder path').setValue('/x/y')
+    await selectFolder(view)
     void view.find('form').trigger('submit')
     await flushPromises()
 
@@ -417,24 +371,24 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     finishSave({ workspaces: [] })
     await flushPromises()
 
-    await field(view, 'Folder path').setValue('/z/w')
-    expect(button(view, 'Link folder')!.attributes('disabled')).toBeUndefined()
+    expect(button(view, 'Choose folder')!.attributes('disabled')).toBeUndefined()
     expect(view.find('.shared-brain-row button').attributes('disabled')).toBeUndefined()
   })
 
   it('after a save whose re-read fails, Remove and add stay off until a re-read succeeds', async () => {
     apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
     const view = await mountCard()
-    await field(view, 'Folder path').setValue('/x/y')
+    await selectFolder(view)
     apiGet.mockRejectedValueOnce(apiError('engine blip'))
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
-      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', kind: 'folder' }],
+      shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
+      shared_brains_if: savedList(TEAM),
     })
 
     expect(view.find('.shared-brain-row button').attributes('disabled')).toBeDefined()
-    expect(button(view, 'Link folder')!.attributes('disabled')).toBeDefined()
+    expect(button(view, 'Choose folder')!.attributes('disabled')).toBeDefined()
 
     updateWorkspace.mockClear()
     apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })

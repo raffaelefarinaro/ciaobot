@@ -333,6 +333,28 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
     return JSONResponse({"shared_brains": states})
 
 
+async def workspace_shared_brain_folders(request: Request) -> JSONResponse:
+    """Browse the engine host from the signed-in Shared brains picker."""
+    response = await asyncio.to_thread(_dir_listing_response, request, exact=True)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def workspace_shared_brain_preview(request: Request) -> JSONResponse:
+    """Review a folder without adding it or fetching anything."""
+    config = request.app.state.config
+    workspace = config.workspace(str(request.path_params.get("name", "")))
+    if workspace is None:
+        return JSONResponse({"error": "unknown workspace"}, status_code=404)
+    try:
+        result = await asyncio.to_thread(
+            shared_brain.preview_link, config, request.query_params.get("path", ""), list(workspace.shared_brains),
+        )
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
 def _registry_conflicts(handler):
     from functools import wraps
     from ciao.workspace_archive import WorkspaceArchiveError
@@ -396,6 +418,16 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 with workspace_registry_lock(config):
                     if _workspace_registry_snapshot(config) != registry_snapshot:
                         continue
+                    if "shared_brains_if" in body:
+                        actual = [
+                            {"path": link.path, "name": link.name, "identity": link.identity,
+                             "kind": link.kind, "enabled": link.enabled}
+                            for link in existing_links
+                        ]
+                        if body["shared_brains_if"] != actual:
+                            raise WorkspaceRegistryConflict(
+                                "Shared brains changed. Review the refreshed list and try again."
+                            )
                 try:
                     if requested_rows:
                         check_requested_brain_kinds(registry_owner, requested_rows, existing_links)
@@ -440,7 +472,7 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         # A newly linked folder gets its first update now, not at the next loop pass.
         linked_before = {link.path for link in getattr(existing, "shared_brains", [])}
         for link in workspace.shared_brains:
-            if link.path not in linked_before:
+            if link.kind == "git" and link.path not in linked_before:
                 shared_brain.schedule_update(link, config)
         payload = _workspaces_payload(config)
         if renamed is not None:
@@ -6846,9 +6878,11 @@ async def setup_list_dirs_endpoint(request: Request) -> JSONResponse:
     return _dir_listing_response(request)
 
 
-def _dir_listing_response(request: Request) -> JSONResponse:
+def _dir_listing_response(request: Request, *, exact: bool = False) -> JSONResponse:
     """The folder-picker listing for ``?path=``, shared by every picker route."""
-    raw = str(request.query_params.get("path") or "~").strip() or "~"
+    raw = str(request.query_params.get("path") or "~")
+    if not exact:
+        raw = raw.strip() or "~"
     target = _resolve_setup_dir(raw)
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)

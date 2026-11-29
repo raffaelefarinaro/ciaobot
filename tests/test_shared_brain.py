@@ -437,31 +437,54 @@ def test_validate_returns_resolved_sibling_and_empty(root: Path) -> None:
         sb.validate_brain_path(config, str(sibling) + "\n")
 
 
+def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Path) -> None:
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "Team Notes", "https://github.com/acme/not-the-folder-name")
+    nested = checkout / "Nested Notes"
+    nested.mkdir()
+    preview = sb.preview_link(config, str(checkout), [])
+    assert preview["kind"] == "git" and preview["name"] == "team-notes"
+    assert (sync := preview["sync"]) is not None
+    assert sync["origin"] == "github.com/acme/not-the-folder-name"
+    assert sb.preview_link(config, str(nested), []) == {
+        "path": str(nested), "kind": "folder", "name": "nested-notes", "sync": None,
+        "sync_unavailable": "",
+    }
+
+    (local,) = sb.resolve_links(config, "work", [{"path": str(checkout)}], [])
+    assert local.kind == "folder"
+    git(checkout, "remote", "set-url", "origin", "ssh://git@github.com/acme/not-the-folder-name")
+    with pytest.raises(ValueError, match="review"):
+        sb.resolve_links(config, "work", [
+            {"path": str(checkout), "kind": "git", "sync_approval": sync["approval"]},
+        ], [])
+
+
 def test_resolve_links_names_identity_and_limits(root: Path, monkeypatch) -> None:
     config = FakeConfig(root)
     acme = make_checkout(root / "acme", "https://github.com/acme/notes")
     other = make_checkout(root / "other", "https://github.com/other/notes")
     dupe = make_checkout(root / "dupe", "git@github.com:Acme/Notes.git")
     bare = make_checkout(root / "bare")
-    rows = [{"path": str(acme)}, {"path": str(other)}]
+    rows = [{"kind": "git", "path": str(acme)}, {"kind": "git", "path": str(other)}]
     links = sb.resolve_links(config, "work", rows, [])
     assert [link.name for link in links] == ["notes", "notes-2"]
     assert links[0].identity == "github.com/acme/notes"
 
     with pytest.raises(ValueError, match="same repository"):
-        sb.resolve_links(config, "work", [{"path": str(acme)}, {"path": str(dupe)}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme)}, {"kind": "git", "path": str(dupe)}], [])
     with pytest.raises(ValueError, match="already used"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "a"}, {"path": str(other), "name": "a"}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "a"}, {"kind": "git", "path": str(other), "name": "a"}], [])
     with pytest.raises(ValueError, match="name must"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "Bad Name"}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "Bad Name"}], [])
     with pytest.raises(ValueError, match="origin"):
-        sb.resolve_links(config, "work", [{"path": str(bare)}], [])
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(bare)}], [])
     extra = [make_checkout(root / f"r{i}", f"https://github.com/x/r{i}") for i in range(6)]
     with pytest.raises(ValueError, match="at most"):
         sb.resolve_links(config, "work", [{"path": str(p)} for p in extra], [])
 
     # An existing path keeps its link and runs no git call.
-    existing = sb.resolve_links(config, "work", [{"path": str(acme)}], [])
+    existing = sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme)}], [])
     calls: list[tuple] = []
     real_git = sb._git
 
@@ -473,7 +496,7 @@ def test_resolve_links_names_identity_and_limits(root: Path, monkeypatch) -> Non
     kept = sb.resolve_links(config, "work", [{"path": str(acme)}], existing)
     assert kept == existing and calls == []
     with pytest.raises(ValueError, match="already linked"):
-        sb.resolve_links(config, "work", [{"path": str(acme), "name": "renamed"}], existing)
+        sb.resolve_links(config, "work", [{"kind": "git", "path": str(acme), "name": "renamed"}], existing)
 
 
 def test_removing_one_link_leaves_the_others_the_folder_and_the_vault(pair: SimpleNamespace, monkeypatch) -> None:
@@ -483,10 +506,10 @@ def test_removing_one_link_leaves_the_others_the_folder_and_the_vault(pair: Simp
     vault_note.write_text("private\n", encoding="utf-8")
     other = make_checkout(pair.root / "other", "https://github.com/x/other")
     clone_link = SharedBrainLink(name="clone", path=str(pair.clone.resolve()), identity="github.com/x/notes")
-    links = sb.resolve_links(config, "work", [{"path": str(other)}], [clone_link])
+    links = sb.resolve_links(config, "work", [{"kind": "git", "path": str(other)}], [clone_link])
     assert links[0].name == "other"
     head = git(pair.clone, "rev-parse", "HEAD")
-    kept = sb.resolve_links(config, "work", [{"path": str(other)}], [clone_link, *links])
+    kept = sb.resolve_links(config, "work", [{"kind": "git", "path": str(other)}], [clone_link, *links])
     assert kept == links  # the clone's row is gone, the other link is the same object
     assert kept[0] is not clone_link
     assert git(pair.clone, "rev-parse", "HEAD") == head
@@ -1057,7 +1080,7 @@ async def test_link_refuses_a_checkout_whose_config_runs_programs(
     checkout = make_checkout(root / "hostile", "https://github.com/x/hostile")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1161,7 +1184,7 @@ def test_link_refuses_worktree_scoped_program_config(root: Path, key: str, value
     git(checkout, "config", "extensions.worktreeConfig", "true")
     git(checkout, "config", "--worktree", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.parametrize(
@@ -1181,7 +1204,7 @@ def test_link_refuses_more_program_and_redirect_keys(root: Path, key: str, value
     checkout = make_checkout(root / "more-hostile", "https://github.com/x/more")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1222,7 +1245,7 @@ async def test_a_git_checkout_ending_in_space_links_inspects_and_updates(pair: S
     spaced = pair.root / "clone "
     pair.clone.rename(spaced)
     config = FakeConfig(pair.root)
-    (link,) = sb.resolve_links(config, "work", [{"path": str(spaced)}], [])
+    (link,) = sb.resolve_links(config, "work", [{"path": str(spaced), "kind": "git"}], [])
     assert link.path == str(spaced.resolve())
 
     state = sb._brain_state_owned(link, config)
@@ -1242,7 +1265,7 @@ async def test_git_dir_pointer_is_refused_at_update_and_link(pair: SimpleNamespa
     git(pair.clone, "worktree", "add", "-q", str(worktree), "-b", "wt-branch")
     assert (worktree / ".git").is_file()
     with pytest.raises(ValueError, match="fresh clone"):
-        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(worktree)}], [])
+        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(worktree), "kind": "git"}], [])
     calls = record_git(monkeypatch)
     result = await sb.update_brain(link_of(worktree), FakeConfig(pair.root))
     assert result["reason"] == "not_a_checkout"
@@ -1343,7 +1366,7 @@ def test_link_refuses_an_unlisted_scheme_origin(root: Path, url: str) -> None:
     checkout = make_checkout(root / "scheme-origin")
     git(checkout, "remote", "add", "origin", url)
     with pytest.raises(ValueError, match="unsupported remote address|unrecognised remote address"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1381,7 +1404,7 @@ async def test_case_variant_remote_subsection_is_refused_with_no_fetch(
     assert result["reason"] == "unsafe_config"
     assert not [a for a in calls if "fetch" in a or "merge" in a]
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(pair.clone)}], [])
+        sb.resolve_links(FakeConfig(pair.root), "work", [{"path": str(pair.clone), "kind": "git"}], [])
 
 
 @pytest.mark.asyncio
@@ -1435,7 +1458,7 @@ def test_narrowed_allowlist_refuses_newly_dropped_keys(root: Path, key: str, val
     checkout = make_checkout(root / "narrow", "https://github.com/x/narrow")
     git(checkout, "config", key, value)
     with pytest.raises(ValueError, match="can run programs"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])
 
 
 def test_clone_of_a_local_bare_repo_with_https_origin_still_links(root: Path) -> None:
@@ -1449,7 +1472,7 @@ def test_clone_of_a_local_bare_repo_with_https_origin_still_links(root: Path) ->
     clone = root / "clone2"
     subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
     git(clone, "remote", "set-url", "origin", "https://github.com/acme/notes.git")
-    (link,) = sb.resolve_links(FakeConfig(root), "work", [{"path": str(clone)}], [])
+    (link,) = sb.resolve_links(FakeConfig(root), "work", [{"path": str(clone), "kind": "git"}], [])
     assert link.identity == "github.com/acme/notes"
 
 
@@ -1506,4 +1529,4 @@ def test_link_refuses_a_non_hosted_pushurl(root: Path) -> None:
     checkout = make_checkout(root / "hostile-push", "https://github.com/x/notes")
     git(checkout, "config", "remote.origin.pushurl", "file:///tmp/evil")
     with pytest.raises(ValueError, match="pushurl must be an https, ssh or scp address"):
-        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout)}], [])
+        sb.resolve_links(FakeConfig(root), "work", [{"path": str(checkout), "kind": "git"}], [])

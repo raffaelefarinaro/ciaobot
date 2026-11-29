@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hashlib
 import logging
 import os
 import re
 import subprocess
+import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from ciao import job_runs
 from ciao.config import SHARED_BRAIN_NAME_PATTERN, SharedBrainLink
@@ -289,14 +291,15 @@ def _refusal_message(key: str) -> str:
 
 def _require_own_git_dir(path: str) -> None:
     """A linked worktree or submodule keeps ``.git`` as a pointer file; refuse it."""
-    if not (Path(path) / ".git").is_dir():
+    marker = Path(path) / ".git"
+    if marker.is_symlink() or not marker.is_dir():
         raise ValueError("this folder is a linked worktree or submodule; use a fresh clone")
 
 
 def _link_origin(path: str) -> str:
     """Vet a new link's own config and return its origin URL (``ValueError`` on refusal)."""
     _require_own_git_dir(path)
-    code, listing = _git(Path(path), "config", "--list", "--show-scope")
+    code, listing = _git(Path(path), "config", "--list", "--show-scope", "--no-includes")
     if code != 0:
         raise ValueError(f"could not read the git settings of {path}")
     key = _first_unsafe_key(listing)
@@ -324,6 +327,64 @@ def _derived_name(identity: str, taken: set[str]) -> str:
         candidate = f"{base[: 32 - len(suffix)].rstrip('-')}{suffix}"
         n += 1
     return candidate
+
+
+class SyncPreview(TypedDict):
+    origin: str
+    approval: str
+
+
+class LinkPreview(TypedDict):
+    path: str
+    name: str
+    kind: Literal["folder", "git", "git_metadata"]
+    sync: SyncPreview | None
+    sync_unavailable: str
+
+
+def _sync_approval(path: str, origin: str) -> str:
+    return hashlib.sha256(os.fsencode(path) + b"\0" + origin.encode()).hexdigest()
+
+
+def _folder_name(path: str, taken: set[str]) -> str:
+    name = Path(path).name
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    if not re.search(r"[a-z0-9]", ascii_name):
+        ascii_name = f"brain-{hashlib.sha256(os.fsencode(name)).hexdigest()[:8]}"
+    return _derived_name(ascii_name, taken)
+
+
+def preview_link(config: Any, raw: str, existing: list[SharedBrainLink]) -> LinkPreview:
+    """Detect the selected folder and derive its name without linking or fetching."""
+    path = validate_folder_path(config, raw)
+    if any(os.path.realpath(link.path) == path for link in existing):
+        raise ValueError("This folder is already linked")
+    if len(existing) >= MAX_BRAINS_PER_WORKSPACE:
+        raise ValueError(f"A workspace can link at most {MAX_BRAINS_PER_WORKSPACE} shared brains")
+    preview: LinkPreview = {
+        "path": path,
+        "name": _folder_name(path, {link.name for link in existing}),
+        "kind": "folder",
+        "sync": None,
+        "sync_unavailable": "",
+    }
+    marker = Path(path) / ".git"
+    if not marker.exists() and not marker.is_symlink():
+        return preview
+    preview["kind"] = "git_metadata"
+    try:
+        origin = _link_origin(path)
+        code, top = _git(Path(path), "rev-parse", "--show-toplevel")
+        if code or not _is_own_checkout(Path(path), top):
+            raise ValueError("Automatic updates need the root of a Git checkout")
+        preview["kind"] = "git"
+        identity = canonical_identity(origin)
+        if any(link.kind == "git" and link.identity == identity for link in existing):
+            raise ValueError("This repository already has a Git link in this workspace")
+        preview["sync"] = {"origin": redact_text(identity), "approval": _sync_approval(path, origin)}
+    except ValueError as exc:
+        preview["sync_unavailable"] = str(exc)
+    return preview
 
 
 def conflicts_with_link_kind(config: Any, workspace: str, path: str, kind: str) -> bool:
@@ -356,7 +417,7 @@ def resolve_links(
         key = os.path.realpath(os.path.expanduser(raw_path))
         kind = row.get("kind")
         if kind is None:
-            kind = by_path[key].kind if key in by_path else "git"
+            kind = by_path[key].kind if key in by_path else "folder"
         if kind not in ("git", "folder"):
             raise ValueError("shared brain kind must be 'git' or 'folder'")
         if conflicts_with_link_kind(config, workspace, key, kind):
@@ -386,6 +447,9 @@ def resolve_links(
         else:
             path = validate_brain_path(config, raw_path)
             origin = _link_origin(path)
+            approval = row.get("sync_approval")
+            if approval is not None and approval != _sync_approval(path, origin):
+                raise ValueError("The folder or Git origin changed; review it before enabling updates")
             try:
                 identity = canonical_identity(origin)
             except ValueError as exc:

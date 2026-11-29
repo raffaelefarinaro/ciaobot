@@ -172,6 +172,8 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/stats` | Usage statistics for one workspace: `?workspace=<name>` (required, a registered workspace, else 400) and `?range=today\|yesterday\|7\|30\|90\|365` (default 30, anything else 400). Calendar days use the engine's local timezone; today compares with yesterday, yesterday with the day before. `range_days` is 1 for both. The fixed 364-day `daily_messages` heatmap is independent of the selection. Chat and message figures include recorded schedule, loop and webhook turns, excluding helpers, retries and internal wakes; unattributed older unattended turns cannot be counted reliably. Returns `{workspace, range_days, generated_at, today, totals, previous, daily_messages, projects, hours, models}` computed from existing stores (`ciao/usage_stats.py`); completed local days are cached in memory, today is live. |
 | GET | `/api/agent/status` | Agent CLI surface status: `{ready, operations, telemetry_path, version}` for the Settings → Agent CLI panel |
 | GET | `/api/workspaces` | List configured logical workspaces |
+| GET | `/api/shared-brain-folders` | Signed-in folder navigation on the engine host. `?path=` defaults to home; returns `{path, display_path, parent, dirs: [{name, path}], home}` with visible subdirectories. Paths are used exactly. |
+| GET | `/api/workspaces/{name}/shared-brains/preview` | Read-only `?path=` inspection of a candidate folder: `{path, name, kind, sync, sync_unavailable}` with a folder-derived name, `kind` of `folder`, verified `git` or unverified `git_metadata`, and `sync` of `{origin, approval}` or `null`. Does not link or fetch. When using the picker, send `sync_approval` only after the operator opts into Git updates. |
 | POST | `/api/workspaces/{name}` | Add or update a logical workspace config. A genuinely new workspace registers workspace-scoped onboarding at `runtime` before registry persistence and adds `onboarding_target: {kind: "workspace", name}` to the response; updating an existing workspace does not register progress. Restore does not create progress; reusing an archived name is a new creation. |
 | GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, enabled, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}]}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
 | POST | `/api/workspaces/reorder` | Persist a new workspace order: body `{order: [name, ...]}` must list every registered (non-archived) workspace exactly once, else 400. The order is the registry's list order: it drives the switcher, the 1-9 shortcuts and every workspace list. Returns the `GET /api/workspaces` payload. When no workspace is named `personal` the first one is the main workspace and stays first: an order that would change it is refused with 409. A restored workspace is appended last |
@@ -845,14 +847,18 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # claude_trim_options}. provider_options rows are {value, label, short_label}:
 # short_label is the CLI's short name ("Claude Code") that chips show. Each workspace also reports shared_brains ([{name, path, identity, kind, enabled}],
 # always present, [] when none): the Git checkouts or ordinary folders it links as
-# shared brains. A save that omits kind keeps the linked row's kind; a raw new row
-# that omits kind defaults to Git for backward compatibility, while the Settings form
-# always sends its chosen kind (Folder by default). `enabled` (boolean, default true;
+# shared brains. A save that omits kind keeps the linked row's kind; new rows
+# default to local-only `folder`. A new `kind: "git"` row explicitly opts into
+# updates. The Settings picker includes `sync_approval` from the reviewed origin
+# so a changed checkout path or origin cannot be approved by a stale form.
+# `enabled` (boolean, default true;
 # a save that omits it on a retained row keeps its value) turns the brain off for
 # chats and the memory pass without removing it. Ciaobot never claims that cloud sync finished.
 # Operator-only: set it with the same PATCH and a whole-list body such as
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
-# [] removes all. At most 5; Git paths must be checkouts with an origin remote;
+# [] removes all. `shared_brains_if` can carry the previously read
+# `{path, name, identity, kind, enabled}` list; a mismatch returns 409 without
+# changing the registry. At most 5; Git paths must be checkouts with an origin remote;
 # folder paths must be accessible ordinary directories. Paths are used exactly:
 # leading and trailing spaces are not trimmed because they can name a different
 # folder. Duplicate roots are refused. A bad row is a 400 that

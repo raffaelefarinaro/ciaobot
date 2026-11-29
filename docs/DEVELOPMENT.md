@@ -909,8 +909,8 @@ CLIs' normal user authentication in place; do not copy credentials into the
 test workspace or its environment. Record the candidate SHA and host, and
 verify each configured CLI and ACP adapter version before testing.
 
-Create a disposable Git checkout linked in Settings as a shared brain named
-`team`, with `decisions/rollout.md` containing a newly generated random
+Create a disposable Git checkout in a folder named `team`. Link it through
+Settings, opting into updates only if intended. Use `decisions/rollout.md` containing a newly generated random
 identifier. Commit the file, then remove any repository-local commit identity
 settings (`user.name`, `user.email`) before linking it; shared-brain checkouts
 reject repository settings outside the safe allowlist. Keep the identifier out

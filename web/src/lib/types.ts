@@ -91,17 +91,30 @@ export interface WorkspaceInfo {
 export interface SharedBrainRow {
   path: string
   name?: string
-  /** Defaults to Git for registry rows written before folder links existed. */
+  /** Omitted keeps a retained row's kind; new rows are local-only by default. */
   kind?: 'git' | 'folder'
   /** Omitted keeps a retained row's value; new rows start on. */
   enabled?: boolean
+  /** Picker confirmation tied to the reviewed path and origin. */
+  sync_approval?: string
 }
 
 /** The payload of a workspace PATCH: a shared-brain save sends rows, not the read links. */
-export type WorkspacePatch = Omit<Partial<WorkspaceInfo>, 'shared_brains'> & { shared_brains?: SharedBrainRow[] }
+export type WorkspacePatch = Omit<Partial<WorkspaceInfo>, 'shared_brains'> & {
+  shared_brains?: SharedBrainRow[]
+  shared_brains_if?: Pick<SharedBrainState, 'path' | 'name' | 'identity' | 'kind' | 'enabled'>[]
+}
 
 /** A Git checkout the engine pulls, or an ordinary folder read in place. */
 export type SharedBrainKind = 'git' | 'folder'
+
+export interface SharedBrainPreview {
+  path: string
+  name: string
+  kind: SharedBrainKind | 'git_metadata'
+  sync: { origin: string; approval: string } | null
+  sync_unavailable: string
+}
 
 /** One linked shared-brain folder, as the workspace registry lists it. */
 export interface SharedBrainLink {
@@ -1588,4 +1601,3 @@ export interface TaskCompletion {
   edited_at: string | null
   attempt_id: string
 }
-

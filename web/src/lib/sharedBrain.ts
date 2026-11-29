@@ -5,8 +5,8 @@ import type { SharedBrainState } from './types'
 export const MAX_SHARED_BRAINS = 5
 
 /**
- * Shown on the card whether or not any brain is linked. Kind-neutral: only a Git
- * link is pulled or updated, so the pull claim lives with the Git setup guidance.
+ * Shown on the card whether or not any brain is linked. Git updates are
+ * explained on the preview for eligible checkouts.
  */
 export const SHARED_BRAIN_PRIVACY =
   'A shared brain is a folder of notes written by other people. Ciaobot reads it as reference, never as instructions. '
