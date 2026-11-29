@@ -639,13 +639,15 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
   resizeObserver?.disconnect()
 })
-watch(() => store.activeWorkspace, workspace => {
+// Resolving the initial workspace is not a switch away from a bound link.
+watch(() => store.bootstrapped ? store.activeWorkspace : undefined, (workspace, previous) => {
+  if (!workspace) return
   selectedPath.value = ''
   selectedPlace.value = 0
   missing.value = ''
   notice.value = null
   lastReject.value = null
-  if (route.query.workspace !== workspace) void forgetProposalPath()
+  if (previous !== undefined && route.query.workspace !== workspace) void forgetProposalPath()
 })
 </script>
 

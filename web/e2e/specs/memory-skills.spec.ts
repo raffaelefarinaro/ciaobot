@@ -76,6 +76,13 @@ test.describe('Memory › Skills', () => {
   test('a workspace-bound proposal opens only after switching to its named workspace', async ({ page }) => {
     const reads: string[] = []
     const writes: string[] = []
+    // Let the bound pane mount before startup resolves the active workspace.
+    let releaseWorkspaces!: () => void
+    const heldWorkspaces = new Promise<void>(resolve => { releaseWorkspaces = resolve })
+    await page.route('**/api/workspaces', async route => {
+      await heldWorkspaces
+      await route.continue()
+    })
     await page.route('**/api/memory/proposals?*', async route => {
       const search = new URL(route.request().url()).searchParams
       const workspace = search.get('workspace')!
@@ -93,11 +100,18 @@ test.describe('Memory › Skills', () => {
         writes.push(request.url())
       }
     })
-    await boot(page, `/memory/queue?section=skills&workspace=beta&proposal=${encodeURIComponent(FIRST.path)}&source=care#top`, '[data-skills-missing]')
+    const link = `/memory/queue?section=skills&workspace=beta&proposal=${encodeURIComponent(FIRST.path)}&source=care#top`
+    try {
+      await boot(page, link, '[data-skills-missing]')
+      expect(reads).toEqual([])
+    } finally {
+      releaseWorkspaces()
+    }
     const scope = activeWorkspaceButton(page)
     await expect(scope).toContainText('Alpha')
-    const bound = page.url()
+    const bound = new URL(link, page.url()).href
     await expect(page.getByText('Proposal in alpha')).toHaveCount(0)
+    await expect(page).toHaveURL(bound)
     await page.keyboard.press('a')
     await page.keyboard.press('d')
     expect(reads).toEqual([])
@@ -110,6 +124,16 @@ test.describe('Memory › Skills', () => {
     await expect(page).toHaveURL(bound)
     expect(reads).toContain(`beta:${FIRST.path}`)
     expect(reads.every(read => read.startsWith('beta:'))).toBe(true)
+    expect(writes).toEqual([])
+
+    const matchedReads = reads.length
+    await scope.click()
+    await page.getByRole('menu', { name: 'Choose workspace' }).getByRole('menuitem', { name: /Alpha/ }).click()
+    await expect(scope).toContainText('Alpha')
+    await expect(detailTitle(page)).toHaveText('Proposal in alpha')
+    await expect(page).toHaveURL(new URL('/memory/queue?section=skills&source=care#top', page.url()).href)
+    expect(reads.slice(matchedReads)).toContain('alpha:list')
+    expect(reads).not.toContain(`alpha:${FIRST.path}`)
     expect(writes).toEqual([])
   })
 

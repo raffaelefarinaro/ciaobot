@@ -121,7 +121,8 @@ function files(statuses: Record<string, string>, options: { changedOnSave?: bool
 }
 
 const mounted: { unmount: () => void }[] = []
-async function mountPanel(at = '/memory/skills') {
+async function mountPanel(at = '/memory/skills', bootstrapped = true) {
+  useProjectStore().bootstrapped = bootstrapped
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:any(.*)*', component: { template: '<div />' } }] })
   await router.push(at)
   const wrapper = mount(MemorySkillsPanel, { attachTo: document.body, global: { plugins: [router] } })
@@ -304,6 +305,26 @@ describe('MemorySkillsPanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
     expect(wrapper.get('[data-skills-notice]').text()).toContain('nothing was written')
     expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/a.md')
+  })
+
+  it('preserves a bound proposal while startup resolves a different workspace', async () => {
+    serve(listOf([item('a')]))
+    const link = '/memory/queue?section=skills&workspace=other&proposal=Workspace/Proposals/a.md&source=care#top'
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'personal'
+    const wrapper = await mountPanel(link, false)
+    const bound = wrapper.router.currentRoute.value.fullPath
+    expect(wrapper.get('[data-skills-missing]').text()).toContain('Switch to the workspace named in this link')
+
+    // The startup workspace and the ready flag can land in the same flush.
+    projects.activeWorkspace = 'work'
+    projects.bootstrapped = true
+    await flushPromises()
+
+    expect(wrapper.router.currentRoute.value.fullPath).toBe(bound)
+    expect(wrapper.get('[data-skills-missing]').text()).toContain('Switch to the workspace named in this link')
+    expect(titles(wrapper)).toEqual([])
+    expect(apiGet.mock.calls.some(([url]) => String(url).startsWith('/api/memory/proposals'))).toBe(false)
   })
 
   it('keeps a bound proposal through the matching switch, then forgets it on an unrelated switch', async () => {
