@@ -1176,8 +1176,8 @@ export const useProjectStore = defineStore('projects', () => {
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
 
   /**
-   * What the chat is running now: anonymous live-session subagents and named shell cards.
-   * The engine count determines subagent liveness; history alone cannot prove it.
+   * Named tool calls during a foreground turn, plus tracked background work.
+   * History alone cannot prove subagent liveness.
    */
   function runningWorkFor(chatId: string): RunningWork {
     const live: WorkCard[] = []
@@ -1187,15 +1187,18 @@ export const useProjectStore = defineStore('projects', () => {
     }
     const history: WorkCard[] = []
     for (const message of messagesFor(chatId)) {
-      if (message.subagent) history.push({ kind: 'subagent', card: message.subagent })
-      else if (message.shell) history.push({ kind: 'shell', card: message.shell })
+      if (message.shell) history.push({ kind: 'shell', card: message.shell })
     }
     const work = runningWorkFrom(live, history)
-    // History cards are not liveness evidence. Names cannot be joined safely to
-    // the provider's count, so show anonymous rows for tracked live children.
-    work.agents = Array.from({ length: chatRunningAgents(chatId) }, (_, i) => ({
-      tool_use_id: `live-agent-${i}`, label: 'Subagent', detail: '',
-    }))
+    const foreground = isChatStreaming(chatId) && !isChatWakeStreaming(chatId)
+    // Synthetic child nodes can coexist with a named call that later claims the same round.
+    work.agents = foreground ? work.agents.filter(row =>
+      !row.tool_use_id.startsWith('child:') && !row.tool_use_id.startsWith('child-round:'),
+    ) : []
+    const anonymous = chatRunningAgents(chatId) - work.agents.length
+    for (let index = 0; index < anonymous; index++) {
+      work.agents.push({ tool_use_id: `live-agent-${index}`, label: 'Subagent', detail: '' })
+    }
     // A shell card can still read running after the engine lost the shell (a restart, a closed
     // session): the engine's count decides whether any shell runs, the cards only name them.
     if (work.shells.length && chatRunningShells(chatId) === 0) return { ...work, shells: [] }

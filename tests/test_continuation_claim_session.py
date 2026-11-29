@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 
 from ciao.models import AssistantTextDelta, ShellFinishedEvent, WakeNoticeEvent
+from ciao.providers.acp.agents import OPENCODE
+from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.session import AcpSession, TurnText
 from ciao.providers.acp.shell_liveness import ShellLiveness, TrackedShell
 from ciao.web import project_chats
@@ -53,7 +55,6 @@ def _session(journal: _Journal | None = None) -> AcpSession:
     session.continuation_hook = None
     session._shells = ShellLiveness()
     session._shell_commands = {}
-    session._subagent_calls = {}
     session._shell_task = None
     session._prompt_active = False
     session._deferred_ends = []
@@ -61,7 +62,7 @@ def _session(journal: _Journal | None = None) -> AcpSession:
     session._ended_shells = {}
     session.session_id = "ses_test"
     session._current_model = lambda: ""  # type: ignore[method-assign]
-    session._normalizer = SimpleNamespace(usage={})
+    session._normalizer = UpdateNormalizer(OPENCODE, session.session_id)
     session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
     return session
 

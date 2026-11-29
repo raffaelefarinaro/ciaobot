@@ -1834,7 +1834,7 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
     session._shells = ShellLiveness()
     session._shell_task = None
     session._shell_commands = {}
-    session._subagent_calls = {}
+    session._normalizer = normalizer
     session._deferred_ends = []
     session._end_tasks = set()
     session._ended_shells = {}

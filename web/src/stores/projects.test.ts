@@ -1777,6 +1777,11 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.map(e => e.kind)).toEqual(['text', 'subagent'])
     // The child's words never reach the parent's streaming reply.
     expect(store.streamingTextFor(chatId)).toBe('')
+    expect(store.runningWorkFor(chatId).agents).toMatchObject([
+      { tool_use_id: 'sa1', label: 'Sleep 5 then reply done', detail: 'general' },
+    ])
+    store.runningAgents = { [chatId]: 2 }
+    expect(store.runningWorkFor(chatId).agents.map(row => row.tool_use_id)).toEqual(['sa1', 'live-agent-0'])
 
     send({ type: 'tool_result', tool_use_id: 'sa1', subagent_status: 'completed' })
     expect(entry.card.state).toBe('done')

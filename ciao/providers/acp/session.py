@@ -238,8 +238,6 @@ class AcpSession:
         self._end_tasks: set[asyncio.Task[None]] = set()
         # The command each background shell was launched with, by call id, until it settles.
         self._shell_commands: dict[str, str] = {}
-        # The description of each subagent call (``Agent``), by call id, until its launch is acknowledged.
-        self._subagent_calls: dict[str, str] = {}
         self._shell_task: asyncio.Task[None] | None = None
         # The not-offered model status is reported once per session.
         self._model_reported = False
@@ -416,6 +414,9 @@ class AcpSession:
         events = hook(self._normalizer, method, payload)
         if events:
             self._note_update(events, kind="ext")
+        else:
+            # A child can start under an existing Agent row without a transcript event.
+            self._report_shells()
 
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         self._finish_shells(events)
@@ -443,26 +444,35 @@ class AcpSession:
                 shell = self._shells.release(event.tool_use_id)
                 if shell is not None:
                     self._end_shell(event.tool_use_id, shell, event.exit_code)
+        for child in self._normalizer.take_finished_children():
+            self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
 
     def _end_shell(
         self, call_id: str, shell: TrackedShell, exit_code: int | None, *, claiming: bool = False
     ) -> None:
-        """Announce that a background shell ended, once: the end event, with its output tail read off the loop.
+        self._end_background_work(call_id, shell.command, shell.output_path, shell.launched_at, exit_code,
+                                  claiming=claiming)
+
+    def _end_background_work(
+        self, call_id: str, command: str, output_path: str, started_at: float, exit_code: int | None,
+        *, claiming: bool = False, subagent: bool = False,
+    ) -> None:
+        """Announce that tracked background work ended, once.
 
         An end observed while a continuation is still speaking is covered by it: the agent already
         reported on the shells that were known, so this one gets no card and no wake. ``claiming``
         ends are the ones the continuation itself settles, and they are offered to it.
         """
         if self._late_speaking and not claiming:
-            logger.info("Shell %s ended while the provider's continuation was speaking; it is covered", call_id)
+            logger.info("Background work %s ended while the provider's continuation was speaking; it is covered", call_id)
             return
         event = ShellFinishedEvent(
             type="shell_finished",
             tool_use_id=call_id,
-            command=shell.command,
-            output_path=shell.output_path,
-            subagent=shell.subagent,
-            duration_s=round(time.monotonic() - shell.launched_at, 1),
+            command=command,
+            output_path=output_path,
+            subagent=subagent,
+            duration_s=round(time.monotonic() - started_at, 1),
             exit_code=exit_code,
             ended_at=time.monotonic(),
         )
@@ -476,7 +486,7 @@ class AcpSession:
             self._deliver_end(event)
             return
         # A task per shell: one slow read never holds up another shell's settle.
-        task = loop.create_task(self._read_tail_then_deliver(event, shell.output_path))
+        task = loop.create_task(self._read_tail_then_deliver(event, output_path))
         self._end_tasks.add(task)
         task.add_done_callback(self._end_tasks.discard)
 
@@ -504,28 +514,8 @@ class AcpSession:
             self._touch_late([event], substantive=False)
 
     def _track_shells(self, events: list[StreamEvent]) -> None:
-        """Start watching each background shell whose launch acknowledgement names a pid.
-
-        A subagent sent to the background (OpenCode always does this) is tracked the same way, with
-        no pid: it ends when the provider reports the child's terminal status, and its end notice
-        names it as a subagent rather than a shell. A child session no subagent call claims (its own
-        top-level ``Subagent`` node, ``child:<session>``) is tracked from that node: OpenCode's own
-        continuation can launch a subagent whose call never reaches the client, and the child is
-        then the only sign of the work.
-        """
+        """Track ACP shell launch acknowledgements; native child rounds have their own lifecycle."""
         for event in events:
-            if (
-                isinstance(event, ToolUseEvent) and event.type == "tool_use" and event.tool_name == "Subagent"
-                and event.parent_tool_use_id is None and (event.tool_use_id or "").startswith("child:")
-            ):
-                self._shells.track_unpolled(event.tool_use_id or "", command=event.tool_input, subagent=True)
-                continue
-            if isinstance(event, ToolUseEvent) and event.type == "tool_use" and event.tool_name == "Agent" and event.tool_use_id:
-                # A re-announce carries the description: the latest one is kept.
-                self._subagent_calls[event.tool_use_id] = event.tool_input
-                while len(self._subagent_calls) > _SHELL_COMMANDS_LIMIT:
-                    del self._subagent_calls[next(iter(self._subagent_calls))]
-                continue
             if (
                 isinstance(event, ToolUseEvent) and event.type == "tool_use"
                 and event.shell_background and event.tool_use_id
@@ -535,17 +525,14 @@ class AcpSession:
                 while len(self._shell_commands) > _SHELL_COMMANDS_LIMIT:
                     del self._shell_commands[next(iter(self._shell_commands))]
                 continue
-            if not (isinstance(event, ToolUseEvent) and event.type == "tool_result" and event.background and event.tool_use_id):
+            if not (isinstance(event, ToolUseEvent) and event.type == "tool_result" and event.shell
+                    and event.background and event.tool_use_id):
                 continue
-            subagent = event.tool_use_id in self._subagent_calls
-            if subagent:
-                command = self._subagent_calls.pop(event.tool_use_id)
-            else:
-                command = self._shell_commands.pop(event.tool_use_id, "")
+            command = self._shell_commands.pop(event.tool_use_id, "")
             if event.shell_pid is None:
-                # No pid on the wire (Claude, or a subagent): it ends only by the provider's own settle.
+                # No pid on the wire (Claude): it ends only by the provider's own settle.
                 tracked = self._shells.track_unpolled(
-                    event.tool_use_id, command=command, output_path=event.output_path, subagent=subagent,
+                    event.tool_use_id, command=command, output_path=event.output_path,
                 )
             else:
                 # One ``ps`` snapshot, taken once per launch: the start time is what identifies the pid.
@@ -836,6 +823,7 @@ class AcpSession:
         unattended: bool,
     ) -> AsyncGenerator[StreamEvent, None]:
         async with self._lock:
+            self._normalizer.resume_children()
             self._prompt_active = True
             try:
                 if self._late_open:
@@ -1022,12 +1010,17 @@ class AcpSession:
 
     @property
     def running_agents(self) -> int:
-        return self._shells.agent_count
+        return self._normalizer.running_agents
+
+    def on_agent_exit(self) -> None:
+        """The connection's exit watcher publishes zero; stop accepting child notifications."""
+        self._normalizer.stop_children()
+        self._agents_reported = 0
 
     def _report_shells(self) -> None:
-        """Tell the host when the running-shell count changed. Never raises."""
+        """Tell the host when a running background-work count changes. Never raises."""
         count = self._shells.count
-        agents = self._shells.agent_count
+        agents = self.running_agents
         if count == self._shells_reported and agents == self._agents_reported:
             return
         self._shells_reported = count
@@ -1042,8 +1035,8 @@ class AcpSession:
 
     @property
     def background_shells_running(self) -> bool:
-        """True while a tracked background shell runs, or its end notice is still on its way."""
-        return self._shells.tracking or bool(self._deferred_ends) or bool(self._end_tasks)
+        """True while background work runs, or its end notice is still on its way."""
+        return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
 
     def _drop_background_shells(self) -> None:
         """Stop watching every background shell: no end notice follows, and launch commands still awaiting an ack go too."""
@@ -1056,7 +1049,7 @@ class AcpSession:
         self._ended_shells.clear()
         self._shells.clear()
         self._shell_commands.clear()
-        self._subagent_calls.clear()
+        self._normalizer.stop_children()
         self._report_shells()
 
     async def close(self) -> None:
