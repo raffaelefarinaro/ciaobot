@@ -3,14 +3,17 @@
     <DialogPortal>
       <DialogOverlay class="chat-search-backdrop" />
       <DialogContent class="chat-search" aria-describedby="chat-search-help" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
-        <DialogTitle class="chat-search-title">Search chats</DialogTitle>
+        <div class="chat-search-header">
+          <DialogTitle class="chat-search-title">Search chats</DialogTitle>
+          <button type="button" class="btn-icon chat-search-close" aria-label="Close" @click="close">×</button>
+        </div>
         <DialogDescription id="chat-search-help" class="chat-search-help">Search saved conversations in {{ workspace }}.</DialogDescription>
         <label class="sr-only" for="chat-search-input">Title or conversation text</label>
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
             id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
-            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
             :aria-expanded="items.length > 0" :aria-controls="items.length ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
@@ -18,6 +21,7 @@
         </div>
         <div class="chat-search-body">
         <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ status }}</p>
+        <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
         <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">Try again</button>
         <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" aria-label="Matching chats">
           <li
@@ -33,10 +37,10 @@
             <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
           </li>
         </ul>
-        <button v-if="nextCursor && !retryAction" class="chat-search-more" type="button" :disabled="loading" @click="searchMore">Search more</button>
+        <button v-if="nextCursor && !retryAction" class="chat-search-more" type="button" :disabled="loading || askBusy" @click="searchMore">{{ items.length ? 'Load more results' : 'Check next batch' }}</button>
+        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? 'Opening draft…' : 'Ask Ciaobot to look' }}</button>
         <p v-if="skippedLarge" class="chat-search-help">Some large transcripts were skipped. A title match may still appear.</p>
         </div>
-        <div class="chat-search-actions"><button type="button" class="chat-search-close" @click="close">Close</button></div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
@@ -49,8 +53,8 @@ import { api } from '../lib/api'
 import { highlightSegments, plainText } from '../lib/searchText'
 
 type SearchItem = { chat_id: string; title: string; project_title: string; archived: boolean; snippet: string }
-const props = defineProps<{ open: boolean; workspace: string }>()
-const emit = defineEmits<{ close: []; select: [chatId: string] }>()
+const props = defineProps<{ open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const emit = defineEmits<{ close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
 const input = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const items = ref<SearchItem[]>([])
@@ -64,7 +68,6 @@ let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const retryAction = ref<{ cursor: string | null; append: boolean } | null>(null)
 let invokingElement: HTMLElement | null = null
-let restoreFocusOnClose = true
 
 function reset() {
   generation += 1
@@ -103,6 +106,9 @@ function focusSearch(event: Event) {
 }
 function preventDialogRestore(event: Event) { event.preventDefault() }
 function close() { reset(); emit('close') }
+function ask() {
+  emit('ask', shownQuery.value, props.workspace)
+}
 async function run(cursor: string | null = null, append = false) {
   const q = query.value.trim()
   const token = ++generation
@@ -121,11 +127,11 @@ async function run(cursor: string | null = null, append = false) {
       ? skippedLarge.value || result.skipped_large_transcripts
       : result.skipped_large_transcripts
     retryAction.value = null
-    status.value = items.value.length ? `${items.value.length} results` : 'No matching chats.'
+    status.value = items.value.length ? `${items.value.length} results` : nextCursor.value ? 'No matches in this batch; more chats remain.' : 'No matching chats.'
   } catch {
     if (token === generation) {
       retryAction.value = { cursor, append }
-      status.value = append ? 'Search more failed. Try again.' : 'Search failed. Try again.'
+      status.value = append ? 'Loading more chats failed. Try again.' : 'Search failed. Try again.'
     }
   } finally {
     if (token === generation) loading.value = false
@@ -141,13 +147,14 @@ function searchMore() { if (nextCursor.value) void run(nextCursor.value, true) }
 function retry() {
   if (retryAction.value) void run(retryAction.value.cursor, retryAction.value.append)
 }
-function select(chatId: string) { restoreFocusOnClose = false; reset(); emit('select', chatId) }
+function select(chatId: string) { reset(); emit('select', chatId) }
 watch(() => [props.open, props.workspace, query.value] as const, ([open], previous) => {
   generation += 1
   clearTimeout(timer)
   if (!open) return
   if (previous && (previous[1] !== props.workspace || previous[2] !== query.value)) {
     items.value = []
+    shownQuery.value = ''
     nextCursor.value = null
     skippedLarge.value = false
     loading.value = false
@@ -161,14 +168,19 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
 onBeforeUnmount(() => clearTimeout(timer))
 watch(() => props.open, (open) => {
   if (open) {
-    restoreFocusOnClose = true
     const active = document.activeElement
     invokingElement = active instanceof HTMLElement && active !== document.body ? active : null
     return
   }
   const target = invokingElement
+  const focusedAtClose = document.activeElement
+  const focusWasInDialog = focusedAtClose instanceof Element && !!focusedAtClose.closest('.chat-search')
   invokingElement = null
-  if (restoreFocusOnClose && target) void nextTick(() => { if (target.isConnected) target.focus() })
+  reset()
+  if (target) void nextTick(() => {
+    const focused = document.activeElement
+    if (target.isConnected && (focused === document.body || (focusWasInDialog && focused === focusedAtClose))) target.focus()
+  })
 }, { flush: 'sync', immediate: true })
 </script>
 
@@ -176,6 +188,7 @@ watch(() => props.open, (open) => {
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
 .chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
 .chat-search-title { margin: 0; font-size: 1.1rem; }
+.chat-search-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .chat-search-help { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-base); }
 .chat-search-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .chat-search-field { position: relative; margin-top: var(--space-4); }
@@ -192,8 +205,8 @@ watch(() => props.open, (open) => {
 .chat-search-chip { padding: 0 var(--space-1); color: var(--fg2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; }
 .chat-search-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--fg2); font-size: var(--text-base); line-height: 1.45; }
 .chat-search-mark { padding: 0 1px; color: var(--fg); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
-.chat-search-actions { flex: 0 0 auto; display: flex; justify-content: flex-end; margin-top: var(--space-3); }
-.chat-search-close, .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
 </style>

@@ -54,10 +54,11 @@ function chat(id: string): ChatInfo {
 
 const mounted: VueWrapper[] = []
 
-function mountTwoPanes() {
+function mountTwoPanes(onStore?: (store: ReturnType<typeof useProjectStore>) => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
+  onStore?.(store)
   store.projects = [project]
   store.chats = [chat('chat-1'), chat('chat-2')]
   store.activeChatId = 'chat-1'
@@ -95,6 +96,24 @@ describe('two ChatPanels on screen', () => {
   afterEach(() => {
     for (const w of mounted.splice(0)) w.unmount()
     vi.restoreAllMocks()
+  })
+
+  it('registers each mounted composer and unregisters it on unmount', () => {
+    const cleanups: Array<ReturnType<typeof vi.fn>> = []
+    const seen: string[] = []
+    const { a, b } = mountTwoPanes(store => {
+      vi.spyOn(store, 'registerMountedChat').mockImplementation(id => {
+        seen.push(id)
+        const cleanup = vi.fn()
+        cleanups.push(cleanup)
+        return cleanup
+      })
+    })
+    expect(seen).toEqual(['chat-1', 'chat-2'])
+    a.unmount()
+    b.unmount()
+    mounted.length = 0
+    expect(cleanups.every(cleanup => cleanup.mock.calls.length === 1)).toBe(true)
   })
 
   it('each pane shows its own staged attachments', async () => {

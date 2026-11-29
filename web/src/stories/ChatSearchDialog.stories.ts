@@ -42,6 +42,18 @@ export const KeyboardDismissal: Story = {
   },
 }
 
+export const NoMatches: Story = {
+  parameters: { fixture: { routes: [route('POST', '/api/chats/search', () => json({ items: [], next_cursor: null, skipped_large_transcripts: false }))] } },
+  render: () => renderSearchDialog(),
+  play: async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Search chats' }))
+    await userEvent.type(screen.getByRole('combobox'), 'storybook query')
+    await waitFor(() => expect(screen.getByText('No matching chats.')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Ask Ciaobot to look' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+  },
+}
+
 const LONG_SNIPPET = '**Decision:** we shipped the [rollout plan](https://example.invalid/plan) after the review. '.repeat(6)
   + '1. Check the dashboards, then confirm the migration finished before the next window opens.'
 

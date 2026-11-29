@@ -9,6 +9,8 @@ import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import type { ChatInfo } from '../../lib/types'
+import { api } from '../../lib/api'
+import { readChatDraft } from '../../lib/chatDrafts'
 
 const openPicker = vi.hoisted(() => vi.fn())
 const shared = vi.hoisted(() => ({ read: vi.fn(), remove: vi.fn() }))
@@ -32,6 +34,21 @@ describe('HomeIntake', () => {
     shared.remove.mockReset().mockResolvedValue(undefined)
     vi.restoreAllMocks()
     window.history.replaceState({}, '', '/')
+  })
+
+  it('protects the mounted Home prompt and staged files from search-draft navigation', async () => {
+    const store = useProjectStore()
+    const wrapper = mount(HomeIntake)
+    expect(store.hasHomeDraft()).toBe(false)
+    await wrapper.get('#home-intake-prompt').setValue('Keep this')
+    expect(store.hasHomeDraft()).toBe(true)
+    await wrapper.get('#home-intake-prompt').setValue('')
+    const input = wrapper.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['x'], 'notes.txt')] })
+    await input.trigger('change')
+    expect(store.hasHomeDraft()).toBe(true)
+    wrapper.unmount()
+    expect(store.hasHomeDraft()).toBe(false)
   })
 
   it('stages an OS-shared file and text only after the user accepts, without sending', async () => {
@@ -476,6 +493,37 @@ describe('HomeIntake', () => {
     expect(store.pendingFilesFor('fresh')).toEqual([{ ref: 'drop_' + 'a'.repeat(32), name: 'brief.pdf' }])
     expect(wrapper.findAll('.home-intake-attachment')).toHaveLength(0)
     vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  it('sends Home text and attachments only to its own chat when search creation is pending', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let finish!: (value: unknown) => void
+    const post = vi.spyOn(api, 'post').mockImplementation((url: string) => {
+      if (url === '/api/projects/general/chats') {
+        if (!finish) return new Promise(resolve => { finish = resolve }) as never
+        return Promise.resolve({ chat_id: 'home', project_id: 'general', title: 'New Chat' }) as never
+      }
+      return Promise.resolve({}) as never
+    })
+    store.registerWorkspaceSwitchGuard(async () => false)
+    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(['image'])
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const search = store.createChat('general', 'Find saved chats', 'search draft', undefined, { requireNew: true, shouldOpen: () => false })
+    const wrapper = mount(HomeIntake)
+    const shot = new File(['image'], 'shot.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [shot] } })
+    await wrapper.get('#home-intake-prompt').setValue('Home message')
+    await wrapper.get('form').trigger('submit')
+    expect(send).not.toHaveBeenCalled()
+    finish({ chat_id: 'search', project_id: 'general', title: 'Find saved chats' })
+    await search
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('home', 'Home message'))
+    expect(upload).toHaveBeenCalledWith('home', [shot])
+    expect(readChatDraft('search')).toBe('search draft')
+    expect(post.mock.calls.filter(([url]) => url === '/api/projects/general/chats')).toHaveLength(2)
     wrapper.unmount()
   })
 

@@ -336,6 +336,8 @@ watch(() => store.projects, () => {
 // ── Attachments ──────────────────────────────────────────────────────
 type StagedItem = { id: number; name: string; image: boolean; file?: File; grantId?: string }
 const staged = ref<StagedItem[]>([])
+const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value)
+onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dragOver = ref(false)
 let stagedSeq = 0

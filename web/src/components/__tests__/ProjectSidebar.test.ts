@@ -200,9 +200,84 @@ describe('ProjectSidebar chat actions', () => {
     expect(row.find('.nav-item-icon svg').exists()).toBe(true)
     expect(row.get('.nav-item-label').text()).toBe('Search chats')
     expect(wrapper.find('.sidebar-search-button').exists()).toBe(false)
-    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(false)
+    expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
     await row.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('opens a separate unsent search draft in the owning workspace', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch "notes"', 'personal')
+    await flushPromises()
+    expect(create).toHaveBeenCalledOnce()
+    expect(create.mock.calls[0][0]).toBe('project-1')
+    expect(create.mock.calls[0][2]).toContain(JSON.stringify('launch "notes"'))
+    expect(create.mock.calls[0][2]).toContain('ciao chat list')
+    expect(create.mock.calls[0][2]).toContain('ciao chat get')
+    expect(create.mock.calls[0][4]?.requireNew).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('invalidates a pending draft opening after a workspace change, even if switched back', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    let finish!: (value: never) => void
+    const create = vi.spyOn(store, 'createChat').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    const shouldOpen = create.mock.calls[0][4]!.shouldOpen!
+    expect(shouldOpen()).toBe(true)
+    store.activeWorkspace = 'work'
+    store.activeWorkspace = 'personal'
+    expect(shouldOpen()).toBe(false)
+    finish({ chat_id: 'saved' } as never)
+    await flushPromises()
+    expect(store.activeWorkspace).toBe('personal')
+    wrapper.unmount()
+  })
+
+  it('keeps the search dialog open when draft creation fails', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    vi.spyOn(store, 'createChat').mockRejectedValue(new Error('offline'))
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('askBusy')).toBe(false)
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('askError')).toContain('Try again')
+    wrapper.unmount()
+  })
+
+  it('does not navigate away from a Home draft or staged attachments', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const unregister = store.registerHomeDraftGuard(() => true)
+    const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    await flushPromises()
+    expect(create).toHaveBeenCalledOnce()
+    expect(create.mock.calls[0][4]!.shouldOpen!()).toBe(false)
+    unregister()
     wrapper.unmount()
   })
 

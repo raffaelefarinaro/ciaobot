@@ -515,6 +515,28 @@ export const useProjectStore = defineStore('projects', () => {
   // existence right as the panel switched to it. Keying the pending promise
   // by project makes a second call join the first instead of double-posting.
   const pendingChatCreations: Record<string, Promise<ChatInfo>> = {}
+  const isolatedChatCreations = new Set<string>()
+  // A chat created for an attended draft whose local write failed. Only this
+  // browser-created shell is eligible for retry; never overwrite another draft.
+  const unsavedAttendedChats = new Map<string, ChatInfo>()
+  const mountedChats = new Map<string, number>()
+  function registerMountedChat(chatId: string): () => void {
+    mountedChats.set(chatId, (mountedChats.get(chatId) ?? 0) + 1)
+    return () => {
+      const remaining = (mountedChats.get(chatId) ?? 1) - 1
+      if (remaining) mountedChats.set(chatId, remaining)
+      else mountedChats.delete(chatId)
+    }
+  }
+  // Home's unsent prompt and staged files live in its mounted composer.
+  const homeDraftGuards = new Set<() => boolean>()
+  function registerHomeDraftGuard(guard: () => boolean): () => void {
+    homeDraftGuards.add(guard)
+    return () => { homeDraftGuards.delete(guard) }
+  }
+  function hasHomeDraft(): boolean {
+    return [...homeDraftGuards].some(guard => guard())
+  }
   const chatMutationQueues = new Map<string, Promise<unknown>>()
   const pendingChatModeWrites = ref<Record<string, number>>({})
 
@@ -2891,40 +2913,91 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
-    if (pending) return pending
+    if (pending) {
+      if (options?.requireNew) throw new Error('A chat is already opening in this project. Try again.')
+      if (isolatedChatCreations.has(projectId)) {
+        await pending.catch(() => undefined)
+        return createChat(projectId, title, seedDraft, runtime, options)
+      }
+      return pending
+    }
 
+    if (options?.requireNew) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
         // A runtime override (home's model picker) rides the create call; the
         // server otherwise starts the chat on the workspace default.
         const readStart = chatReadStart()
-        const c = await api.post<ChatInfo>(
+        const partial = options?.requireNew ? unsavedAttendedChats.get(projectId) : undefined
+        if (partial) {
+          // Check both server and current local state. Never seed a mounted
+          // composer: it has already read its draft and may contain unsaved text.
+          const id = partial.chat_id
+          const matches = (chat: ChatInfo | undefined) => !!chat && !!partial.created_at && partial.title === title
+            && chat.chat_id === id && chat.project_id === projectId
+            && chat.created_at === partial.created_at && chat.title === partial.title
+            && chat.archived === false && chat.session_id === '' && partial.session_id === ''
+            && (chat.user_turn_count ?? 0) === 0
+            && (chat.last_activity_at ?? '') === (partial.last_activity_at ?? '')
+          const unchangedLocally = () => matches(chats.value.find(chat => chat.chat_id === id))
+            && activeChatId.value !== id && besideChatId.value !== id && !mountedChats.has(id)
+            && !readChatDraft(id) && !(messages.value[id]?.length)
+            && !annotations.hasStagedAttachments(id)
+            && !streaming.value[id] && !projectStreaming.value[id]
+          const changed = () => new Error('The unfinished chat has changed; its draft was not replaced.')
+          // Yield so finally cannot run before the in-flight entry is installed.
+          await Promise.resolve()
+          if (!unchangedLocally()) throw changed()
+          const encoded = encodeURIComponent(id)
+          const remote = await api.get<ChatInfo>(`/api/chats/${encoded}`)
+          const history = await api.get<unknown>(`/api/chats/${encoded}/messages?limit=1`)
+          const empty = Array.isArray(history) ? history.length === 0
+            : !!history && typeof history === 'object'
+              && Array.isArray((history as { items?: unknown }).items)
+              && (history as { items: unknown[] }).items.length === 0
+              && (history as { total?: unknown }).total === 0
+          if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
+        }
+        const c = partial ?? await api.post<ChatInfo>(
           `/api/projects/${projectId}/chats`,
           runtime ? { title, model: runtime.model, provider: runtime.provider } : { title },
         )
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
         // the ID-aware helper instead of pushing a possible duplicate.
-        replaceChat(c, readStart)
-        messages.value[c.chat_id] = []
+        if (!partial) {
+          replaceChat(c, readStart)
+          messages.value[c.chat_id] = []
+        }
         // Write before switching: ChatPanel reads the draft once at mount, so
         // this must already be in storage before the new panel mounts below.
         if (seedDraft) {
           const seedWorkspace = projects.value.find(p => p.project_id === projectId)?.workspace
             ?? activeWorkspace.value
           writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
+          if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
+            unsavedAttendedChats.set(projectId, { ...c })
+            throw new Error('Could not save the draft on this device. Try again.')
+          }
+          if (partial) unsavedAttendedChats.delete(projectId)
         }
-        // We just created it, so there is no history to fetch.
-        switchChat(c.chat_id, { skipHistory: true })
+        // A retried shell may have changed elsewhere; reload its history.
+        if (options?.shouldOpen) {
+          await switchChat(c.chat_id, { skipHistory: !partial, shouldOpen: options.shouldOpen })
+        } else {
+          void switchChat(c.chat_id, { skipHistory: true })
+        }
         return c
       } finally {
         delete creatingChatProjectIds.value[projectId]
         delete pendingChatCreations[projectId]
+        isolatedChatCreations.delete(projectId)
       }
     })()
     pendingChatCreations[projectId] = promise
@@ -4253,18 +4326,22 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function switchChat(
     chatId: string,
-    opts?: { skipHistory?: boolean },
+    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
   ) {
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     if (!(await ensureWorkspaceForChat(chatId))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Ask the same guards that veto a workspace switch before anything moves.
     // A guard belongs to a surface holding a draft it cannot save — the task
     // overlay is the first — and refusing here is what keeps that draft's view
     // intact: the URL stays, so the chat under it must stay too.
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Always sync URL, even if activeChatId already matches (we may have
     // landed here from /settings or /schedules where the chat route isn't
     // currently active).
     const { router } = await import('../router')
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     const currentRoute = router.currentRoute.value
     const currentRouteChatId = currentRoute.params.chatId
     if (currentRouteChatId !== chatId) {
@@ -7216,7 +7293,7 @@ export const useProjectStore = defineStore('projects', () => {
     generalProject,
     createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
-    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, openChatFromDeepLink, ensureWorkspaceForChat,
+    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
