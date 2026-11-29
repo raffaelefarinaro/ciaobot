@@ -134,6 +134,19 @@ def test_migration_page_exists_and_is_linked() -> None:
     assert "migrate.html" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("relative", ["site/migrate.html", "skills/ciao-release-notes/SKILL.md"])
+def test_schedule_background_guidance_describes_follow_up_boundary(relative: str) -> None:
+    text = " ".join((ROOT / relative).read_text(encoding="utf-8").lower().split())
+    assert "tracked background subagents" in text
+    assert "30 minutes" in text
+    assert "background shells" in text
+    assert "do not delay" in text
+    assert "error" in text
+    assert "chat is kept" in text
+    assert "turn's own reply" not in text
+    assert "archived first" not in text
+
+
 def test_old_guide_redirects_to_the_migration_page() -> None:
     guide = (ROOT / "site/guide.html").read_text(encoding="utf-8")
     assert 'http-equiv="refresh"' in guide
