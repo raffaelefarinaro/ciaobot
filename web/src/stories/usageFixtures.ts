@@ -1,4 +1,5 @@
-import { STATS_RANGES, normalizeUsageStats } from '../lib/usageStats'
+import { normalizeUsageStats } from '../lib/usageStats'
+import { STATS_RANGES } from '../lib/usageRanges'
 import type { StatsRange } from '../lib/usageStats'
 
 export const usageWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
@@ -12,7 +13,7 @@ const DAY_ROWS = Array.from({ length: 364 }, (_, i) => {
 export function syntheticUsageRaw(workspace: string, range: StatsRange) {
   const totalsScale = workspace === 'storybook-beta' ? 0.6 : 1
   return {
-    range_days: range,
+    range_days: typeof range === 'number' ? range : 1,
     generated_at: '2026-11-09T10:00:00Z',
     totals: {
       chats_opened: Math.round(248 * totalsScale),

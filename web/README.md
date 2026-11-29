@@ -1,5 +1,17 @@
 # PWA frontend
 
+Usage offers Today and Yesterday as local calendar days, plus the existing rolling
+ranges; comparisons use the preceding calendar day or equally long period.
+Its activity heatmap remains a fixed 52-week window. Chats and messages include
+recorded schedule, loop and webhook turns. The Changes feed is not a complete
+application receipt ledger, so Usage does not invent Memory & Skills counts.
+Queue integration needs a durable, workspace-scoped receipt for each committed
+application: stable idempotent operation ID, committed timestamp and outcome,
+target kind and create/improve action, actor (Care or person/other), and the
+source Queue item when known. Record success only after the change commits;
+retries must reuse the operation ID. Unknown provenance stays unknown, and
+coverage must be identified so missing historical receipts are not reported as zero.
+
 The sidebar's **Search chats** dialog searches saved titles and visible transcript text in the selected workspace. It sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on each row, and opens archived results through the existing read-only chat flow. Search results are fetched a page at a time.
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.

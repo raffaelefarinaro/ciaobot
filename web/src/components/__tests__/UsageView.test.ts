@@ -48,7 +48,7 @@ describe('UsageView', () => {
     expect(tiles).toHaveLength(7)
     expect(wrapper.findAll('.usage-kpi-label').map(l => l.text())).toEqual([
       'Chats opened', 'Messages sent', 'Chats archived',
-      'Tasks completed', 'Projects worked on', 'Automation runs', 'Tokens processed',
+      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed',
     ])
     expect(tiles[0].find('.usage-kpi-value').text()).toBe('248')
     expect(tiles[0].find('.usage-kpi-delta').text()).toBe('+18% vs previous 30 days')
@@ -72,7 +72,7 @@ describe('UsageView', () => {
     expect(wrapper.find('.usage-kpi-value').exists()).toBe(false)
     expect(wrapper.find('.usage-breakdown').exists()).toBe(false)
     // The range picker stays usable while the numbers load.
-    expect(wrapper.findAll('[role="group"][aria-label="Range"] button')).toHaveLength(4)
+    expect(wrapper.findAll('[role="group"][aria-label="Range"] button')).toHaveLength(6)
     expect(wrapper.find('.page-main').attributes('aria-busy')).toBe('true')
     expect(wrapper.find('.spinner, [role="progressbar"]').exists()).toBe(false)
   })
@@ -89,22 +89,39 @@ describe('UsageView', () => {
     expect(wrapper.find('.usage-kpi-delta').exists()).toBe(false)
   })
 
-  it('offers four pressed toggles and reloads on a new range', async () => {
+  it('offers calendar and rolling ranges and reloads on a new range', async () => {
     get.mockResolvedValueOnce(SAMPLE)
     const wrapper = mountView()
     await flushPromises()
 
     const buttons = wrapper.findAll('[role="group"][aria-label="Range"] button')
-    expect(buttons.map(b => b.text())).toEqual(['7 days', '30 days', '90 days', 'Year'])
-    expect(buttons.map(b => b.attributes('aria-pressed'))).toEqual(['false', 'true', 'false', 'false'])
+    expect(buttons.map(b => b.text())).toEqual(['Today', 'Yesterday', '7 days', '30 days', '90 days', 'Year'])
+    expect(buttons.map(b => b.attributes('aria-pressed'))).toEqual(['false', 'false', 'false', 'true', 'false', 'false'])
 
     const second = deferred<typeof SAMPLE>()
     get.mockReturnValueOnce(second.promise)
-    await buttons[2].trigger('click')
+    await buttons[4].trigger('click')
     expect(get).toHaveBeenLastCalledWith('/api/stats?workspace=personal&range=90')
-    expect(buttons[2].attributes('aria-pressed')).toBe('true')
-    expect(buttons[1].attributes('aria-pressed')).toBe('false')
+    expect(buttons[4].attributes('aria-pressed')).toBe('true')
+    expect(buttons[3].attributes('aria-pressed')).toBe('false')
     expect(wrapper.findAll('.usage-kpi-value').every(v => v.text() === '—')).toBe(true)
+  })
+
+  it('requests calendar days and labels each comparison and chart', async () => {
+    get.mockResolvedValue(SAMPLE)
+    const wrapper = mountView()
+    await flushPromises()
+    const buttons = wrapper.findAll('[role="group"][aria-label="Range"] button')
+    await buttons[0].trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/api/stats?workspace=personal&range=today')
+    expect(wrapper.text()).toContain('vs yesterday')
+    expect(wrapper.text()).toContain('Messages sent, today.')
+    await buttons[1].trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/api/stats?workspace=personal&range=yesterday')
+    expect(wrapper.text()).toContain('vs the day before yesterday')
+    expect(wrapper.text()).toContain('Messages sent, yesterday.')
   })
 
   it('ignores a response for a range that is no longer selected', async () => {
