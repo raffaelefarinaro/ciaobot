@@ -763,9 +763,10 @@ heading bars and project indentation as the loaded sidebar.
   file picker directly; the [native bridge](../mac/docs/reference.md) and
   [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
   An in-place chip labels that no copy was made and names an outside path in
-  its tooltip; a successful in-place attachment raises no toast. Reading an
-  outside path still follows the chat's permission mode; use the specific
-  secrets-folder notice for known credential folders.
+  its tooltip; an ordinary successful in-place attachment raises no toast, and
+  the credentials-folder warning still does. Reading an outside path still
+  follows the chat's permission mode; use the specific secrets-folder notice
+  for known credential folders.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
   work rather than timing it: `knownPathRulesBuildCount()` says how often the
