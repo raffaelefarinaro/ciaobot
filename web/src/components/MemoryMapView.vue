@@ -569,7 +569,6 @@ function handleDetailDrag(e: MouseEvent) {
   // Keep the canvas backing store in sync while dragging, not only on release —
   // otherwise the canvas stays stretched at the old W/H until mouseup.
   resizeCanvas()
-  requestRedraw()
 }
 function stopDetailDrag() {
   if (!isDraggingDetail.value) return
@@ -581,7 +580,6 @@ function stopDetailDrag() {
   // Resizing the panel changes the canvasWrap width; re-measure the canvas and
   // re-draw at the new size so it doesn't stay stretched or clipped.
   resizeCanvas()
-  requestRedraw()
 }
 
 // The canvas paints with literal colours while the rest of the app switches
@@ -682,7 +680,7 @@ watch(() => mm.focusSignal.seq, () => {
   if (!n) return
   const magnify = mm.focusSignal.magnify && zoomRatio() < FOCUS_ZOOM_RATIO
   const scale = magnify
-    ? clampScale((fitScale.value || DEFAULT_SCALE) * FOCUS_ZOOM_RATIO)
+    ? clampCameraScale((fitScale.value || DEFAULT_SCALE) * FOCUS_ZOOM_RATIO)
     : camera.scale
   const [x, y] = placedPosition(n)
   flyTo({ x: -x * scale, y: -y * scale, scale })
@@ -710,16 +708,51 @@ let coolingStartedAt = 0
 let W = 0
 let H = 0
 const camera = reactive({ x: 0, y: 0, scale: 1 })
-const dpr = window.devicePixelRatio || 1
+const initialDpr = window.devicePixelRatio || 1
+let dpr = initialDpr
+let resolutionQuery: MediaQueryList | undefined
+
+function observeResolution() {
+  resolutionQuery?.removeEventListener('change', resizeCanvas)
+  // A display or browser pixel-ratio change can leave the CSS box unchanged,
+  // in which case the ResizeObserver alone won't report it.
+  resolutionQuery = window.matchMedia?.(`(resolution: ${dpr}dppx)`)
+  resolutionQuery?.addEventListener('change', resizeCanvas)
+}
+
+function scaleCamera(state: CameraState, ratio: number): CameraState {
+  return { x: state.x * ratio, y: state.y * ratio, scale: state.scale * ratio }
+}
 
 function resizeCanvas() {
-  if (!canvasEl.value || !canvasWrap.value) return
+  const canvas = canvasEl.value
+  if (!canvas || !canvasWrap.value) return
+  const nextDpr = window.devicePixelRatio || 1
+  if (nextDpr !== dpr) {
+    // The camera uses device pixels. Keep the same CSS-space geometry and
+    // carry any in-flight zoom or focus animation to the new backing scale.
+    const ratio = nextDpr / dpr
+    dpr = nextDpr
+    applyCamera(scaleCamera(camera, ratio))
+    fitScale.value *= ratio
+    if (camTween) {
+      camTween.from = scaleCamera(camTween.from, ratio)
+      camTween.to = scaleCamera(camTween.to, ratio)
+    }
+    observeResolution()
+  }
   const w = canvasWrap.value.clientWidth
   const h = canvasWrap.value.clientHeight
-  W = canvasEl.value.width = w * dpr
-  H = canvasEl.value.height = h * dpr
-  canvasEl.value.style.width = w + 'px'
-  canvasEl.value.style.height = h + 'px'
+  W = Math.round(w * dpr)
+  H = Math.round(h * dpr)
+  canvas.style.width = w + 'px'
+  canvas.style.height = h + 'px'
+  if (canvas.width === W && canvas.height === H) return
+  // Setting either backing dimension erases the bitmap. Once the layout
+  // settles, only an explicit repaint can put it back.
+  if (canvas.width !== W) canvas.width = W
+  if (canvas.height !== H) canvas.height = H
+  if (!animRafId) requestRedraw()
 }
 // A fixed default zoom can't stay correct: the layout's extent depends on how
 // many notes are visible and how hub-heavy they are, so one hardcoded number
@@ -731,6 +764,10 @@ const fitScale = ref(DEFAULT_SCALE)
 /** 1 = graph exactly framed; 2 = zoomed to twice that. */
 function zoomRatio(): number {
   return camera.scale / (fitScale.value || DEFAULT_SCALE)
+}
+function clampCameraScale(scale: number): number {
+  const density = dpr / initialDpr
+  return clampScale(scale / density) * density
 }
 /** @param animate Ease there instead of cutting — for the reset control, where
  * the user is asking to go back to a view they have seen and the tween is what
@@ -748,9 +785,10 @@ function fitCamera(animate = false) {
       { id: '', x: labelX + labelWidth / 2, y: labelY, degree: 0, vx: 0, vy: 0 },
     ]),
   ] : simNodes
-  const target = clusterPlacements.length
-    ? fitCameraFor(points, Math.max(0, W - 24 * dpr), Math.max(0, H - 72 * dpr))
-    : fitCameraFor(points, W, H)
+  const density = dpr / initialDpr
+  const width = clusterPlacements.length ? Math.max(0, W - 24 * dpr) : W
+  const height = clusterPlacements.length ? Math.max(0, H - 72 * dpr) : H
+  const target = scaleCamera(fitCameraFor(points, width / density, height / density), density)
   // Remember what "fully zoomed out" means for this particular graph, so the
   // label thresholds can be expressed as "how far in has the user zoomed from
   // the framed view" instead of absolute scale values. Absolute thresholds
@@ -772,7 +810,7 @@ function resetCamera(animate = false) {
   fitCamera(animate)
 }
 function zoom(factor: number) {
-  flyTo({ x: camera.x, y: camera.y, scale: clampScale(camera.scale * factor) }, ZOOM_TWEEN_MS)
+  flyTo({ x: camera.x, y: camera.y, scale: clampCameraScale(camera.scale * factor) }, ZOOM_TWEEN_MS)
 }
 
 // ---------- camera tween + arrival pulse ----------
@@ -860,6 +898,7 @@ function attachCanvas() {
   ro = new ResizeObserver(() => resizeCanvas())
   ro.observe(canvasWrap.value)
   resizeCanvas()
+  observeResolution()
   // Every (re)attachment is a fresh graph (initial load, or a workspace
   // switch since the canvas is torn down and rebuilt for each).
   refreshSimNodes()
@@ -923,6 +962,8 @@ watch(canvasEl, (el) => {
     ctx = null
     ro?.disconnect()
     ro = null
+    resolutionQuery?.removeEventListener('change', resizeCanvas)
+    resolutionQuery = undefined
     if (rafId) cancelAnimationFrame(rafId)
     if (redrawRafId) cancelAnimationFrame(redrawRafId)
     if (animRafId) cancelAnimationFrame(animRafId)
@@ -1009,7 +1050,7 @@ function stepGroups(cooling: number): number {
 
 function paintedRadius(node: MemoryGraphNode): number {
   const clustered = clusterPlacements.length > 0
-  const scale = clustered ? camera.scale / dpr : camera.scale
+  const scale = camera.scale / dpr * (clustered ? 1 : initialDpr)
   return nodeRadius(node) * dpr * Math.max(clustered ? 0.45 : 0.7, Math.min(1.6, scale))
 }
 
@@ -1510,7 +1551,7 @@ function onWheel(e: WheelEvent) {
   const sy = (e.clientY - rect.top) * dpr
   const [wx, wy] = screenToWorld(sx, sy)
   const delta = -e.deltaY * 0.0012
-  const newScale = clampScale(camera.scale * (1 + delta))
+  const newScale = clampCameraScale(camera.scale * (1 + delta))
   if (newScale === camera.scale) return
   // Keep the world point under the cursor fixed while the scale changes.
   camera.scale = newScale
@@ -1822,6 +1863,7 @@ onBeforeUnmount(() => {
   pulse = null
   gesture.cancel()
   ro?.disconnect()
+  resolutionQuery?.removeEventListener('change', resizeCanvas)
   window.removeEventListener('mousemove', handleDetailDrag)
   window.removeEventListener('mouseup', stopDetailDrag)
   window.removeEventListener('resize', onResizeNarrow)
