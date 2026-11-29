@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 from typing import Iterator, Literal, TypedDict
 from urllib.parse import unquote
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
+
 from ciao import shared_brain, vault_index
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.os_support import folder_io
-from ciao.vault_links import MARKDOWN_LINK_RE, is_escaped, is_link_start
 
 MAX_SHARED_NOTES = 96
 MAX_OWN_NOTES = 192
@@ -27,13 +29,11 @@ MAX_FRONTMATTER_CHARS = 8192
 MAX_LINK_LINE_CHARS = 2048
 MAX_PATH_CHARS = 512
 MAX_IGNORE_RULES = 64
+MAX_GIT_CONFIG_BYTES = 32 * 1024
 MAX_EDGES = 192
 MAX_CITATIONS = 192
 _SUFFIXES = (".md", ".markdown")
-_UNSAFE_PATH = re.compile(r"[\x00-\x1f\x7f\\]")
-_SOURCE_LINE = re.compile(r" {0,3}(?:[-*] )?Source: (?P<code>`(?P<ref>[^`\n]+)`)[ \t]*")
-_FENCE_LINE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_BACKTICKS = re.compile(r"`+")
+_MARKDOWN = MarkdownIt("commonmark", {"html": True, "linkify": False})
 
 
 class Edge(TypedDict):
@@ -84,6 +84,115 @@ class Scan:
     files: int = 0
 
 
+def _absolute_parts(path: Path) -> tuple[str, ...]:
+    if not path.is_absolute() or ".." in path.parts or path.anchor != "/":
+        raise ValueError("expected a canonical absolute folder")
+    return path.parts[1:]
+
+
+def _casefolded(path: Path) -> tuple[str, ...]:
+    return tuple(unicodedata.normalize("NFC", part.casefold()) for part in path.parts)
+
+
+@dataclass(frozen=True)
+class ProtectedRoots:
+    paths: tuple[tuple[str, ...], ...]
+    roots: frozenset[folder_io.DirectoryIdentity]
+    ancestors: frozenset[folder_io.DirectoryIdentity]
+
+    def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...]) -> None:
+        folded = _casefolded(path)
+        if (
+            any(folded[:len(protected)] == protected or protected[:len(folded)] == folded
+                for protected in self.paths)
+            or ancestry[0] in self.ancestors
+            or not self.roots.isdisjoint(ancestry)
+        ):
+            raise ValueError("shared folder overlaps a protected root")
+
+
+def _protected_roots(config: CiaoConfig, registration: ConnectedRegistration) -> ProtectedRoots:
+    # Only the pinned registry is authority. Include raw and resolved spellings
+    # for every root, including one newly registered by another engine process.
+    paths = {config.workspace_root, config.vault_root, Path(config.state_path).parent}
+    for workspace in (registration.workspaces or {}).values():
+        root = Path(workspace.vault_root).expanduser()
+        if root.is_absolute():
+            paths.add(root)
+        else:
+            paths.add(config.workspace_root / root)
+            if len(root.parts) == 1:
+                paths.add(config.vault_root / root)
+    try:
+        resolved = {path.resolve() for path in paths}
+    except RuntimeError as exc:
+        raise ValueError("could not resolve protected roots") from exc
+    roots: set[folder_io.DirectoryIdentity] = set()
+    ancestors: set[folder_io.DirectoryIdentity] = set()
+    for path in resolved:
+        try:
+            fd, chain = folder_io.open_chain("/", (*_absolute_parts(path), "."))
+        except FileNotFoundError:
+            continue
+        try:
+            ancestry = folder_io.directory_ancestry(fd)
+            if ancestry != tuple(reversed(chain)):
+                raise ValueError("protected root changed")
+            roots.add(ancestry[0])
+            ancestors.update(ancestry)
+        finally:
+            os.close(fd)
+    return ProtectedRoots(tuple(sorted(map(_casefolded, paths | resolved))), frozenset(roots), frozenset(ancestors))
+
+
+@dataclass(frozen=True)
+class Directory:
+    fd: int
+    parts: tuple[str, ...]
+    chain: tuple[folder_io.DirectoryIdentity, ...]
+    mount: int
+    protected: frozenset[folder_io.DirectoryIdentity] = frozenset()
+
+    def verify(self) -> None:
+        folder_io.revalidate_chain("/", (*self.parts, "."), list(self.chain))
+        if folder_io.directory_ancestry(self.fd) != self.chain[::-1]:
+            raise folder_io.FolderChanged("directory moved out of its approved ancestry")
+
+    def child(self, name: str, expected: os.stat_result) -> Directory:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=self.fd)
+        try:
+            identity = folder_io.DirectoryIdentity.from_stat(os.fstat(fd))
+            if not identity.matches(expected) or folder_io.mount_identity(fd) != self.mount or identity in self.protected:
+                raise folder_io.FolderChanged("directory changed or crosses a filesystem")
+            child = Directory(fd, (*self.parts, name), (*self.chain, identity), self.mount, self.protected)
+            child.verify()
+        except BaseException:
+            os.close(fd)
+            raise
+        return child
+
+    def read(self, name: str, expected: os.stat_result, limit: int) -> bytes:
+        identity = folder_io.DirectoryIdentity.from_stat(expected)
+
+        def validate(fd: int, opened: os.stat_result) -> None:
+            if (
+                not identity.matches(opened) or opened.st_nlink != 1 or opened.st_size > limit
+                or folder_io.mount_identity(fd) != self.mount or folder_io.is_dataless(opened)
+            ):
+                raise OSError("file is not a single-link note within the approved directory")
+            self.verify()
+
+        raw, _ = folder_io.read_regular(self.fd, name, limit + 1, validate_open=validate)
+        self.verify()
+        named = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        if (
+            not identity.matches(named) or named.st_nlink != 1 or len(raw) > limit
+            or named.st_ctime_ns != expected.st_ctime_ns
+        ):
+            raise OSError("file changed while reading")
+        return raw
+
+
 def _opaque_id(kind: str, scope: str, relative: str = "") -> str:
     digest = hashlib.sha256(f"{scope}\0{relative}".encode(errors="surrogatepass")).hexdigest()
     return f"{kind}:{digest}"
@@ -91,7 +200,8 @@ def _opaque_id(kind: str, scope: str, relative: str = "") -> str:
 
 def _path_parts(value: str) -> list[str]:
     parts = value.split("/")
-    return parts if not (_UNSAFE_PATH.search(value) or any(p in {"", ".", ".."} for p in parts)) else []
+    unsafe = any(ord(char) < 32 or char in "\\\x7f" for char in value)
+    return parts if not (unsafe or any(p in {"", ".", ".."} for p in parts)) else []
 
 
 def _display(value: str, limit: int) -> str:
@@ -109,67 +219,47 @@ def _related(metadata: dict) -> list[str]:
     return refs
 
 
-def _prose_lines(body: str) -> Iterator[str]:
-    fence = ""
-    for line in body.split("\n"):
-        line = line.removesuffix("\r")
-        match = _FENCE_LINE.fullmatch(line)
-        if fence:
-            if match and match[1].startswith(fence) and not match[2].strip():
-                fence = ""
-                yield ""
-        elif match:
-            fence = match[1]
-            yield ""
-        elif not line.startswith(("    ", "\t")):
-            yield line if line.strip() else ""
-
-
-def _inline_code_spans(prose: str) -> Iterator[tuple[int, int]]:
-    # CommonMark pairs backtick runs of exactly the same length, even across
-    # lines. Look up the next matching run in one pass instead of rescanning.
-    runs = list(_BACKTICKS.finditer(prose))
-    next_run: dict[int, int] = {}
-    partners: dict[int, int] = {}
-    for index in reversed(range(len(runs))):
-        width = len(runs[index][0])
-        if width in next_run:
-            partners[index] = next_run[width]
-        next_run[width] = index
-    index = 0
-    while index < len(runs):
-        closing = partners.get(index)
-        run = runs[index]
-        if closing is not None and not is_escaped(prose, run.start()):
-            yield run.start(), runs[closing].end()
-            index = closing + 1
-        else:
-            index += 1
-
-
-def _body_refs(body: str, scan: Scan) -> tuple[list[str], list[str]]:
+def _markdown_details(body: str, scan: Scan) -> tuple[str, list[str], list[str]]:
+    heading = ""
     destinations: list[str] = []
     citations: list[str] = []
-    for prose in "\n".join(_prose_lines(body)).split("\n\n"):
-        spans = dict(_inline_code_spans(prose))
-        # Mask the code while preserving line and source positions. The lone
-        # exception is an explicitly labelled citation whose span is its own.
-        masked = list(prose)
-        for start, end in spans.items():
-            masked[start:end] = (char if char == "\n" else " " for char in prose[start:end])
-        offset = 0
-        for original, line in zip(prose.split("\n"), "".join(masked).split("\n"), strict=True):
-            if len(line) > MAX_LINK_LINE_CHARS:
-                scan.truncated = True
+    # Tokenize the intact document: dropping a long line before block parsing
+    # can remove a fence or comment opener and turn its contents into examples.
+    tokens = _MARKDOWN.parse(body)
+    for index, token in enumerate(tokens):
+        if token.type != "inline" or not token.children:
+            continue
+        parts = token.children
+        if index and tokens[index - 1].type == "heading_open" and tokens[index - 1].tag == "h1" and not heading:
+            heading = "".join(part.content for part in parts if part.type in {"text", "code_inline", "image"})
+        if any(len(line) > MAX_LINK_LINE_CHARS for line in token.content.split("\n")):
+            scan.truncated = True
+            continue
+        # A Source line is a text label followed by exactly one inline code
+        # token. An actual Markdown link can contain code in its label.
+        line_parts: list[Token] = []
+        for part in parts:
+            if part.type == "link_open" and part.markup != "autolink":
+                href = part.attrGet("href")
+                if isinstance(href, str):
+                    destinations.append(href)
+            if part.type in {"softbreak", "hardbreak"}:
+                _source_citation(line_parts, citations)
+                line_parts = []
             else:
-                source = _SOURCE_LINE.fullmatch(original)
-                if source is not None and spans.get(offset + source.start("code")) == offset + source.end("code"):
-                    citations.append(source["ref"])
-                for match in MARKDOWN_LINK_RE.finditer(line):
-                    if is_link_start(line, match.start()) and original[match.start():match.end()] == match[0]:
-                        destinations.append(match["angle"] or match["bare"] or "")
-            offset += len(line) + 1
-    return destinations, citations
+                line_parts.append(part)
+        _source_citation(line_parts, citations)
+    return heading, destinations, citations
+
+
+def _source_citation(parts: list[Token], citations: list[str]) -> None:
+    if len(parts) == 3 and parts[-1].type == "text" and not parts[-1].content.strip():
+        parts = parts[:-1]
+    if (
+        len(parts) == 2 and parts[0].type == "text" and parts[0].content == "Source: "
+        and parts[1].type == "code_inline"
+    ):
+        citations.append(parts[1].content)
 
 
 def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> Note | None:
@@ -183,7 +273,8 @@ def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> N
                 metadata = vault_index._parse_frontmatter(text)
             except (RecursionError, ValueError, TypeError):
                 scan.truncated = True
-    heading = vault_index._first_h1(text)
+    body = text[frontmatter.end():] if frontmatter else text
+    heading, destinations, citations = _markdown_details(body, scan)
     if own and not (metadata or heading):
         return None
     title = next(
@@ -192,25 +283,21 @@ def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> N
         heading or path.stem,
     )
     kind = metadata.get("type")
-    body = text[frontmatter.end():] if frontmatter else text
-    destinations, citations = _body_refs(body, scan)
     return Note(
         node_id, _display(title, 160), (_display(kind, 48) or "note") if isinstance(kind, str) else "note",
         _related(metadata), destinations, citations,
     )
 
 
-def _ignore_rules(root_fd: int) -> vault_index.VaultIgnore:
+def _ignore_rules(root: Directory) -> vault_index.VaultIgnore:
     try:
         name = vault_index.VAULT_IGNORE_FILE
-        info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        info = os.stat(name, dir_fd=root.fd, follow_symlinks=False)
     except FileNotFoundError:
         return vault_index.VaultIgnore()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES:
         raise ValueError("invalid ignore file")
-    raw, opened = folder_io.read_regular(root_fd, name, MAX_FILE_BYTES + 1)
-    if opened.st_nlink != 1 or opened.st_size > MAX_FILE_BYTES or len(raw) > MAX_FILE_BYTES:
-        raise ValueError("invalid ignore file")
+    raw = root.read(name, info, MAX_FILE_BYTES)
     rules: list[vault_index._IgnoreRule] = []
     for line in raw.decode("utf-8-sig").splitlines():
         line = line.strip()
@@ -228,9 +315,11 @@ def _ignore_rules(root_fd: int) -> vault_index.VaultIgnore:
 
 
 def _scan_directory(
-    fd: int, prefix: Path, scan: Scan, limit: int, lifetime: str,
+    directory: Directory, prefix: Path, scan: Scan, limit: int, lifetime: str,
     own_prefix: Path | None, ignore: vault_index.VaultIgnore,
 ) -> None:
+    directory.verify()
+    fd = directory.fd
     remaining = MAX_ENTRIES - scan.entries
     with os.scandir(fd) as entries:
         names = [entry.name for entry in islice(entries, remaining + 1)]
@@ -253,43 +342,72 @@ def _scan_directory(
                 if len(path.parts) > MAX_DEPTH or scan.entries >= MAX_ENTRIES or scan.files >= limit * 2:
                     scan.truncated = True
                     continue
-                child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd)
+                child = directory.child(name, info)
                 try:
                     _scan_directory(child, path, scan, limit, lifetime, own_prefix, ignore)
                 finally:
-                    os.close(child)
+                    os.close(child.fd)
             elif stat.S_ISREG(info.st_mode) and path.suffix in ((".md",) if own_prefix else _SUFFIXES):
-                if vault_index.is_generated_vault_file(name) or info.st_nlink > 1:
+                if vault_index.is_generated_vault_file(name):
+                    continue
+                if info.st_nlink != 1 or folder_io.is_dataless(info):
+                    scan.truncated = True
                     continue
                 if len(scan.notes) >= limit or scan.files >= limit * 2 or info.st_size > MAX_FILE_BYTES:
                     scan.truncated = True
                     continue
                 scan.files += 1
-                raw, info = folder_io.read_regular(fd, name, MAX_FILE_BYTES + 1)
-                if len(raw) > MAX_FILE_BYTES or info.st_size > MAX_FILE_BYTES:
-                    scan.truncated = True
-                    continue
-                if info.st_nlink > 1:
-                    continue
+                raw = directory.read(name, info, MAX_FILE_BYTES)
                 node_id = (own_prefix / path).as_posix() if own_prefix else _opaque_id("shared-note", lifetime, relative)
                 row = _parse_note(raw.decode(), path, node_id, own_prefix is not None, scan)
                 if row is not None:
                     scan.notes[relative] = row
+            elif path.suffix in _SUFFIXES:
+                scan.truncated = True
+        except folder_io.FolderChanged:
+            raise
         except (OSError, UnicodeError):
             scan.truncated = True
+    directory.verify()
 
 
-def _scan(root: Path, *, lifetime: str = "", own_prefix: Path | None = None, git: bool = False) -> Scan:
+def _git_origin(root: Directory) -> bytes:
+    metadata = root.child(".git", os.stat(".git", dir_fd=root.fd, follow_symlinks=False))
+    try:
+        config = os.stat("config", dir_fd=metadata.fd, follow_symlinks=False)
+        return metadata.read("config", config, MAX_GIT_CONFIG_BYTES)
+    finally:
+        os.close(metadata.fd)
+
+
+def _scan(
+    root: Path, *, lifetime: str = "", own_prefix: Path | None = None,
+    link: SharedBrainLink | None = None, protected: ProtectedRoots | None = None,
+) -> Scan:
     # Starting at "/" makes O_NOFOLLOW apply to the absolute path's ancestors as well.
-    parts = (*root.parts[1:], ".")
-    fd, chain = folder_io.open_chain("/", parts)
+    parts = _absolute_parts(root)
+    fd, chain = folder_io.open_chain("/", (*parts, "."))
     scan = Scan()
     try:
-        if git and not stat.S_ISDIR(os.stat(".git", dir_fd=fd, follow_symlinks=False).st_mode):
-            raise ValueError("not a checkout")
+        directory = Directory(
+            fd, parts, tuple(chain), folder_io.mount_identity(fd),
+            protected.roots if protected is not None else frozenset(),
+        )
+        directory.verify()
+        git_config = None
+        if link is not None and protected is not None:
+            protected.require_disjoint(root, directory.chain[::-1])
+            if folder_io.directory_registration_identity(os.fstat(fd)) != link.directory_identity:
+                raise ValueError("the registered folder was replaced or was never pinned")
+            if link.kind == "git":
+                git_config = _git_origin(directory)
+                if shared_brain.git_origin_for_config(git_config) != link.identity:
+                    raise ValueError("the registered origin changed")
         limit = MAX_OWN_NOTES if own_prefix else MAX_SHARED_NOTES
-        _scan_directory(fd, Path("."), scan, limit, lifetime, own_prefix, _ignore_rules(fd))
-        folder_io.revalidate_chain("/", parts, chain)
+        _scan_directory(directory, Path("."), scan, limit, lifetime, own_prefix, _ignore_rules(directory))
+        if git_config is not None and git_config != _git_origin(directory):
+            raise ValueError("the registered origin config changed during the read")
+        directory.verify()
     finally:
         os.close(fd)
     return scan
@@ -338,12 +456,21 @@ def _brain_edges(scan: Scan) -> tuple[list[Edge], dict[str, int]]:
     return edges, degree
 
 
+def _citation_refs(note: Note) -> Iterator[str]:
+    yield from note.related
+    yield from note.citations
+    for destination in note.destinations:
+        brain, delimiter, path = destination.partition(":")
+        if delimiter and "#" not in path and "?" not in path:
+            yield f"{brain}:{unquote(path)}"
+
+
 def _citations(sources: dict[str, Scan], targets: dict[str, Scan]) -> tuple[list[Edge], bool]:
     seen: set[tuple[str, str]] = set()
     edges: list[Edge] = []
     for source_brain, scan in sources.items():
         for note in scan.notes.values():
-            for ref in (*note.related, *note.destinations, *note.citations):
+            for ref in _citation_refs(note):
                 brain, _, path = ref.partition(":")
                 tree = targets.get(brain)
                 # Exact path and extension only. No stem/suffix guessing and
@@ -374,7 +501,7 @@ def _registered_links(registration: ConnectedRegistration, workspace: WorkspaceC
     # a name/path after unlink must never authorize the old link's graph.
     if disk != live or [link.lifetime_id for link in disk] != [link.lifetime_id for link in live]:
         raise ConnectedWorkspaceChanged("Shared brain registration changed")
-    return disk[:shared_brain.MAX_BRAINS_PER_WORKSPACE]
+    return disk
 
 
 def build_graph(config: CiaoConfig, workspace: WorkspaceConfig, registration: ConnectedRegistration) -> Graph:
@@ -382,24 +509,32 @@ def build_graph(config: CiaoConfig, workspace: WorkspaceConfig, registration: Co
     connections: list[Edge] = []
     targets: dict[str, Scan] = {}
     name = workspace.name
-    for link in _registered_links(registration, workspace):
+    registered = _registered_links(registration, workspace)
+    links = registered[:shared_brain.MAX_BRAINS_PER_WORKSPACE]
+    protected = _protected_roots(config, registration) if any(
+        link.enabled and link.directory_identity is not None for link in links
+    ) else None
+    incomplete = any(link.enabled for link in registered[len(links):])
+    for link in links:
         scope = f"{name}\0{link.name}\0{link.lifetime_id}"
         brain_id = _opaque_id("shared-brain", scope)
         brain: Brain = {
             "id": brain_id, "name": link.name, "kind": link.kind,
             "status": "unavailable" if link.enabled else "disabled",
-            "truncated": False, "nodes": [], "edges": [],
+            "truncated": link.enabled, "nodes": [], "edges": [],
         }
         brains.append(brain)
         if not link.enabled:
             continue
         connections.append({"source": name, "target": brain_id})
         registration.verify()
-        if shared_brain.overlaps_protected(config, link.path):
+        if protected is None or link.directory_identity is None:
+            incomplete = True
             continue
         try:
-            scan = _scan(Path(link.path), lifetime=scope, git=link.kind == "git")
+            scan = _scan(Path(link.path), lifetime=scope, link=link, protected=protected)
         except (OSError, ValueError):
+            incomplete = True
             continue
         edges, degree = _brain_edges(scan)
         brain["status"] = "available"
@@ -422,8 +557,10 @@ def build_graph(config: CiaoConfig, workspace: WorkspaceConfig, registration: Co
         except (OSError, ValueError):
             sources[""] = Scan(truncated=True)
     citations, citations_truncated = _citations(sources, targets)
+    if protected is not None and protected != _protected_roots(config, registration):
+        raise ConnectedWorkspaceChanged("protected roots changed during the read")
     registration.verify()
     return {
         "workspace": name, "brains": brains, "connections": connections,
-        "citations": citations, "citations_truncated": citations_truncated,
+        "citations": citations, "citations_truncated": incomplete or citations_truncated,
     }

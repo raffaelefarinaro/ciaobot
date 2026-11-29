@@ -36,6 +36,7 @@ from ciao.os_support.private import (
     make_private_dir,
 )
 from ciao.os_support.child_env import child_env
+from ciao.os_support.folder_io import directory_registration_identity, open_chain, revalidate_chain
 from ciao.redact import redact_text
 from ciao.repo_link import validate_repo_path
 
@@ -379,6 +380,23 @@ def _checkout_origin(path: str) -> str:
     return origin
 
 
+def git_origin_for_config(data: bytes) -> str:
+    """Verify the origin from already-vetted bytes, without opening a worktree."""
+    try:
+        result = subprocess.run(
+            ["git", *EXACT_BYTES, "-C", "/", "config", "--no-includes", "--file", "-",
+             "--null", "--get-all", "remote.origin.url"],
+            input=data, capture_output=True, env=_git_env(Path("/")), timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+        values = result.stdout.split(b"\0")
+        if result.returncode == 0 and len(values) == 2 and values[-1] == b"":
+            return _safe_identity(values[0].decode("utf-8"))
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
 def _derived_name(identity: str, taken: set[str]) -> str:
     repo = identity.rsplit("/", 1)[-1]
     base = re.sub(r"[^a-z0-9-]+", "-", repo).strip("-")[:32].strip("-") or "brain"
@@ -536,21 +554,30 @@ def resolve_links(
             identities[kept.identity] = kept.name
             out.append(replace(kept, enabled=row["enabled"]) if "enabled" in row else kept)
             continue
-        approval = None
-        if kind == "folder":
-            path = validate_folder_path(config, raw_path)
-            identity = f"folder:{path}"
-        else:
-            path = validate_folder_path(config, raw_path)
-            origin = _checkout_origin(path)
+        path = validate_folder_path(config, raw_path)
+        parts = (*Path(path).parts[1:], ".")
+        try:
+            folder_fd, chain = open_chain("/", parts)
             try:
-                identity = canonical_identity(origin)
-            except ValueError as exc:
-                raise ValueError(f"{path}: {exc}") from exc
-            _reviewed_destination(origin)
-            approval = _sync_approval(path, origin)
-            if row.get("sync_approval", approval) != approval:
-                raise ValueError("The folder or Git origin changed; review it before enabling updates")
+                directory_identity = directory_registration_identity(os.fstat(folder_fd))
+                approval = None
+                if kind == "folder":
+                    identity = f"folder:{path}"
+                else:
+                    origin = _checkout_origin(path)
+                    try:
+                        identity = canonical_identity(origin)
+                    except ValueError as exc:
+                        raise ValueError(f"{path}: {exc}") from exc
+                    _reviewed_destination(origin)
+                    approval = _sync_approval(path, origin)
+                    if row.get("sync_approval", approval) != approval:
+                        raise ValueError("The folder or Git origin changed; review it before enabling updates")
+                revalidate_chain("/", parts, chain)
+            finally:
+                os.close(folder_fd)
+        except OSError as exc:
+            raise ValueError("Shared brain directory changed while linking; try again") from exc
         if identity in identities:
             raise ValueError(
                 f"{path} is the same repository as shared brain '{identities[identity]}'"
@@ -568,6 +595,7 @@ def resolve_links(
         out.append(SharedBrainLink(
             name=name, path=path, identity=identity, kind=kind, enabled=row.get("enabled", True),
             sync_approval=approval,
+            directory_identity=directory_identity,
         ))
     return out
 

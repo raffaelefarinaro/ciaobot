@@ -283,29 +283,40 @@ type SharedBrainGraph = {
 }
 ```
 
-`brains` is in registration order. Disabled and unavailable rows carry empty
-node and edge arrays. `connections` joins the workspace name to each enabled
+`brains` is in registration order. Disabled rows carry empty arrays and
+`truncated: false`; unavailable rows carry empty arrays and `truncated: true`.
+`connections` joins the workspace name to each enabled
 brain ID, including unavailable ones; these edges mean “linked in Settings.”
 Neither these connections nor `citations` contribute to the `degree` of a
-shared note. `available` means the registered local folder could be read; for
-Git it must also have its own `.git` directory. This projection does not run
-Git or check the remote.
+shared note. `available` means the opened folder matches the filesystem
+identity recorded when it was linked and does not overlap a protected
+workspace, vault or runtime root. Legacy and archive-restored links that lack
+that local evidence remain usable in Settings and chat; unlink and relink
+them in Settings to populate the map. The endpoint does not silently approve
+the folder now at an old path.
+Git links must also have their own `.git` directory and an unchanged,
+unambiguous local `remote.origin.url` matching the registered origin. Git
+parses only the bounded `.git/config` bytes provided on stdin, with includes
+disabled. The endpoint does not run Git against the checkout or contact a remote.
 
 `brains[].edges` are undirected relationships between returned notes of the
 same brain, from exact `related:`/`relatedTo:` paths (an omitted extension is
-accepted only when unique in a complete scan) or relative inline Markdown links.
+accepted only when unique in a complete scan) or relative Markdown links.
 `citations` are directed, between notes in distinct scanned brains or from the
 workspace's own vault to a shared note. Accepted spellings are
 `related: ['team:Guide/Onboarding.md']`,
 `[Onboarding](team:Guide/Onboarding.md)`, and a dedicated
 `` Source: `team:Guide/Onboarding.md` `` line (optionally a bullet). A citation
 must name the currently linked brain and the exact case-sensitive, root-relative
-filename including extension. Code blocks and inline code examples do not
-create edges. Both ends must be sampled; an own-vault source ID uses the
+filename including extension. Markdown link destinations decode URL path
+escapes; frontmatter and `Source:` use the literal filename. Code blocks,
+inline code examples and HTML comments do not create edges. Both ends must be
+sampled; an own-vault source ID uses the
 existing `/api/vault/graph` note ID, and clients should only draw it when the
-node exists in the current graph response. `citations_truncated` means the
-sample or citation edge budget was incomplete; zero drawn citations is not a
-claim about the full vault.
+node exists in the current graph response. `citations_truncated` means an
+enabled brain was unavailable, the sample was partial, or the citation edge
+budget was exceeded. It can be true even when no notes or citations were
+returned.
 
 Shared IDs are opaque and scoped to the link lifetime. The only text exposed
 for shared notes is a display title (up to 160 characters) and type (48); no
@@ -316,11 +327,13 @@ Caps: five registered brains, 96 nodes and 192 internal edges per brain, and
 notes. Per root, traversal considers up to 2,048 directory entries and 12
 directory levels (relative paths at most 512 characters), and opens up to
 192 candidate notes per shared brain or 384 for the own-vault sample. Notes
-larger than 32 KiB are skipped; frontmatter above 8,192 characters or body
-lines above 2,048 characters aren't parsed for edges. Shared `.md` and
+larger than 32 KiB are skipped; frontmatter above 8,192 characters and Markdown
+blocks with a line over 2,048 characters are skipped for edges. Git config
+is capped at 32 KiB. Shared `.md` and
 `.markdown` files are supported; the own-vault sample uses `.md` to match the
 personal map. Hidden paths, generated and bookkeeping files, and hardlinks,
-symlinks and other non-regular note files are omitted. `.ciaoignore` is read with the same
+symlinks, other non-regular files, and descendants crossing another mount
+are refused. `.ciaoignore` is read with the same
 32 KiB cap, within a 64-rule, 128-character-per-rule budget (at most one `**`
 and one other `*` per pattern); an unreadable or over-budget ignore file makes
 the affected shared brain unavailable rather than including files it may exclude.

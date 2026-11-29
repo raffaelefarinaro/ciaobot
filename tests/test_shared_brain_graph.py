@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from ciao import shared_brain_graph as graph
+from ciao import shared_brain_graph as graph, workspace_archive
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.web.app import create_app
 from tests.session import signed_in
@@ -42,6 +42,10 @@ def setup(tmp_path):
                     SharedBrainLink(
                         name=name, path=str(roots[name]), identity=f"folder:{roots[name]}",
                         kind="folder", enabled=name != "disabled",
+                        directory_identity=(
+                            graph.folder_io.directory_registration_identity(roots[name].stat())
+                            if roots[name].exists() else None
+                        ),
                     )
                     for name in names
                 ],
@@ -109,9 +113,9 @@ def test_traversal_stays_under_the_linked_root(setup, monkeypatch):
     reads = []
     real_read = graph.folder_io.read_regular
 
-    def observe(fd, name, limit):
+    def observe(fd, name, limit, **kwargs):
         reads.append(name)
-        return real_read(fd, name, limit)
+        return real_read(fd, name, limit, **kwargs)
 
     monkeypatch.setattr(graph.folder_io, "read_regular", observe)
     client = signed_in(TestClient(create_app(config)))
@@ -135,11 +139,11 @@ def test_swapped_note_symlink_is_refused_at_open(setup, monkeypatch):
     note(roots["other"], "Outside.md", "# Outside title")
     real_read = graph.folder_io.read_regular
 
-    def swap(fd, name, limit):
+    def swap(fd, name, limit, **kwargs):
         if name == target.name:
             target.unlink()
             target.symlink_to(roots["other"] / "Outside.md")
-        return real_read(fd, name, limit)
+        return real_read(fd, name, limit, **kwargs)
 
     monkeypatch.setattr(graph.folder_io, "read_regular", swap)
     result = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal")
@@ -201,9 +205,9 @@ def test_ignores_and_file_caps_apply_before_reading(setup, monkeypatch):
     reads = []
     real_read = graph.folder_io.read_regular
 
-    def observe(fd, name, limit):
+    def observe(fd, name, limit, **kwargs):
         reads.append((name, limit))
-        return real_read(fd, name, limit)
+        return real_read(fd, name, limit, **kwargs)
 
     monkeypatch.setattr(graph.folder_io, "read_regular", observe)
     data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
@@ -238,6 +242,7 @@ def test_citation_and_local_edge_budgets_keep_only_genuine_edges(setup, monkeypa
 def test_shared_notes_cite_other_linked_brains_using_exact_paths(setup):
     config, roots = setup
     personal = config.workspaces["personal"]
+    personal.shared_brains = [link for link in personal.shared_brains if link.name != "gone"]
     personal.shared_brains.append(config.workspaces["work"].shared_brains[0])
     config.persist_workspace_registry()
     note(
@@ -267,9 +272,9 @@ def test_directory_listing_is_capped_before_opening_candidates(setup, monkeypatc
     reads = []
     real_read = graph.folder_io.read_regular
 
-    def observe(fd, name, limit):
+    def observe(fd, name, limit, **kwargs):
         reads.append(name)
-        return real_read(fd, name, limit)
+        return real_read(fd, name, limit, **kwargs)
 
     monkeypatch.setattr(graph.folder_io, "read_regular", observe)
     data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
@@ -278,7 +283,7 @@ def test_directory_listing_is_capped_before_opening_candidates(setup, monkeypatc
     assert len(data["brains"][0]["nodes"]) == 3
 
 
-def test_git_brain_requires_a_local_git_directory_without_running_git(setup, monkeypatch):
+def test_git_brain_verifies_origin_in_its_own_no_follow_config(setup, monkeypatch):
     config, roots = setup
     team = roots["team"]
     workspace = config.workspaces["personal"]
@@ -286,15 +291,241 @@ def test_git_brain_requires_a_local_git_directory_without_running_git(setup, mon
         workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
     )
     config.persist_workspace_registry()
-    monkeypatch.setattr(graph.shared_brain, "_git", lambda *args: pytest.fail("the map ran Git"))
+    monkeypatch.setattr(graph.shared_brain, "_git", lambda *args: pytest.fail("the map inspected a repository via Git"))
     note(team, "A.md", "# Local checkout note")
     note(team, ".git", "gitdir: ../somewhere-else")
     client = signed_in(TestClient(create_app(config)))
     assert client.get(f"{URL}?workspace=personal").json()["brains"][0]["status"] == "unavailable"
 
     (team / ".git").unlink()
-    (team / ".git").mkdir()
+    note(team, ".git/config", '[remote "origin"]\nurl = https://example.invalid/org/team.git')
     brain = client.get(f"{URL}?workspace=personal").json()["brains"][0]
     assert brain["kind"] == "git"
     assert brain["status"] == "available"
     assert [node["title"] for node in brain["nodes"]] == ["Local checkout note"]
+
+    note(team, ".git/config", '[remote "origin"]\nurl = https://example.invalid/org/different.git')
+    brain = client.get(f"{URL}?workspace=personal").json()["brains"][0]
+    assert brain["status"] == "unavailable"
+    assert brain["nodes"] == []
+
+
+def test_legacy_link_is_not_silently_pinned_and_replaced_folder_is_refused(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    renamed = team.with_name("original-team")
+    team.rename(renamed)
+    team.mkdir()
+    note(team, "Different.md", "# Replacement content")
+    client = signed_in(TestClient(create_app(config)))
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read replacement content"))
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]
+
+    workspace = config.workspaces["personal"]
+    workspace.shared_brains[0] = replace(workspace.shared_brains[0], directory_identity=None)
+    config.persist_workspace_registry()
+    monkeypatch.setattr(graph, "_scan", lambda *args, **kwargs: pytest.fail("scanned an unpinned link"))
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]
+
+
+def test_guard_uses_disk_registry_and_case_folds_protected_paths(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "Protected.md", "# Protected by another process")
+    # Change only the persisted registry; the serving config still believes
+    # work owns its previous Ciao folder.
+    runtime = config.state_path.parent
+    other_process_config = replace(config, workspaces={
+        **config.workspaces,
+        "work": replace(config.workspaces["work"], vault_root=str(team).upper()),
+    })
+    other_process_config.persist_workspace_registry()
+    assert (runtime / "workspaces.json").is_file()
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read protected vault"))
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]
+
+
+def test_opened_hardlink_is_refused_before_reading_bytes(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "A.md", "# Readable before swap")
+    note(roots["other"], "Secret.md", "# Must not be read")
+    read_regular = graph.folder_io.read_regular
+
+    def swap(parent, name, limit, **kwargs):
+        if name == "A.md":
+            # Keep the opened inode unchanged; only its link count changed
+            # after the directory entry's stat. The fd guard must refuse it.
+            os.link(team / name, roots["other"] / "Alias.md")
+        return read_regular(parent, name, limit, **kwargs)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", swap)
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read a hardlinked fd"))
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["nodes"] == []
+    assert data["brains"][0]["truncated"]
+    assert data["citations_truncated"]
+
+
+def test_detached_child_descriptor_cannot_read_notes(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "sub/A.md", "# Do not follow the moved child")
+    original_read = graph.folder_io.read_regular
+
+    def detach(parent, name, limit, **kwargs):
+        if name == "A.md":
+            (team / "sub").rename(roots["other"] / "moved")
+            (team / "sub").mkdir()
+        return original_read(parent, name, limit, **kwargs)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", detach)
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read a detached child fd"))
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]
+
+
+def test_markdown_uses_real_headings_and_links_not_examples(setup):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "A.md", """<!--
+# Comment title
+[Comment](C.md)
+-->
+
+> ~~~md
+> # Quoted example title
+> [Quoted example](C.md)
+> ~~~
+
+Actual title
+============
+
+[`Code label`](B.md)
+""")
+    note(team, "B.md", "# Real target")
+    note(team, "C.md", "# Not linked")
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    a, b, _ = data["brains"][0]["nodes"]
+    assert a["title"] == "Actual title"
+    assert data["brains"][0]["edges"] == [{"source": a["id"], "target": b["id"]}]
+
+
+def test_operator_link_records_identity_in_registry_and_retains_it_on_toggle(setup):
+    config, roots = setup
+    team = roots["team"]
+    note(team, "A.md", "# Approved folder")
+    client = signed_in(TestClient(create_app(config)))
+    settings = "/api/workspaces/personal"
+    assert client.patch(settings, json={"shared_brains": []}).status_code == 200
+
+    row = {"name": "team", "kind": "folder", "path": str(team), "directory_identity": [1, 1, 0]}
+    response = client.patch(settings, json={"shared_brains": [row]})
+    assert response.status_code == 200
+    assert "directory_identity" not in response.text
+    pinned = config.workspaces["personal"].shared_brains[0].directory_identity
+    assert pinned == graph.folder_io.directory_registration_identity(team.stat())
+    assert client.get(f"{URL}?workspace=personal").json()["brains"][0]["status"] == "available"
+    assert client.patch(settings, json={"shared_brains": [{**row, "enabled": False}]}).status_code == 200
+    assert config.workspaces["personal"].shared_brains[0].directory_identity == pinned
+
+
+def test_git_config_includes_and_duplicate_origins_do_not_authorize_read(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    workspace = config.workspaces["personal"]
+    workspace.shared_brains[0] = replace(
+        workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
+    )
+    config.persist_workspace_registry()
+    note(team, "A.md", "# Must not be read")
+    note(roots["other"], "git-config", '[remote "origin"]\nurl = https://example.invalid/org/team.git')
+    client = signed_in(TestClient(create_app(config)))
+    read_regular = graph.folder_io.read_regular
+
+    def metadata_only(parent, name, limit, **kwargs):
+        assert name == "config", f"read {name} before Git origin authorization"
+        return read_regular(parent, name, limit, **kwargs)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", metadata_only)
+    for raw in (
+        f"[include]\npath = {roots['other'] / 'git-config'}",
+        '[remote "origin"]\nurl = https://example.invalid/org/team.git\n'
+        'url = https://example.invalid/org/other.git',
+    ):
+        note(team, ".git/config", raw)
+        data = client.get(f"{URL}?workspace=personal").json()
+        assert data["brains"][0]["status"] == "unavailable"
+        assert data["citations_truncated"]
+
+
+def test_zero_note_budget_is_partial_even_when_no_nodes_are_returned(setup, monkeypatch):
+    config, roots = setup
+    config.workspaces["personal"].shared_brains = [config.workspaces["personal"].shared_brains[0]]
+    config.persist_workspace_registry()
+    note(roots["team"], "A.md", "# Skipped")
+    monkeypatch.setattr(graph, "MAX_SHARED_NOTES", 0)
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read past the zero note cap"))
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "available"
+    assert data["brains"][0]["nodes"] == []
+    assert data["brains"][0]["truncated"]
+    assert data["citations_truncated"]
+
+
+def test_archive_does_not_export_or_restore_the_local_directory_approval(setup):
+    config, _ = setup
+    workspace = config.workspaces["personal"]
+    approved = workspace.shared_brains[0]
+    archive = workspace_archive._registry_entry(config, workspace)
+    archived_link = archive["shared_brains"][0]
+    assert "directory_identity" not in archived_link
+    archived_link["directory_identity"] = list(approved.directory_identity)
+    restored = workspace_archive.restored_settings(config, {"workspace": archive})
+    assert restored["shared_brains"][0].name == approved.name
+    assert restored["shared_brains"][0].directory_identity is None
+
+
+def test_git_origin_config_is_rechecked_after_note_reads(setup, monkeypatch):
+    config, roots = setup
+    team = roots["team"]
+    personal = config.workspaces["personal"]
+    personal.shared_brains[0] = replace(personal.shared_brains[0], kind="git", identity="example.invalid/org/team")
+    config.persist_workspace_registry()
+    note(team, ".git/config", '[remote "origin"]\nurl = https://example.invalid/org/team.git')
+    note(team, "A.md", "# Private after the origin changes")
+    scan_directory = graph._scan_directory
+
+    def change_origin(*args, **kwargs):
+        scan_directory(*args, **kwargs)
+        note(team, ".git/config", '[remote "origin"]\nurl = https://example.invalid/org/other.git')
+
+    monkeypatch.setattr(graph, "_scan_directory", change_origin)
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["brains"][0]["nodes"] == []
+    assert data["citations_truncated"]
+
+
+def test_same_device_child_mount_is_refused_before_note_content(setup, monkeypatch):
+    config, roots = setup
+    child = roots["team"] / "mounted"
+    note(child, "A.md", "# Not in the approved mount")
+    identity = graph.folder_io.DirectoryIdentity.from_stat(child.stat())
+    mount_identity = graph.folder_io.mount_identity
+
+    def new_mount(fd):
+        return -1 if identity.matches(os.fstat(fd)) else mount_identity(fd)
+
+    monkeypatch.setattr(graph.folder_io, "mount_identity", new_mount)
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read content across a mount"))
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["citations_truncated"]

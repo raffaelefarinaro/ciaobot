@@ -52,6 +52,7 @@ import os
 import secrets
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
@@ -226,6 +227,43 @@ def ancestor_stamps(parent_fd: int, max_levels: int = 512) -> tuple[tuple[int, i
         return tuple(stamps)
     finally:
         os.close(current)
+
+
+def directory_registration_identity(info: os.stat_result) -> tuple[int, int, int]:
+    """Directory identity for a persisted registration, with birth time where available."""
+    birth_ns = getattr(info, "st_birthtime_ns", 0)
+    return info.st_dev, info.st_ino, int(birth_ns)
+
+
+def directory_ancestry(fd: int, max_levels: int = 128) -> tuple[DirectoryIdentity, ...]:
+    """Kernel identities from the open directory to the filesystem root."""
+    current = os.dup(fd)
+    identities: list[DirectoryIdentity] = []
+    try:
+        for _ in range(max_levels):
+            identity = DirectoryIdentity.from_stat(os.fstat(current))
+            if identities and identity == identities[-1]:
+                return tuple(identities)
+            if identity in identities:
+                break
+            identities.append(identity)
+            upper = os.open("..", _directory_flags(), dir_fd=current)
+            os.close(current)
+            current = upper
+        raise FolderChanged(errno.ELOOP, "could not verify the directory ancestry")
+    finally:
+        os.close(current)
+
+
+def mount_identity(fd: int) -> int:
+    """The opened object's mount, including same-device Linux bind mounts."""
+    if sys.platform == "linux":
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+            for line in info.read(1024).splitlines():
+                if line.startswith(b"mnt_id:"):
+                    return int(line.split(b":", 1)[1])
+        raise OSError(errno.EINVAL, "could not verify the descriptor mount")
+    return os.fstat(fd).st_dev
 
 
 def open_directory_nofollow(path: str) -> int:
@@ -572,7 +610,10 @@ def open_regular(parent_fd: int, name: str) -> int:
         raise
 
 
-def read_regular(parent_fd: int, name: str, limit: int) -> tuple[bytes, os.stat_result]:
+def read_regular(
+    parent_fd: int, name: str, limit: int, *,
+    validate_open: Callable[[int, os.stat_result], None] | None = None,
+) -> tuple[bytes, os.stat_result]:
     """Read one existing regular file read-only: no-follow, never blocking on a special file.
 
     Returns at most ``limit`` bytes and the ``fstat`` of the descriptor that was
@@ -583,6 +624,8 @@ def read_regular(parent_fd: int, name: str, limit: int) -> tuple[bytes, os.stat_
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode):
             raise OSError(errno.EINVAL, "the note is not a regular file")
+        if validate_open is not None:
+            validate_open(fd, opened)
         return read_all(fd, limit), opened
     finally:
         os.close(fd)
