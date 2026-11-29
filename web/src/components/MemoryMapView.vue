@@ -423,6 +423,9 @@ function invalidateSharedGraph(workspace: string) {
   const ticket = ++sharedRequest
   sharedAbort?.abort()
   sharedAbort = undefined
+  // Only this scan's own notes lose their selection here. The local graph
+  // can still be loading a preselected note and validates it independently.
+  if (mm.selectedId && brainByNote.value.has(mm.selectedId)) closeDetail()
   sharedGraph.value = null
   sharedError.value = false
   sharedLoading.value = Boolean(workspace)
@@ -487,7 +490,6 @@ const knownCitations = computed(() => (sharedGraph.value?.citations ?? []).filte
     && brainByNote.value.get(source) !== brainByNote.value.get(target),
 ))
 watch([sharedNodes, knownCitations], ([nodes, citations]) => {
-  if (mm.selectedId && !mm.nodesById.has(mm.selectedId) && !brainByNote.value.has(mm.selectedId)) closeDetail()
   mm.setSharedMapNodes(nodes, citations)
 })
 const selectedMapNote = computed(() => mm.selectedNode ?? sharedNodes.value.find(note => note.id === mm.selectedId))
@@ -631,7 +633,10 @@ const zoomedOut = computed(() => !labelsVisible(visibleMapNodes.value.length, zo
 // view (sidebar toggle, number-key shortcut, chat header) — the store
 // itself watches `store.activeWorkspace` and reloads, so a switch made
 // while this view isn't even mounted still lands correctly next time it is.
-watch(() => store.activeWorkspace, () => resetCamera())
+watch(() => store.activeWorkspace, () => {
+  closeDetail()
+  resetCamera()
+})
 
 // ---------- selection / note tile ----------
 // The tile's linked notes and every outside entry point go through
@@ -1811,7 +1816,6 @@ watch(isLightTheme, () => {
   requestRedraw()
 })
 onBeforeUnmount(() => {
-  if (mm.selectedId && brainByNote.value.has(mm.selectedId)) mm.selectNode(null)
   invalidateSharedGraph('')
   mm.setSharedMapNodes([])
   if (rafId) cancelAnimationFrame(rafId)

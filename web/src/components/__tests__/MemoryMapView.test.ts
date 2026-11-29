@@ -145,6 +145,55 @@ describe('MemoryMapView keyboard and touch access', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('waits for the local graph to validate a preselected note (exists: %s)', async (exists) => {
+    const mm = useMemoryMapStore()
+    mm.selectNode('b')
+    let finishLocal!: (graph: ReturnType<typeof graphPayload>) => void
+    const local = new Promise(resolve => { finishLocal = resolve })
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) {
+        return { workspace: 'personal', brains: [], connections: [], citations: [], citations_truncated: false }
+      }
+      return local
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(mm.loadedWorkspace).toBe('')
+    expect(mm.selectedId).toBe('b')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    const graph = graphPayload()
+    finishLocal(exists ? graph : { nodes: graph.nodes.filter(note => note.id !== 'b'), edges: [] })
+    await flushPromises()
+    expect(mm.selectedId).toBe(exists ? 'b' : null)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(exists)
+    if (exists) {
+      expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe('Details for Note B')
+    } else {
+      mm.selectNode('b')
+      await mm.loadGraph('personal')
+      expect(mm.selectedId).toBeNull()
+    }
+    wrapper.unmount()
+  })
+
+  it('clears a local selection on workspace switch even when the new graph reuses its ID', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (!url.includes('shared-brain-graph')) return graphPayload()
+      const workspace = new URL(url, 'http://localhost').searchParams.get('workspace')
+      return { workspace, brains: [], connections: [], citations: [], citations_truncated: false }
+    })
+    const { wrapper, mm } = await mountList()
+    await wrapper.get('[data-mm-return="a"]').trigger('click')
+    expect(mm.selectedId).toBe('a')
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    expect(mm.loadedWorkspace).toBe('other')
+    expect(mm.selectedId).toBeNull()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   function sharedPayload() {
     const brain = (id: string, name: string, note: string) => ({
       id, name, status: 'available', truncated: false, edges: [],
@@ -252,8 +301,10 @@ describe('MemoryMapView keyboard and touch access', () => {
       }
       return { ...sharedPayload(), brains: [], citations: [], connections: [] }
     })
-    const { wrapper } = await mountList()
+    const { wrapper, mm } = await mountList()
     expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(true)
+    await wrapper.get('[data-mm-return="studio-note"]').trigger('click')
+    expect(mm.selectedId).toBe('studio-note')
     store.connectEventsWs()
 
     socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'elsewhere' }) })
@@ -264,6 +315,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'personal' }) })
     await nextTick()
     expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+    expect(mm.selectedId).toBeNull()
     expect(scans).toBe(1)
     await vi.waitFor(() => expect(scans).toBe(2))
 

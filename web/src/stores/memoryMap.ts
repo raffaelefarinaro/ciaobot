@@ -504,6 +504,13 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         vy: 0,
       }))
       const incomingEdges = (data.edges || []).filter(e => e.source !== e.target)
+      // Only an accepted local snapshot can decide a local note is missing,
+      // including when nothing changed and we keep the cached layout.
+      const id = selectedId.value
+      if (id && !incoming.some(n => n.id === id)
+          && !sharedMapNodes.value.some(n => n.workspace === workspace && n.id === id)) {
+        selectedId.value = null
+      }
       const signature = signatureOf(incoming, incomingEdges)
       const previous = graphCache.get(workspace)
       // Nothing changed on disk: keep the layout the user is looking at rather
@@ -540,15 +547,6 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       graphIsWarm.value = snap.warm
       activeCats.clear()
       categoryList.value.forEach(c => activeCats.add(c.key))
-      // A background revalidation may finish after Open-in-map has already
-      // selected a node. Preserve that selection when the node still exists.
-      const previousSelection = selectedId.value
-      selectedId.value = previousSelection && (
-        incoming.some(n => n.id === previousSelection)
-        || sharedMapNodes.value.some(n => n.workspace === workspace && n.id === previousSelection)
-      )
-        ? previousSelection
-        : null
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
