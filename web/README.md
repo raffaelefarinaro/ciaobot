@@ -13,20 +13,16 @@ An attended search creation never shares its result with a Home creation: a Home
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
-The Memory Map keeps its personal Graph and List intact; **Connected brains**
-opens a separate read-only overview on demand. It draws personal and registered
-shared clusters, dashed Settings connections, dotted note links and solid accent
-citations only when both endpoints are shown. The graph shows one selected
-citation at a time, with a named keyboard-accessible selector and marked
-endpoints, so shared routes cannot imply extra connections. Citations run
-through the gaps between marker rows and outside the clusters.
-The text disclosure qualifies each endpoint by its cluster and lists the
-same notes and relationships. Shared notes have no file actions. Disabled,
-unavailable and partial scans are named; the overview samples at most 192
-visible personal notes. Requests are scoped to the active workspace and a
-newer refresh or unmount invalidates older replies.
-Opening a file in the Memory Map returns from Connected brains or List to the
-personal Graph before delivering the pending focus to the reattached canvas.
+The Memory Map uses one canvas for the local vault and each shared brain with
+notes. Each source has its own named force layout. Citations are drawn between
+the notes they actually connect when both endpoints are visible. Settings
+registrations appear as source status in List; they do not draw lines.
+The keyboard-accessible List shows the same filtered notes and names both
+sources for each displayed relationship. Shared notes expose only read-only
+metadata. Disabled, unavailable and partial scans are identified in List.
+Shared scans run only on Map, are scoped to the active workspace, and leave
+the local vault usable while they load or fail. Opening a local file in the
+Memory Map returns from List to Graph and focuses its node.
 
 Memory · Queue (`/memory/queue?section=managed`, **Captured activity**) lists managed proposals
 and recent captured activity. Drafting a statement

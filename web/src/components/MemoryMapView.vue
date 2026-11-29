@@ -63,39 +63,38 @@
          the same tile a pinned file opens in. The vault's numbers are one line
          in the toolbar; what the old rail listed is elsewhere (Unlinked is the
          Orphans filter, Most connected is List sorted by links). -->
-    <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!mm.selectedNode, 'mm-body--dragging-detail': isDraggingDetail }">
+    <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!selectedMapNote, 'mm-body--dragging-detail': isDraggingDetail }">
       <div class="mm-surface">
         <div v-if="!mm.loading && !mm.loadError" class="mm-toolbar">
           <div class="mm-seg mm-seg--sm" role="group" aria-label="View">
             <button
               type="button"
-              :class="{ active: !connectedMap && mm.view === 'graph' }"
-              :aria-pressed="!connectedMap && mm.view === 'graph'"
+              :class="{ active: mm.view === 'graph' }"
+              :aria-pressed="mm.view === 'graph'"
               title="Show the vault as a graph"
-              @click="connectedMap = false; setMapView('graph')"
+              @click="setMapView('graph')"
             >Graph</button>
             <button
               type="button"
-              :class="{ active: !connectedMap && mm.view === 'list' }"
-              :aria-pressed="!connectedMap && mm.view === 'list'"
+              :class="{ active: mm.view === 'list' }"
+              :aria-pressed="mm.view === 'list'"
               title="Show the vault as a sortable list"
-              @click="connectedMap = false; setMapView('list')"
+              @click="setMapView('list')"
             >List</button>
-            <button type="button" :class="{ active: connectedMap }" :aria-pressed="connectedMap"
-              @click="connectedMap = true">Connected brains</button>
           </div>
           <select
             id="mm-orphan-filter"
             v-model="mm.orphanFilter"
             class="mm-filter"
             aria-label="Which notes to show"
-            :title="`${mm.orphanCount} notes have no links`"
+            :title="hasBrains ? 'Filter by note links and citations' : `${mm.orphanCount} notes have no links`"
           >
             <option value="all">All notes</option>
             <option value="hide">Linked only</option>
             <option value="only">Orphans only</option>
           </select>
-          <p class="mm-toolbar-stats" aria-label="Vault">
+          <p class="mm-toolbar-stats" :aria-label="hasBrains ? 'Local vault' : 'Vault'">
+            <span v-if="hasBrains">Local</span>
             <span><strong>{{ mm.visibleNodes.length.toLocaleString() }}</strong> {{ mm.visibleNodes.length === 1 ? 'note' : 'notes' }}</span>
             <span><strong>{{ mm.edges.length.toLocaleString() }}</strong> {{ mm.edges.length === 1 ? 'link' : 'links' }}</span>
             <span><strong>{{ mm.orphanNotes.length.toLocaleString() }}</strong> unlinked</span>
@@ -125,9 +124,12 @@
             ><strong>{{ mm.entryStaleNotes.length.toLocaleString() }}</strong> with facts unchecked</span>
           </p>
         </div>
+        <div v-if="!mm.loading && !mm.loadError && (sharedLoading || sharedError || partialMap)" class="mm-brain-notice">
+          <span role="status">{{ sharedLoading ? 'Loading shared brains…' : sharedError ? 'Could not load shared brains.' : 'Partial map: some shared notes or citations may be missing.' }}</span>
+          <button v-if="sharedError" type="button" @click="loadSharedGraph(store.activeWorkspace)">Retry</button>
+        </div>
         <SkeletonLoader v-if="mm.loading" label="Loading vault graph" variant="graph" />
         <div v-else-if="mm.loadError" class="mm-empty">{{ mm.loadError }}</div>
-        <SharedBrainMap v-else-if="connectedMap" :workspace="store.activeWorkspace" :nodes="mm.visibleNodes" :edges="mm.edges" />
         <template v-else-if="mm.view === 'graph'">
         <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" aria-label="Vault graph">
           <canvas
@@ -154,16 +156,42 @@
             v-if="hoveredNode"
             class="mm-hover-tip"
             :style="{ left: hoverPos.x + 'px', top: hoverPos.y + 'px' }"
-          >{{ hoveredNode.title }}</div>
+          >{{ qualifiedTitle(hoveredNode) }}</div>
           <!-- How to work the drawing, over its bottom edge. -->
           <p class="mm-canvas-note">
             <span class="mm-legend-stale" aria-hidden="true"></span>Unchecked too long ·
+            <template v-if="visibleCitations.length"><span class="mm-legend-citation" aria-hidden="true"></span>Note citation · </template>
             <template v-if="zoomedOut">Hover or tap a note to name it, zoom in for titles, or use List to work by keyboard.</template>
             <template v-else>Click a note to open it and light up its neighbours. Drag to pan.</template>
           </p>
         </div>
         </template>
         <div v-else class="mm-list-wrap" tabindex="0" role="region" aria-label="Vault notes list">
+          <details v-if="hasBrains" class="mm-map-relationships" @toggle="relationshipsOpen = ($event.target as HTMLDetailsElement).open">
+            <summary>Sources and relationships</summary>
+            <template v-if="relationshipsOpen">
+              <ul>
+                <li>{{ localSource }}</li>
+                <li v-for="brain in sharedGraph?.brains" :key="brain.id">
+                  {{ brain.name }} · {{ brainStatus(brain) }}
+                </li>
+              </ul>
+              <h3>Note citations</h3>
+              <p v-if="!visibleCitations.length">No citations between the notes shown.</p>
+              <ul v-else>
+                <li v-for="edge in visibleCitations" :key="JSON.stringify([edge.source, edge.target])">
+                  {{ edgeDescription(edge, '→') }}
+                </li>
+              </ul>
+              <h3>Links within each source</h3>
+              <p v-if="!visibleInternalEdges.length">No links between the notes shown.</p>
+              <ul v-else>
+                <li v-for="edge in visibleInternalEdges" :key="JSON.stringify([edge.source, edge.target])">
+                  {{ edgeDescription(edge, '—') }}
+                </li>
+              </ul>
+            </template>
+          </details>
           <table>
             <thead>
               <!-- Sortable headers state which way they are sorted, in both the
@@ -209,13 +237,14 @@
                     class="mm-title-btn"
                     :data-mm-return="n.id"
                     :aria-pressed="mm.selectedId === n.id"
-                    :aria-label="`Open ${n.title}`"
+                    :aria-label="`${brainByNote.has(n.id) ? 'View' : 'Open'} ${qualifiedTitle(n)}`"
                     @click.stop="activateRow(n, $event)"
                   ><span class="dot" :style="{ background: colorForNode(n) }" />{{ n.title }}</button>
+                  <span v-if="hasBrains" class="mm-note-source">{{ sourceName(n.id) }}</span>
                 </td>
                 <td class="muted">{{ categoryLabelFor(n) }}</td>
                 <td class="muted mm-tags">{{ n.tags.slice(0, 4).join(', ') }}</td>
-                <td class="deg-n">{{ n.degree }}</td>
+                <td class="deg-n">{{ mm.mapDegreeOf(n) }}</td>
                 <td class="mm-age" :class="{ 'stale-age': n.stale }">{{ mm.ageLabelOf(n) || '—' }}<span v-if="n.stale" class="stale-flag" title="Unverified past the review horizon">Needs review</span></td>
               </tr>
             </tbody>
@@ -225,22 +254,23 @@
       <!-- The gap between the drawing and the tile is its resize handle, as it
            is between a chat and a pinned file. -->
       <div
-        v-if="mm.selectedNode && !isNarrow"
+        v-if="selectedMapNote && !isNarrow"
         class="mm-tile-gutter"
         title="Drag to resize"
         aria-hidden="true"
         @mousedown="startDetailDrag"
       ></div>
       <aside
-        v-if="mm.selectedNode"
+        v-if="selectedMapNote"
         ref="detailPanel"
         class="mm-tile"
         :style="isNarrow ? undefined : { width: detailWidth + 'px' }"
         role="dialog"
         :aria-modal="isNarrow ? 'true' : undefined"
-        :aria-label="`Details for ${mm.selectedNode.title}`"
+        :aria-label="`Details for ${qualifiedTitle(selectedMapNote)}`"
       >
         <PinnedFilePanel
+          v-if="mm.selectedNode"
           :key="mm.selectedNode.id"
           :file-path="mm.selectedNode.id"
           in-memory-map
@@ -308,6 +338,17 @@
             </section>
           </template>
         </PinnedFilePanel>
+        <section v-else class="mm-shared-note">
+          <button type="button" class="mm-tile-link" @click="closeDetail">Close note</button>
+          <h2>{{ selectedMapNote.title }}</h2>
+          <p>{{ sourceName(selectedMapNote.id) }} · {{ categoryLabelFor(selectedMapNote) }} · Read-only</p>
+          <h3 v-if="selectedRelationships.length">Relationships on this map</h3>
+          <ul v-if="selectedRelationships.length">
+            <li v-for="edge in selectedRelationships" :key="JSON.stringify([edge.source, edge.target, edge.citation])">
+              {{ edgeDescription(edge, edge.citation ? '→' : '—') }}
+            </li>
+          </ul>
+        </section>
       </aside>
     </div>
   </div>
@@ -316,7 +357,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import PaneHeader from './PaneHeader.vue'
-import SharedBrainMap from './SharedBrainMap.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryGuideBudget from './MemoryGuideBudget.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
@@ -332,8 +372,10 @@ import MemoryCareRail from './MemoryCareRail.vue'
 import { useProjectStore } from '../stores/projects'
 import {
   useMemoryMapStore, categoryLabelFor, categoryColorFor, catKeyFor, isMemorySection,
-  memorySectionPath, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
+  memorySectionPath, seededOffset, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
 } from '../stores/memoryMap'
+import { placeBrainClusters, type SharedMapBrain, type SharedMapGraph } from '../lib/memoryBrainGraph'
+import { api } from '../lib/api'
 import { askConfirm } from '../lib/confirm'
 import { ageInWords } from '../lib/ageWords'
 import { useModalFocus } from '../composables/useModalFocus'
@@ -371,8 +413,89 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const store = useProjectStore()
 const mm = useMemoryMapStore()
-const connectedMap = ref(false)
-watch(() => store.activeWorkspace, () => { connectedMap.value = false }, { flush: 'sync' })
+const sharedGraph = ref<SharedMapGraph | null>(null)
+const sharedLoading = ref(false)
+const sharedError = ref(false)
+const relationshipsOpen = ref(false)
+let sharedRequest = 0
+
+async function loadSharedGraph(workspace: string) {
+  const ticket = ++sharedRequest
+  sharedGraph.value = null
+  sharedError.value = false
+  sharedLoading.value = Boolean(workspace)
+  if (!workspace) return
+  try {
+    const graph = await api.get<SharedMapGraph>(`/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`)
+    if (ticket !== sharedRequest) return
+    if (graph.workspace !== workspace) throw new Error('Shared map workspace changed')
+    sharedGraph.value = graph
+  } catch {
+    if (ticket === sharedRequest) sharedError.value = true
+  } finally {
+    if (ticket === sharedRequest) sharedLoading.value = false
+  }
+}
+
+const hasBrains = computed(() => Boolean(sharedGraph.value?.brains.length))
+const partialMap = computed(() => sharedGraph.value?.citations_truncated
+  || sharedGraph.value?.brains.some(brain => brain.status === 'available' && brain.truncated))
+const localSource = computed(() => `Local vault · ${store.activeWorkspace}`)
+const brainByNote = computed(() => new Map(
+  (sharedGraph.value?.brains ?? []).flatMap(brain => brain.nodes.map(note => [note.id, brain] as const)),
+))
+const linkedBrainIds = computed(() => new Set(sharedGraph.value?.connections
+  .filter(edge => edge.source === store.activeWorkspace).map(edge => edge.target)))
+function brainStatus(brain: SharedMapBrain) {
+  if (brain.status === 'disabled') return 'Disabled in Settings'
+  const linked = linkedBrainIds.value.has(brain.id) ? 'Linked in Settings' : 'Shared'
+  if (brain.status === 'unavailable') return `${linked} · Unavailable`
+  if (brain.truncated) return `${linked} · Partial scan`
+  return brain.nodes.length ? `${linked} · Read-only` : `${linked} · No notes found`
+}
+function sourceName(id: string) {
+  return brainByNote.value.get(id)?.name ?? localSource.value
+}
+function qualifiedTitle(note: MemoryGraphNode) {
+  return hasBrains.value ? `${note.title} (${sourceName(note.id)})` : note.title
+}
+
+const sharedNodes = computed<MemoryGraphNode[]>(() => (sharedGraph.value?.brains ?? []).flatMap(brain =>
+  brain.nodes.map(note => ({
+    ...note, tags: [], aliases: [], description: '', workspace: store.activeWorkspace,
+    updated: '', mtime: 0, stale: false, ageDays: null,
+    x: seededOffset(note.id, 'x'), y: seededOffset(note.id, 'y'), vx: 0, vy: 0,
+  })),
+))
+const knownCitations = computed(() => (sharedGraph.value?.citations ?? []).filter(({ source, target }) =>
+  mm.loadedWorkspace === sharedGraph.value?.workspace
+    && (mm.nodesById.has(source) || brainByNote.value.has(source))
+    && brainByNote.value.has(target)
+    && brainByNote.value.get(source) !== brainByNote.value.get(target),
+))
+watch([sharedNodes, knownCitations], ([nodes, citations]) => {
+  if (mm.selectedId && !mm.nodesById.has(mm.selectedId) && !brainByNote.value.has(mm.selectedId)) closeDetail()
+  mm.setSharedMapNodes(nodes, citations)
+})
+const selectedMapNote = computed(() => mm.selectedNode ?? sharedNodes.value.find(note => note.id === mm.selectedId))
+const visibleMapNodes = computed(() => [...mm.visibleNodes, ...mm.visibleSharedNodes])
+const visibleMapById = computed(() => new Map(visibleMapNodes.value.map(note => [note.id, note])))
+const sharedInternalEdges = computed(() => (sharedGraph.value?.brains ?? []).flatMap(brain => brain.edges))
+function visibleEdges(edges: MemoryGraphEdge[]) {
+  return edges.filter(({ source, target }) => visibleMapById.value.has(source) && visibleMapById.value.has(target))
+}
+const visibleInternalEdges = computed(() => visibleEdges([...mm.edges, ...sharedInternalEdges.value]))
+const visibleCitations = computed(() => visibleEdges(knownCitations.value))
+const drawnEdges = computed(() => [
+  ...visibleInternalEdges.value.map(edge => ({ ...edge, citation: false })),
+  ...visibleCitations.value.map(edge => ({ ...edge, citation: true })),
+])
+const selectedRelationships = computed(() =>
+  drawnEdges.value.filter(edge => edge.source === mm.selectedId || edge.target === mm.selectedId))
+function edgeDescription(edge: MemoryGraphEdge, separator: string) {
+  const title = (id: string) => `${sourceName(id)}: ${visibleMapById.value.get(id)?.title}`
+  return `${title(edge.source)} ${separator} ${title(edge.target)}`
+}
 
 // ---------- note tile resizer ----------
 // Mirrors the chat's pinned-file split: draggable, persisted, snaps to default.
@@ -401,7 +524,7 @@ const isDraggingDetail = ref(false)
 // only above it, and the sheet traps focus like any other modal.
 const isNarrow = ref(window.innerWidth <= 900)
 const detailPanel = ref<HTMLElement | null>(null)
-const narrowDetailOpen = computed(() => isNarrow.value && Boolean(mm.selectedNode))
+const narrowDetailOpen = computed(() => isNarrow.value && Boolean(selectedMapNote.value))
 useModalFocus(detailPanel, narrowDetailOpen, {
   onEscape: closeDetail,
   restoreFocus: false,
@@ -456,6 +579,9 @@ const themeColors = reactive({
   edge: 'rgba(150,160,190,0.35)',
   edgeDim: 'rgba(120,126,150,0.14)',
   edgeHot: 'rgba(215,222,245,0.85)',
+  citation: 'rgba(115,216,202,0.78)',
+  citationHot: '#92eddf',
+  citationDim: 'rgba(115,216,202,0.22)',
   selectRing: '#fff',
   staleRing: 'rgba(255,152,0,0.85)',
 })
@@ -467,6 +593,9 @@ function refreshThemeColors() {
   // The hover-preview edge has to read as brighter than a normal edge in dark
   // and *darker* in light; on light theme a whiter line would disappear.
   themeColors.edgeHot = light ? 'rgba(40,44,70,0.75)' : 'rgba(215,222,245,0.85)'
+  themeColors.citation = light ? '#25796e' : 'rgba(115,216,202,0.78)'
+  themeColors.citationHot = light ? '#15584f' : '#92eddf'
+  themeColors.citationDim = light ? 'rgba(37,121,110,0.28)' : 'rgba(115,216,202,0.22)'
   themeColors.selectRing = light ? '#1a1a2e' : '#fff'
   // Amber on white needs to go darker to stay visible, same as the CSS
   // --warning token does between themes.
@@ -482,7 +611,7 @@ function colorForNode(n: MemoryGraphNode): string {
 // threshold: the zoom gate exempts a sparse view, so a filtered view of six
 // notes paints its titles at fit scale while this still claimed "zoom in for
 // titles".
-const zoomedOut = computed(() => !labelsVisible(mm.visibleNodes.length, zoomRatio()))
+const zoomedOut = computed(() => !labelsVisible(visibleMapNodes.value.length, zoomRatio()))
 
 // The graph always follows the workspace switcher shared with every other
 // view (sidebar toggle, number-key shortcut, chat header) — the store
@@ -539,7 +668,8 @@ watch(() => mm.focusSignal.seq, () => {
   const scale = magnify
     ? clampScale((fitScale.value || DEFAULT_SCALE) * FOCUS_ZOOM_RATIO)
     : camera.scale
-  flyTo({ x: -n.x * scale, y: -n.y * scale, scale })
+  const [x, y] = placedPosition(n)
+  flyTo({ x: -x * scale, y: -y * scale, scale })
   // The pulse is what answers "which one is it?" on arrival. A centred dot in
   // a field of dots does not read as the destination on its own.
   pulseNode(id)
@@ -591,7 +721,20 @@ function zoomRatio(): number {
  * shows them how the current view relates to it. Layout-driven fits (first
  * paint, a filter change) still cut, since there is no continuity to preserve. */
 function fitCamera(animate = false) {
-  const target = fitCameraFor(simNodes, W, H)
+  // Reserve room for source titles, including a cluster with only one note.
+  const points = clusterPlacements.length ? [
+    ...simNodes.map(node => {
+      const [x, y] = placedPosition(node)
+      return { id: node.id, degree: node.degree, vx: 0, vy: 0, x, y }
+    }),
+    ...clusterPlacements.flatMap(({ labelX, labelY, labelWidth }) => [
+      { id: '', x: labelX - labelWidth / 2, y: labelY - 30, degree: 0, vx: 0, vy: 0 },
+      { id: '', x: labelX + labelWidth / 2, y: labelY, degree: 0, vx: 0, vy: 0 },
+    ]),
+  ] : simNodes
+  const target = clusterPlacements.length
+    ? fitCameraFor(points, Math.max(0, W - 24 * dpr), Math.max(0, H - 72 * dpr))
+    : fitCameraFor(points, W, H)
   // Remember what "fully zoomed out" means for this particular graph, so the
   // label thresholds can be expressed as "how far in has the user zoomed from
   // the framed view" instead of absolute scale values. Absolute thresholds
@@ -609,6 +752,7 @@ function resetCamera(animate = false) {
   // draw() only runs inside the RAF loop; without this, resetting the
   // camera while the graph is at rest changed the reactive state but the
   // canvas kept showing the old view until something else woke it up.
+  placeClusters()
   fitCamera(animate)
 }
 function zoom(factor: number) {
@@ -709,7 +853,7 @@ function attachCanvas() {
   fitCamera()
   // A graph restored from the store already carries settled positions from the
   // last visit, so it only needs the short settle, not the full warmup.
-  if (mm.graphIsWarm) {
+  if (mm.graphIsWarm && !mm.visibleSharedNodes.length) {
     wakeSimulation()
     // Settled positions, so a focus handed over from another view can land
     // now; a cold graph waits for the warmup to place its nodes first.
@@ -737,7 +881,6 @@ function deliverPendingFocus() {
 // canvas is attached", which is what `deliverPendingFocus` needs.
 watch(() => mm.pendingFocus, (path) => {
   if (!path) return
-  connectedMap.value = false
   setMapView('graph')
   // A mounted canvas can handle a same-route handoff immediately. Otherwise
   // attachCanvas delivers it after the new graph has been placed.
@@ -746,9 +889,17 @@ watch(() => mm.pendingFocus, (path) => {
 // A category/search filter change can bring previously-hidden nodes back
 // into the simulation; wake it so they settle instead of sitting inert at
 // whatever position they last had.
-watch(() => mm.visibleIds, () => {
+watch([visibleMapNodes, () => mm.edges, sharedInternalEdges], () => {
+  if (!canvasEl.value?.isConnected) return
+  const wasClustered = clusterPlacements.length > 0
   refreshSimNodes()
-  wakeSimulation()
+  clearHover()
+  if (wasClustered || clusterPlacements.length) {
+    fitCamera()
+    beginWarmup(warmupStepsFor(simNodes.length))
+  } else {
+    wakeSimulation()
+  }
 })
 // draw() only ever runs inside the RAF loop, which stops once the layout is
 // calm (see tick()) — so changing which node is selected/on-path while the
@@ -762,6 +913,7 @@ watch(() => mm.selectedId, () => wakeSimulation())
 // filtering leaves the camera zoomed into empty space.
 watch([() => mm.orphanFilter, () => mm.staleFilter], async () => {
   await nextTick()
+  if (!canvasEl.value?.isConnected) return
   refreshSimNodes()
   fitCamera()
   beginWarmup(warmupStepsFor(simNodes.length))
@@ -798,9 +950,59 @@ watch(canvasEl, (el) => {
 // which repaints itself every frame anyway.
 let simNodes: MemoryGraphNode[] = []
 let simById = new Map<string, MemoryGraphNode>()
+let simGroups: Array<{ name: string; nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] }> = []
+let clusterPlacements: ReturnType<typeof placeBrainClusters> = []
+const placementsByNode = new Map<string, { x: number; y: number }>()
+
 function refreshSimNodes() {
-  simNodes = mm.visibleNodes.map(n => toRaw(n))
+  simNodes = visibleMapNodes.value.map(n => toRaw(n))
   simById = new Map(simNodes.map(n => [n.id, n]))
+  const byBrain = new Map<string, MemoryGraphNode[]>()
+  const localNodes: MemoryGraphNode[] = []
+  for (const note of simNodes) {
+    const brain = brainByNote.value.get(note.id)
+    if (!brain) {
+      localNodes.push(note)
+      continue
+    }
+    let nodes = byBrain.get(brain.id)
+    if (!nodes) byBrain.set(brain.id, nodes = [])
+    nodes.push(note)
+  }
+  const groups = [{ name: 'Local vault', nodes: localNodes, edges: toRaw(mm.edges) }]
+  for (const brain of sharedGraph.value?.brains ?? []) {
+    const nodes = byBrain.get(brain.id)
+    if (nodes) groups.push({ name: brain.name, nodes, edges: toRaw(brain.edges) })
+  }
+  simGroups = groups.filter(group => group.nodes.length)
+  placeClusters()
+}
+
+function placeClusters() {
+  placementsByNode.clear()
+  clusterPlacements = mm.visibleSharedNodes.length
+    ? placeBrainClusters(simGroups.map(group => group.nodes), H ? W / H : 1)
+    : []
+  clusterPlacements.forEach((placement, index) => {
+    for (const node of simGroups[index].nodes) placementsByNode.set(node.id, placement)
+  })
+}
+
+function placedPosition(node: MemoryGraphNode): [number, number] {
+  const offset = placementsByNode.get(node.id)
+  return [node.x + (offset?.x ?? 0), node.y + (offset?.y ?? 0)]
+}
+
+function stepGroups(cooling: number): number {
+  let maxSpeed = 0
+  for (const group of simGroups) maxSpeed = Math.max(maxSpeed, stepLayout(group.nodes, group.edges, cooling))
+  return maxSpeed
+}
+
+function paintedRadius(node: MemoryGraphNode): number {
+  const clustered = clusterPlacements.length > 0
+  const scale = clustered ? camera.scale / dpr : camera.scale
+  return nodeRadius(node) * dpr * Math.max(clustered ? 0.45 : 0.7, Math.min(1.6, scale))
 }
 
 /**
@@ -834,7 +1036,7 @@ function beginWarmup(steps: number) {
 function stepWarmupFrame(): boolean {
   const deadline = performance.now() + WARMUP_FRAME_BUDGET_MS
   do {
-    stepLayout(simNodes, mm.edges, Math.max(0, warmupStepsLeft / warmupStepsTotal))
+    stepGroups(Math.max(0, warmupStepsLeft / warmupStepsTotal))
     warmupStepsLeft -= 1
   } while (warmupStepsLeft > 0 && performance.now() < deadline)
   if (warmupStepsLeft > 0) return true
@@ -842,9 +1044,6 @@ function stepWarmupFrame(): boolean {
   // These positions are worth keeping: the store remembers that this
   // workspace's layout is settled, so coming back skips the warmup entirely.
   mm.markGraphWarm()
-  // The nodes have their final coordinates now, so a focus that arrived with
-  // the navigation can fly to a position that will not move under it.
-  deliverPendingFocus()
   return false
 }
 
@@ -878,19 +1077,18 @@ function draw() {
   // Same raw mirror the physics uses: 552 nodes plus their edges every frame
   // is another few hundred thousand property reads to keep off the proxies.
   const vis = simNodes
-  const visSet = mm.visibleIds
   const highlightSet = mm.selectedId
-    ? new Set([mm.selectedId, ...(mm.adjacency.get(mm.selectedId) || [])])
+    ? new Set([mm.selectedId, ...(mm.adjacency.get(mm.selectedId) ?? []),
+        ...selectedRelationships.value.flatMap(({ source, target }) => [source, target])])
     : null
 
   // Hovering a note previews its links. In a hairball the one question a dot
   // cannot answer is "what is this connected to?", and answering it only on
   // click meant losing the current selection to ask.
-  const hoverId = hoveredNode.value && visSet.has(hoveredNode.value.id) ? hoveredNode.value.id : null
+  const hoverId = hoveredNode.value && simById.has(hoveredNode.value.id) ? hoveredNode.value.id : null
 
   ctx.lineWidth = dpr
-  mm.edges.forEach(e => {
-    if (!visSet.has(e.source) || !visSet.has(e.target)) return
+  drawnEdges.value.forEach(e => {
     const a = simById.get(e.source)
     const b = simById.get(e.target)
     if (!a || !b) return
@@ -899,14 +1097,14 @@ function draw() {
     const onSelected = !!mm.selectedId && (e.source === mm.selectedId || e.target === mm.selectedId)
     const onHover = !!hoverId && (e.source === hoverId || e.target === hoverId)
     const dim = highlightSet && !(highlightSet.has(e.source) && highlightSet.has(e.target))
-    const [ax, ay] = worldToScreen(a.x, a.y)
-    const [bx, by] = worldToScreen(b.x, b.y)
+    const [ax, ay] = worldToScreen(...placedPosition(a))
+    const [bx, by] = worldToScreen(...placedPosition(b))
     ctx!.strokeStyle = onSelected || onHover
-      ? themeColors.edgeHot
+      ? (e.citation ? themeColors.citationHot : themeColors.edgeHot)
       : dim
-        ? themeColors.edgeDim
-        : themeColors.edge
-    ctx!.lineWidth = onSelected ? 1.6 * dpr : onHover ? 1.8 * dpr : dpr
+        ? (e.citation ? themeColors.citationDim : themeColors.edgeDim)
+        : (e.citation ? themeColors.citation : themeColors.edge)
+    ctx!.lineWidth = (onSelected || onHover ? 1.8 : e.citation ? 1.5 : 1) * dpr
     ctx!.beginPath()
     ctx!.moveTo(ax, ay)
     ctx!.lineTo(bx, by)
@@ -914,8 +1112,8 @@ function draw() {
   })
 
   vis.forEach(n => {
-    const [sx, sy] = worldToScreen(n.x, n.y)
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const [sx, sy] = worldToScreen(...placedPosition(n))
+    const r = paintedRadius(n)
     const dim = highlightSet && !highlightSet.has(n.id)
     const isSel = n.id === mm.selectedId
     ctx!.beginPath()
@@ -947,8 +1145,8 @@ function draw() {
   // the only name source, and the ring is what ties it to a specific dot.
   if (hoverId) {
     const n = simById.get(hoverId)!
-    const [sx, sy] = worldToScreen(n.x, n.y)
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const [sx, sy] = worldToScreen(...placedPosition(n))
+    const r = paintedRadius(n)
     ctx!.beginPath()
     ctx!.arc(sx, sy, r + 3 * dpr, 0, Math.PI * 2)
     ctx!.lineWidth = 1.5 * dpr
@@ -958,6 +1156,24 @@ function draw() {
 
   drawPulse()
   drawLabels(vis, highlightSet)
+  drawClusterNames()
+}
+
+function drawClusterNames() {
+  if (!ctx || !clusterPlacements.length) return
+  const context = ctx
+  ctx.fillStyle = themeColors.label
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'bottom'
+  clusterPlacements.forEach(({ labelX, labelY, labelWidth }, index) => {
+    const [x, y] = worldToScreen(labelX, labelY)
+    const name = simGroups[index].name
+    const maxWidth = labelWidth * camera.scale
+    context.font = `600 ${14 * dpr}px -apple-system, sans-serif`
+    if (context.measureText(name).width > maxWidth) context.font = `600 ${11 * dpr}px -apple-system, sans-serif`
+    context.fillText(ellipsize(name, maxWidth), x, y)
+  })
+  ctx.textAlign = 'start'
 }
 
 /**
@@ -970,7 +1186,7 @@ function draw() {
 function drawPulse() {
   if (!pulse) return
   const n = simById.get(pulse.id)
-  if (!n || !mm.visibleIds.has(pulse.id)) {
+  if (!n) {
     pulse = null
     return
   }
@@ -980,8 +1196,8 @@ function drawPulse() {
     return
   }
   const eased = easeOutCubic(t)
-  const [sx, sy] = worldToScreen(n.x, n.y)
-  const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+  const [sx, sy] = worldToScreen(...placedPosition(n))
+  const r = paintedRadius(n)
   ctx!.beginPath()
   ctx!.arc(sx, sy, r + (3 + 26 * eased) * dpr, 0, Math.PI * 2)
   ctx!.lineWidth = Math.max(1, 2.5 * (1 - eased)) * dpr
@@ -1058,9 +1274,9 @@ function drawLabels(vis: MemoryGraphNode[], highlightSet: Set<string> | null) {
   for (const n of candidates) {
     const isSel = n.id === mm.selectedId
     if (!isSel && n.degree < floor) continue
-    const [sx, sy] = worldToScreen(n.x, n.y)
+    const [sx, sy] = worldToScreen(...placedPosition(n))
     if (sx < 0 || sx > W || sy < 0 || sy > H) continue
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const r = paintedRadius(n)
     const text = ellipsize(n.title, maxW)
     const x0 = sx + r + 4 * dpr
     const x1 = x0 + ctx!.measureText(text).width
@@ -1077,10 +1293,14 @@ function tick() {
   // layout framed, paint, and come back next frame.
   if (warmupStepsLeft > 0) {
     const more = stepWarmupFrame()
+    placeClusters()
     fitCamera()
     draw()
     rafId = requestAnimationFrame(tick)
-    if (!more) calmFrames = 0
+    if (!more) {
+      calmFrames = 0
+      deliverPendingFocus()
+    }
     return
   }
   // cooling ramps 1 -> 0 over COOLING_DURATION_MS of real elapsed time; once
@@ -1091,7 +1311,7 @@ function tick() {
   // equilibrium on its own.
   const elapsed = performance.now() - coolingStartedAt
   const cooling = Math.max(0, 1 - elapsed / COOLING_DURATION_MS)
-  const maxSpeed = stepLayout(simNodes, mm.edges, cooling)
+  const maxSpeed = stepGroups(cooling)
   draw()
   if (maxSpeed < SETTLE_VELOCITY_EPS) {
     calmFrames += 1
@@ -1108,7 +1328,19 @@ function tick() {
 }
 
 function hitTest(wx: number, wy: number, minRadius = 0): MemoryGraphNode | null {
-  return hitTestNodes(simNodes, wx, wy, minRadius)
+  if (!clusterPlacements.length) return hitTestNodes(simNodes, wx, wy, minRadius)
+  let nearest: MemoryGraphNode | null = null
+  let distance = Infinity
+  clusterPlacements.forEach(({ x, y }, index) => {
+    const node = hitTestNodes(simGroups[index].nodes, wx - x, wy - y, minRadius)
+    if (!node) return
+    const candidateDistance = Math.hypot(node.x + x - wx, node.y + y - wy)
+    if (candidateDistance < distance) {
+      nearest = node
+      distance = candidateDistance
+    }
+  })
+  return nearest
 }
 
 // ---------- pointer gestures ----------
@@ -1175,8 +1407,9 @@ function onPointerMove(e: PointerEvent) {
     if (!canvasEl.value) return
     const rect = canvasEl.value.getBoundingClientRect()
     const [wx, wy] = screenToWorld((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr)
-    node.x = wx
-    node.y = wy
+    const offset = placementsByNode.get(node.id)
+    node.x = wx - (offset?.x ?? 0)
+    node.y = wy - (offset?.y ?? 0)
     node.vx = 0
     node.vy = 0
     return
@@ -1284,6 +1517,7 @@ function onWheel(e: WheelEvent) {
 /** Switch the map's rendering. Graph and List are one section (/memory/map),
  * so there is no route to push — only `mapView` to remember. */
 function setMapView(next: 'graph' | 'list') {
+  if (next === 'graph') relationshipsOpen.value = false
   mm.view = next
   mm.mapView = next
 }
@@ -1427,6 +1661,11 @@ function returnControlFor(event: Event): HTMLElement | null {
 function activateRow(n: MemoryGraphNode, event: Event) {
   detailReturnFocus.value = { id: n.id, el: returnControlFor(event) }
   mm.selectNode(n.id)
+  // The shared pane has one focusable control. Move there directly so a
+  // keyboard user does not have to Tab through the remaining note rows.
+  if (brainByNote.value.has(n.id) && !isNarrow.value) {
+    void nextTick(() => detailPanel.value?.querySelector('button')?.focus())
+  }
 }
 function closeDetail() {
   mm.selectNode(null)
@@ -1486,7 +1725,7 @@ const sortedVisibleNodes = computed(() => {
   const dir = sortDir.value
   // Precomputed once per node rather than per comparison: categoryLabelFor
   // walks into personSubtype, which allocates a Set from the node's tags.
-  const decorated = mm.visibleNodes.map((n) => ({
+  const decorated = visibleMapNodes.value.map((n) => ({
     n,
     label: key === 'type' ? categoryLabelFor(n) : '',
     age: key === 'age' ? sortableAgeDays(n) : null,
@@ -1494,7 +1733,7 @@ const sortedVisibleNodes = computed(() => {
   decorated.sort((x, y) => {
     let av: string | number
     let bv: string | number
-    if (key === 'degree') { av = x.n.degree; bv = y.n.degree }
+    if (key === 'degree') { av = mm.mapDegreeOf(x.n); bv = mm.mapDegreeOf(y.n) }
     else if (key === 'age') {
       // Undated notes sort last in BOTH directions. A MAX_SAFE_INTEGER
       // sentinel only held while ascending, so the second click — the one
@@ -1525,6 +1764,12 @@ const sortedVisibleNodes = computed(() => {
 })
 
 // ---------- lifecycle ----------
+const mapWorkspace = computed(() => route.path.startsWith('/memory') && route.params.section !== 'review' && mm.section === 'map'
+  ? store.activeWorkspace : '')
+watch(mapWorkspace, workspace => {
+  relationshipsOpen.value = false
+  void loadSharedGraph(workspace)
+}, { immediate: true, flush: 'sync' })
 onMounted(async () => {
   // ensureGraph, not loadGraph: a workspace already in the store's snapshot
   // cache paints immediately and revalidates in the background, so returning
@@ -1541,6 +1786,9 @@ watch(isLightTheme, () => {
   requestRedraw()
 })
 onBeforeUnmount(() => {
+  sharedRequest++
+  mm.setSharedMapNodes([])
+  if (mm.selectedId && brainByNote.value.has(mm.selectedId)) mm.selectNode(null)
   if (rafId) cancelAnimationFrame(rafId)
   if (redrawRafId) cancelAnimationFrame(redrawRafId)
   if (animRafId) cancelAnimationFrame(animRafId)
@@ -1807,6 +2055,47 @@ onBeforeUnmount(() => {
   width: 9px; height: 9px; margin-right: 5px; vertical-align: -1px;
   border-radius: 50%; border: 2px solid var(--warning);
 }
+.mm-legend-citation {
+  display: inline-block;
+  width: var(--space-4);
+  margin-right: var(--space-1);
+  vertical-align: middle;
+  border-top: 2px solid v-bind('themeColors.citation');
+}
+.mm-brain-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.mm-brain-notice button {
+  min-height: var(--touch);
+  color: var(--accent);
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.mm-note-source {
+  display: block;
+  padding-inline: var(--space-1);
+  color: var(--fg2);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.mm-map-relationships, .mm-shared-note {
+  padding: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.mm-map-relationships { border-bottom: 1px solid var(--border); }
+.mm-map-relationships summary { align-content: center; min-height: var(--touch); cursor: pointer; }
+.mm-map-relationships h3, .mm-shared-note h3 { font-size: var(--text-sm); color: var(--fg); }
+.mm-shared-note .mm-tile-link { width: auto; min-height: var(--touch); }
+.mm-shared-note h2 { color: var(--fg); font-size: var(--text-lg); }
 /* touch-action:none makes the canvas own its touches so a drag pans instead of
    scrolling the page underneath. It is scoped to the canvas on purpose: panning
    and pinch-zoom of the page remain available everywhere else, per DESIGN.md. */

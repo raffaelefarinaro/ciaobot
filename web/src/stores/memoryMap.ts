@@ -6,7 +6,7 @@ import { useProjectStore } from './projects'
 
 /** Starting position for a new node, derived from its id so the same notes
  * settle into the same layout on every load. */
-function seededOffset(id: string, axis: string): number {
+export function seededOffset(id: string, axis: string): number {
   let h = 2166136261
   for (const ch of `${axis}:${id}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
   return (((h >>> 0) / 4294967296) - 0.5) * 800
@@ -196,6 +196,8 @@ export function memorySectionPath(section: MemorySection): string {
 }
 export const useMemoryMapStore = defineStore('memoryMap', () => {
   const nodes = ref<MemoryGraphNode[]>([])
+  const sharedMapNodes = ref<MemoryGraphNode[]>([])
+  const sharedCitationDegrees = ref(new Map<string, number>())
   const edges = ref<MemoryGraphEdge[]>([])
   const loading = ref(false)
   const loadError = ref('')
@@ -277,10 +279,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
 
   const categoryList = computed(() => {
     const counts = new Map<string, number>()
-    nodes.value.forEach(n => {
+    for (const n of [...nodes.value, ...sharedMapNodes.value]) {
       const key = catKeyFor(n)
       counts.set(key, (counts.get(key) || 0) + 1)
-    })
+    }
     return [...counts.entries()]
       .map(([key, count]) => ({ key, count, label: MEMORY_TYPE_META[key]?.label || key, color: categoryColorFor(key) }))
       .sort((a, b) => b.count - a.count)
@@ -289,13 +291,31 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   function passesFilters(n: MemoryGraphNode): boolean {
     if (!activeCats.has(catKeyFor(n))) return false
     if (search.value.trim() && !matchesSearch(n, search.value)) return false
-    if (orphanFilter.value === 'hide' && n.degree === 0) return false
-    if (orphanFilter.value === 'only' && n.degree !== 0) return false
+    const linked = mapDegreeOf(n) > 0
+    if (orphanFilter.value === 'hide' && !linked) return false
+    if (orphanFilter.value === 'only' && linked) return false
     if (staleFilter.value && !n.stale) return false
     return true
   }
 
   const visibleNodes = computed(() => nodes.value.filter(passesFilters))
+  const visibleSharedNodes = computed(() => sharedMapNodes.value.filter(passesFilters))
+  function mapDegreeOf(n: MemoryGraphNode) {
+    return n.degree + (sharedCitationDegrees.value.get(n.id) ?? 0)
+  }
+  function setSharedMapNodes(incoming: MemoryGraphNode[], citations: MemoryGraphEdge[] = []) {
+    const known = new Set(categoryList.value.map(c => c.key))
+    const degrees = new Map<string, number>()
+    for (const { source, target } of citations) {
+      degrees.set(source, (degrees.get(source) ?? 0) + 1)
+      degrees.set(target, (degrees.get(target) ?? 0) + 1)
+    }
+    sharedCitationDegrees.value = degrees
+    sharedMapNodes.value = incoming
+    for (const category of categoryList.value) {
+      if (!known.has(category.key)) activeCats.add(category.key)
+    }
+  }
   const visibleIds = computed(() => new Set(visibleNodes.value.map(n => n.id)))
   const visibleEdgeCount = computed(
     () => edges.value.filter(e => visibleIds.value.has(e.source) && visibleIds.value.has(e.target)).length,
@@ -521,7 +541,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       // A background revalidation may finish after Open-in-map has already
       // selected a node. Preserve that selection when the node still exists.
       const previousSelection = selectedId.value
-      selectedId.value = previousSelection && incoming.some(n => n.id === previousSelection)
+      selectedId.value = previousSelection && (
+        incoming.some(n => n.id === previousSelection)
+        || sharedMapNodes.value.some(n => n.workspace === workspace && n.id === previousSelection)
+      )
         ? previousSelection
         : null
     } catch (err) {
@@ -669,7 +692,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     pendingFocus,
     hideOrphans, orphanFilter, view, mapView, section, setSection,
     nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, orphanCount,
-    mostConnected, selectedNode,
+    mostConnected, selectedNode, visibleSharedNodes, setSharedMapNodes, mapDegreeOf,
     orphanNotes, recentNotes, staleNotes, entryStaleNotes, ageLabelOf,
     neighborsOf, loadGraph, toggleCategory, isolateCategory, resetCategories,
     toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter, staleFilter, toggleStaleFilter,

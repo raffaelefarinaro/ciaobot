@@ -810,6 +810,9 @@ const GET_ROUTES = {
     return { workspace, tasks: (state.tasksByWorkspace[workspace] ?? []).map(row => sessionTask(state, row)) }
   },
   '/api/vault/graph': (req) => ({ workspace: WORKSPACES[0].name, workspaces: orderedWorkspaces(sessionOf(req)).map(w => w.name), nodes: MEMORY_NODES, edges: MEMORY_EDGES }),
+  '/api/vault/shared-brain-graph': (_, url) => ({
+    workspace: url.searchParams.get('workspace'), brains: [], connections: [], citations: [], citations_truncated: false,
+  }),
   '/api/memory/entity-types': () => ({ workspace: WORKSPACES[0].name, vault: '/fixture/vault', types: MEMORY_CATEGORIES }),
   // Workspace care as a fresh install answers it: no report yet, the care
   // schedule on. A spec that needs another state answers the read itself.
