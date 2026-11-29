@@ -315,7 +315,7 @@ class VaultIgnore:
 
     rules: tuple[_IgnoreRule, ...] = ()
 
-    def matches(self, rel_path: PurePath) -> bool:
+    def matches(self, rel_path: PurePath, *, is_directory: bool = False) -> bool:
         if not self.rules:
             return False
         # The instance's own as_posix(): wrapping it in PurePath() on POSIX would
@@ -323,9 +323,10 @@ class VaultIgnore:
         posix = rel_path.as_posix()
         parts = posix.split("/")
         directories = ["/".join(parts[:i]) for i in range(1, len(parts))]
+        candidates = [*directories, posix]
         for rule in self.rules:
-            candidates = directories if rule.directory_only else [*directories, posix]
-            if any(rule.regex.fullmatch(candidate) for candidate in candidates):
+            paths = directories if rule.directory_only and not is_directory else candidates
+            if any(rule.regex.fullmatch(path) for path in paths):
                 return True
         return False
 
