@@ -2172,7 +2172,12 @@ async def create_project_chat(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
-    return JSONResponse(chat.to_dict(local=True), status_code=201)
+    payload = chat.to_dict(local=True)
+    if draft:
+        from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER
+
+        payload["draft_prompt"] = QUEUE_DRAFT_STARTER
+    return JSONResponse(payload, status_code=201)
 
 
 # ── Chats ────────────────────────────────────────────────────────────────
@@ -2753,6 +2758,8 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
+        if getattr(chat, "memory_draft", None):
+            return JSONResponse({"error": "Use an attended send or Retry now for this Queue draft."}, status_code=409)
         if chat.failure_id != failure_id or not chat.session_id or not chat.last_error or chat.last_response_status != "error":
             return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if chat.retry_status == "pending":
@@ -2768,7 +2775,13 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
     elif action == "try_now":
-        stream = pcm.try_chat_retry_now(chat_id, **({"schedule_id": schedule_id} if schedule_id is not None else {}))
+        chat = pcm.get_chat(chat_id)
+        draft_intent = {"_confirmed_draft": True} if (
+            getattr(chat, "memory_draft", None) and body.get("action") == "try_now" and schedule_id is not None
+        ) else {}
+        stream = pcm.try_chat_retry_now(
+            chat_id, **({"schedule_id": schedule_id} if schedule_id is not None else {}), **draft_intent,
+        )
         chat = pcm.get_chat(chat_id)
         if chat is not None and stream is None and (schedule_id is not None or chat.retry_status == "pending"):
             return JSONResponse({"error": "retry not started"}, status_code=409)
@@ -2827,7 +2840,8 @@ async def chat_prompt(request: Request) -> JSONResponse:
             images.append(attachment)
 
     try:
-        pcm.start_stream(chat_id, prompt, images=images or None)
+        draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
+        pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
     except Exception as exc:
         logger.exception("Failed to start stream for %s", chat_id)
         return JSONResponse({"error": str(exc)}, status_code=500)

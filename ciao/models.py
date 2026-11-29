@@ -187,6 +187,8 @@ class AgentRequest:
     # An intentionally empty display prompt must not fall back to provider
     # text when the engine supplied a private context attachment.
     exact_display_prompt: bool = False
+    # The unchanged engine-authored starter stays visible but is not evidence.
+    exclude_queue_evidence: bool = False
 
     @property
     def visible_prompt(self) -> str:

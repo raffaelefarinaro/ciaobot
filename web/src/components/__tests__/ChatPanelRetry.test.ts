@@ -1299,6 +1299,19 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it('shows a held Queue draft as waiting for an explicit retry', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.chats[0].retry = {
+      status: 'pending', next_at: '', last_error: 'Temporary failure',
+      attempts: 0, interval_seconds: 30, schedule_id: 'held-retry', manual_only: true,
+    }
+    await flushPromises()
+    expect(wrapper.get('.retry-state-title').text()).toBe('Waiting for you to retry this draft')
+    expect(wrapper.findAll('.retry-state-actions button').map(button => button.text())).toContain('Retry now')
+    expect(wrapper.get('.retry-state').text()).not.toContain('Next try')
+    wrapper.unmount()
+  })
+
   it('keeps the quota date after the chat hint and preserves manual hourly wording', async () => {
     const sockets: Array<{ url: string; emit(event: Record<string, unknown>): void }> = []
     class FakeRetryWebSocket {

@@ -521,7 +521,7 @@ export const useProjectStore = defineStore('projects', () => {
   const isolatedChatCreations = new Set<string>()
   // A chat created for an attended draft whose local write failed. Only this
   // browser-created shell is eligible for retry; never overwrite another draft.
-  const unsavedAttendedChats = new Map<string, ChatInfo>()
+  const unsavedAttendedChats = new Map<string, ChatInfo & { draft_prompt?: string }>()
   const mountedChats = new Map<string, number>()
   function registerMountedChat(chatId: string): () => void {
     mountedChats.set(chatId, (mountedChats.get(chatId) ?? 0) + 1)
@@ -2956,11 +2956,13 @@ export const useProjectStore = defineStore('projects', () => {
               && (history as { total?: unknown }).total === 0
           if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
         }
-        const c = partial ?? await api.post<ChatInfo>(
+        const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string }>(
           `/api/projects/${projectId}/chats`,
           runtime ? { title, model: runtime.model, provider: runtime.provider }
             : options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : { title },
         )
+        const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
+        if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
         // the ID-aware helper instead of pushing a possible duplicate.
@@ -2970,11 +2972,11 @@ export const useProjectStore = defineStore('projects', () => {
         }
         // Write before switching: ChatPanel reads the draft once at mount, so
         // this must already be in storage before the new panel mounts below.
-        if (seedDraft) {
+        if (initialDraft) {
           const seedWorkspace = projects.value.find(p => p.project_id === projectId)?.workspace
             ?? activeWorkspace.value
-          writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
-          if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
+          writeChatDraft(c.chat_id, initialDraft, undefined, { projectId, workspace: seedWorkspace })
+          if (options?.requireNew && readChatDraft(c.chat_id) !== initialDraft) {
             unsavedAttendedChats.set(attendedDraftKey, { ...c })
             throw new Error('Could not save the draft on this device. Try again.')
           }
@@ -5210,6 +5212,7 @@ export const useProjectStore = defineStore('projects', () => {
             kind: msg.kind,
             mode: msg.mode,
             schedule_id: msg.schedule_id,
+            manual_only: msg.manual_only,
           } : null
         }
         break
@@ -7109,6 +7112,7 @@ export const useProjectStore = defineStore('projects', () => {
             kind: event.kind,
             mode: event.mode,
             schedule_id: event.schedule_id,
+            manual_only: event.manual_only,
           } : null
         }
         break

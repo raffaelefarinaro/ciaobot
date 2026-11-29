@@ -106,12 +106,10 @@ it('opens an unsent draft in the evidence workspace without staging a proposal',
   await flushPromises()
   expect(api.post).not.toHaveBeenCalled()
   expect(createChat).toHaveBeenCalledExactlyOnceWith(
-    'work-general', 'Draft a memory proposal', expect.any(String), undefined,
+    'work-general', 'Draft a memory proposal', undefined, undefined,
     { requireNew: true, shouldOpen: expect.any(Function), memoryCaptureId: 'capture-1' },
   )
-  const [, , prompt, , options] = createChat.mock.calls[0]
-  expect(prompt).toContain('attached Queue evidence')
-  expect(prompt).not.toContain(evidence)
+  const [, , , , options] = createChat.mock.calls[0]
   expect(options?.shouldOpen?.()).toBe(true)
   store.activeWorkspace = 'other'
   expect(options?.shouldOpen?.()).toBe(false)

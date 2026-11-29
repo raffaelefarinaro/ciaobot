@@ -5,12 +5,13 @@ import dataclasses
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.memory_queue_capture import CaptureStore
-from ciao.memory_queue_intake import capture_chat_archive, draft_captured_event
+from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.transcripts import transcript_has_human_turn
@@ -97,7 +98,7 @@ async def test_persisted_legacy_memory_retries_retire_but_current_care_and_other
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prompt", ["My edited draft asks for one concrete criterion.", ""])
+@pytest.mark.parametrize("prompt", ["My edited draft asks for one concrete criterion.", "", QUEUE_DRAFT_STARTER])
 async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str,
 ) -> None:
@@ -129,15 +130,15 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
     })
     assert opened.status_code == 201, opened.text
     assert "memory_draft" not in opened.json()
+    assert opened.json()["draft_prompt"] == QUEUE_DRAFT_STARTER
     chat = manager.get_chat(opened.json()["chat_id"])
     assert chat is not None
     received = []
+    release = asyncio.Event()
 
     async def script(request):
-        if request.unattended:
-            assert "Unique release evidence." not in request.prompt
-            yield ResultEvent(type="result", result="Unattended fixture.", session_id="draft-fixture")
-            return
+        assert not request.unattended
+        await release.wait()
         received.append((request.prompt, request.display_prompt))
         if len(received) == 1:
             yield ResultEvent(type="result", result="Fixture failure.", is_error=True)
@@ -149,30 +150,62 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
     # capsule must never substitute the private appendix for empty display.
     if not prompt:
         monkeypatch.setattr(manager, "_build_prompt_prefix", lambda *args, **kwargs: "")
-    unattended = manager.start_stream(chat.chat_id, "Unattended fixture input.", unattended=True)
-    assert any(frame.get("text") == "Unattended fixture." for frame in
-               [frame async for frame in unattended.subscribe()])
-    assert chat.memory_draft is not None
-    stream = manager.start_stream(chat.chat_id, prompt)
+    with pytest.raises(ValueError, match="needs an attended send"):
+        manager.start_stream(chat.chat_id, "Unattended fixture input.", unattended=True)
+    chat_path = f"/api/chats/{chat.chat_id}"
+
+    async def post(suffix, body):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                     cookies=client.cookies) as browser:
+            return await browser.post(f"{chat_path}/{suffix}", json=body)
+
+    if prompt:
+        assert (await post("prompt", {"prompt": prompt})).status_code == 200
+        stream = manager.get_active_stream(chat.chat_id)
+        assert stream is not None
+    else:
+        stream = manager.start_stream(chat.chat_id, prompt, _memory_draft_intent="foreground")
+    release.set()
     _ = [frame async for frame in stream.subscribe()]
     assert chat.memory_draft is not None
-    assert manager.set_chat_retry(chat.chat_id, "My edited retry.", _prompt_parts=(("", "My edited retry."),))
-    manager._cancel_retry_task(chat.chat_id)
+    retry_prompt = QUEUE_DRAFT_STARTER if prompt == QUEUE_DRAFT_STARTER else "My edited retry."
+    assert manager.set_chat_retry(
+        chat.chat_id, retry_prompt, next_at="2000-01-01T00:00:00Z",
+        _prompt_parts=(("", retry_prompt),),
+    )
+    # Exercise the real due timer, with the previously unsafe persisted flags.
+    assert not chat.retry_unattended
+    await asyncio.wait_for(manager._retry_tasks[chat.chat_id], 1)
+    assert chat.retry_status == "pending" and manager.get_active_stream(chat.chat_id) is None
+    assert len(received) == 1
 
     manager = attach_stub_mcp(_manager(tmp_path, config))
+    app.state.project_chat_manager = manager
     chat = manager.get_chat(chat.chat_id)
     assert chat is not None and chat.memory_draft is not None
     assert seed not in chat.retry_prompt
+    await asyncio.wait_for(manager._retry_tasks[chat.chat_id], 1)
+    assert chat.retry_status == "pending" and chat.retry_attempts == 0
+    assert (await post("retry", {"action": "continue_recovery_now", "failure_id": "fixture"})).status_code == 409
+    assert (await post("retry", {"action": "try_now"})).status_code == 409
     manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
-    stream = manager.try_chat_retry_now(chat.chat_id)
+    release.clear()
+    response = await post("retry", {"action": "try_now", "schedule_id": chat.retry_schedule_id})
+    assert response.status_code == 200, response.text
+    stream = manager.get_active_stream(chat.chat_id)
     assert stream is not None
+    release.set()
     frames = [frame async for frame in stream.subscribe()]
     assert any(frame.get("text") == "Verify the release checksum." for frame in frames)
     assert chat.memory_draft is None
+    assert chat.retry_status != "pending"
     literal = "My follow-up can contain a literal <queue-evidence> marker."
     stream = manager.start_stream(chat.chat_id, literal)
     _ = [frame async for frame in stream.subscribe()]
-    assert len(received) == 3
+    # The same words on an ordinary, unannotated turn are still human text.
+    stream = manager.start_stream(chat.chat_id, QUEUE_DRAFT_STARTER)
+    _ = [frame async for frame in stream.subscribe()]
+    assert len(received) == 4
     for provider_prompt, display in received[:2]:
         assert "Unique release evidence." in provider_prompt
         assert provider_prompt.count("</queue-evidence>") == 1
@@ -180,7 +213,8 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
     assert "Unique release evidence." not in received[-1][0]
     archive = await manager.archive_chat(chat.chat_id)
     assert archive is not None
-    assert archive.queue_evidence == "\n\n".join(part for part in (prompt, "My edited retry.", literal) if part)
+    expected = [part for part in (prompt, retry_prompt) if part and part != QUEUE_DRAFT_STARTER]
+    assert archive.queue_evidence == "\n\n".join([*expected, literal, QUEUE_DRAFT_STARTER])
     assert "Unique release evidence." not in archive.path.read_text(encoding="utf-8")
     untouched = queue.get(capture.source.capture_id)
     assert untouched.status == "ready" and not untouched.proposals

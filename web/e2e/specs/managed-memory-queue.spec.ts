@@ -17,6 +17,7 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
     return route.fulfill({ json: {
       chat_id: 'managed-draft', project_id: 'alpha-general', title: 'Draft a memory proposal',
       provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+      draft_prompt: 'Draft a proposal from the attached Queue evidence.',
     } })
   })
   await page.route('**/api/memory/managed-queue?*', async route => {

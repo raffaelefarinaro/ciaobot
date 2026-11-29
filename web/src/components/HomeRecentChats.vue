@@ -530,12 +530,14 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   // A turn that failed names its error and what to do next. A pending retry
   // will try again on its own; otherwise the user has to switch or retry.
   if (tier === 'needsYou' && store.chatFailed(chat.chat_id)) {
+    if (chat.retry?.status === 'pending' && chat.retry.manual_only) return 'draft waiting for retry'
     const next = chat.retry?.status === 'pending' ? 'will retry' : 'switch model or retry'
     return `${classifyError(chat.last_error || '').label.toLowerCase()} · ${next}`
   }
   // A retry the agent or engine scheduled without a failed turn (a network
   // retry set from inside a reply). The sidebar marks it; the card says when.
   if (chat.retry?.status === 'pending') {
+    if (chat.retry.manual_only) return 'draft waiting for retry'
     const at = formatTime(chat.retry.next_at)
     return at ? `retry scheduled ${at}` : 'retry scheduled'
   }

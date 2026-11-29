@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 if TYPE_CHECKING:
     from ciao.mcp_server import CiaoMcpService
@@ -1295,7 +1295,8 @@ class ChatInfo:
             "user_turn_count": self.user_turn_count,
             "retry": {
                 "status": self.retry_status,
-                "next_at": self.retry_next_at,
+                "next_at": "" if self.memory_draft else self.retry_next_at,
+                **({"manual_only": True} if self.memory_draft else {}),
                 "last_error": self.retry_last_error,
                 "attempts": self.retry_attempts,
                 "interval_seconds": self.retry_interval_seconds,
@@ -7674,6 +7675,7 @@ class ProjectChatManager:
             stream = self.start_stream(
                 chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
                 _archive_prompt_parts=parts,
+                _memory_draft_intent="foreground" if chat.memory_draft is not None and not evidence_excluded else None,
             )
         except BaseException:
             # The turn did not start: the entries are still waiting.
@@ -8116,7 +8118,9 @@ class ProjectChatManager:
             return False
         stream.publish({
             "type": "chat_retry", "status": armed.retry_status,
-            "next_at": armed.retry_next_at, "last_error": armed.retry_last_error,
+            "next_at": "" if armed.memory_draft else armed.retry_next_at,
+            **({"manual_only": True} if armed.memory_draft else {}),
+            "last_error": armed.retry_last_error,
             "attempts": armed.retry_attempts,
             "interval_seconds": armed.retry_interval_seconds,
             "kind": armed.retry_kind,
@@ -8378,7 +8382,8 @@ class ProjectChatManager:
         """Opt in to an hourly session nudge, without replaying the failed turn."""
         self._reconcile_recovery_claim(chat_id)
         chat = self._chats.get(chat_id)
-        if (chat is None or chat.archived or self._retired_memory_session(chat) or not session_id or not last_error
+        if (chat is None or chat.archived or chat.memory_draft is not None
+                or self._retired_memory_session(chat) or not session_id or not last_error
                 or chat.session_id != session_id or chat.last_error != last_error
                 or chat.last_response_status != "error" or chat.user_turn_count != turn_count
                 or chat.failure_id != failure_id
@@ -8606,7 +8611,9 @@ class ProjectChatManager:
         if changed:
             publish_automations_changed(self)
 
-    def try_chat_retry_now(self, chat_id: str, *, schedule_id: str | None = None) -> ChatStream | None:
+    def try_chat_retry_now(
+        self, chat_id: str, *, schedule_id: str | None = None, _confirmed_draft: bool = False,
+    ) -> ChatStream | None:
         """Start the saved retry prompt immediately if the chat is idle.
 
         The resend is tagged `retry` so the PWA draws the compact Retry notice
@@ -8619,6 +8626,9 @@ class ProjectChatManager:
             return None
         if self._retired_memory_session(chat):
             self._retire_memory_retry(chat)
+            return None
+        draft = chat.memory_draft is not None
+        if draft and (not _confirmed_draft or not schedule_id or chat.retry_recovery != ""):
             return None
         if schedule_id is not None and (not schedule_id or chat.retry_schedule_id != schedule_id or chat.retry_recovery != ""):
             return None
@@ -8701,8 +8711,9 @@ class ProjectChatManager:
         try:
             return self.start_stream(
                 chat_id, retry_prompt, images=images or None, is_retry=True,
-                unattended=network or retry_unattended, origin="retry",
+                unattended=not draft and (network or retry_unattended), origin="retry",
                 _archive_prompt_parts=retry_parts,
+                _memory_draft_intent="retry_now" if draft else None,
             )
         except Exception:
             if firing_expected is not None:
@@ -8771,7 +8782,8 @@ class ProjectChatManager:
             "chat_id": chat.chat_id,
             "project_id": chat.project_id,
             "status": chat.retry_status,
-            "next_at": chat.retry_next_at,
+            "next_at": "" if chat.memory_draft else chat.retry_next_at,
+            **({"manual_only": True} if chat.memory_draft else {}),
             "last_error": chat.retry_last_error,
             "attempts": chat.retry_attempts,
             "interval_seconds": chat.retry_interval_seconds,
@@ -8922,7 +8934,7 @@ class ProjectChatManager:
                 if generation != self._retry_generations.get(chat_id, 0):
                     return
                 chat = self._chats.get(chat_id)
-                if chat is None or chat.archived or chat.retry_status != "pending":
+                if chat is None or chat.archived or chat.retry_status != "pending" or chat.memory_draft is not None:
                     return
                 if not self._valid_recovery_retry(chat):
                     logger.warning("chat %s has an invalid recovery retry; refusing to run", chat_id)
@@ -8936,7 +8948,7 @@ class ProjectChatManager:
                 if generation != self._retry_generations.get(chat_id, 0):
                     return
                 chat = self._chats.get(chat_id)
-                if chat is None or chat.archived or chat.retry_status != "pending":
+                if chat is None or chat.archived or chat.retry_status != "pending" or chat.memory_draft is not None:
                     return
                 due = chat_service._parse_iso(chat.retry_next_at)
                 if due is not None and due > datetime.now(UTC):
@@ -9093,6 +9105,7 @@ class ProjectChatManager:
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
+        _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9118,13 +9131,19 @@ class ProjectChatManager:
         """
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
+        chat_meta = self._chats.get(chat_id)
+        include_draft = chat_meta is not None and chat_meta.memory_draft is not None
+        if include_draft and (
+            unattended or compact or _evidence_excluded
+            or _memory_draft_intent != ("retry_now" if is_retry else "foreground")
+        ):
+            raise ValueError("A Queue draft needs an attended send or Retry now.")
         existing = self._broker.get(chat_id)
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
         if self._restart_draining:
             raise RestartDrainingError()
-        chat_meta = self._chats.get(chat_id)
         if chat_meta is not None and self._retired_memory_session(chat_meta):
             raise ValueError("This retired memory session is read-only. Open the Queue or run Care again.")
         network_retry_turn = (
@@ -9138,9 +9157,11 @@ class ProjectChatManager:
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         stream.archive_prompt_parts = _archive_prompt_parts
-        stream.include_memory_draft = (
-            not (unattended or compact or _evidence_excluded) and origin in {"", "retry"}
-        )
+        stream.include_memory_draft = include_draft
+        if include_draft:
+            from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER
+
+            stream.exclude_queue_starter = prompt == QUEUE_DRAFT_STARTER
         stream.care_dispatch_token = _care_dispatch_token
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
@@ -9934,7 +9955,7 @@ class ProjectChatManager:
             return 0
         armed = 0
         for chat in interrupted:
-            if self._retired_memory_session(chat):
+            if chat.memory_draft is not None or self._retired_memory_session(chat):
                 continue
             reason = restart_resume.skip_reason(chat)
             if reason:
