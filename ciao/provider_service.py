@@ -157,6 +157,10 @@ class ProviderService:
         return self._provider.running_shells if self._provider is not None else 0
 
     @property
+    def running_agents(self) -> int:
+        return self._provider.running_agents if self._provider is not None else 0
+
+    @property
     def continues_after_shell(self) -> bool:
         """Whether the live provider resumes a session on its own when a background shell ends."""
         spec = getattr(self._provider, "spec", None)

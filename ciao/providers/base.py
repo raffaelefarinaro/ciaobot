@@ -320,6 +320,11 @@ class BaseProvider(ABC):
         return 0
 
     @property
+    def running_agents(self) -> int:
+        """Background subagents tracked by the live provider session."""
+        return 0
+
+    @property
     def is_connected(self) -> bool:
         """True while a live provider-side connection exists.
 

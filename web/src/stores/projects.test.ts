@@ -12,6 +12,7 @@ import {
 } from './projects'
 import { useTaskSignalsStore } from './taskSignals'
 import { nextTick, watch } from 'vue'
+import { composerRunningWork } from '../lib/composerRunningWork'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -1777,6 +1778,11 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.map(e => e.kind)).toEqual(['text', 'subagent'])
     // The child's words never reach the parent's streaming reply.
     expect(store.streamingTextFor(chatId)).toBe('')
+    expect(composerRunningWork(store, chatId).agents).toMatchObject([
+      { tool_use_id: 'sa1', label: 'Sleep 5 then reply done', detail: 'general' },
+    ])
+    store.runningAgents = { [chatId]: 2 }
+    expect(composerRunningWork(store, chatId).agents.map(row => row.tool_use_id)).toEqual(['sa1', 'live-agent-0'])
 
     send({ type: 'tool_result', tool_use_id: 'sa1', subagent_status: 'completed' })
     expect(entry.card.state).toBe('done')
@@ -10887,6 +10893,25 @@ describe('running background shells from /ws/events', () => {
   }
   const snapshot = (running_shells?: Record<string, number>) => ({
     type: 'snapshot', active_streams: [], chat_pins: {}, chat_actions: {}, ...(running_shells ? { running_shells } : {}),
+  })
+
+  it('projects live subagents across reconnect and drops them only at completion', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    send(sock, { ...snapshot(), running_agents: { a: 2, other: 1 } })
+    expect(store.chatRunningAgents('a')).toBe(2)
+    expect(store.chatIsRunning('a')).toBe(true)
+    expect(store.chatIsWorking('a')).toBe(false)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 1 })
+    expect(store.chatRunningAgents('a')).toBe(1)
+    send(sock, { ...snapshot(), running_agents: { a: 1, other: 1 } })
+    expect(store.chatIsRunning('a')).toBe(true)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 0 })
+    expect(store.chatIsRunning('a')).toBe(false)
+    send(sock, { ...snapshot(), running_agents: {} })
+    expect(store.chatRunningAgents('other')).toBe(0)
   })
 
   it('reads the snapshot map and chat_shells, and 0 clears a chat', () => {

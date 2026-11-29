@@ -53,6 +53,14 @@ describe('InjectedPromptCard', () => {
     expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
   })
 
+  it('does not show a background verdict badge or an unknown verdict in details', async () => {
+    const prompt: InjectedPrompt = { kind: 'background_run', count: 1, runs: [{ ...runPrompt.runs[0], verdict: 'unknown', exitCode: null, error: '' }] }
+    const wrapper = mountCard({ prompt, raw: '' })
+    expect(wrapper.find('.injected-card-toggle .injected-pill').exists()).toBe(false)
+    await wrapper.get('.injected-card-toggle').trigger('click')
+    expect(wrapper.get('.injected-card-body').text()).not.toContain('unknown')
+  })
+
   it('shows why a run failed while collapsed, and drops the line once open', async () => {
     const wrapper = mountCard({ prompt: runPrompt, raw: '=== raw' })
     // runPrompt's error only repeats the exit code, so the line is its last tail line.
@@ -73,8 +81,10 @@ describe('InjectedPromptCard', () => {
 
   it("shows each run's status pill, log link and tail", async () => {
     const wrapper = mountCard({ prompt: runPrompt, raw: '=== raw' })
+    expect(wrapper.find('.injected-card-toggle .injected-pill').exists()).toBe(false)
     await wrapper.get('.injected-card-toggle').trigger('click')
     expect(wrapper.get('.injected-card-body .injected-pill--failed').text()).toBe('failed')
+    expect(wrapper.get('.injected-card-body').text()).toContain('exit 3')
     expect(wrapper.get('a.file-link').attributes('data-file-path')).toBe('/logs/bg-1.log')
     const tail = wrapper.get('pre.injected-card-tail')
     expect(tail.text()).toBe('one\ntwo')

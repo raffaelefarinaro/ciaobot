@@ -825,6 +825,8 @@ Anything the Claude and Codex providers do not serve directly is reached through
 
 ### ACP agents (A5 notes)
 
+OpenCode's live ACP session counts native child execution rounds in `acp/normalize.py`. A child can outlive a prompt or its parent child session. The adapter's `running` status opens another round for a reused session ID; a terminal status settles the current round. Launch acknowledgements only attach transcript calls, scoped to the native owner, so a late acknowledgement cannot add a second running child or wake the chat again. Background Stop drops tracking and pending notices; foreground Stop leaves native background work tracked. A replacement ACP session starts with no tracked children.
+
 Known gaps:
 
 - Stdio JSON-RPC lines are not capped. `_STDIO_LIMIT` only sizes the stream buffer: the SDK's reader catches `LimitOverrunError` and keeps appending, so a longer line is assembled in memory. The SDK offers no hook to refuse it, and no custom transport is built for this.

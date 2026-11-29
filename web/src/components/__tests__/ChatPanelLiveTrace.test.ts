@@ -175,6 +175,32 @@ describe('ChatPanel live trace', () => {
     localStorage.clear()
   })
 
+  it('shows background work without changing foreground send and wake behavior', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.runningAgents = { 'chat-1': 1, other: 2 }
+    store.streaming['chat-1'] = true
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(true)
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    store.streaming['chat-1'] = false
+    await flushPromises()
+    expect(wrapper.get('.background-activity').text()).toBe('Background work running')
+    await wrapper.get('textarea').setValue('hello')
+    expect(wrapper.get('.send-btn').attributes('aria-label')).toBe('Send message')
+    expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined()
+    store.streaming['chat-1'] = true
+    store.wakeStreaming['chat-1'] = true
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(true)
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    store.streaming['chat-1'] = false
+    store.wakeStreaming['chat-1'] = false
+    store.runningAgents = { other: 2 }
+    await flushPromises()
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps the settled turn drawn while a wake streams after it', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnMessages()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -41,6 +42,10 @@ _SUBAGENT_TYPE_CHARS = 64
 _FILE_KINDS = frozenset({"edit", "delete", "move"})
 # A child session id names a node in the transcript: bounded, and free of control characters.
 _CHILD_ID_CHARS = 128
+_CHILD_LIMIT = 256
+_CHILD_END = {"completed": False, "failed": True, "interrupted": True}
+# Child usage, model, mode and compaction updates must never change the root chat's state.
+_CHILD_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"})
 _LOG_KIND = re.compile(r"[a-z_]{1,40}")
 # Claude's subagent tool (`Task` before it was renamed to `Agent`) and OpenCode's `subagent`.
 _AGENT_TOOLS = frozenset({"Agent", "Task"})
@@ -183,6 +188,36 @@ class TurnText:
 
 
 @dataclass(slots=True)
+class FinishedChild:
+    notice_id: str
+    description: str
+    started_at: float
+
+
+@dataclass(slots=True)
+class _ChildCall:
+    description: str
+    parent: str | None
+
+
+@dataclass(slots=True)
+class _ChildRound:
+    child_id: str
+    owner: str
+    parent_anchor: str | None
+    node_id: str
+    title: str
+    started_at: float
+    calls: dict[str, _ChildCall] = field(default_factory=dict)
+    orphan_node: bool = False
+    status: str = ""
+
+    @property
+    def anchor(self) -> str:
+        return next(iter(self.calls), self.node_id)
+
+
+@dataclass(slots=True)
 class _Call:
     name: str  # the ToolCall ``name`` field, else its title, else its kind
     kind: str
@@ -191,6 +226,10 @@ class _Call:
     parent: str | None
     claude_tool: str  # ``_meta.claudeCode.toolName``, "" when the adapter sends none
     named: bool  # ``name`` came from the ToolCall ``name`` field, so a title does not replace it
+    owner: str
+    observed_at: float = field(default_factory=time.monotonic)
+    child: _ChildRound | None = None
+    acknowledged_child: str | None = None
     rendered: tuple[str, str, bool] | None = None  # (tool_name, tool_input, shell_background) last announced
     # A shell call's facts from its frames before the result: Claude's `toolResponse` output and
     # background task id, and an exit code a `terminal_exit` meta carries.
@@ -235,10 +274,17 @@ class UpdateNormalizer:
         self.compacted = False
         self._calls: dict[str, _Call] = {}
         self._unknown_logged: set[str] = set()
-        # OpenCode subagents: the call id each subagent description belongs to, until a child
-        # session claims it, and the subagent call id each child session runs under.
-        self._subagent_by_description: dict[str, str] = {}
-        self._child_anchors: dict[str, str] = {}
+        # OpenCode activity lives here, per ACP session and independent of the transcript.
+        # Tool calls are presentation aliases; never use them to start or settle a round.
+        self._children: dict[str, _ChildRound] = {}
+        self._closed_children: dict[str, _ChildRound] = {}
+        self._pending_agents: dict[str, _Call] = {}
+        self._acknowledged_agents: dict[str, None] = {}
+        self._finished_children: list[FinishedChild] = []
+        self._child_sequence = 0
+        self._children_stopped = False
+        self._children_limit_logged = False
+        self._dropped_child_kinds: set[str] = set()
         # Background shells acknowledged but not yet ended, in launch order (see `_remember_acked_shell`).
         self._acked_shells: dict[str, None] = {}
 
@@ -260,32 +306,192 @@ class UpdateNormalizer:
 
     def session_anchor(self, session_id: object) -> str | None:
         """The tool id a child session's events nest under: its subagent call, else its own ``child:`` node."""
-        if isinstance(session_id, str) and session_id in self._child_anchors:
-            return self._child_anchors[session_id]
+        if isinstance(session_id, str):
+            child = self._children.get(session_id) or self._closed_child(session_id)
+            if child is not None:
+                return child.anchor
         return child_tool_id(session_id)
 
-    def linked_call(self, session_id: str) -> str | None:
-        """The subagent call id a child session runs under, or None when no call claims it."""
-        return self._child_anchors.get(session_id)
+    @property
+    def running_agents(self) -> int:
+        return len(self._children)
 
-    def link_child(self, session_id: str, title: str) -> None:
-        """Tie a child session to the subagent call whose description equals its title, once.
+    def take_finished_children(self) -> list[FinishedChild]:
+        finished, self._finished_children = self._finished_children, []
+        return finished
 
-        opencode sends the child's ``created`` status before the launch acknowledgement that
-        names the session, so the description is the first link. The acknowledgement's
-        ``sessionID`` (:meth:`_link_session`) confirms it.
-        """
-        if session_id in self._child_anchors:
-            return
-        call_id = self._subagent_by_description.pop(title, None)
-        if call_id is not None:
-            self._child_anchors[session_id] = call_id
+    def stop_children(self) -> None:
+        self._children_stopped = True
+        for child in self._children.values():
+            child.status = "interrupted"
+            self._remember_closed_child(child)
+        self._children.clear()
+        self._pending_agents.clear()
+        for call_id, call in list(self._calls.items()):
+            if call.name == "subagent":
+                self._calls.pop(call_id)
+        self._finished_children.clear()
+        self._children_limit_logged = False
 
-    def _link_session(self, session_id: str, call_id: str) -> None:
-        self._child_anchors[session_id] = call_id
-        for description, pending in list(self._subagent_by_description.items()):
-            if pending == call_id:
-                del self._subagent_by_description[description]
+    def resume_children(self) -> None:
+        self._children_stopped = False
+
+    def _closed_child(self, child_id: str) -> _ChildRound | None:
+        return next((child for child in reversed(self._closed_children.values()) if child.child_id == child_id), None)
+
+    def feed_child(self, payload: Mapping[str, Any]) -> list[StreamEvent]:
+        """Project an OpenCode child notification and update the native round independently."""
+        root = payload.get("rootSessionId")
+        child_id = payload.get("childSessionId")
+        owner = payload.get("parentSessionId")
+        node_id = child_tool_id(child_id)
+        if (self._children_stopped or root != self.session_id
+                or not isinstance(child_id, str) or node_id is None
+                or not isinstance(owner, str) or child_tool_id(owner) is None
+                or child_id == root or owner == child_id):
+            return []
+
+        kind = payload.get("type")
+        status = payload.get("status") if kind == "status" else ""
+        body = payload.get("update")
+        if kind == "update" and isinstance(body, Mapping):
+            body_kind = body.get("sessionUpdate", body.get("session_update"))
+            if not isinstance(body_kind, str) or body_kind not in _CHILD_UPDATES:
+                label = loggable_kind(body_kind)
+                if label not in self._dropped_child_kinds:
+                    self._dropped_child_kinds.add(label)
+                    logger.debug("dropped child session update kind %s", label)
+                return []
+        elif kind != "status" or not isinstance(status, str) or status not in ("created", "running", *_CHILD_END):
+            return []
+
+        child = self._children.get(child_id)
+        previous = self._closed_child(child_id) if child is None else None
+        known = child or previous
+        if known is not None and known.owner != owner:
+            return []
+        # A reused session emits `running`, not `created`: in OpenCode 2.3.2
+        # translate.ts maps execution.started to running and retains the child at execution end.
+        if previous is not None and status != "running":
+            return []
+        terminal = status in _CHILD_END
+        events: list[StreamEvent] = []
+        if child is None:
+            if not terminal and len(self._children) >= _CHILD_LIMIT:
+                if not self._children_limit_logged:
+                    self._children_limit_logged = True
+                    logger.debug("OpenCode child sessions over %d live at once are not shown", _CHILD_LIMIT)
+                return []
+            self._child_sequence += 1
+            # A `running` without a `created` can reuse even an old session whose
+            # terminal round aged out of the correlation cache.
+            if status == "running":
+                node_id = f"child-round:{self._child_sequence}:{child_id}"
+            title = bounded_text(payload.get("title"))
+            parent_anchor = self.session_anchor(owner) if owner != root else None
+            child = _ChildRound(child_id, owner, parent_anchor, node_id, title, time.monotonic())
+            self._attach_waiting_calls(child, match_title=previous is None)
+            if not child.calls:
+                child.orphan_node = True
+                events.append(ToolUseEvent(
+                    type="tool_use", tool_name="Subagent", tool_input=title, tool_use_id=node_id,
+                    parent_tool_use_id=parent_anchor,
+                ))
+            if not terminal:
+                self._children[child_id] = child
+
+        if terminal:
+            assert isinstance(status, str)
+            return events + self._finish_child(child, status)
+        if kind == "update" and isinstance(body, Mapping):
+            events.extend(self.feed(body, owner=child_id))
+        return events
+
+    def _finish_child(self, child: _ChildRound, status: str) -> list[StreamEvent]:
+        child.status = status
+        if self._children.pop(child.child_id, None) is not None:
+            call = child.calls.get(child.anchor)
+            description = call.description if call is not None else ""
+            self._finished_children.append(FinishedChild(
+                child.anchor, description or child.title, child.started_at,
+            ))
+        self._remember_closed_child(child)
+        events: list[StreamEvent] = [self._child_result(child, call_id) for call_id in child.calls]
+        if child.orphan_node:
+            events.append(self._child_result(child, child.node_id))
+        return events
+
+    def _remember_closed_child(self, child: _ChildRound) -> None:
+        self._closed_children[child.node_id] = child
+        while len(self._closed_children) > _CHILD_LIMIT:
+            del self._closed_children[next(iter(self._closed_children))]
+
+    @staticmethod
+    def _child_result(child: _ChildRound, call_id: str) -> ToolUseEvent:
+        call = child.calls.get(call_id)
+        return ToolUseEvent(
+            type="tool_result", tool_use_id=call_id, subagent_status=child.status,
+            is_error=_CHILD_END[child.status],
+            parent_tool_use_id=call.parent if call is not None else child.parent_anchor,
+        )
+
+    def _attach_waiting_calls(self, child: _ChildRound, *, match_title: bool) -> None:
+        title_matches: list[tuple[str, _Call]] = []
+        for call_id, call in list(self._pending_agents.items()):
+            if call.owner != child.owner:
+                continue
+            target = call.acknowledged_child or self._requested_child(call)
+            if target == child.child_id:
+                self._attach_call(child, call_id, call)
+            elif not target and match_title and child.title and bounded_text(call.raw_input.get("description")) == child.title:
+                title_matches.append((call_id, call))
+        if not child.calls and len(title_matches) == 1:
+            call_id, call = title_matches[0]
+            self._attach_call(child, call_id, call)
+
+    def _attach_call(self, child: _ChildRound, call_id: str, call: _Call) -> None:
+        if call.child is not None and call.child is not child:
+            call.child.calls.pop(call_id, None)
+        call.child = child
+        child.calls[call_id] = _ChildCall(_summary(call, call.raw_input, "Agent"), call.parent)
+        self._pending_agents.pop(call_id, None)
+
+    @staticmethod
+    def _requested_child(call: _Call) -> str | None:
+        value = call.raw_input.get("sessionID") if isinstance(call.raw_input, Mapping) else None
+        return value if child_tool_id(value) is not None else None
+
+    def _round_for_call(self, child_id: str, call: _Call) -> _ChildRound | None:
+        if call.child is not None and call.child.child_id == child_id:
+            return call.child
+        # Input carrying sessionID can arrive after a fast round already ended.
+        # Prefer the first round opened since this call began over a later active
+        # round, and ignore earlier ended rounds when a follow-up has yet to start.
+        for closed in self._closed_children.values():
+            if closed.child_id == child_id and closed.owner == call.owner and closed.started_at >= call.observed_at:
+                return closed
+        child = self._children.get(child_id)
+        return child if child is not None and child.owner == call.owner else None
+
+    def _ack_child(self, child_id: str, call_id: str, call: _Call) -> list[StreamEvent]:
+        self._acknowledged_agents[call_id] = None
+        while len(self._acknowledged_agents) > _CHILD_LIMIT:
+            del self._acknowledged_agents[next(iter(self._acknowledged_agents))]
+        child = self._round_for_call(child_id, call)
+        if child is None and self._requested_child(call) is None:
+            # A fresh launch can acknowledge a terminal-first notification.
+            child = self._closed_child(child_id)
+        if child is not None and child.owner == call.owner:
+            if child.status and call_id in child.calls:
+                return []  # the terminal notification already settled this transcript call
+            self._attach_call(child, call_id, call)
+            if child.status:
+                return [self._child_result(child, call_id)]
+        else:
+            call.acknowledged_child = child_id
+            self._remember_subagent(call_id, call)
+        return [ToolUseEvent(type="tool_result", tool_use_id=call_id, parent_tool_use_id=call.parent,
+                             is_error=False, background=True)]
 
     def record_prompt_usage(self, usage: Mapping[str, Any] | None) -> None:
         """Keep the ``usage`` of a ``PromptResponse`` (token counts) as strings."""
@@ -293,23 +499,24 @@ class UpdateNormalizer:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.usage[re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()] = str(value)
 
-    def feed(self, update: Mapping[str, Any]) -> list[StreamEvent]:
+    def feed(self, update: Mapping[str, Any], *, owner: str | None = None) -> list[StreamEvent]:
         u = canonical(update)
         kind = u.get("sessionUpdate")
+        parent = self.session_anchor(owner) if owner is not None else self.parent_of(u)
         if kind == "agent_message_chunk":
             text = chunk_text(u)
             if text is None:
                 return []
-            return [AssistantTextDelta(type="text", text=text, parent_tool_use_id=self.parent_of(u))]
+            return [AssistantTextDelta(type="text", text=text, parent_tool_use_id=parent)]
         if kind == "agent_thought_chunk":
             text = chunk_text(u)
             if text is None:
                 return []
-            return [ThinkingEvent(type="thinking", text=text, parent_tool_use_id=self.parent_of(u))]
+            return [ThinkingEvent(type="thinking", text=text, parent_tool_use_id=parent)]
         if kind == "tool_call":
-            return self._tool_call(u)
+            return self._tool_call(u, owner=owner or self.session_id, parent=parent)
         if kind == "tool_call_update":
-            return self._tool_call_update(u)
+            return self._tool_call_update(u, parent=parent)
         if kind == "usage_update":
             self._usage_update(u)
             return []
@@ -342,9 +549,11 @@ class UpdateNormalizer:
             logger.debug("ignoring unknown ACP update kind %s", label)
         return []
 
-    def _tool_call(self, u: dict[str, Any]) -> list[StreamEvent]:
+    def _tool_call(self, u: dict[str, Any], *, owner: str, parent: str | None) -> list[StreamEvent]:
         call_id = u.get("toolCallId")
         if not isinstance(call_id, str) or not call_id:
+            return []
+        if call_id in self._acknowledged_agents:
             return []
         kind = u.get("kind")
         named = _str_field(u, "name") is not None
@@ -353,20 +562,22 @@ class UpdateNormalizer:
             kind=kind if isinstance(kind, str) else "",
             raw_input=u.get("rawInput"),
             locations=_locations(u.get("locations")),
-            parent=self.parent_of(u),
+            parent=parent,
             claude_tool=_claude_tool(u),
             named=named,
+            owner=owner,
         )
         self._calls[call_id] = call
         self._remember_subagent(call_id, call)
         return self._announce(call_id, call)
 
-    def _tool_call_update(self, u: dict[str, Any]) -> list[StreamEvent]:
+    def _tool_call_update(self, u: dict[str, Any], *, parent: str | None) -> list[StreamEvent]:
         call_id = u.get("toolCallId")
         if not isinstance(call_id, str) or not call_id:
             return []
+        if call_id in self._acknowledged_agents:
+            return []
         status = u.get("status")
-        parent = self.parent_of(u)
         # A background shell's acknowledgement already ended its call. Its later `terminal_exit`
         # meta (Claude, with terminal output meta on) is the end of the process: a settle, with
         # the exit code when it has one and None when the adapter sends null.
@@ -386,19 +597,18 @@ class UpdateNormalizer:
                 if result.background:
                     self._remember_acked_shell(call_id)
                 return [result]
-            # A subagent's first result only acknowledges the launch: the child keeps running.
-            background = known is not None and _display_name(known) == "Agent" and _is_launch_ack(u)
-            if background:
-                session = _launched_session(u)
-                if session is not None:
-                    self._link_session(session, call_id)
+            self._pending_agents.pop(call_id, None)
+            if status == "completed" and _is_launch_ack(u):
+                child_id = _launched_session(u)
+                if known is not None and known.name == "subagent" and child_id is not None:
+                    if not self._children_stopped:
+                        return self._ack_child(child_id, call_id, known)
             return [
                 ToolUseEvent(
                     type="tool_result",
                     tool_use_id=call_id,
                     parent_tool_use_id=parent if parent is not None else (known.parent if known else None),
                     is_error=status == "failed",
-                    background=background,
                 )
             ]
         call = self._calls.get(call_id)
@@ -433,15 +643,27 @@ class UpdateNormalizer:
             del self._acked_shells[next(iter(self._acked_shells))]
 
     def _remember_subagent(self, call_id: str, call: _Call) -> None:
-        """Keep the description of a subagent call until a child session claims it."""
-        if _display_name(call) != "Agent" or not isinstance(call.raw_input, Mapping):
+        """Keep the launch facts until a child round claims the transcript call."""
+        if self._children_stopped or call.name != "subagent" or not isinstance(call.raw_input, Mapping):
             return
-        if call_id in self._child_anchors.values():
-            # A repeated update after the child is linked must not offer the description again.
+        if call.child is not None:
+            if call_id in call.child.calls:
+                self._attach_call(call.child, call_id, call)
             return
-        description = bounded_text(call.raw_input.get("description"))
-        if description:
-            self._subagent_by_description[description] = call_id
+        requested = call.acknowledged_child or self._requested_child(call)
+        child = self._round_for_call(requested, call) if requested is not None else None
+        if child is not None:
+            if child.status:
+                # Pin the round without adding an already-settled transcript
+                # alias. The acknowledgement will emit that call's result.
+                call.child = child
+                self._pending_agents.pop(call_id, None)
+            else:
+                self._attach_call(child, call_id, call)
+            return
+        self._pending_agents[call_id] = call
+        while len(self._pending_agents) > _CHILD_LIMIT:
+            del self._pending_agents[next(iter(self._pending_agents))]
 
     def _announce(self, call_id: str, call: _Call) -> list[StreamEvent]:
         """One tool_use per rendered (name, input). Returns nothing when a re-announce renders the same."""
@@ -764,6 +986,7 @@ def _shell_result(
             parent_tool_use_id=parent_id,
             is_error=False,
             background=True,
+            shell=True,
             shell_id=_shell_id(meta, known.shell_task, ack_text),
             shell_pid=_shell_pid(meta),
             output_path=_shell_output_path(meta),

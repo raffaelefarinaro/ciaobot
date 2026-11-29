@@ -34,6 +34,7 @@ def _events_app() -> Starlette:
         chat_pin_states={},
         chat_action_states={},
         running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=SimpleNamespace(attach=_IdleSubscription),
     )
     return app
@@ -141,6 +142,7 @@ def test_event_published_while_the_snapshot_is_built_reaches_the_client() -> Non
         chat_pin_states={},
         chat_action_states={},
         running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=hub,
     )
     with _signed_client(app).websocket_connect(
@@ -165,6 +167,7 @@ def test_snapshot_failure_detaches_the_events_subscription() -> None:
         chat_pin_states={},
         chat_action_states={},
         running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=hub,
     )
     with pytest.raises(KeyError):
@@ -297,6 +300,31 @@ class _ShellsService:
 
     def __init__(self, count: int) -> None:
         self.running_shells = count
+        self.running_agents = 0
+
+
+def test_live_subagents_snapshot_and_events_follow_owner_and_completion(tmp_path: Path) -> None:
+    app = _real_events_app(tmp_path)
+    manager = app.state.project_chat_manager
+    project = manager.create_project("Work", workspace="work")
+    other_project = manager.create_project("Personal", workspace="personal")
+    chat = manager.create_chat(project.project_id, title="Owner")
+    other = manager.create_chat(other_project.project_id, title="Other")
+    service = _ShellsService(0)
+    service.running_agents = 2
+    manager._providers[chat.chat_id] = service
+    manager._providers[other.chat_id] = _ShellsService(0)
+    published: list[dict] = []
+    manager._events.publish = lambda payload: published.append(payload)  # type: ignore[method-assign]
+    manager._publish_running_shells(chat.chat_id)
+    with _signed_client(app).websocket_connect("/ws/events", headers={"Origin": "http://testserver"}) as ws:
+        assert ws.receive_json()["running_agents"] == {chat.chat_id: 2}
+    service.running_agents = 1
+    manager._publish_running_shells(chat.chat_id)
+    manager._pop_provider(chat.chat_id)
+    assert [event["running_agents"] for event in published if event["type"] == "chat_agents"] == [2, 1, 0]
+    assert all(event["project_id"] == project.project_id for event in published if event["type"] == "chat_agents")
+    assert manager.running_agents_by_chat() == {}
 
 
 def test_events_snapshot_carries_running_shells_read_from_live_providers(tmp_path: Path) -> None:
@@ -362,7 +390,7 @@ def test_a_provider_shell_count_change_publishes_through_the_chat_provider(tmp_p
     original = manager._events.publish
     manager._events.publish = lambda payload: (published.append(payload), original(payload))  # type: ignore[method-assign]
 
-    provider._session = SimpleNamespace(running_shells=2)
+    provider._session = SimpleNamespace(running_shells=2, running_agents=0)
     provider._connection = SimpleNamespace(alive=True)
     provider._shells_changed()  # what the session's hook calls
 

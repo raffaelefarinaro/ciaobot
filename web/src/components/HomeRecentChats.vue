@@ -220,7 +220,7 @@ import { isCareChat } from '../lib/automationWorkspace'
 import { ageBucket, chatActivityTimestamp, groupHomeTiers, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import { activeInsightSummary, type MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
-import { runningShellsLabel } from '../lib/runningWork'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { formatTime } from '../lib/time'
 import { classifyError } from '../lib/errorAttribution'
 import { DEFAULT_WORKSPACE_COLOR, colorForWorkspace, type WorkspaceColorId } from '../lib/workspaceColors'
@@ -552,6 +552,8 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   }
   // In Working only for its background shells: say so, with the count.
   if (tier === 'working' && !store.chatIsWorking(chat.chat_id)) {
+    const agents = store.chatRunningAgents(chat.chat_id)
+    if (agents > 0) return `${agents} subagent${agents === 1 ? '' : 's'} running`
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }

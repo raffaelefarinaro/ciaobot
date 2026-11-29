@@ -36,6 +36,7 @@ def _session(spec: Any, monkeypatch: pytest.MonkeyPatch, table: dict[int, tuple[
     session = AcpSession.__new__(AcpSession)
     session.shells_hook = None
     session._shells_reported = 0
+    session._agents_reported = 0
     session.spec = spec
     session.session_id = ""  # the frames' session check is skipped
     session._normalizer = UpdateNormalizer(spec, "")
@@ -45,7 +46,6 @@ def _session(spec: Any, monkeypatch: pytest.MonkeyPatch, table: dict[int, tuple[
     session._shells = ShellLiveness()
     session._shell_task = None
     session._shell_commands = {}
-    session._subagent_calls = {}
     session._deferred_ends = []
     session._end_tasks = set()
     session._ended_shells = {}

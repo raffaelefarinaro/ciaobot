@@ -408,9 +408,11 @@ class AcpProvider(BaseProvider):
         self._exit_watch = asyncio.create_task(self._report_exit(self._connection))
 
     async def _report_exit(self, connection: AcpConnection) -> None:
-        """A dead agent runs no shell we can still see end: report the count (0) when it exits."""
+        """Clear native round tracking and publish zero counts when the connection exits."""
         await connection.wait_exited()
         if self._connection is connection:
+            if self._session is not None:
+                self._session.on_agent_exit()
             self._shells_changed()
 
     async def _session_for(
@@ -533,6 +535,13 @@ class AcpProvider(BaseProvider):
         if session is None or not self.is_connected:
             return 0
         return session.running_shells
+
+    @property
+    def running_agents(self) -> int:
+        session = self._session
+        if session is None or not self.is_connected:
+            return 0
+        return session.running_agents
 
     async def abort_session(self, session_id: str) -> ResultEvent | None:
         """Cancel the live session's turn, late turns included (Stop on a background chat)."""

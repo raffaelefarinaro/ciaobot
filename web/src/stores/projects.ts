@@ -29,7 +29,6 @@ import {
   shellTitle,
   type ShellCard,
 } from '../lib/shellCard'
-import { runningWorkFrom, type RunningWork, type WorkCard } from '../lib/runningWork'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -1175,29 +1174,6 @@ export const useProjectStore = defineStore('projects', () => {
   function deniedToolUseIdsFor(chatId: string): string[] { return deniedToolUseIds.value[chatId] || [] }
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
 
-  /**
-   * What the chat is running now: its subagents and background shells, running cards only.
-   * The live timeline is read first, then the reloaded history rows, so a turn in progress
-   * and a chat reopened mid-run both show the same rows.
-   */
-  function runningWorkFor(chatId: string): RunningWork {
-    const live: WorkCard[] = []
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'subagent') live.push({ kind: 'subagent', card: entry.card, started_at: entry.started_at })
-      else if (entry.kind === 'shell') live.push({ kind: 'shell', card: entry.card, started_at: entry.started_at })
-    }
-    const history: WorkCard[] = []
-    for (const message of messagesFor(chatId)) {
-      if (message.subagent) history.push({ kind: 'subagent', card: message.subagent })
-      else if (message.shell) history.push({ kind: 'shell', card: message.shell })
-    }
-    const work = runningWorkFrom(live, history)
-    // A shell card can still read running after the engine lost the shell (a restart, a closed
-    // session): the engine's count decides whether any shell runs, the cards only name them.
-    if (work.shells.length && chatRunningShells(chatId) === 0) return { ...work, shells: [] }
-    return work
-  }
-
   /** The chat open beside the active one in ChatLayout's split, or null. Live viewing state only:
    *  ChatLayout owns when it is shown and where the choice is remembered (lib/chatSplit.ts). */
   const besideChatId = ref<string | null>(null)
@@ -1334,6 +1310,16 @@ export const useProjectStore = defineStore('projects', () => {
   // `/ws/events` snapshot (sparse and complete, so a chat it omits runs none) and `chat_shells`.
   // This is the one per-chat source: the composer's shell chip and every chat row read it.
   const runningShells = ref<Record<string, number>>({})
+  const runningAgents = ref<Record<string, number>>({})
+
+  function chatRunningAgents(chatId: string): number {
+    return runningAgents.value[chatId] ?? 0
+  }
+
+  function applyRunningAgents(chatId: string, count: number) {
+    if (Number.isFinite(count) && count > 0) runningAgents.value[chatId] = Math.floor(count)
+    else delete runningAgents.value[chatId]
+  }
 
   function chatRunningShells(chatId: string): number {
     return runningShells.value[chatId] ?? 0
@@ -1345,11 +1331,11 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
-   * Is this chat alive: a turn streaming, or background shells still running after it?
+   * Is this chat alive: a turn streaming, or tracked background work after it?
    * Home's Working tier uses this; attention (`chatFailed`, needs-you) still reads chatIsWorking.
    */
   function chatIsRunning(chatId: string): boolean {
-    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0
+    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0 || chatRunningAgents(chatId) > 0
   }
 
   /**
@@ -5000,6 +4986,8 @@ export const useProjectStore = defineStore('projects', () => {
         applyChatActionsSnapshot(msg.chat_actions)
         runningShells.value = {}
         for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
+        runningAgents.value = {}
+        for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
         if (msg.restarting) {
           beginServerRestart()
         }
@@ -5033,6 +5021,9 @@ export const useProjectStore = defineStore('projects', () => {
         break
       case 'chat_shells':
         applyRunningShells(msg.chat_id, msg.running_shells)
+        break
+      case 'chat_agents':
+        applyRunningAgents(msg.chat_id, msg.running_agents)
         break
       case 'chat_streaming_started':
         {
@@ -7275,10 +7266,10 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
     streamingTextFor, streamingThinkingFor, queuedFor, timelineFor,
-    deniedToolUseIdsFor, streamStartedAtFor, runningWorkFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
+    deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving,

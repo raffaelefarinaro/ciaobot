@@ -36,8 +36,6 @@ class TrackedShell:
     command: str
     output_path: str
     launched_at: float
-    # A background subagent, not a shell: its end notice names it so.
-    subagent: bool = False
 
 
 class ShellLiveness:
@@ -53,8 +51,7 @@ class ShellLiveness:
 
     @property
     def count(self) -> int:
-        """How many background shells are tracked as running. Background subagents are not shells."""
-        return sum(1 for shell in self._tracked.values() if not shell.subagent)
+        return len(self._tracked)
 
     @property
     def polling(self) -> bool:
@@ -62,16 +59,15 @@ class ShellLiveness:
         return any(shell.pid for shell in self._tracked.values())
 
     def track_unpolled(
-        self, call_id: str, *, command: str = "", output_path: str = "", subagent: bool = False
+        self, call_id: str, *, command: str = "", output_path: str = ""
     ) -> bool:
-        """Track a background shell or subagent the provider reports no pid for: it ends only by the provider's own settle."""
+        """Track a shell without a pid until the provider reports it ended."""
         if call_id in self._tracked:
             return True
         if call_id in self._settled or len(self._tracked) >= MAX_TRACKED:
             return False
         self._tracked[call_id] = TrackedShell(
             pid=0, started="", command=command, output_path=output_path, launched_at=time.monotonic(),
-            subagent=subagent,
         )
         return True
 

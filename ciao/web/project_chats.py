@@ -1492,6 +1492,7 @@ class ProjectChatManager:
         # The running background-shell count last published per chat (`chat_shells`), only non-zero
         # entries. The count itself is always read from the live provider, never from here.
         self._running_shells_published: dict[str, int] = {}
+        self._running_agents_published: dict[str, int] = {}
         self._shell_finished_flushes: dict[str, asyncio.Task[object]] = {}
         # Finished shells held while the chat waits on a question or permission, by chat.
         self._shell_finished_waiting: dict[str, list[ShellFinishedEvent]] = {}
@@ -9900,8 +9901,26 @@ class ProjectChatManager:
                 counts[chat_id] = count
         return counts
 
+    def running_agents_by_chat(self) -> dict[str, int]:
+        """Sparse live-session subagent counts; absence means none tracked."""
+        return {chat_id: service.running_agents for chat_id, service in self._providers.items()
+                if service.running_agents}
+
     def _publish_running_shells(self, chat_id: str) -> None:
         """Publish `chat_shells` when the chat's running background-shell count differs from the last one sent."""
+        service = self._providers.get(chat_id)
+        agents = service.running_agents if service is not None else 0
+        if agents != self._running_agents_published.get(chat_id, 0):
+            if agents:
+                self._running_agents_published[chat_id] = agents
+            else:
+                self._running_agents_published.pop(chat_id, None)
+            chat = self._chats.get(chat_id)
+            self._events.publish({
+                "type": "chat_agents", "chat_id": chat_id,
+                "project_id": chat.project_id if chat is not None else "",
+                "running_agents": agents,
+            })
         count = self.running_shells(chat_id)
         if count == self._running_shells_published.get(chat_id, 0):
             return
