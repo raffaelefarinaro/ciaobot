@@ -844,7 +844,11 @@ Whole-install relocation rewrites the registry under that same guard after
 the engine stops and the install is renamed. It claims the runtime at its
 current location, including an external runtime that did not move. Detached
 moves use the service's runtime setting or `<workspace>/.runtime`; app moves
-use the pointer's runtime. Workspace `.env` cannot override either. If the
+use the pointer's runtime. Workspace `.env` cannot override either. On Linux
+the manual worker reads systemd's loaded environment as an assignment array,
+checks that the service's running PID owns the matching runtime lock, and
+checks the loaded binding again after repointing before starting the unit.
+Environment injection sources the mover cannot verify are refused. If the
 rewrite is refused, the existing move rollback puts the install back and
 uses the source runtime for any reverse rewrite. A Linux move launched as
 root performs the registry step as the service account.

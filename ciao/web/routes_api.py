@@ -7125,7 +7125,8 @@ async def workspace_move_start_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"operation": asdict(op)}, status_code=202)
     try:
         op = await asyncio.to_thread(
-            workspace_move.start, move_plan, port=request.app.state.config.pwa_port
+            workspace_move.start, move_plan, port=request.app.state.config.pwa_port,
+            runtime_root=request.app.state.config.state_path.parent,
         )
     except workspace_move.MoveError as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
