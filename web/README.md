@@ -178,6 +178,8 @@ Settings lists **Workspaces** independently of the active workspace heading. The
 registry page (`/settings/workspaces`) owns creation, ordering, archiving and
 restoration; `/settings/workspace` remains the selected workspace's Overview.
 The old `/settings/workspace#new-workspace` link redirects to the registry form.
+The Settings sidebar navigation loads on first entry to Settings rather than
+adding its code and styles to Home's initial shell.
 
 The expanded sidebar places the six destinations above one contextual scroller (including Settings and Memory filters), with workspace selection in a fixed footer. Its upward menu is bounded by the visible viewport; an exceptionally short sidebar lets the header scroll to preserve access to the footer.
 

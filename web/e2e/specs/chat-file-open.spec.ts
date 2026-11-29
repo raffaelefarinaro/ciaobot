@@ -109,7 +109,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -136,6 +136,8 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(compressedHomeBytes).toBeLessThan(280_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
+  await boot(page, '/settings/providers', 'nav[aria-label="Settings sections"]')
+  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)
   expect(optionalRequests.some(path => /\/(?:FileViewerModal|PinnedFilePanel)-/.test(path))).toBe(false)

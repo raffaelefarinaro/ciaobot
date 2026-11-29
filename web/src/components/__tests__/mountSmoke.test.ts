@@ -15,6 +15,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { config, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { useProjectStore } from '../../stores/projects'
 
 vi.mock('../../lib/api', () => {
   let routineSettings = {
@@ -179,6 +180,10 @@ vi.mock('../../lib/api', () => {
     // miss the fixture the way a real server would not serve a different route.
     const path = rawPath.split('?')[0]
     if (path === '/api/settings/routines') return Promise.resolve(routineSettings)
+    if (path === '/api/workspaces' && (responses[path] as { workspaces: unknown[] }).workspaces.length === 0) {
+      const store = useProjectStore()
+      return Promise.resolve({ ...responses[path] as object, workspaces: store.workspaces, active: store.activeWorkspace })
+    }
     if (path in responses) return Promise.resolve(responses[path])
     if (path.startsWith('/api/chats/')) return Promise.resolve({})
     return Promise.resolve([])
@@ -608,7 +613,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView renders configured workspace providers', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspaces')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -617,24 +622,27 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    const addButton = wrapper.findAll('button').find((button) => button.text() === 'New workspace')
-    expect(addButton).toBeTruthy()
-    await addButton!.trigger('click')
-    await nextTick()
+    try {
+      const addButton = wrapper.findAll('button').find((button) => button.text() === 'New workspace')
+      expect(addButton).toBeTruthy()
+      await addButton!.trigger('click')
+      await nextTick()
 
-    const providerOptions = wrapper.findAll('select.routine-input option').map((option) => option.text())
-    expect(providerOptions).toContain('Anthropic (via Claude Code)')
-    expect(providerOptions).toContain('OpenCode')
-    // Provider is a native select;
-    // Default model uses the custom ModelSelector component, not a second <select>.
-    expect(wrapper.findAll('select.workspace-select')).toHaveLength(1)
+      const providerOptions = wrapper.findAll('select.routine-input option').map((option) => option.text())
+      expect(providerOptions).toContain('Anthropic (via Claude Code)')
+      expect(providerOptions).toContain('OpenCode')
+      // Provider is a native select;
+      // Default model uses the custom ModelSelector component, not a second <select>.
+      expect(wrapper.findAll('select.workspace-select')).toHaveLength(1)
 
-    const providerField = wrapper.findAll('label.settings-field')
-      .find((field) => field.find('.ws-label').text() === 'Agent CLI/Runtime')
-    expect(providerField).toBeTruthy()
-    await providerField!.find('select').setValue('opencode')
-    await nextTick()
-    wrapper.unmount()
+      const providerField = wrapper.findAll('label.settings-field')
+        .find((field) => field.find('.ws-label').text() === 'Agent CLI/Runtime')
+      expect(providerField).toBeTruthy()
+      await providerField!.find('select').setValue('opencode')
+      await nextTick()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('keeps a legacy workspace provider on a valid registry selection', async () => {
@@ -1496,23 +1504,30 @@ describe('component mount smoke', () => {
     const wrapper = mount(mod.default as never, { global: { plugins: [router], stubs: { Teleport: true } } })
     await flushPromises()
     tasks.markModelCatalogUncertain('opencode')
-    vi.mocked(api.get).mockResolvedValueOnce({
-      models: ['claude-sonnet'], default: 'claude-sonnet',
-      provider_models: { claude: ['claude-sonnet'], opencode: ['stale/model'] },
-      provider_defaults: { claude: 'claude-sonnet', opencode: 'stale/model' },
-    } as never)
+    const get = vi.mocked(api.get)
+    const originalGet = get.getMockImplementation()!
+    get.mockImplementation(((path: string) => path.startsWith('/api/models?')
+      ? Promise.resolve({
+          models: ['claude-sonnet'], default: 'claude-sonnet',
+          provider_models: { claude: ['claude-sonnet'], opencode: ['stale/model'] },
+          provider_defaults: { claude: 'claude-sonnet', opencode: 'stale/model' },
+        })
+      : originalGet(path)) as typeof api.get)
     const state = (wrapper.vm as unknown as { $: { setupState: unknown } }).$.setupState as {
       fetchWorkspaceModels: () => Promise<string>
       workspaceModelsError: string
       workspaceModels: { provider_models: Record<string, string[]> } | null
     }
 
-    await state.fetchWorkspaceModels()
-
-    expect(state.workspaceModels?.provider_models.opencode).toBeUndefined()
-    expect(state.workspaceModelsError).toContain('uncertain for opencode')
-    expect(wrapper.text()).toContain('uncertain for opencode')
-    wrapper.unmount()
+    try {
+      await state.fetchWorkspaceModels()
+      expect(state.workspaceModels?.provider_models.opencode).toBeUndefined()
+      expect(state.workspaceModelsError).toContain('uncertain for opencode')
+      expect(wrapper.text()).toContain('uncertain for opencode')
+    } finally {
+      get.mockImplementation(originalGet)
+      wrapper.unmount()
+    }
   })
 
   it.each(['success', 'failure'] as const)('coalesces logout rereads across an A-B-A transition on %s', async (outcome) => {

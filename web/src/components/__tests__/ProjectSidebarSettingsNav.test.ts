@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import ProjectSidebar from '../ProjectSidebar.vue'
 import { useProjectStore } from '../../stores/projects'
 import { workspaceLabel } from '../../lib/workspaceLabel'
@@ -21,11 +21,14 @@ async function mountSettingsSidebar(path: string) {
   })
   await router.push(path)
   await router.isReady()
-  return mount(ProjectSidebar, {
+  const wrapper = mount(ProjectSidebar, {
     attachTo: document.body,
     props: { collapsed: false, mode: 'settings' },
     global: { plugins: [router] },
   })
+  await flushPromises()
+  await vi.waitFor(() => expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true))
+  return wrapper
 }
 
 describe('ProjectSidebar settings nav', () => {
