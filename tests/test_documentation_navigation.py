@@ -139,8 +139,7 @@ def test_schedule_background_guidance_describes_follow_up_boundary(relative: str
     text = " ".join((ROOT / relative).read_text(encoding="utf-8").lower().split())
     assert "tracked background subagents" in text
     assert "30 minutes" in text
-    assert "background shells" in text
-    assert "do not delay" in text
+    assert "a background shell alone does not trigger this wait." in text
     assert "error" in text
     assert "chat is kept" in text
     assert "turn's own reply" not in text
