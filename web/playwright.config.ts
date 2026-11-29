@@ -51,8 +51,8 @@ export default defineConfig({
   },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
-    // Also exercise the motion and canvas-resize paths in the Mac app's browser engine.
-    { name: 'webkit', testMatch: /(?:workspace-care-motion|memory-map-repaint)\.spec\.ts/, use: { ...devices['Desktop Safari'] } },
+    // Exercise Mac browser engine paths for motion, canvas resize and the split composer.
+    { name: 'webkit', testMatch: /(?:workspace-care-motion|memory-map-repaint|composer-split-layout)\.spec\.ts/, use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
     command: 'node e2e/fixture/server.mjs',

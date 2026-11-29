@@ -1172,7 +1172,6 @@
                 @click.stop="toggleModelPicker"
               >
                 <span class="composer-model-dot" aria-hidden="true"></span>
-                <!-- The provider never ellipsises; only the model part does. -->
                 <span class="composer-chip-provider">{{ chipProviderLabel }}</span>
                 <template v-if="chipModelLabel || chipThinkingLabel">
                   <span class="composer-chip-sep"> · </span>
@@ -7248,6 +7247,7 @@ details[open] > .activity-summary::before {
 }
 
 .composer-bar {
+  container: chat-composer / inline-size;
   min-width: 0;
   padding: 6px 2px 0 2px;
   border-top: 1px solid var(--border);
@@ -7317,15 +7317,17 @@ details[open] > .activity-summary::before {
 
 .composer-chip svg { flex: none; }
 
-.composer-chip-provider,
-.composer-chip-sep {
-  flex: none;
+.composer-chip-provider {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 /* The separator carries its own spaces (so the chip's text reads
    "Claude Code · Opus"); the negative margin cancels the flex gap. */
 .composer-chip-sep {
+  flex: none;
   margin: 0 -6px;
   white-space: pre;
 }
@@ -7371,6 +7373,12 @@ details[open] > .activity-summary::before {
 @media (max-width: 700px) {
   .composer-kbd { display: none; }
   .composer-chip-label { max-width: 16ch; }
+}
+
+/* A pin and the sidebar can leave a narrow composer in a desktop window.
+   Keep the actual controls before the shortcut reminder. */
+@container chat-composer (max-width: 320px) {
+  .composer-kbd { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -7674,7 +7682,13 @@ details[open] > .activity-summary::before {
   .composer-surface--question > .pending-attachments,
   .composer-surface--question > .composer-uploads { flex: 1 0 100%; }
   .composer-surface--question > .chat-input { flex: 1 1 0; width: auto; min-width: 0; }
-  .composer-surface--question > .composer-bar { flex: none; padding: 0; border-top: 0; }
+  .composer-surface--question > .composer-bar {
+    /* The folded bar takes its width from the action button. */
+    container-type: normal;
+    flex: none;
+    padding: 0;
+    border-top: 0;
+  }
   .composer-surface--question .composer-model,
   .composer-surface--question .image-btn,
   .composer-surface--question .composer-kbd { display: none; }
