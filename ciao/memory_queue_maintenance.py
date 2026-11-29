@@ -1,4 +1,4 @@
-"""Engine-only retention for positively retired Memory Queue partitions."""
+"""Engine-only retention for registered and positively retired Memory Queues."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from ciao.memory_queue_capture import (
     _partition_name,
     _unique_object,
 )
+from ciao.memory_queue_intake import registered_queue
 from ciao.memory_queue_review import utc_time
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
 from ciao.os_support.folder_io import fsync_directory, open_directory_nofollow, read_all
@@ -33,7 +34,7 @@ from ciao.os_support.private import is_private_descriptor_strict
 from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, WorkspaceRegistryConflict, acquire_registry_at
 
 if TYPE_CHECKING:
-    from ciao.config import WorkspaceConfig
+    from ciao.config import CiaoConfig, WorkspaceConfig
     from ciao.workspaces import WorkspaceRegistryOwnership
 
 _MAX_REGISTRY_BYTES = 2 * 1024 * 1024
@@ -407,7 +408,9 @@ def sweep_retired_queues(
 
 
 @asynccontextmanager
-async def retired_queue_maintenance(runtime: Path, *, enabled: bool) -> AsyncIterator[None]:
+async def queue_maintenance(
+    runtime: Path, *, enabled: bool, active_config: CiaoConfig | None = None,
+) -> AsyncIterator[None]:
     """Run retention at serving startup and periodically until engine shutdown."""
     if not enabled:
         yield
@@ -416,6 +419,11 @@ async def retired_queue_maintenance(runtime: Path, *, enabled: bool) -> AsyncIte
 
     async def run() -> None:
         while not stop.is_set():
+            if active_config is not None:
+                try:
+                    await asyncio.to_thread(sweep_active_queues, active_config)
+                except Exception:
+                    logger.exception("Active Memory Queue sweep failed")
             try:
                 result = await asyncio.to_thread(sweep_retired_queues, runtime)
                 if result.archived or result.purged or result.deferred:
@@ -436,6 +444,17 @@ async def retired_queue_maintenance(runtime: Path, *, enabled: bool) -> AsyncIte
     finally:
         stop.set()
         await worker
+
+
+def sweep_active_queues(config: CiaoConfig) -> None:
+    for workspace in tuple(config.workspaces.values()):
+        if not workspace._lifetime_persisted:
+            continue
+        try:
+            with registered_queue(config, workspace) as store:
+                store.sweep()
+        except (OSError, ValueError, RecursionError, WorkspaceRegistryConflict) as exc:
+            logger.warning("Active Memory Queue sweep unavailable (%s)", type(exc).__name__)
 
 
 def _sweep_retired_partitions(runtime: int, registry: _Registry, now: datetime) -> RetiredQueueSweep:

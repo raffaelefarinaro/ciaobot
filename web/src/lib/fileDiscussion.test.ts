@@ -90,6 +90,19 @@ describe('startFileDiscussion', () => {
     expect(store.pushErrorToast).toHaveBeenCalledWith('Could not start discussion', 'not found')
   })
 
+  it('does not switch or create a chat if the initiating workspace changes during file resolution', async () => {
+    let finish!: (value: { path: string }) => void
+    apiGet.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const store = makeStore()
+    let current = true
+    const opening = startFileDiscussion(asStore(store), { path: 'work/n.md', seed: 'hello', workspace: 'work', stillCurrent: () => current })
+    current = false
+    finish({ path: '/install/work/n.md' })
+    expect(await opening).toBeNull()
+    expect(store.switchWorkspace).not.toHaveBeenCalled()
+    expect(store.createChat).not.toHaveBeenCalled()
+  })
+
   it('creates the chat in the active workspace General and pins the file', async () => {
     const store = makeStore()
     const chat = await startFileDiscussion(asStore(store), {

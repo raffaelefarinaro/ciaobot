@@ -279,7 +279,7 @@ export type SkillsMode = 'loaded' | 'empty'
 export function skillsRoutes(mode: SkillsMode = 'loaded'): FixtureRoute[] {
   return [{
     method: 'GET',
-    path: `/api/memory/skill-proposals?workspace=${mapWorkspace}`,
+    path: `/api/memory/proposals?workspace=${mapWorkspace}`,
     respond: () => response(mode === 'empty' ? skillFixtureList(mapWorkspace, []) : skillFixtureList(mapWorkspace)),
   }]
 }
@@ -372,7 +372,7 @@ export function memoryRouterRoutes(): RouteRecordRaw[] {
 // ── Connected mounts ─────────────────────────────────────────────────────────
 
 export type MapFixtureOptions = {
-  section?: 'unsure' | 'skills'
+  section?: 'unsure' | 'skills' | 'queue'
   view?: 'graph' | 'list'
   selectedId?: string
 }

@@ -88,6 +88,26 @@ it('does not join a Home creation to an in-flight search draft', async () => {
   expect(readChatDraft('search')).toBe('search draft')
 })
 
+it('keeps a guarded Queue draft separate from Search and ordinary creation in the same project', async () => {
+  const store = useProjectStore()
+  store.projects = [{ project_id: 'p', name: 'General', workspace: 'work' }] as never
+  let finish!: (value: unknown) => void
+  post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  post.mockResolvedValueOnce({ chat_id: 'home', project_id: 'p', title: 'New Chat' })
+  const queue = store.createChat('p', 'Approve: Change', 'approval draft', undefined, { shouldOpen: () => false })
+  await expect(store.createChat('p', 'Find saved chats', 'search draft', undefined, {
+    requireNew: true, shouldOpen: () => false,
+  })).rejects.toThrow('already opening')
+  const home = store.createChat('p')
+  finish({ chat_id: 'queue', project_id: 'p', title: 'Approve: Change' })
+
+  expect((await queue).chat_id).toBe('queue')
+  expect((await home).chat_id).toBe('home')
+  expect(readChatDraft('queue')).toBe('approval draft')
+  expect(readChatDraft('home')).toBeFalsy()
+  expect(post.mock.calls.filter(([url]) => url === '/api/projects/p/chats')).toHaveLength(2)
+})
+
 it('reuses its partial chat after draft storage fails, without another create or send', async () => {
   const store = useProjectStore()
   store.projects = [{ project_id: 'p', name: 'General', workspace: 'work' }] as never

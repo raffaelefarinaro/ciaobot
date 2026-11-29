@@ -195,7 +195,7 @@ test.describe('Workspace care', () => {
     await expect(need.locator('.mc-need-title')).toHaveText('Items are waiting for your decision.')
     await expect(need.getByRole('button', { name: /^Open Unsure/ })).toHaveText(`Open Unsure · ${waiting}`)
     // The same number as the Unsure row in the sidebar.
-    await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveText(String(waiting))
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText(String(waiting))
   })
 
   test('what needs you leads and the steps and notes fold below it', async ({ page }) => {

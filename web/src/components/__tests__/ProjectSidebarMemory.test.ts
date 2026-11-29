@@ -320,23 +320,22 @@ describe('ProjectSidebar memory section', () => {
     expect(nav.findAll('.sidebar-list-label').map(h => h.text())).toEqual(['Explore'])
     const items = nav.findAll('.memory-nav-item')
     expect(items.map(i => i.attributes('href'))).toEqual([
-      '/memory/unsure', '/memory/skills', '/memory/changes', '/memory/care', '/memory/map', '/memory/categories',
+      '/memory/queue', '/memory/changes', '/memory/care', '/memory/map', '/memory/categories',
       'https://www.raffaelefarinaro.com/ciaobot/memory.html',
     ])
-    expect(items[0].text()).toContain('Unsure')
-    expect(items[1].text()).toContain('Skills')
-    expect(items[2].text()).toContain('Changes')
-    expect(items[3].text()).toContain('Workspace care')
+    expect(items[0].text()).toContain('Queue')
+    expect(items[1].text()).toContain('Changes')
+    expect(items[2].text()).toContain('Workspace care')
     // Explore holds the map, then the list of what the map is drawing.
-    expect(items[4].text()).toContain('Map')
-    expect(items[5].text()).toContain('Categories')
+    expect(items[3].text()).toContain('Map')
+    expect(items[4].text()).toContain('Categories')
     // Nothing waiting on Unsure or Skills; the changes, the care report and the
     // category list (configuration) never carry a count.
-    for (const i of [0, 1, 2, 3, 5]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
-    expect(items[0].attributes('aria-label')).toBe('Unsure')
-    expect(items[2].attributes('aria-label')).toBe('Changes')
+    for (const i of [0, 1, 2, 4]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
+    expect(items[0].attributes('aria-label')).toBe('Queue')
+    expect(items[1].attributes('aria-label')).toBe('Changes')
     // How memory works is the last row: a quiet link to the site that opens outside the app.
-    const help = items[6]
+    const help = items[5]
     expect(help.element.tagName).toBe('A')
     expect(help.text()).toContain('How memory works')
     expect(help.attributes('target')).toBe('_blank')
@@ -360,23 +359,23 @@ describe('ProjectSidebar memory section', () => {
       workspace, path: `memory-vault/${workspace}/Workspace/Unsure.md`, found: true, items: [],
       counts: { waiting, ticked: 2 },
     })
-    apiGet.mockImplementation(async (path: string) => (String(path).startsWith('/api/memory/unsure') ? list(3) : { rows: [] }))
-    useMemoryMapStore().setSection('unsure')
+    apiGet.mockImplementation(async (path: string) => String(path).startsWith('/api/memory/unsure') ? list(3) : String(path).startsWith('/api/memory/proposals') ? { workspace: 'personal', found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false } : { rows: [] })
+    useMemoryMapStore().setSection('queue')
     const wrapper = await mountSidebar()
     await vi.waitFor(() => expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBe('3'))
 
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
-    expect(wrapper.get('a[href="/memory"]').attributes('aria-label')).toBe('memory — 3 waiting on Unsure and Skills')
-    const row = wrapper.get('a[href="/memory/unsure"]')
+    expect(wrapper.get('a[href="/memory"]').attributes('aria-label')).toBe('memory — 3 waiting in Queue')
+    const row = wrapper.get('a[href="/memory/queue"]')
     expect(row.get('.memory-nav-count').text()).toBe('3')
-    expect(row.attributes('aria-label')).toBe('Unsure, 3 waiting')
+    expect(row.attributes('aria-label')).toBe('Queue, 3 waiting')
 
     // A row action answers the list as written; the count follows it, and 0 hides it.
     const { useUnsureStore } = await import('../../stores/unsure')
     useUnsureStore().list = list(0)
     await nextTick()
     expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBeUndefined()
-    expect(wrapper.get('a[href="/memory/unsure"]').find('.memory-nav-count').exists()).toBe(false)
+    expect(wrapper.get('a[href="/memory/queue"]').find('.memory-nav-count').exists()).toBe(false)
     apiGet.mockResolvedValue({ rows: [] })
   })
 
@@ -385,16 +384,44 @@ describe('ProjectSidebar memory section', () => {
     const skills = { workspace: 'personal', found: true, items: [], counts: { waiting: 3 }, skipped: 0, truncated: false }
     apiGet.mockImplementation(async (path: string) => {
       if (String(path).startsWith('/api/memory/unsure')) return unsure
-      if (String(path).startsWith('/api/memory/skill-proposals')) return skills
+      if (String(path).startsWith('/api/memory/proposals')) return skills
       return { rows: [] }
     })
     const wrapper = await mountSidebar()
     await vi.waitFor(() => expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBe('5'))
-    expect(apiGet).toHaveBeenCalledWith('/api/memory/skill-proposals?workspace=personal')
-    const row = wrapper.get('a[href="/memory/skills"]')
-    expect(row.get('.memory-nav-count').text()).toBe('3')
-    expect(row.attributes('aria-label')).toBe('Skills, 3 waiting')
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
+    const row = wrapper.get('a[href="/memory/queue"]')
+    expect(row.get('.memory-nav-count').text()).toBe('5')
+    expect(row.attributes('aria-label')).toBe('Queue, 5 waiting')
     apiGet.mockResolvedValue({ rows: [] })
+  })
+
+  it('does not present a partial or another workspace’s count as the queue total', async () => {
+    const unsure = { workspace: 'personal', path: '', found: true, items: [], counts: { waiting: 2, ticked: 0 } }
+    const skills = { workspace: 'personal', found: true, items: [], counts: { waiting: 3 }, skipped: 1, truncated: false }
+    apiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/memory/unsure')) return unsure
+      if (path.startsWith('/api/memory/proposals')) return skills
+      return { rows: [] }
+    })
+    const wrapper = await mountSidebar()
+    await vi.waitFor(() => expect(wrapper.get('a[href="/memory/queue"]').get('.memory-nav-count').text()).toBe('5+'))
+    expect(wrapper.get('a[href="/memory/queue"]').attributes('aria-label')).toContain('at least 5')
+    const { useMemoryProposalsStore } = await import('../../stores/skillProposals')
+    useMemoryProposalsStore().list = { ...skills, workspace: 'other', skipped: 0 }
+    await nextTick()
+    expect(wrapper.get('a[href="/memory/queue"]').get('.memory-nav-count').text()).toBe('2+')
+  })
+
+  it('counts Unsure normally when the proposal folder is genuinely absent', async () => {
+    apiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/memory/unsure')) return { workspace: 'personal', items: [], counts: { waiting: 2, ticked: 0 } }
+      if (path.startsWith('/api/memory/proposals')) return { workspace: 'personal', found: false, folder_state: 'missing', items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
+      return { rows: [] }
+    })
+    const wrapper = await mountSidebar()
+    await vi.waitFor(() => expect(wrapper.get('a[href="/memory/queue"]').get('.memory-nav-count').text()).toBe('2'))
+    expect(wrapper.get('a[href="/memory/queue"]').attributes('aria-label')).toBe('Queue, 2 waiting')
   })
 
   it('shows no map count until the selected workspace\'s graph has loaded', async () => {
@@ -426,21 +453,21 @@ describe('ProjectSidebar memory section', () => {
   })
 
   it('draws the sections as sidebar rows with no bold for the open one', async () => {
-    useMemoryMapStore().setSection('unsure')
+    useMemoryMapStore().setSection('queue')
     const wrapper = await mountSidebar()
     const current = wrapper.get('.memory-nav-item[aria-current="page"]')
     expect(current.classes()).toEqual(expect.arrayContaining(['sidebar-row', 'active']))
-    expect(current.get('.sidebar-row-title').text()).toBe('Unsure')
+    expect(current.get('.sidebar-row-title').text()).toBe('Queue')
     const source = readFileSync(join(__dirname, '..', 'ProjectSidebar.vue'), 'utf8')
     expect(source).not.toMatch(/\.memory-nav-item\.active\s*\{[^}]*font-weight/)
     expect(source).not.toMatch(/\.settings-nav-item\s*\{/)
   })
 
   it('marks the section on screen as the current page', async () => {
-    useMemoryMapStore().setSection('unsure')
+    useMemoryMapStore().setSection('queue')
     const wrapper = await mountSidebar()
     const current = wrapper.get('.memory-nav-item[aria-current="page"]')
-    expect(current.text()).toContain('Unsure')
+    expect(current.text()).toContain('Queue')
   })
 
   it('leaves any view switch to the Memory page header', async () => {

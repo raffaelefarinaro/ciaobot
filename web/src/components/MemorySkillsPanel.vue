@@ -1,6 +1,6 @@
 <template>
   <section ref="root" class="msk rq-page" aria-labelledby="msk-title" :aria-busy="showSkeleton">
-    <h2 id="msk-title" class="sr-only" tabindex="-1">Skills</h2>
+    <h2 id="msk-title" class="sr-only" tabindex="-1">Proposals</h2>
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-skills-live>{{ live }}</p>
 
     <ul v-if="showSkeleton" class="rq-skeleton" aria-hidden="true">
@@ -10,6 +10,9 @@
       </li>
     </ul>
     <p v-if="showSkeleton" class="sr-only" role="status">Reading the suggestions…</p>
+    <p v-else-if="wrongWorkspace" class="rq-care-note" role="status" data-skills-missing>
+      Switch to the workspace named in this link to review the proposal.
+    </p>
 
     <div v-else-if="skills.error && !list" class="rq-state rq-state--error" role="alert">
       <p class="rq-state-text">Could not read the suggestions. {{ skills.error }}</p>
@@ -17,6 +20,7 @@
     </div>
 
     <template v-else>
+      <p v-if="skills.error && list" class="rq-care-note" role="status">Could not refresh proposals; the displayed list may be out of date.</p>
       <div v-if="notice && noticeAt === 'top'" class="rq-notice" data-skills-notice>
         <span class="rq-notice-text">{{ notice.text }}</span>
         <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">Undo</button>
@@ -26,8 +30,17 @@
       </p>
       <p v-if="missing" class="rq-care-note" role="status" data-skills-missing>{{ missing }}</p>
 
-      <p v-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1" data-skills-empty>
-        No skill suggestions are waiting. One appears here when Ciaobot writes a skill-edit proposal file in Workspace/Proposals.
+      <div v-if="settled" class="rq-detail" role="region" :aria-labelledby="detailTitleId">
+        <p class="rq-care-note">This proposal was {{ settled.status }}. It is read-only.</p>
+        <ProposalDetail v-if="!settled.withheld" :proposal="skillProposal(settled)" :open-path="settled.open_path" :title-id="detailTitleId" :problems="settled.problems" />
+        <h3 v-else :id="detailTitleId" tabindex="-1">{{ skillTitle(settled) }}</h3>
+        <p v-if="settled.withheld">{{ WITHHELD }}</p>
+        <button v-if="!settled.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(settled.open_path)">Open the file</button>
+        <button v-if="items.length" type="button" class="rq-btn" @click="recoverProposals">Show waiting proposals</button>
+      </div>
+      <p v-else-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1" data-skills-empty>
+        <template v-if="incomplete">Whether suggestions are waiting could not be confirmed because the proposals list was not fully read.</template>
+        <template v-else>No proposals are waiting. New proposals appear here when Ciaobot writes them in Workspace/Proposals.</template>
       </p>
 
       <!-- Phone: one card at a time, swiped or decided with the buttons under it. -->
@@ -85,11 +98,15 @@
             ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>Approve</button>
           </div>
           <p class="msk-how">{{ HOW }}</p>
+          <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">Open the file</button>
           <div v-if="notice && noticeAt === 'deck'" class="rq-notice" data-skills-notice>
             <span class="rq-notice-text">{{ notice.text }}</span>
             <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">Undo</button>
           </div>
         </template>
+        <div v-else class="rq-state">
+          <button type="button" class="rq-btn" @click="recoverProposals">Show proposals</button>
+        </div>
       </div>
 
       <!-- Desktop: the suggestions on the left, the open one in full on the right. -->
@@ -114,11 +131,11 @@
               :class="{ 'rq-row--current': item === selected }"
               role="option"
               :aria-selected="item === selected"
-              :tabindex="item === selected ? 0 : -1"
+              :tabindex="item === selected || (!selected && n === 0) ? 0 : -1"
               data-skills-row
               @click="select(item)"
             >
-              <span class="rq-kind" aria-hidden="true">edit</span>
+              <span class="rq-kind">{{ proposalKindWords(item.type) }}</span>
               <span class="rq-row-title">{{ skillTitle(item) }}</span>
               <span v-if="skillRowSub(item)" class="rq-row-sub">{{ skillRowSub(item) }}</span>
             </li>
@@ -184,7 +201,7 @@
         </div>
       </div>
 
-      <p v-if="list && (list.skipped || list.truncated)" class="msk-skipped">{{ skippedWords }}</p>
+      <p v-if="incomplete" class="msk-skipped">{{ skippedWords }}</p>
     </template>
   </section>
 </template>
@@ -194,14 +211,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProposalDetail from './ProposalDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
-import { isProposalPath } from '../lib/careReport'
-import { approveProposal, rejectProposal, unrejectProposal } from '../lib/proposalDecision'
+import { isProposalPath, proposalLinkWrongWorkspace } from '../lib/careReport'
+import { api } from '../lib/api'
+import { approveProposal, decideQueueProposal, type QueueDecisionReceipt } from '../lib/proposalDecision'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
+import { proposalKindWords } from '../lib/proposalReview'
 import { skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
 import { useCareReportStore } from '../stores/careReport'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useProjectStore } from '../stores/projects'
-import { useSkillProposalsStore } from '../stores/skillProposals'
+import { useMemoryProposalsStore } from '../stores/skillProposals'
 
 /**
  * Memory · Skills: the open skill-edit proposals (`Workspace/Proposals/`, type
@@ -218,33 +237,41 @@ import { useSkillProposalsStore } from '../stores/skillProposals'
  * Approve is the care page's Approve: a new chat in General with the proposal
  * pinned and the request drafted, which the person sends; the skill changes
  * there, with them, and nothing is written from this page. Reject is the care
- * page's Reject: the engine's list and the file are read again, and only when
- * both still say the proposal is open is its `status:` line set to
- * `rejected` through the file viewer's save. Undo puts the previous status
- * back while the file still says `rejected`. Reject and Undo wait while
- * Workspace care runs.
+ * page's Reject: re-read the open proposal and send its exact snapshot to the
+ * guarded decision endpoint. Undo restores the receipt's before-image. Reject
+ * and Undo wait while Workspace care runs.
  */
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
-const skills = useSkillProposalsStore()
+const skills = useMemoryProposalsStore()
 const care = useCareReportStore()
 const route = useRoute()
 const router = useRouter()
 
-const HOW = 'Approve opens a chat with the request drafted; the skill is changed there, with you. Reject only marks the proposal rejected.'
+const HOW = 'Approve opens a chat with the request drafted; the change is made there, with you. An upstream issue is filed only after you confirm. Reject only marks the proposal rejected.'
 const WITHHELD = 'This proposal holds text shaped like a credential, so the app does not show it. Open the file to read it, or reject it.'
 
 const mountedOnWorkspace = skills.workspace === store.activeWorkspace
-watch(() => store.activeWorkspace, ws => { skills.show(ws); care.show(ws) }, { immediate: true })
+let workspaceEpoch = 0
+let visibilityEpoch = 0
+let mounted = true
+watch(() => store.activeWorkspace, () => { workspaceEpoch += 1 }, { flush: 'sync' })
+watch(() => props.active, () => { visibilityEpoch += 1 }, { flush: 'sync' })
+onBeforeUnmount(() => { visibilityEpoch += 1; mounted = false })
+watch(() => store.activeWorkspace, ws => care.show(ws), { immediate: true })
 
 const list = computed(() => (skills.list && skills.list.workspace === store.activeWorkspace ? skills.list : null))
-const items = computed(() => list.value?.items ?? [])
-const showSkeleton = computed(() => !list.value && !skills.error)
+const listedItems = computed(() => list.value?.items ?? [])
+const showSkeleton = computed(() => !wrongWorkspace.value && !list.value && !skills.error)
 const careRunning = computed(() => !!care.report?.running)
+const incomplete = computed(() => !!list.value && (!!skills.error || (!list.value.found && list.value.folder_state !== 'missing') || !!list.value.skipped || list.value.truncated))
 const skippedWords = computed(() => {
   const parts: string[] = []
+  if (skills.error) parts.push('The latest proposal read failed.')
+  if (list.value && !list.value.found && list.value.folder_state !== 'missing') parts.push('The proposals folder was not read.')
   if (list.value?.skipped) parts.push(`${list.value.skipped} proposal ${list.value.skipped === 1 ? 'file was' : 'files were'} not read: a link, too large or unreadable.`)
-  if (list.value?.truncated) parts.push('Only the first 200 proposal files were read.')
+  if (list.value?.truncated) parts.push('The proposal listing was truncated.')
   return parts.join(' ')
 })
 
@@ -266,8 +293,10 @@ function measure(width: number): void {
 const selectedPath = ref('')
 const selectedPlace = ref(0)
 const selected = computed<SkillProposalItem | null>(() => {
+  if (wrongWorkspace.value) return null
   const all = items.value
   if (!all.length) return null
+  if (wantedPath.value && !all.some(i => i.path === wantedPath.value)) return null
   return all.find(i => i.path === selectedPath.value) ?? all[Math.min(selectedPlace.value, all.length - 1)]
 })
 const position = computed(() => (selected.value ? items.value.indexOf(selected.value) + 1 : 0))
@@ -276,17 +305,62 @@ const wantedPath = computed(() => {
   const value = route.query.proposal
   return typeof value === 'string' && isProposalPath(value) ? value : ''
 })
+const wrongWorkspace = computed(() => proposalLinkWrongWorkspace(wantedPath.value, route.query.workspace, store.activeWorkspace))
+watch(() => wrongWorkspace.value ? '' : store.activeWorkspace, ws => skills.show(ws), { immediate: true })
 /** Said when the named proposal is no longer waiting; cleared by a new read, a switch or an action. */
 const missing = ref('')
-function select(item: SkillProposalItem): void {
+const exact = ref<SkillProposalItem | null>(null)
+const settled = computed(() => exact.value && !isOpenProposal(exact.value) ? exact.value : null)
+const items = computed(() => exact.value && isOpenProposal(exact.value)
+  ? [exact.value, ...listedItems.value] : listedItems.value)
+
+function isOpenProposal(item: SkillProposalItem): boolean {
+  return item.status === 'draft' || item.status === 'ready'
+}
+
+async function readExact(path: string, workspace: string): Promise<SkillProposalItem | undefined> {
+  const result = await api.get<{ workspace: string; item: SkillProposalItem | null }>(
+    `/api/memory/proposals?workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`,
+  )
+  return result.workspace === workspace && result.item?.path === path ? result.item : undefined
+}
+
+let exactRead = 0
+watch([wantedPath, listedItems, () => store.activeWorkspace, list, wrongWorkspace], async ([path, all, workspace, loaded, wrong]) => {
+  const read = ++exactRead
+  exact.value = null
+  if (!loaded || wrong || !path || all.some(item => item.path === path)) return
+  try {
+    const item = await readExact(path, workspace)
+    if (read === exactRead && workspace === store.activeWorkspace && item) {
+      exact.value = item
+      missing.value = ''
+    }
+  } catch {
+    // Retain the list's missing or incomplete message.
+  }
+}, { immediate: true })
+function select(item: SkillProposalItem): Promise<unknown> {
   selectedPath.value = item.path
   selectedPlace.value = Math.max(0, items.value.indexOf(item))
   missing.value = ''
-  forgetProposalPath()
+  return forgetProposalPath()
+}
+async function recoverProposals(): Promise<void> {
+  await select(items.value[0]!)
+  await nextTick()
+  focusCurrent()
 }
 /** Drop the deep link once the person acts here, so the URL stops naming a stale proposal. */
-function forgetProposalPath(): void {
-  if (wantedPath.value) void router.replace({ query: {} })
+function forgetProposalPath(): Promise<unknown> {
+  if (wantedPath.value) {
+    const query = { ...route.query }
+    delete query.proposal
+    delete query.workspace
+    if (route.path === '/memory/queue') query.section = 'skills'
+    return router.replace({ query, hash: route.hash })
+  }
+  return Promise.resolve()
 }
 /**
  * A Changes Review opens this page at one exact proposal. Wait for the list,
@@ -294,7 +368,7 @@ function forgetProposalPath(): void {
  * proposal turns out to be gone, so the next read can still find it; the next
  * action clears it.
  */
-watch([items, wantedPath], ([all, path]) => {
+watch([items, wantedPath, incomplete], ([all, path]) => {
   if (!path) {
     missing.value = ''
     return
@@ -308,7 +382,9 @@ watch([items, wantedPath], ([all, path]) => {
     return
   }
   if (!list.value) return
-  missing.value = 'That suggestion is not waiting any more: it may have been applied, rejected or deleted.'
+  missing.value = incomplete.value
+    ? 'Whether that suggestion is still waiting could not be confirmed because the proposals list was not fully read.'
+    : 'That suggestion is not waiting any more: it may have been applied, rejected or deleted.'
 }, { immediate: true })
 
 const acting = ref(false)
@@ -319,7 +395,7 @@ const approveLocked = computed(() => acting.value || !!selected.value?.withheld)
 const notice = ref<{ text: string; undo: boolean } | null>(null)
 const noticeAt = computed(() => (!selected.value ? 'top' : deck.value ? 'deck' : 'detail'))
 const live = ref('')
-const lastReject = ref<{ path: string; openPath: string; previous: string; title: string } | null>(null)
+const lastReject = ref<{ path: string; kind: SkillProposalItem['type']; workspace: string; receipt: QueueDecisionReceipt; title: string } | null>(null)
 
 function say(text: string): void {
   live.value = ''
@@ -332,6 +408,7 @@ function where(): string {
 
 async function settleFocus(): Promise<void> {
   await nextTick()
+  if (!props.active) return
   const el = root.value
   if (!el) return
   const active = document.activeElement as HTMLElement | null
@@ -341,6 +418,7 @@ async function settleFocus(): Promise<void> {
   focusCurrent()
 }
 function focusCurrent(): void {
+  if (!props.active) return
   const el = root.value
   if (!el) return
   const target = deck.value
@@ -350,20 +428,50 @@ function focusCurrent(): void {
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
+async function freshOpenProposal(item: SkillProposalItem, workspace: string, linked: boolean) {
+  if (skills.list?.workspace !== workspace || skills.error) return undefined
+  const fresh = skills.list.items.find(entry => entry.path === item.path)
+    ?? (linked ? await readExact(item.path, workspace) : undefined)
+  if (!fresh || !isOpenProposal(fresh) || fresh.type !== item.type || !item.revision
+      || fresh.revision !== item.revision || fresh.identity !== item.identity) return undefined
+  return fresh
+}
+
 async function approve(item: SkillProposalItem): Promise<void> {
   deckRef.value?.reset()
   if (item.withheld || acting.value) return
   missing.value = ''
-  forgetProposalPath()
+  const linked = wantedPath.value === item.path
+  const outsideList = linked && !listedItems.value.some(entry => entry.path === item.path)
+  if (!outsideList) void forgetProposalPath()
   acting.value = true
+  const workspace = store.activeWorkspace
+  const epoch = workspaceEpoch
+  const view = visibilityEpoch
   try {
+    await skills.refresh({ force: true })
+    if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch || skills.workspace !== workspace || skills.error) return
+    const fresh = await freshOpenProposal(item, workspace, linked)
+    if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch) return
+    if (!fresh || fresh.withheld || JSON.stringify(skillProposal(fresh)) !== JSON.stringify(skillProposal(item))) {
+      say('The proposal changed or could not be verified; nothing was opened.')
+      return
+    }
     const chat = await approveProposal(store, {
-      openPath: item.open_path,
-      proposal: skillProposal(item),
-      title: skillTitle(item),
-      workspace: list.value?.workspace || store.activeWorkspace,
+      openPath: fresh.open_path,
+      proposal: skillProposal(fresh),
+      title: skillTitle(fresh),
+      workspace,
+      stillCurrent: () => props.active && view === visibilityEpoch && epoch === workspaceEpoch,
     })
-    if (chat) say('A new chat is open with the request. Read it, then press Send.')
+    if (chat && props.active && view === visibilityEpoch && epoch === workspaceEpoch) {
+      if (outsideList) void forgetProposalPath()
+      say('A new chat is open with the request. Read it, then press Send.')
+    }
+  } catch {
+    if (props.active && view === visibilityEpoch && epoch === workspaceEpoch) {
+      say('The proposal changed or could not be verified; nothing was opened.')
+    }
   } finally {
     acting.value = false
   }
@@ -377,29 +485,38 @@ async function reject(item: SkillProposalItem): Promise<void> {
     return
   }
   const place = Math.max(0, items.value.indexOf(item))
+  const workspace = store.activeWorkspace
+  const epoch = workspaceEpoch
   missing.value = ''
-  forgetProposalPath()
+  const linked = wantedPath.value === item.path
+  const outsideList = linked && !listedItems.value.some(entry => entry.path === item.path)
+  if (!outsideList) void forgetProposalPath()
   acting.value = true
   let text = ''
   let undoable = false
   try {
-    const outcome = await rejectProposal(item.open_path, async () => {
-      await Promise.all([skills.refresh({ force: true }), care.refresh()])
-      return !care.report?.running && items.value.some(i => i.path === item.path)
-    })
-    if (outcome.kind === 'rejected') {
-      // The engine's own read of the status, not this page's parse of the file.
-      lastReject.value = { path: item.path, openPath: item.open_path, previous: item.status, title: skillTitle(item) }
-      text = `Rejected “${skillTitle(item)}”.`
-      undoable = true
-    } else {
-      text = 'This proposal was already decided or changed, so nothing was written.'
+    await Promise.all([skills.refresh({ force: true }), care.refresh()])
+    const fresh = await freshOpenProposal(item, workspace, linked)
+    if (!mounted || epoch !== workspaceEpoch || skills.error || skills.workspace !== workspace ||
+        care.error || care.report?.workspace !== workspace || care.report.running || !item.revision || !item.identity ||
+        !fresh) {
+      throw new Error('The proposal changed or could not be verified; nothing was written.')
     }
+    const receipt = await decideQueueProposal({ workspace, path: item.path, kind: item.type, revision: item.revision, identity: item.identity, op: 'reject' })
+    if (epoch !== workspaceEpoch) return
+    if (outsideList && wantedPath.value === item.path) await forgetProposalPath()
+    lastReject.value = { path: item.path, kind: item.type, workspace, receipt, title: skillTitle(item) }
+    text = `Rejected “${skillTitle(item)}”.`
+    undoable = true
   } catch (cause) {
+    if (epoch !== workspaceEpoch) return
     text = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    if (epoch !== workspaceEpoch) acting.value = false
   }
   await skills.refresh({ force: true })
   acting.value = false
+  if (epoch !== workspaceEpoch) return
   deckRef.value?.reset()
   selectedPath.value = ''
   selectedPlace.value = place
@@ -438,14 +555,19 @@ async function undo(): Promise<void> {
   const action = lastReject.value
   if (!action || acting.value || careRunning.value) return
   acting.value = true
+  const epoch = workspaceEpoch
   let problem = ''
   try {
-    problem = await unrejectProposal(action.openPath, action.previous)
+    await decideQueueProposal({ workspace: action.workspace, path: action.path, kind: action.kind,
+      revision: action.receipt.revision, identity: action.receipt.identity,
+      receipt: action.receipt.receipt, previous_status: action.receipt.previous_status, op: 'undo' })
   } catch (cause) {
     problem = cause instanceof Error ? cause.message : String(cause)
   }
+  if (epoch !== workspaceEpoch) { acting.value = false; return }
   await skills.refresh({ force: true })
   acting.value = false
+  if (epoch !== workspaceEpoch) return
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
   lastReject.value = null
   selectedPath.value = action.path
@@ -475,7 +597,7 @@ function onListKeydown(event: KeyboardEvent): void {
 
 function onWindowKeydown(event: KeyboardEvent): void {
   const key = queueKey(event)
-  if (!key || !root.value?.isConnected || !items.value.length) return
+  if (!props.active || !key || !root.value?.isConnected || !items.value.length) return
   if (keyBelongsElsewhere(event.target, root.value)) return
   if (fileViewer.isOpen || document.querySelector('[data-dismissable-layer], [aria-modal="true"]')) return
   const item = selected.value
@@ -512,17 +634,18 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  workspaceEpoch += 1
   releaseCare()
   window.removeEventListener('keydown', onWindowKeydown)
   resizeObserver?.disconnect()
 })
-watch(() => store.activeWorkspace, () => {
+watch(() => store.activeWorkspace, workspace => {
   selectedPath.value = ''
   selectedPlace.value = 0
   missing.value = ''
   notice.value = null
   lastReject.value = null
-  forgetProposalPath()
+  if (route.query.workspace !== workspace) void forgetProposalPath()
 })
 </script>
 

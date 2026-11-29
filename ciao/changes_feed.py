@@ -15,9 +15,10 @@ and says only what they say.
   `skill-edit`, by their `created` date.
 - Memory passes that finished: the pass chats themselves (the route hands them
   in), one entry per archived chat that was read.
+- Managed notes: committed, user-confirmed application receipts kept by the engine.
 
-All of it is model-written text: every field is flattened, clipped and passed
-through :func:`ciao.redact.redact_text`, and the page renders it as plain
+Source text is flattened, clipped and passed through :func:`ciao.redact.redact_text`.
+Managed note titles are validated before publication. The page renders text as plain
 text. Paths are kept only once :func:`ciao.care_report.vault_relative_path`
 accepts them. Files are opened without following a link at any step and read
 under a size cap (the undo log's newest bytes when it is larger). Reading never
@@ -35,6 +36,8 @@ from typing import Any
 
 
 from ciao.care_report import list_vault_folder, read_care_report, read_vault_file, vault_relative_path
+from ciao.memory_queue_apply import current_managed_note_matches
+from ciao.memory_queue_review import Proposal
 from ciao.redact import redact_text
 
 UNDO_LOG_PARTS = ("Workspace", "Memory-Consolidations.md")
@@ -408,6 +411,7 @@ def build_feed(
     proposals: list[dict[str, Any]],
     passes: list[dict[str, Any]],
     today: date,
+    managed: Iterable[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """Group everything by care run and by day, newest first, with the counts. Pure.
 
@@ -445,6 +449,8 @@ def build_feed(
             days[day] = {"id": f"day-{day}", "kind": "day", "date": day, "at": "", "entries": []}
         return days[day]
 
+    for entry in managed:
+        day_group(entry["date"])["entries"].append(entry)
     for entry in reversed(undo):
         if not entry["date"]:
             continue
@@ -522,7 +528,10 @@ def _note_exists(vault_root: Path, path: str) -> bool:
     return status in ("ok", "tail")
 
 
-def read_changes(vault_root: Path, passes: Iterable[dict[str, Any]], *, today: date | None = None) -> dict[str, Any]:
+def read_changes(
+    vault_root: Path, passes: Iterable[dict[str, Any]], *, today: date | None = None,
+    managed: list[Proposal] | None = None,
+) -> dict[str, Any]:
     """The whole feed for one vault. Never raises.
 
     An undo-log entry's path is kept only when that note is there now (a
@@ -533,12 +542,32 @@ def read_changes(vault_root: Path, passes: Iterable[dict[str, Any]], *, today: d
     for entry in undo:
         if entry["path"] and not _note_exists(vault_root, entry["path"]):
             entry["path"] = ""
+    additions: list[dict[str, Any]] = []
+    candidates = sorted(
+        (item for item in managed or () if item.reviewed_at is not None),
+        key=lambda item: item.reviewed_at.isoformat() if item.reviewed_at is not None else "",
+        reverse=True,
+    )
+    for item in candidates[:MAX_ENTRIES]:
+        receipt, when = item.application, item.reviewed_at
+        if receipt is None or when is None:
+            continue
+        additions.append({
+            "id": f"managed-note-{receipt.operation_id}",
+            "date": when.astimezone().date().isoformat(),
+            "kind": "note-created", "area": "notes",
+            "title": receipt.title,
+            "path": receipt.filename if current_managed_note_matches(vault_root, receipt) else "",
+            "by": {"kind": receipt.actor, "id": "", "text": ""},
+            "undo": False,
+        })
     feed = build_feed(
         undo=undo,
         report=read_care_report(vault_root),
         proposals=read_skill_suggestions(vault_root),
         passes=pass_entries(passes),
         today=today or datetime.now().astimezone().date(),
+        managed=additions,
     )
     feed["undo_log"] = undo_status
     return feed

@@ -641,19 +641,48 @@ describe('MemoryMapView sections', () => {
   })
 
   async function mountSection(section: string) {
-    const wrapper = await mountView(`/memory/${section}`)
+    const path = section === 'unsure' || section === 'skills'
+      ? `/memory/queue?section=${section}` : `/memory/${section}`
+    const wrapper = await mountView(path)
     await flushPromises()
     await nextTick()
     await flushPromises()
     return { wrapper, mm: useMemoryMapStore() }
   }
 
+  it('composes the two workspace-scoped review panels without activating both shortcut handlers', async () => {
+    const base = apiGet.getMockImplementation()!
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/unsure')) return Promise.resolve({ workspace: 'personal', found: true, path: '', items: [], counts: { waiting: 0, ticked: 0 } })
+      if (url.startsWith('/api/memory/proposals')) return Promise.resolve({ workspace: 'personal', found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false })
+      return base(url)
+    })
+    const { wrapper } = await mountSection('queue')
+    expect(wrapper.get('.pane-header').text()).toContain('Memory · Queue')
+    expect(wrapper.get('.mu').isVisible()).toBe(true)
+    expect(wrapper.get('.msk').isVisible()).toBe(false)
+    const selector = wrapper.get('.mm-queue-switch button:nth-child(2)')
+    await selector.trigger('keydown', { key: 'a' })
+    expect(apiPost).not.toHaveBeenCalled()
+    await selector.trigger('click')
+    await flushPromises()
+    expect(wrapper.router.currentRoute.value.query.section).toBe('skills')
+    expect(wrapper.get('.mu').isVisible()).toBe(false)
+    expect(wrapper.get('.msk').isVisible()).toBe(true)
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
+    await wrapper.router.back()
+    await flushPromises()
+    expect(wrapper.get('.mu').isVisible()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('has no tab row and no mode switch; the header names the section', async () => {
     const { wrapper } = await mountSection('unsure')
     expect(wrapper.findAll('[role="tablist"]')).toHaveLength(0)
     const header = wrapper.get('.pane-header')
     expect(header.find('.memory-mode-actions').exists()).toBe(false)
-    expect(header.text()).toContain('Memory · Unsure')
+    expect(header.text()).toContain('Memory · Queue')
     wrapper.unmount()
   })
 
@@ -673,7 +702,7 @@ describe('MemoryMapView sections', () => {
       return base(url)
     })
     const { wrapper, mm } = await mountSection('unsure')
-    expect(mm.section).toBe('unsure')
+    expect(mm.section).toBe('queue')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     const panel = wrapper.get('.mu')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
@@ -696,9 +725,9 @@ describe('MemoryMapView sections', () => {
     wrapper.unmount()
   })
 
-  it('shows the skill suggestions on /memory/skills, read through /api/memory/skill-proposals, with no rail', async () => {
+  it('shows the file proposals in Queue with no rail', async () => {
     const base = apiGet.getMockImplementation()!
-    apiGet.mockImplementation((url: string) => (url.startsWith('/api/memory/skill-proposals')
+    apiGet.mockImplementation((url: string) => (url.startsWith('/api/memory/proposals')
       ? Promise.resolve({
         workspace: 'personal', found: true, counts: { waiting: 1 }, skipped: 0, truncated: false,
         items: [{
@@ -709,9 +738,9 @@ describe('MemoryMapView sections', () => {
       })
       : base(url)))
     const { wrapper, mm } = await mountSection('skills')
-    expect(mm.section).toBe('skills')
-    expect(wrapper.get('.pane-header').text()).toContain('Memory · Skills')
-    expect(apiGet).toHaveBeenCalledWith('/api/memory/skill-proposals?workspace=personal')
+    expect(mm.section).toBe('queue')
+    expect(wrapper.get('.pane-header').text()).toContain('Memory · Queue')
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
     expect(wrapper.get('.msk').findAll('.rq-row-title').map(t => t.text())).toEqual(['Ask for the dates first'])
     expect(wrapper.find('.mm-review-rail').exists()).toBe(false)
     wrapper.unmount()

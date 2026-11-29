@@ -16,7 +16,8 @@ import { useTaskStore } from './tasks'
  * post-write refresh forces a new request so a read started before the write
  * cannot answer for it.
  */
-export const useSkillProposalsStore = defineStore('skillProposals', () => {
+function proposalStore(id: string, endpoint: string) {
+ return defineStore(id, () => {
   const tasks = useTaskStore()
   const list = ref<SkillProposalList | null>(null)
   const workspace = ref('')
@@ -36,7 +37,7 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
     loading.value = true
     const promise = (async () => {
       try {
-        const body = await api.get<SkillProposalList>(`/api/memory/skill-proposals?workspace=${encodeURIComponent(ws)}`)
+        const body = await api.get<SkillProposalList>(`${endpoint}?workspace=${encodeURIComponent(ws)}`)
         if (mine !== seq || ws !== workspace.value) return
         list.value = body
         error.value = ''
@@ -57,9 +58,9 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
     return promise
   }
 
-  /** Show `ws`'s list: a new workspace starts from nothing, the same one is kept. */
+  /** Show `ws`'s list, or clear and pause reads when no workspace is selected. */
   function show(ws: string): void {
-    if (!ws || ws === workspace.value) return
+    if (ws === workspace.value) return
     workspace.value = ws
     list.value = null
     settled.value = false
@@ -68,7 +69,11 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
     // the user switches back before it settles; a fresh read is the one that
     // belongs to this visit.
     inflight = null
-    void load(ws)
+    if (ws) void load(ws)
+    else {
+      seq += 1
+      loading.value = false
+    }
   }
 
   async function refresh(options: { force?: boolean } = {}): Promise<void> {
@@ -90,4 +95,8 @@ export const useSkillProposalsStore = defineStore('skillProposals', () => {
   )
 
   return { list, workspace, settled, loading, error, show, refresh }
-})
+ })
+}
+
+export const useSkillProposalsStore = proposalStore('skillProposals', '/api/memory/skill-proposals')
+export const useMemoryProposalsStore = proposalStore('memoryProposals', '/api/memory/proposals')

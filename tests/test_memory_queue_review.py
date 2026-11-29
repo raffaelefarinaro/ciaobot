@@ -97,6 +97,41 @@ async def test_groups_keep_source_identity_and_stable_item_ids(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_care_archives_only_due_inferred_duplicates_and_purges_after_restart(tmp_path: Path) -> None:
+    clock = Clock()
+    store = registered_store(tmp_path, clock)
+    keeper = await proposals(store, "keeper", explicit=True)
+    duplicate = await proposals(store, "duplicate")
+    conflict = await proposals(store, "conflict", conflicting=True)
+    first, second = store.get(duplicate.capture_id).proposals
+    assert store.run_care("care-1") == (6, 0)
+    store.review(second.id, expected_revision=1, action="approve")
+    clock.advance(days=7)
+    assert store.run_care("care-2") == (5, 1)
+    assert store.run_care("care-2") == (0, 0)
+
+    reopened = registered_store(tmp_path, clock)
+    archived, approved = reopened.get(duplicate.capture_id).proposals
+    assert archived.status == "archived"
+    assert archived.care_review is not None
+    assert (archived.care_review.run_id, archived.care_review.revision) == ("care-2", first.revision)
+    assert archived.evidence_ids == (duplicate.capture_id,)
+    assert approved.status == "approved_unapplied"
+    assert all(item.status == "pending" for ref in (keeper, conflict)
+               for item in reopened.get(ref.capture_id).proposals)
+    with pytest.raises(ReviewConflict):
+        reopened.review(first.id, expected_revision=first.revision, action="approve")
+    clock.advance(days=29)
+    assert reopened.sweep() == (0, 0, 0)
+    clock.advance(days=1)
+    assert reopened.sweep() == (0, 0, 1)
+    tombstone = registered_store(tmp_path, clock).get(duplicate.capture_id).proposals[0]
+    assert (tombstone.id, tombstone.status, tombstone.statement, tombstone.evidence_ids) == (
+        first.id, "purged", None, (),
+    )
+
+
+@pytest.mark.asyncio
 async def test_review_revisions_and_idempotency_do_not_apply_anything(tmp_path: Path) -> None:
     clock = Clock()
     store = registered_store(tmp_path, clock)

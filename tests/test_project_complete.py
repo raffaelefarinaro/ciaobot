@@ -1164,7 +1164,10 @@ def test_complete_project_closure_pass_uses_last_active_chat(tmp_path: Path) -> 
     newer.last_activity_at = "2026-10-02T10:00:00+00:00"
     seen: list[object] = []
     pcm.enqueue_project_closure = lambda **kw: seen.append(kw["source"]) or "pass"  # type: ignore[method-assign]
-    pcm._archive_and_remove_chat = lambda cid: pcm._chats.pop(cid)  # type: ignore[method-assign]
+    def remove_chat(cid: str) -> None:
+        pcm._chats.pop(cid)
+
+    pcm._archive_and_remove_chat = remove_chat  # type: ignore[method-assign]
 
     result = pcm.complete_project(proj.project_id)
 

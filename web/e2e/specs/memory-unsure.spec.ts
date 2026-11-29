@@ -76,7 +76,7 @@ test.describe('Memory › Unsure', () => {
     await answerList(page)
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
-    await expect(page.locator('.page-tag')).toContainText('Unsure')
+    await expect(page.locator('.page-tag')).toContainText('Queue')
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
     await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
@@ -88,7 +88,7 @@ test.describe('Memory › Unsure', () => {
     const detail = await page.locator('.rq-detail').boundingBox()
     expect(detail!.x).toBeGreaterThan(list!.x + list!.width - 2)
     await expect(page.locator('.mm-review-rail .docked-window')).toHaveCount(2)
-    await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveText('12')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('12')
     await page.screenshot({ path: 'test-results/memory-unsure-desktop.png', fullPage: true })
   })
 
@@ -100,7 +100,7 @@ test.describe('Memory › Unsure', () => {
     await page.keyboard.press('a')
     await expect(detailTitle(page)).toHaveText(SECOND.title)
     expect(state.posts[0]).toEqual({ workspace: 'alpha', op: 'tick', id: FIRST.id })
-    await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveText('11')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('11')
     await expect(page.locator('[data-unsure-live]')).toContainText(`Approved “${FIRST.title}”.`)
 
     await page.keyboard.press('d')
@@ -151,7 +151,7 @@ test.describe('Memory › Unsure', () => {
     await boot(page, '/memory/unsure', '.rq-state')
 
     await expect(page.locator('.mu')).toContainText('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.')
-    await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveCount(0)
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Open Unsure.md' })).toBeDisabled()
   })
 })

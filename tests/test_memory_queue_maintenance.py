@@ -20,6 +20,7 @@ from ciao.memory_queue_maintenance import (
     sweep_retired_queues,
 )
 from ciao.workspaces import WorkspaceRegistryConflict, acquire_registry_at
+from tests.test_workspace_archive import _config as workspace_config
 
 
 class Clock:
@@ -84,15 +85,45 @@ async def test_maintenance_sweeps_at_start_and_repeats_until_shutdown(
 
     monkeypatch.setattr(memory_queue_maintenance, "sweep_retired_queues", sweep)
     monkeypatch.setattr(memory_queue_maintenance, "_SWEEP_INTERVAL_SECONDS", 0.01)
-    async with memory_queue_maintenance.retired_queue_maintenance(tmp_path, enabled=True):
+    async with memory_queue_maintenance.queue_maintenance(tmp_path, enabled=True):
         assert (await asyncio.wait_for(observed.get(), 2)).archived == 1
         assert (await asyncio.wait_for(observed.get(), 2)).archived == 0
     assert store.get(source.capture_id).proposals[0].status == "archived"
     while not observed.empty():
         observed.get_nowait()
-    async with memory_queue_maintenance.retired_queue_maintenance(tmp_path, enabled=False):
+    async with memory_queue_maintenance.queue_maintenance(tmp_path, enabled=False):
         await asyncio.sleep(0.03)
         assert observed.empty()
+
+
+@pytest.mark.asyncio
+async def test_serving_maintenance_purges_active_archived_detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    owner = config.workspace("work")
+    assert owner is not None
+    clock = Clock()
+    clock.now = datetime.now(UTC) - timedelta(days=38)
+    store = CaptureStore(config.state_path.parent, owner, clock=clock)
+    source, proposal_id = await stage(store, owner, "event")
+    store.record_care_review(proposal_id, expected_revision=1, run_id="care", result="low_value",
+                             finished_at=clock.now)
+    clock.now += timedelta(days=7)
+    assert store.sweep().archived == 1
+    startup_swept = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def retired_sweep(runtime: Path):
+        loop.call_soon_threadsafe(startup_swept.set)
+        return memory_queue_maintenance.RetiredQueueSweep()
+
+    monkeypatch.setattr(memory_queue_maintenance, "sweep_retired_queues", retired_sweep)
+    async with memory_queue_maintenance.queue_maintenance(
+        config.state_path.parent, enabled=True, active_config=config,
+    ):
+        await asyncio.wait_for(startup_swept.wait(), timeout=2)
+    item, = store.get(source.capture_id).proposals
+    assert (item.id, item.status, item.statement, item.evidence_ids) == (proposal_id, "purged", None, ())
 
 
 def retire(runtime: Path, before: WorkspaceConfig, retained: WorkspaceConfig) -> None:

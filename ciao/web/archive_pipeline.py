@@ -208,6 +208,19 @@ class ArchivePipeline:
             vault_root = (
                 self._host._workspace_vault_root(workspace) if workspace else None
             )
+            queue_workspace = config.workspace(workspace)
+            if (
+                queue_workspace is not None and queue_workspace._lifetime_persisted
+                and chat.archived and outcome.turn_count > 0
+                and not memory_pass.is_memory_pass_chat(chat, project_meta)
+                and not is_system_schedule_id(chat.schedule_id)
+            ):
+                from ciao.memory_queue_intake import capture_chat_archive
+
+                await asyncio.to_thread(
+                    capture_chat_archive, config, queue_workspace, chat_id, outcome.queue_evidence,
+                    provider=chat.provider, model=chat.model,
+                )
             # This archive's memory work happens in a chat of the app's own. An
             # empty archive or an unresolved vault does not queue a pass with
             # nothing to read, and archiving a pass never queues another.

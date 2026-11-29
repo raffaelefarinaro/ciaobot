@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import httpx
 import pytest
 
 from ciao.config import CiaoConfig, WorkspaceConfig
@@ -28,18 +30,27 @@ from ciao.debug_report import (
     SCOPED_REPORT_TRUNCATION_MARKER,
 )
 from ciao.job_runs import JobRun
-from ciao.models import BridgeMode
+from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef
+from ciao.models import BridgeMode, ResultEvent
+from ciao.provider_service import ProviderService
 from ciao.schedule_command import CommandRun
 from ciao.schedules import ScheduleEntry
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub
+from ciao.web.app import create_app
+from ciao.web.auth import SESSION_COOKIE
+from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub, frame_execution
 from ciao.web.project_chats import ArchiveOutcome, ChatInfo, ProjectChatManager, ProjectInfo
 from ciao.web.schedule_dispatch import ScheduleDispatchHost, ScheduleDispatcher
+from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
+from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
+from tests.test_workspace_archive import _config as workspace_config
+from tests.test_workspace_archive import _manager as workspace_manager
 
 
 class _Stream:
     user_stopped = False
+    care_dispatch_token: object | None = None
 
     def __init__(self, events: list[dict[str, object]]) -> None:
         self._events = events
@@ -47,6 +58,13 @@ class _Stream:
     async def subscribe(self):
         for event in self._events:
             yield event
+
+
+class _FiniteExecutionStream(ChatStream):
+    async def subscribe(self):
+        self.finish()
+        async for frame in super().subscribe():
+            yield frame
 
 
 class _MutatingStream(_Stream):
@@ -201,10 +219,22 @@ class _ScheduleHost:
         is_retry: bool = False,
         unattended: bool = False,
         origin: str = "",
+        _care_dispatch_token: object | None = None,
     ) -> ChatStream:
         del images, is_retry
         self.started.append((chat_id, prompt, unattended))
         self.origins.append(origin)
+        if _care_dispatch_token is not None:
+            chat = self._chats[chat_id]
+            chat.user_turn_ids[str(chat.user_turn_count)] = "new-care-turn"
+            chat.user_turn_count += 1
+            stream = _FiniteExecutionStream(prompt)
+            stream.care_dispatch_token = _care_dispatch_token
+            stream.admitted_turn = chat.turn_reference(chat.user_turn_count - 1)
+            execution = stream.start_execution(stream.admitted_turn)
+            for payload in self._stream_events:
+                stream.publish(payload, execution=execution)
+            return stream
         return cast(ChatStream, _Stream(self._stream_events))
 
     async def _schedule_run_needs_user(
@@ -1358,6 +1388,108 @@ async def test_a_clean_care_run_that_took_no_lease_stays_ok(
     assert [row.status for row in rows] == ["ok"]  # type: ignore[attr-defined]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "clean", "failed", "permission-requested", "user-schedule", "moved",
+    "stopped", "prompt-cancelled", "reused-stream", "changed-revision-at-review", "missing-follow-up",
+    "reloaded-execution", "follow-up", "reloaded-follow-up", "foreign-follow-up",
+])
+async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    records = _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    queues = {}
+    for name in ("personal", "work"):
+        workspace = config.workspace(name)
+        assert workspace is not None
+        store = CaptureStore(config.state_path.parent, workspace)
+        source = SourceRef(
+            workspace_lifetime_id=workspace.lifetime_id, kind="task_completion", source_id="task", event_id="done",
+        )
+        store.capture(source, ModelRoute(provider="claude", model="opus"), "evidence", private=False)
+        store.stage_from_capture(source.capture_id, "QUEUE_CONTENT_OUTSIDE_PROVIDER")
+        queues[name] = (store, source)
+    events = [{"type": "result", "text": "Care finished", "is_error": mode == "failed"}]
+    if mode == "permission-requested":
+        events.insert(0, {"type": "permission_request", "tool_name": "Bash"})
+    if mode == "stopped":
+        events[0]["stopped"] = True
+    if mode == "prompt-cancelled":
+        events.insert(0, {"type": "prompt_cancelled", "turn_index": 0})
+    if mode in {"missing-follow-up", "follow-up", "reloaded-follow-up", "foreign-follow-up"}:
+        events = [
+            {"type": "tool_use", "tool_name": "Agent", "tool_use_id": "background"},
+            {"type": "tool_result", "background": True, "tool_use_id": "background"},
+            *events,
+        ]
+    host = _ScheduleHost(tmp_path, events)
+    host._config = config
+    if mode in {"moved", "reloaded-execution", "follow-up", "reloaded-follow-up", "foreign-follow-up"}:
+        start_stream = host.start_stream
+
+        def with_execution_change(*args, **kwargs):
+            stream = start_stream(*args, **kwargs)
+            if mode == "moved":
+                host._projects["project-1"].workspace = "work"
+            elif mode == "reloaded-execution":
+                # Same chat, stream and registry turn; only the execution changed.
+                execution = stream.start_execution()
+                stream.publish({"type": "result", "text": "Hidden reload finished.", "is_error": False},
+                               execution=execution)
+            else:
+                follow = _FiniteExecutionStream(background=mode != "foreign-follow-up")
+                if mode == "foreign-follow-up":
+                    # A foreign foreground execution without its own registry
+                    # index can observe a previous wake's origin there.
+                    host._chats["chat-1"].user_turn_origin["0"] = "background_run"
+                follow.admitted_turn = stream.admitted_turn
+                execution = follow.start_execution(follow.admitted_turn)
+                if mode == "reloaded-follow-up":
+                    execution = follow.start_execution(follow.admitted_turn)
+                follow.publish({"type": "result", "text": "Follow-up finished.", "is_error": False},
+                               execution=execution)
+                host._broker.register("chat-1", follow)
+            return stream
+
+        if mode == "reloaded-execution":
+            events.clear()  # only the hidden execution emits a terminal
+        monkeypatch.setattr(host, "start_stream", with_execution_change)
+    if mode == "reused-stream":
+        foreign = ChatStream(prompt_text="A different turn")
+        foreign.publish({"type": "result", "text": "Success on a different turn", "is_error": False})
+        host._broker.register("chat-1", foreign)
+        monkeypatch.setattr(host, "start_stream", lambda *args, **kwargs: foreign)
+    if mode == "changed-revision-at-review":
+        read_rows = CaptureStore._proposal_rows
+
+        def supersede_after_read(*args):
+            yield from read_rows(*args)
+            host._chats["chat-1"].user_turn_ids["0"] = "different-admission"
+
+        monkeypatch.setattr(CaptureStore, "_proposal_rows", staticmethod(supersede_after_read))
+    entry = dataclasses.replace(
+        _curation_entry(), scope="user" if mode == "user-schedule" else "system", last_dispatch_id="care-1",
+    )
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    assert "QUEUE_CONTENT_OUTSIDE_PROVIDER" not in repr(host.started)
+
+    store, source = queues["personal"]
+    proposal, = store.get(source.capture_id).proposals
+    assert proposal.revision == 1
+    if mode in {"clean", "follow-up"}:
+        assert proposal.care_review is not None
+        assert (proposal.care_review.run_id, proposal.care_review.revision) == ("care-1", 1)
+        assert records[0].extra["managed_queue_reviewed"] == 1
+    else:
+        assert proposal.care_review is None
+        assert "managed_queue_review" not in records[0].extra
+    other_store, other_source = queues["work"]
+    assert other_store.get(other_source.capture_id).proposals[0].care_review is None
+
+
 # -- a background subagent: the run is graded on its last follow-up turn ----------------------
 
 # The first turn of an OpenCode run whose subagent went to the background: the launch is
@@ -1368,6 +1500,205 @@ _LAUNCH_TURN: list[dict[str, object]] = [
     {"type": "result", "text": "Workspace care is in progress in a subagent.", "is_error": False},
 ]
 _FOLLOW_UP_RESULT = {"type": "result", "text": "All 7 steps done.", "is_error": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["clean", "stopped", "retry", "timeout", "wake-clean", "wake-failed"])
+async def test_managed_care_reads_a_real_drain_that_finished_before_subscription(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str,
+) -> None:
+    records = _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    workspace = config.workspace("personal")
+    assert workspace is not None
+    queue = CaptureStore(config.state_path.parent, workspace)
+    source = SourceRef(workspace_lifetime_id=workspace.lifetime_id, kind="task_completion",
+                       source_id="test-task", event_id="done")
+    queue.capture(source, ModelRoute(provider="opencode", model="fixture/model"), "Evidence.", private=False)
+    queue.stage_from_capture(source.capture_id, "Keep this.")
+
+    host = _ScheduleHost(tmp_path, _LAUNCH_TURN)
+    host._config = config
+    drain = attach_stub_mcp(workspace_manager(tmp_path, config))
+    drain._chats = host._chats
+    drain._projects = host._projects
+    drain._broker = host._broker
+    chat = host._chats["chat-1"]
+    registrations: list[ChatStream] = []
+    register = host._broker.register
+
+    def record_registration(chat_id: str, stream: ChatStream) -> None:
+        registrations.append(stream)
+        register(chat_id, stream)
+
+    monkeypatch.setattr(host._broker, "register", record_registration)
+
+    async def drain_events():
+        yield ResultEvent(
+            type="result", result="The background work finished.", stopped=terminal == "stopped",
+        )
+
+    async def wake_events(_request):
+        yield ResultEvent(
+            type="result", result="Newer foreground wake terminal.",
+            session_id="fixture-session", is_error=terminal == "wake-failed",
+        )
+
+    service = _RealPathProviderService(chat, wake_events, asyncio.Event())
+    service.drain_events = drain_events
+    service.background_work_outstanding = False
+    drain._providers[chat.chat_id] = cast(ProviderService, service)
+    started: list[str] = []
+
+    class DrainBeforeSubscription(_FiniteExecutionStream):
+        async def subscribe(self):
+            self.finish()
+            host._broker.clear(chat.chat_id, self)
+            await drain._streaming.drain_between_turns(chat.chat_id, chat.project_id)
+            assert host._broker.get(chat.chat_id) is None
+            assert chat.last_response == "The background work finished."
+            if terminal == "retry":
+                chat.retry_status = "pending"
+            if terminal.startswith("wake-"):
+                assert drain._deliver_wake(chat, "Follow up", count=1, origin="background_run") == "started"
+                wake = host._broker.get(chat.chat_id)
+                assert wake is not None
+                async for _ in wake.subscribe():
+                    pass
+                assert host._broker.get(chat.chat_id) is None
+                assert chat.user_turn_count == 2
+                native, foreground = registrations[1:]
+                assert native.background and not foreground.background
+                for producing_stream, index in ((native, 0), (foreground, 1)):
+                    result, = (frame for frame in producing_stream.buffered_events() if frame["type"] == "result")
+                    producing = frame_execution(result)
+                    assert producing is not None and producing.turn == chat.turn_reference(index)
+            async for frame in super().subscribe():
+                yield frame
+
+    def start(chat_id, prompt, *, unattended, origin, _care_dispatch_token):
+        assert chat_id == chat.chat_id and unattended and origin == "schedule"
+        started.append(chat_id)
+        chat.user_turn_ids["0"] = "care-admission"
+        chat.user_turn_count = 1
+        stream = DrainBeforeSubscription(prompt)
+        stream.care_dispatch_token = _care_dispatch_token
+        stream.admitted_turn = chat.turn_reference(0)
+        execution = stream.start_execution(stream.admitted_turn)
+        for payload in _LAUNCH_TURN:
+            stream.publish(payload, execution=execution)
+        host._broker.register(chat.chat_id, stream)
+        return stream
+
+    monkeypatch.setattr(host, "start_stream", start)
+    review_calls = []
+    run_care = CaptureStore.run_care
+
+    def record_review(store, run_id, **kwargs):
+        review_calls.append(run_id)
+        return run_care(store, run_id, **kwargs)
+
+    monkeypatch.setattr(CaptureStore, "run_care", record_review)
+    if terminal == "timeout":
+        monkeypatch.setattr("ciao.web.chat_service.SCHEDULE_FOLLOW_UP_MAX_S", 0)
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    entry = dataclasses.replace(_curation_entry(), scope="system", last_dispatch_id="care-run")
+    await dispatcher.dispatch_schedule(entry, entry.prompt, "model", "auto", "opencode")
+    stamp = queue.get(source.capture_id).proposals[0].care_review
+    assert started == [chat.chat_id]
+    if terminal in {"clean", "wake-clean"}:
+        assert review_calls == ["care-run"]
+        assert stamp is not None and stamp.run_id == "care-run"
+        assert records[0].extra["managed_queue_reviewed"] == 1
+    else:
+        assert review_calls == [] and stamp is None
+        assert records[0].status == ("error" if terminal in {"timeout", "wake-failed"} else "skipped")
+    next_watch = host._broker.watch_dispatch(chat.chat_id)
+    assert next_watch is not None and next_watch.settled
+    host._broker.release_dispatch_watch(chat.chat_id, next_watch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm_at", ["never", "classifier", "queue-lock"])
+async def test_managed_care_rechecks_real_retry_at_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm_at: str,
+) -> None:
+    records = _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    owner = config.workspace("personal")
+    assert owner is not None
+    queue = CaptureStore(config.state_path.parent, owner)
+    source = SourceRef(workspace_lifetime_id=owner.lifetime_id, kind="task_completion",
+                       source_id="care-task", event_id="done")
+    queue.capture(source, ModelRoute(provider="claude", model="fixture/model"), "Evidence.", private=False)
+    queue.stage_from_capture(source.capture_id, "Keep this.")
+
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "Care finished.", "is_error": False}])
+    host._config = config
+    manager = workspace_manager(tmp_path, config)
+    manager._chats = host._chats
+    manager._projects = host._projects
+    chat = host._chats["chat-1"]
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    cookie = app.state.serializer.dumps({"user": "owner"})
+    partition_locked = asyncio.Event()
+    retry_checked = threading.Event()
+    loop = asyncio.get_running_loop()
+    if arm_at == "queue-lock":
+        read_rows = CaptureStore._proposal_rows
+
+        def hold_after_read(*args):
+            yield from read_rows(*args)
+            loop.call_soon_threadsafe(partition_locked.set)
+            assert retry_checked.wait(timeout=3)
+
+        monkeypatch.setattr(CaptureStore, "_proposal_rows", staticmethod(hold_after_read))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                 cookies={SESSION_COOKIE: cookie}) as client:
+        async def arm_retry() -> None:
+            turn = chat.turn_reference(0)
+            response = await client.post("/api/chats/chat-1/retry", json={"action": "set", "prompt": "Retry later."})
+            assert response.status_code == 200, response.text
+            assert chat.retry_status == "pending" and chat.turn_reference(0) == turn
+
+        async def classify(_entry, _outcome, *, chat_id):
+            assert chat_id == chat.chat_id and chat.retry_status != "pending"
+            if arm_at == "classifier":
+                await arm_retry()
+            return True
+
+        monkeypatch.setattr(host, "_schedule_run_needs_user", classify)
+        dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+        entry = dataclasses.replace(_curation_entry(archive_policy="auto"), scope="system", last_dispatch_id="care-run")
+        dispatch = asyncio.create_task(dispatcher.dispatch_schedule(entry, entry.prompt, "model", "auto", "claude"))
+        try:
+            if arm_at == "queue-lock":
+                await asyncio.wait_for(partition_locked.wait(), 2)
+                with pytest.raises(WorkspaceRegistryBusy), acquire_workspace_registry(config):
+                    pytest.fail("the Care worker must retain workspace registry ownership")
+                with pytest.raises(BlockingIOError), queue._locked(create=False, blocking=False):
+                    pytest.fail("the Care worker must own the partition at the final check")
+                await arm_retry()
+                retry_checked.set()
+            await asyncio.wait_for(dispatch, 4)
+        finally:
+            retry_checked.set()
+            retry_task = manager._retry_tasks.get(chat.chat_id)
+            manager._cancel_retry_task(chat.chat_id)
+            if retry_task is not None:
+                await asyncio.gather(retry_task, return_exceptions=True)
+    stamp = queue.get(source.capture_id).proposals[0].care_review
+    if arm_at == "never":
+        assert stamp is not None and stamp.run_id == "care-run"
+        assert records[0].extra["managed_queue_reviewed"] == 1
+    else:
+        assert stamp is None
+        assert "managed_queue_review" not in records[0].extra
+        assert records[0].status == "skipped"
 
 
 def _archiving_host(tmp_path: Path, events: list[dict[str, object]]) -> _ScheduleHost:

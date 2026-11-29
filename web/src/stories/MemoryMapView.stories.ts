@@ -33,7 +33,7 @@ function noteFilesFor(state: MapState): string[] {
 
 type MapState =
   | 'default' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
-  | 'skills' | 'skills-phone'
+  | 'skills' | 'skills-phone' | 'queue'
   | 'detail-plain' | 'detail-stale' | 'detail-facts'
 
 const stateDescription: Record<MapState, string> = {
@@ -44,6 +44,7 @@ const stateDescription: Record<MapState, string> = {
   'unsure-error': 'the Unsure section when the list cannot be read',
   'unsure-many': 'the Unsure section with sixty lines',
   skills: 'the Skills queue: three skill-edit proposals, the first (a diff) open in full',
+  queue: 'the unified queue with its source selector',
   'skills-phone': 'the Skills queue in a 390px pane: one card at a time with Reject and Approve under it',
   loading: 'a held vault graph read behind the graph skeleton',
   error: 'a failed vault graph read',
@@ -54,8 +55,8 @@ const stateDescription: Record<MapState, string> = {
 
 function mountState(host: HTMLElement, state: MapState) {
   return mountMapFixture(host, MemoryMapView, {
-    section: state.startsWith('unsure') ? 'unsure' : state.startsWith('skills') ? 'skills' : undefined,
-    view: state === 'default' || state.startsWith('unsure') || state.startsWith('skills') ? undefined : 'graph',
+    section: state === 'queue' ? 'queue' : state.startsWith('unsure') ? 'unsure' : state.startsWith('skills') ? 'skills' : undefined,
+    view: state === 'default' || state === 'queue' || state.startsWith('unsure') || state.startsWith('skills') ? undefined : 'graph',
     selectedId: selectedIdFor(state),
   })
 }
@@ -121,6 +122,11 @@ export const Default: Story = {
     expect(canvas.queryByRole('complementary', { name: 'Always loaded' })).toBeNull()
     await assertSettled(canvas)
   },
+}
+
+export const Queue: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'loaded' }) } },
+  render: () => renderState('queue'),
 }
 
 const NORTHWIND = 'Is the live Northwind deployment unaffected by the December 11 model retirement?'

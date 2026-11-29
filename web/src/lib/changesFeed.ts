@@ -14,6 +14,7 @@ export type ChangeArea = 'memory' | 'notes' | 'tasks' | 'skills'
 export type ChangeKind =
   | 'memory-remove'
   | 'note-edit'
+  | 'note-created'
   | 'merge'
   | 'care-step'
   | 'task-closed'
@@ -21,7 +22,7 @@ export type ChangeKind =
   | 'chat-processed'
 
 export interface ChangeWriter {
-  kind: 'care' | 'memory_pass' | 'chat' | 'other'
+  kind: 'care' | 'memory_pass' | 'chat' | 'user' | 'other'
   id: string
   text: string
 }
@@ -74,6 +75,7 @@ export interface ChangeCounts {
 
 export interface ChangesFeed {
   workspace: string
+  managed_notes_available?: boolean
   undo_log: 'ok' | 'missing' | 'tail' | 'unreadable'
   undo_log_path: string
   groups: ChangeGroup[]
@@ -137,6 +139,7 @@ function capital(text: string): string {
  */
 export function entrySentence(entry: ChangeEntry): string {
   switch (entry.kind) {
+    case 'note-created': return `Created the note ${quoted(entry.title || 'Untitled')}`
     case 'memory-remove':
     case 'note-edit': {
       const place = where(entry)
@@ -178,6 +181,9 @@ export function writerWords(by: ChangeWriter | undefined, passTitles: Map<string
 /** The quiet line under the sentence: who did it and why, or where it came from. */
 export function entrySource(entry: ChangeEntry, passTitles: Map<string, string> = new Map()): string {
   switch (entry.kind) {
+    case 'note-created': return entry.open_path
+      ? 'Confirmed by you · Current file matches saved bytes · Undo unavailable'
+      : 'Confirmed by you · Could not verify current file bytes · Undo unavailable'
     case 'memory-remove':
     case 'note-edit':
     case 'merge':
@@ -207,7 +213,8 @@ export function passTitles(groups: ChangeGroup[]): Map<string, string> {
 export function entryMark(entry: ChangeEntry): { glyph: 'remove' | 'edit' | 'merge' | 'suggest' | 'task' | 'chat'; label: string } {
   switch (entry.kind) {
     case 'memory-remove': return { glyph: 'remove', label: 'Memory' }
-    case 'note-edit': return { glyph: 'edit', label: 'Note' }
+    case 'note-edit':
+    case 'note-created': return { glyph: 'edit', label: 'Note' }
     case 'merge': return { glyph: 'merge', label: 'Merge' }
     case 'care-step': return { glyph: 'edit', label: 'Care step' }
     case 'task-closed': return { glyph: 'task', label: 'Tasks' }

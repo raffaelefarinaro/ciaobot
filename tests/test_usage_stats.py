@@ -514,7 +514,8 @@ def test_stats_route_returns_the_contract(tmp_path: Path) -> None:
     response = client.get("/api/stats?workspace=work&range=7", cookies=cookies)
     assert response.status_code == 200
     data = response.json()
-    assert set(data) == CONTRACT_KEYS
+    assert set(data) == CONTRACT_KEYS | {"managed_notes"}
+    assert data["managed_notes"] == {"user": None}
     assert data["workspace"] == "work"
     assert data["range_days"] == 7
     assert data["totals"]["messages_sent"] == 1

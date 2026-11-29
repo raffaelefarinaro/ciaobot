@@ -8,6 +8,8 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
+    "/api/memory/managed-queue": "signed browser session stages and reviews proposals as the user; no agent verb",
+    "/api/memory/proposal-decision": "Attended Queue reject/undo with an ephemeral receipt; agents do not receive the browser's undo receipt",
     "/api/memory/unsure": "Memory · Unsure row actions; the agent edits Workspace/Unsure.md itself, so it has no verb here",
     "/api/chats/search": "browser-only bounded read of saved chat text; workspace scoped and never agent initiated",
     "/api/tasks/{task_id}/order": "drag/menu reorder; signed session only, no agent verb, acts as the user",

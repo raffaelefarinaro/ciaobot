@@ -134,6 +134,9 @@ const kpis = computed(() => KPIS.map(k => {
           </div>
         </SkeletonLoader>
         <template v-else>
+        <p v-if="stats?.managed_note_count != null" class="usage-lede">
+          User-confirmed memory notes: {{ formatCount(stats.managed_note_count) }}
+        </p>
         <section class="usage-totals" aria-labelledby="usage-totals-title">
           <h3 id="usage-totals-title" class="sr-only">Totals</h3>
           <dl class="usage-kpis">

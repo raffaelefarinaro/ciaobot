@@ -23,6 +23,7 @@ import functools
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -35,22 +36,46 @@ from ciao import schedules as schedule_support
 from ciao.care_report import read_care_report
 from ciao.config import CiaoConfig
 from ciao.error_log import clear_error_log, tail_error_log
+from ciao.memory_queue_intake import registered_queue
 from ciao.models import BridgeMode, ImageAttachment
 from ciao.provider_service import ProviderService, supported_providers
 from ciao.schedule_command import CommandRun, run_schedule_command
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.web import chat_service
-from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub
+from ciao.web.chat_broker import (
+    FIRST_EXECUTION, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
+    ExecutionIdentity, TurnReference, frame_execution,
+)
 from ciao.web.memory_pass import (
     MemoryProjectRefused,
     is_memory_pass_chat,
     is_memory_pass_project,
 )
+from ciao.workspaces import WorkspaceRegistryConflict
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ciao.config import WorkspaceConfig
     from ciao.web.project_chats import ArchiveOutcome, ChatInfo, ProjectInfo
 
 logger = logging.getLogger(__name__)
+
+
+def _review_managed_queue(
+    config: CiaoConfig, workspace: WorkspaceConfig, run_id: str, still_current: Callable[[], bool],
+) -> dict[str, object]:
+    if not still_current():
+        return {}
+    try:
+        with registered_queue(config, workspace) as store:
+            counts = store.run_care(run_id, still_current=still_current)
+    except (OSError, ValueError, RecursionError, WorkspaceRegistryConflict) as exc:
+        logger.warning("Workspace Care could not review the managed Queue (%s)", type(exc).__name__)
+        return {"managed_queue_review": "unavailable"}
+    if counts is None:
+        return {}
+    reviewed, archived = counts
+    return {"managed_queue_review": "completed", "managed_queue_reviewed": reviewed, "managed_queue_archived": archived}
+
 
 _RUN_OUTPUT_CLOSE_RE = re.compile(r"</\s*run-output", re.IGNORECASE)
 
@@ -107,6 +132,7 @@ async def _consume_run_stream(
     *,
     stop_on_attention: bool = False,
     still_ours: Callable[[], bool] | None = None,
+    execution: ExecutionIdentity | None = None,
 ) -> bool:
     """Fold one turn's stream into *outcome*; True when it sent a subagent to the background.
 
@@ -125,8 +151,11 @@ async def _consume_run_stream(
     """
     launched = False
     agent_calls: set[str] = set()
+    outcome.completed = False  # a follow-up must supply its own terminal
     async for raw_payload in stream.subscribe():
         if not isinstance(raw_payload, dict):
+            continue
+        if execution is not None and frame_execution(raw_payload) != execution:
             continue
         payload = cast(dict[str, object], raw_payload)
         event_type = payload.get("type")
@@ -156,13 +185,19 @@ async def _consume_run_stream(
                 outcome.retry_pending = True
         elif event_type == "error":
             outcome.stream_error = True
+        elif event_type == "prompt_cancelled":
+            outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
         elif event_type == "result":
+            if outcome.follow_up_unfinished == chat_service.FOLLOW_UP_STOPPED:
+                continue
             if still_ours is not None and not still_ours():
                 outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
                 break
             outcome.completed = True
             outcome.is_error = bool(payload.get("is_error"))
             outcome.final_text = str(payload.get("text") or "")
+            if payload.get("stopped"):
+                outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
         if stop_on_attention and (outcome.permission_requested or outcome.question_requested):
             break
     return launched
@@ -229,6 +264,7 @@ class ScheduleDispatchHost(Protocol):
         is_retry: bool = ...,
         unattended: bool = ...,
         origin: str = ...,
+        _care_dispatch_token: object | None = ...,
     ) -> ChatStream: ...
 
     async def _schedule_run_needs_user(
@@ -270,7 +306,8 @@ class ScheduleDispatcher:
         *,
         first: ChatStream,
         stops: int,
-    ) -> None:
+        watch: DispatchStreamWatch | None = None,
+    ) -> ChatStream | None:
         """Read the follow-up turns of the background subagent a run launched.
 
         OpenCode runs every subagent in the background: its first result only
@@ -285,54 +322,92 @@ class ScheduleDispatcher:
         stops early, leaving the run unclean, when a follow-up
         asks for the owner, when the owner presses Stop on the chat, when any
         other turn takes the chat (the owner typing, another run), or past
-        ``SCHEDULE_FOLLOW_UP_MAX_S``.
+        ``SCHEDULE_FOLLOW_UP_MAX_S``. Return whether an actual follow-up terminal
+        was seen before the run's background work settled, by returning its stream.
         """
         deadline = time.monotonic() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
+        owner = self._host._chats.get(chat_id)
+        previous_turn = first.admitted_turn if watch is not None else None
         if first.user_stopped:
             outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
-            return
+            return None
         read: list[ChatStream] = [first]
+        terminal_stream: ChatStream | None = None
         try:
             while True:
                 if self._host._stop_count(chat_id) != stops:
                     outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
-                    return
+                    return None
                 if not chat_service._schedule_run_clean(outcome):
-                    return  # a follow-up asked for the owner, or failed
-                stream = self._host._broker.get(chat_id)
-                if stream is not None and any(stream is seen for seen in read):
-                    stream = None  # already read to its end
+                    return None  # a follow-up asked for the owner, or failed
+                stream = None
+                if watch is not None:
+                    if watch.ambiguous:
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                        return None
+                    chat = self._host._chats.get(chat_id)
+                    if chat is not None and chat.retry_status == "pending":
+                        outcome.retry_pending = True
+                        return None
+                    stream = watch.take()
+                else:
+                    live = self._host._broker.get(chat_id)
+                    if live is not None and not any(live is seen for seen in read):
+                        stream = live
                 if stream is not None:
                     still_ours: Callable[[], bool] | None = None
-                    if not stream.background:
+                    execution = None
+                    if watch is not None:
+                        turn = stream.admitted_turn
+                        if (
+                            turn is None or previous_turn is None
+                            or (stream.background and turn != previous_turn)
+                            or (not stream.background and (
+                                stream.foreground_origin != "background_run" or turn[0] != previous_turn[0] + 1
+                            ))
+                            or not self._has_turn(chat_id, owner, turn)
+                        ):
+                            outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                            return None
+                        still_ours = functools.partial(self._has_turn, chat_id, owner, turn)
+                        execution = ExecutionIdentity(FIRST_EXECUTION, turn)
+                    elif not stream.background:
                         wake_turns = self._wake_turn_count(chat_id)
                         if wake_turns is None:
                             outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
-                            return
+                            return None
                         still_ours = functools.partial(self._turn_count_is, chat_id, wake_turns)
-                    read.append(stream)
+                    if watch is None:
+                        read.append(stream)
                     try:
                         await asyncio.wait_for(
                             _consume_run_stream(
-                                stream, outcome, stop_on_attention=True, still_ours=still_ours
+                                stream, outcome, stop_on_attention=True, still_ours=still_ours,
+                                execution=execution,
                             ),
                             max(deadline - time.monotonic(), 0.0),
                         )
                     except TimeoutError:
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_CUT_OFF
-                        return
+                        return None
                     if still_ours is not None and not still_ours():
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
-                        return
+                        return None
                     if stream.user_stopped:
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
-                        return
+                        return None
+                    if watch is not None and stream.execution != execution:
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                        return None
+                    terminal_stream = stream if outcome.completed else None
+                    if watch is not None:
+                        previous_turn = stream.admitted_turn
                     continue
                 if not self._host._follow_up_pending(chat_id):
-                    return
+                    return terminal_stream
                 if time.monotonic() >= deadline:
                     outcome.follow_up_unfinished = chat_service.FOLLOW_UP_CUT_OFF
-                    return
+                    return None
                 await asyncio.sleep(_FOLLOW_UP_POLL_S)
         finally:
             read.clear()
@@ -348,6 +423,14 @@ class ScheduleDispatcher:
     def _turn_count_is(self, chat_id: str, count: int) -> bool:
         chat = self._host._chats.get(chat_id)
         return chat is not None and chat.user_turn_count == count
+
+    def _current_turn(self, chat_id: str) -> TurnReference | None:
+        chat = self._host._chats.get(chat_id)
+        return chat.turn_reference(chat.user_turn_count - 1) if chat is not None else None
+
+    def _has_turn(self, chat_id: str, owner: ChatInfo | None, turn: TurnReference) -> bool:
+        chat = self._host._chats.get(chat_id)
+        return chat is not None and chat is owner and chat.turn_reference(turn[0]) == turn
 
     async def _schedule_run_needs_user(
         self, entry: ScheduleEntry, outcome: chat_service.ScheduleRunOutcome,
@@ -886,23 +969,82 @@ class ScheduleDispatcher:
         # answered question, a step still running after a cut-off, is announced
         # as an ordinary result.
         care_run = schedule_support.is_care_schedule_id(_sched_schedule_id)
+        queue_workspace = None
+        queue_extra: dict[str, object] = {}
+        completed_care_turn: TurnReference | None = None
+        completed_care_execution: ChatStream | None = None
+        if (
+            care_run and system_scope and _sched_dispatch_id and _sched_exec_workspace
+            and entry.workspace == _sched_exec_workspace
+            and _sched_schedule_id == schedule_support.system_schedule_id(
+                schedule_support.CARE_SCHEDULE_BASE_ID, _sched_exec_workspace,
+            )
+        ):
+            workspace = self._host._config.workspace(_sched_exec_workspace)
+            if workspace is not None and workspace._lifetime_persisted:
+                queue_workspace = dataclasses.replace(workspace)
         if care_run:
             self._host.begin_care_run(target_id)
+        watch = None
         try:
+            if queue_workspace is not None:
+                watch = self._host._broker.watch_dispatch(target_id)
             try:
                 # Taken before the turn starts, so a Stop during it is seen too.
                 stops = self._host._stop_count(target_id)
-                stream = self._host.start_stream(
-                    target_id, prompt, unattended=True, origin=stream_origin
-                )
-                launched_subagent = await _consume_run_stream(stream, outcome)
-                if launched_subagent and not loop_owned:
+                start_revision = self._host._chats.get(target_id)
+                start_index = start_revision.user_turn_count if start_revision is not None else 0
+                care_token = object() if queue_workspace is not None else None
+                if care_token is not None:
+                    stream = self._host.start_stream(
+                        target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
+                    )
+                else:
+                    stream = self._host.start_stream(target_id, prompt, unattended=True, origin=stream_origin)
+                admitted_turn = stream.admitted_turn if care_token is not None and stream.care_dispatch_token is care_token else None
+                if watch is not None:
+                    watch.discard_initial(stream)
+                if care_token is None:
+                    launched_subagent = await _consume_run_stream(stream, outcome)
+                elif (
+                    stream.care_dispatch_token is not care_token
+                    or admitted_turn is None or admitted_turn[0] != start_index
+                ):
+                    launched_subagent = False
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                else:
+                    owns_initial_turn = functools.partial(self._has_turn, target_id, start_revision, admitted_turn)
+                    execution = ExecutionIdentity(FIRST_EXECUTION, admitted_turn)
+                    launched_subagent = await _consume_run_stream(
+                        stream, outcome, still_ours=owns_initial_turn, execution=execution,
+                    )
+                    if (
+                        (not owns_initial_turn() or stream.execution != execution)
+                        and not outcome.follow_up_unfinished
+                    ):
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                terminal_execution: ChatStream | None = stream
+                if launched_subagent and not loop_owned and (care_token is None or watch is not None):
                     # The first result may only say the subagent was launched: wait
                     # for the turns it gives the chat before grading the run. A
                     # loop's own chat is never archived by its run, so it does not wait.
-                    await self._await_follow_up_turns(
-                        target_id, outcome, first=stream, stops=stops
+                    terminal_execution = await self._await_follow_up_turns(
+                        target_id, outcome, first=stream, stops=stops, watch=watch,
                     )
+                if stream.user_stopped or self._host._stop_count(target_id) != stops:
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
+                if (
+                    care_token is not None and terminal_execution is not None and watch is not None
+                    and chat_service._schedule_run_clean(outcome)
+                ):
+                    terminal_turn = terminal_execution.admitted_turn
+                    if (
+                        terminal_turn is not None
+                        and self._has_turn(target_id, start_revision, terminal_turn)
+                        and self._current_turn(target_id) == terminal_turn
+                    ):
+                        completed_care_turn = terminal_turn
+                        completed_care_execution = terminal_execution
                 # Only a trusted system routine consumed engine-wide evidence.
                 # Clear it after a clean run; a failed triage must not wipe the
                 # backlog it never processed, and a user schedule never owns this
@@ -930,11 +1072,14 @@ class ScheduleDispatcher:
                     if chat:
                         chat.model = orig_model
 
-            chat_state = self._host._chats.get(target_id)
-            network_retry = False
-            if chat_state and chat_state.retry_status == "pending":
-                outcome.retry_pending = True
-                network_retry = chat_state.retry_kind == "network"
+            def note_pending_retry() -> bool:
+                chat_state = self._host._chats.get(target_id)
+                if chat_state is not None and chat_state.retry_status == "pending":
+                    outcome.retry_pending = True
+                    return chat_state.retry_kind == "network"
+                return False
+
+            network_retry = note_pending_retry()
 
             needs_user = False
             # A loop's own chat is never archived by its run: its archive policy is
@@ -948,6 +1093,44 @@ class ScheduleDispatcher:
                     entry, outcome, chat_id=target_id
                 )
 
+            if (
+                queue_workspace is not None and completed_care_turn is not None
+                and completed_care_execution is not None
+                and watch is not None
+                and chat_service._schedule_run_clean(outcome)
+            ):
+                cancelled = threading.Event()
+
+                def still_current() -> bool:
+                    live = self._host._chats.get(target_id)
+                    return (
+                        not cancelled.is_set() and live is not None and live is start_revision
+                        and not live.archived and live.retry_status != "pending"
+                        and not (live.pending_question or live.pending_permission)
+                        and self._host._stop_count(target_id) == stops
+                        and not (stream.user_stopped or completed_care_execution.user_stopped)
+                        and admitted_turn is not None
+                        and self._has_turn(target_id, start_revision, admitted_turn)
+                        and stream.execution == ExecutionIdentity(FIRST_EXECUTION, admitted_turn)
+                        and completed_care_execution.execution == ExecutionIdentity(FIRST_EXECUTION, completed_care_turn)
+                        and watch.settled
+                        and self._current_turn(target_id) == completed_care_turn
+                        and self._chat_workspace(target_id) == _sched_exec_workspace
+                    )
+
+                if still_current():
+                    try:
+                        queue_extra = await asyncio.to_thread(
+                            _review_managed_queue, self._host._config, queue_workspace, _sched_dispatch_id, still_current,
+                        )
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+
+            # Classification and Queue review both await work. A retry may
+            # have been armed without a new turn; do not archive it or report
+            # that the run completed while the retry is pending.
+            network_retry = note_pending_retry() or network_retry
             if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
                 chat_meta = self._host._chats.get(target_id)
                 project_meta = (
@@ -1016,6 +1199,8 @@ class ScheduleDispatcher:
                     target_id, outcome, _sched_status, _sched_exec_workspace, _sched_started, _sched_error
                 )
         finally:
+            if watch is not None:
+                self._host._broker.release_dispatch_watch(target_id, watch)
             if care_run:
                 self._host.end_care_run(target_id)
         job_runs.record_run(job_runs.JobRun(
@@ -1043,6 +1228,7 @@ class ScheduleDispatcher:
                 "question_requested": outcome.question_requested,
                 "retry_pending": outcome.retry_pending,
                 **command_extra,
+                **queue_extra,
                 # Authoritative captured ownership, after command metadata.
                 "workspace": _sched_workspace,
             },

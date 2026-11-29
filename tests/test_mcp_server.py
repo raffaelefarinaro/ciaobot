@@ -917,11 +917,13 @@ class _ChatCreatePcm:
             to_dict=lambda local=True: {"chat_id": "chat-new", "project_id": project_id},
         )
 
-    def queue_message(self, chat_id: str, text: str) -> bool:
+    def queue_message(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> bool:
+        assert _evidence_excluded
         self.queued.append((chat_id, text))
         return False
 
-    def start_stream(self, chat_id: str, text: str) -> None:
+    def start_stream(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> None:
+        assert _evidence_excluded
         self.started.append((chat_id, text))
 
 

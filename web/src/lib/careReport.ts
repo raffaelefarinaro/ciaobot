@@ -383,6 +383,11 @@ export function isProposalPath(path: string): boolean {
   return PROPOSAL_PATH.test(path)
 }
 
+export function proposalLinkWrongWorkspace(path: unknown, workspace: unknown, activeWorkspace: string): boolean {
+  return typeof path === 'string' && isProposalPath(path)
+    && workspace !== undefined && workspace !== activeWorkspace
+}
+
 /** What an item's own destination is, from its path alone. */
 export function needAction(item: CareNeed): CareNeedAction {
   if (!item.path) return 'none'

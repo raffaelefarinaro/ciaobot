@@ -321,6 +321,7 @@ from ciao.schedules import (
     ScheduleEntry,
     ScheduleStore,
     is_care_schedule_id,
+    is_system_schedule_id,
     loop_end_reason,
     publish_automations_changed,
     settle_retrying_runs,
@@ -357,7 +358,9 @@ from ciao.web.chat_broker import (
     ChatStream,
     ChatStreamBroker,
     EventsHub,
+    TurnReference,
     edit_pending_list,
+    excludes_queue_evidence,
     remove_pending_list,
     take_pending_list,
     reorder_pending_list,
@@ -1214,6 +1217,10 @@ class ChatInfo:
         if self.title_origin not in TITLE_ORIGINS:
             self.title_origin = "default" if self.title == DEFAULT_CHAT_TITLE else "user"
 
+    def turn_reference(self, index: int) -> TurnReference | None:
+        turn_id = self.user_turn_ids.get(str(index))
+        return (index, turn_id) if 0 <= index < self.user_turn_count and turn_id else None
+
     def to_dict(self, *, local: bool | None = None) -> dict:
         self.taken_edits = [entry for entry in self.taken_edits
                             if time.monotonic() - entry["taken_at"] < _TAKEN_EDIT_TTL_S][-_MAX_TAKEN_EDITS:]
@@ -1360,6 +1367,7 @@ class ArchiveOutcome:
 
     path: Path
     turn_count: int
+    queue_evidence: str = field(default="", repr=False)
 
 
 _CLOSURE_OPEN = "<!-- ciao:project-closure -->"
@@ -4046,6 +4054,7 @@ class ProjectChatManager:
         vault_moved = False
         vault_folder = project.vault_folder or None
         workspace = project.workspace
+        queue_workspace = self._config.workspace(workspace)
         project_name = project.name
         recorded_at = datetime.now(UTC).isoformat()
 
@@ -4110,7 +4119,14 @@ class ProjectChatManager:
         # moved (or was already absent), so the public delete_project guard
         # against vault-backed deletion would either misfire or block us.
         # Archiving the chats queues their memory passes first.
-        self._remove_project(project_id)
+        self._remove_project(project_id, capture_archives=not project.is_system)
+        if not project.is_system:
+            from ciao.memory_queue_intake import capture_event
+
+            capture_event(
+                self._config, queue_workspace, "project_closure", project_id, recorded_at, note,
+                provider=last_chat.provider if last_chat else "", source_model=last_chat.model if last_chat else "",
+            )
         memory_pass_id: str | None = None
         if vault_folder and self._is_known_workspace(workspace):
             memory_pass_id = self.enqueue_project_closure(
@@ -4420,25 +4436,40 @@ class ProjectChatManager:
         deleted = self._remove_project(project_id)
         return {"deleted": deleted, **report}
 
-    def _remove_project(self, project_id: str) -> bool:
+    def _remove_project(self, project_id: str, *, capture_archives: bool = False) -> bool:
         """Internal removal: pops the project, archives its chats, persists,
         and publishes ``project_deleted``. Skips the vault-backed guard so
         ``complete_project`` can call this after moving the vault entry."""
-        if project_id not in self._projects:
+        project = self._projects.get(project_id)
+        if project is None:
             return False
+        workspace = self._config.workspace(project.workspace) if capture_archives else None
+        archives: list[tuple[ChatInfo, ArchiveOutcome]] = []
         # Archive and remove all chats in this project. The project itself is
         # only dropped once every chat is gone: if one chat fails to archive,
         # the chats already archived are saved as removed and the project
         # stays, with the rest of its chats, so the removal can be retried.
         try:
             for cid in list(self._chats):
-                if self._chats[cid].project_id == project_id:
-                    self._archive_and_remove_chat(cid)
-        except Exception:
+                chat = self._chats[cid]
+                if chat.project_id == project_id:
+                    archive = self._archive_and_remove_chat(cid)
+                    if (
+                        archive is not None and workspace is not None
+                        and not is_memory_pass_chat(chat, project) and not is_system_schedule_id(chat.schedule_id)
+                    ):
+                        archives.append((chat, archive))
+            self._projects.pop(project_id, None)
+        finally:
             self._save()
-            raise
-        self._projects.pop(project_id, None)
-        self._save()
+            if archives:
+                from ciao.memory_queue_intake import capture_chat_archive
+
+                for chat, archive in archives:
+                    capture_chat_archive(
+                        self._config, workspace, chat.chat_id, archive.queue_evidence,
+                        provider=chat.provider, model=chat.model,
+                    )
         self._events.publish({
             "type": "project_deleted",
             "project_id": project_id,
@@ -5581,6 +5612,22 @@ class ProjectChatManager:
         # `self._chats`, so resolving it there lands on the primary workspace's
         # root and leaves this chat's blob or opencode session behind.
         agent_root = self._agent_root_for_chat(chat_id)
+        existing = self._chats[chat_id]
+        project = self._projects.get(existing.project_id)
+        workspace = self._config.workspace(project.workspace) if project else None
+        if (
+            existing.archived and workspace is not None and workspace._lifetime_persisted
+            and not is_memory_pass_chat(existing, project) and not is_system_schedule_id(existing.schedule_id)
+        ):
+            from ciao.memory_queue_intake import revoke_chat_capture
+            from ciao.workspaces import WorkspaceRegistryConflict
+
+            try:
+                revoke_chat_capture(self._config, workspace, chat_id)
+            except (WorkspaceRegistryConflict, OSError) as exc:
+                raise RecoveryLifecycleConflict(
+                    "The Memory Queue could not revoke this chat’s evidence. The chat is unchanged. Try again."
+                ) from exc
         chat = self._chats.pop(chat_id, None)
         if chat is None:
             return False
@@ -5695,7 +5742,7 @@ class ProjectChatManager:
 
     def _read_archive_inputs(
         self, ctx: ChatContext, chat: ChatInfo
-    ) -> tuple[int, Path | None]:
+    ) -> ArchiveOutcome | None:
         """Disk half of archiving one chat, safe to run off the event loop.
 
         Everything here is file I/O keyed by this chat's own context — read the
@@ -5705,14 +5752,21 @@ class ProjectChatManager:
         taken before ``archive_session`` consumes the in-progress transcript.
         """
         turn_count = self._transcripts.peek_turn_count(ctx, chat.provider)
+        evidence = ""
+
+        def receive_evidence(text: str) -> None:
+            nonlocal evidence
+            evidence = text
+
         result = self._transcripts.archive_session(
             ctx=ctx,
             active_model=chat.model,
             last_effective_model=chat.model,
             session_id=chat.session_id,
             provider=chat.provider,
+            queue_evidence=receive_evidence,
         )
-        return turn_count, result
+        return ArchiveOutcome(result, turn_count, evidence) if result is not None else None
 
     async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None:
         """Serialize concurrent archive requests for one chat."""
@@ -5765,9 +5819,8 @@ class ProjectChatManager:
         # every streaming turn until it finished, so it runs in a worker
         # thread. Awaited before anything else happens, so the chat_archived
         # event still fires in the same place it always did.
-        turn_count, result = await asyncio.to_thread(
-            self._read_archive_inputs, ctx, chat
-        )
+        outcome = await asyncio.to_thread(self._read_archive_inputs, ctx, chat)
+        result = outcome.path if outcome is not None else None
         # The await above is a suspension point, so the chat may have been
         # deleted while the transcript was being written. Marking a row that is
         # no longer in the registry archived (and publishing chat_archived for
@@ -5813,9 +5866,7 @@ class ProjectChatManager:
             self.schedule_store, chat_id
         ):
             publish_automations_changed(self)
-        if result is None:
-            return None
-        return ArchiveOutcome(path=result, turn_count=turn_count)
+        return outcome
 
     # ── Archive pipeline seams ────────────────────────────────────────────
 
@@ -7439,9 +7490,11 @@ class ProjectChatManager:
         request: AgentRequest,
         outcome: _StreamOutcome,
         journal: TurnJournal,
+        *,
+        origin: str = "",
     ) -> None:
         self._streaming.record_stopped_turn(
-            chat_id, chat, request, outcome, journal
+            chat_id, chat, request, outcome, journal, origin=origin
         )
 
     async def stream_chat(
@@ -7452,6 +7505,7 @@ class ProjectChatManager:
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
     ) -> AsyncGenerator[StreamEvent, None]:
         async for event in self._streaming.stream_chat(
             chat_id,
@@ -7459,6 +7513,7 @@ class ProjectChatManager:
             images=images,
             unattended=unattended,
             compact=compact,
+            origin=origin,
             capability_timeout_s=CAPABILITY_QUESTION_TIMEOUT_S,
             capability_image_message=_CAPABILITY_IMAGE_MSG,
         ):
@@ -7491,6 +7546,8 @@ class ProjectChatManager:
         entry_id: str | None = None,
         origin: str = "",
         send_id: str = "",
+        *,
+        _evidence_excluded: bool = False,
     ) -> bool:
         """Append a user message to the active stream's pending queue.
 
@@ -7520,6 +7577,7 @@ class ProjectChatManager:
                 image_refs.append(str(ref))
         resolved_id = stream.enqueue(
             text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
+            evidence_excluded=_evidence_excluded,
         )
         stream.publish({
             "type": "queued",
@@ -7592,6 +7650,7 @@ class ProjectChatManager:
             if attachment
         ]
         origin = shared_origin(selected)
+        evidence_excluded = any(excludes_queue_evidence(e) for e in selected)
         if not text and not images:
             return False  # nothing to send (images gone): entries stay waiting
         send_ids = [
@@ -7621,7 +7680,9 @@ class ProjectChatManager:
         chat.pending_queue = [e for e in chat.pending_queue if id(e) not in sent_ids]
         self._save()
         try:
-            stream = self.start_stream(chat_id, text, images=images or None, origin=origin)
+            stream = self.start_stream(
+                chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
+            )
         except BaseException:
             # The turn did not start: the entries are still waiting.
             chat.pending_queue = [*selected, *chat.pending_queue]
@@ -7658,7 +7719,7 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return
-        cancelled_origin = ""
+        cancelled_origin = stream.foreground_origin if stream.foreground_origin in TURN_ORIGINS else ""
         cancelled_send_ids: list[str] = []
         if turn_index is not None:
             with stream.publish_lock:
@@ -7673,7 +7734,7 @@ class ProjectChatManager:
                     cancelled_send_ids = chat.user_turn_send_ids.pop(key, [])
                     if isinstance(cancelled_send_ids, str):
                         cancelled_send_ids = [cancelled_send_ids]
-                    cancelled_origin = str(chat.user_turn_origin.pop(key, "") or "")
+                    cancelled_origin = str(chat.user_turn_origin.pop(key, "") or cancelled_origin)
                     self._streaming.discard_turn_perf(chat_id, turn_index)
                 else:
                     logger.warning(
@@ -7681,7 +7742,9 @@ class ProjectChatManager:
                         "(count=%d); keeping its history indexes",
                         chat_id, turn_index, chat.user_turn_count,
                     )
-            stream.publish({"type": "prompt_cancelled", "turn_index": turn_index})
+            stream.publish(
+                {"type": "prompt_cancelled", "turn_index": turn_index}, execution=stream.execution,
+            )
         # The capsule rode on the prompt that never ran; the resend carries it.
         chat.context_digest = ""
         if cli_envelopes.is_hidden_continuation(prompt):
@@ -7689,10 +7752,11 @@ class ProjectChatManager:
             # show it as a waiting message.
             self._save()
             return
-        entry = {
+        entry: dict[str, Any] = {
             "id": f"q-{uuid.uuid4().hex[:12]}",
             "text": prompt,
             "images": self._image_refs(images),
+            "evidence_excluded": bool(stream.foreground_origin),
         }
         if cancelled_origin:
             entry["origin"] = cancelled_origin
@@ -8987,6 +9051,8 @@ class ProjectChatManager:
         origin: str = "",
         send_id: str = "",
         _memory_pass_dispatch: bool = False,
+        _evidence_excluded: bool = False,
+        _care_dispatch_token: object | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9028,6 +9094,8 @@ class ProjectChatManager:
         if _memory_pass_dispatch and (compact or chat_meta is None):
             raise ValueError("Only a queued memory pass may be dispatched")
         stream = ChatStream(prompt_text=prompt)
+        stream.foreground_origin = origin or ("excluded" if _evidence_excluded or unattended else "")
+        stream.care_dispatch_token = _care_dispatch_token
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
@@ -9125,6 +9193,8 @@ class ProjectChatManager:
             raise
 
         # Nothing external owns the new stream until the single registry commit.
+        if chat_meta is not None and turn_index is not None:
+            stream.admitted_turn = chat_meta.turn_reference(turn_index)
         if self._retry_generations.get(chat_id, 0) != generation:
             stream.retry_generation = self._retry_generations[chat_id]
         if existing is not None and existing.background:
@@ -10644,7 +10714,7 @@ class ProjectChatManager:
                 return QuestionResponseResult(False, "This chat has been archived.", False)
             prompt = self._native_answer_prompt(chat.pending_question, answers)
             try:
-                self.start_stream(chat_id, prompt)
+                self.start_stream(chat_id, prompt, _evidence_excluded=True)
             except RestartDrainingError as exc:
                 return QuestionResponseResult(False, str(exc), True)
             except ValueError as exc:
@@ -11796,18 +11866,12 @@ class ProjectChatManager:
 
     # ── Internal helpers ─────────────────────────────────────────────────
 
-    def _archive_and_remove_chat(self, chat_id: str) -> None:
+    def _archive_and_remove_chat(self, chat_id: str) -> ArchiveOutcome | None:
         """Archive transcript and remove chat (used during project deletion)."""
         chat = self._chats.get(chat_id)
+        archive = None
         if chat and not chat.archived:
-            ctx = ChatContext.for_web(chat_id)
-            self._transcripts.archive_session(
-                ctx=ctx,
-                active_model=chat.model,
-                last_effective_model=chat.model,
-                session_id=chat.session_id,
-                provider=chat.provider,
-            )
+            archive = self._read_archive_inputs(ChatContext.for_web(chat_id), chat)
         if chat is not None:
             self._unlink_chat_images(chat)
         # Before the pop, in the same synchronous section: a chat whose
@@ -11818,3 +11882,4 @@ class ProjectChatManager:
         provider = self._pop_provider(chat_id)
         if provider:
             asyncio.ensure_future(provider.disconnect())
+        return archive

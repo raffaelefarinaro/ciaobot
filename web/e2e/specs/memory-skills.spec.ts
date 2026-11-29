@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { boot, horizontalOverflow, isolate } from '../support/app'
+import { activeWorkspaceButton, boot, horizontalOverflow, isolate } from '../support/app'
 import { skillFixtureItems } from '../../src/stories/skillsFixture'
+import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { SkillProposalItem } from '../../src/lib/skillProposals'
 
 /**
@@ -24,9 +25,23 @@ function fileText(item: SkillProposalItem, status: string): string {
 async function answer(page: Page, items: SkillProposalItem[] = ITEMS): Promise<State> {
   const state: State = { items, statuses: Object.fromEntries(items.map(i => [i.open_path, i.status])), saves: [] }
   const open = () => state.items.filter(i => state.statuses[i.open_path] === 'draft' || state.statuses[i.open_path] === 'ready')
-  await page.route(/\/api\/memory\/skill-proposals(\?.*)?$/, async (route: Route) => {
+  await page.route(/\/api\/memory\/proposals(\?.*)?$/, async (route: Route) => {
     const listed = open()
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ workspace: 'alpha', found: true, items: listed, counts: { waiting: listed.length }, skipped: 0, truncated: false }) })
+  })
+  await page.route('**/api/memory/proposal-decision', async (route: Route) => {
+    const body = route.request().postDataJSON() as { workspace: string; path: string; revision: string; op: string; previous_status?: string; identity?: string }
+    const item = state.items.find(i => i.path === body.path)
+    if (!item || body.workspace !== 'alpha' || (body.op === 'undo' && (body.revision !== 'b'.repeat(64) || body.identity !== '1:2'))) {
+      await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"proposal changed"}' })
+      return
+    }
+    const path = item.open_path
+    const previous_status = state.statuses[path]
+    const expected_content = fileText(item, previous_status)
+    state.statuses[path] = body.op === 'reject' ? 'rejected' : body.previous_status!
+    state.saves.push({ path, expected_content, content: fileText(item, state.statuses[path]) })
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ previous_status, revision: 'b'.repeat(64), identity: '1:2', receipt: 'receipt' }) })
   })
   await page.route(/\/api\/workspace-file(\?.*)?$/, async (route: Route) => {
     const request = route.request()
@@ -58,12 +73,85 @@ test.describe('Memory › Skills', () => {
     await isolate(page, `memory-skills-${testInfo.workerIndex}`)
   })
 
+  test('a workspace-bound proposal opens only after switching to its named workspace', async ({ page }) => {
+    const reads: string[] = []
+    const writes: string[] = []
+    await page.route('**/api/memory/proposals?*', async route => {
+      const search = new URL(route.request().url()).searchParams
+      const workspace = search.get('workspace')!
+      reads.push(`${workspace}:${search.get('path') ?? 'list'}`)
+      const item = { ...FIRST, title: `Proposal in ${workspace}`, open_path: `${workspace}/${FIRST.path}` }
+      await route.fulfill({ json: search.has('path') ? { workspace, item } : {
+        workspace, found: true, folder_state: 'available',
+        items: workspace === 'beta' ? [] : [item],
+        counts: { waiting: workspace === 'beta' ? 0 : 1 }, skipped: 0, truncated: workspace === 'beta',
+      } })
+    })
+    page.on('request', request => {
+      if (request.method() === 'POST' &&
+          /\/api\/(?:memory\/proposal-decision|workspace-file|projects\/[^/]+\/chats)$/.test(new URL(request.url()).pathname)) {
+        writes.push(request.url())
+      }
+    })
+    await boot(page, `/memory/queue?section=skills&workspace=beta&proposal=${encodeURIComponent(FIRST.path)}&source=care#top`, '[data-skills-missing]')
+    const scope = activeWorkspaceButton(page)
+    await expect(scope).toContainText('Alpha')
+    const bound = page.url()
+    await expect(page.getByText('Proposal in alpha')).toHaveCount(0)
+    await page.keyboard.press('a')
+    await page.keyboard.press('d')
+    expect(reads).toEqual([])
+    expect(writes).toEqual([])
+
+    await scope.click()
+    await page.getByRole('menu', { name: 'Choose workspace' }).getByRole('menuitem', { name: /Beta/ }).click()
+    await expect(scope).toContainText('Beta')
+    await expect(detailTitle(page)).toHaveText('Proposal in beta')
+    await expect(page).toHaveURL(bound)
+    expect(reads).toContain(`beta:${FIRST.path}`)
+    expect(reads.every(read => read.startsWith('beta:'))).toBe(true)
+    expect(writes).toEqual([])
+  })
+
+  test('legacy selection survives reload and selector navigation without firing review shortcuts', async ({ page }) => {
+    const state = await answer(page)
+    let unsureWrites = 0
+    await page.route(/\/api\/memory\/unsure(\?.*)?$/, async route => {
+      if (route.request().method() !== 'GET') unsureWrites++
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        workspace: 'alpha', found: true, path: 'memory-vault/alpha/Workspace/Unsure.md',
+        items: UNSURE_FIXTURE_ITEMS, counts: { waiting: 12, ticked: 1 },
+      }) })
+    })
+    await boot(page, '/memory/skills?x=1#top', '[data-skills-row]')
+    await expect(page).toHaveURL(/\/memory\/queue\?.*section=skills.*#top/)
+    const selector = page.getByRole('button', { name: 'Unsure', exact: true })
+    await selector.focus()
+    await page.keyboard.press('d')
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.locator('[data-skills-row]')).toHaveCount(3)
+    expect(state.saves).toHaveLength(0)
+    expect(unsureWrites).toBe(0)
+    await selector.click()
+    await expect(page).toHaveURL(/section=unsure/)
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Unsure', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await page.goBack()
+    await expect(page.getByRole('button', { name: 'Proposals', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    expect(state.saves).toHaveLength(0)
+    expect(unsureWrites).toBe(0)
+    await page.locator('[data-skills-row]').first().focus()
+    await page.keyboard.press('d')
+    await expect.poll(() => state.saves.length).toBe(1)
+    expect(unsureWrites).toBe(0)
+  })
+
   test('shows the suggestions beside the open one, its change as a diff', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 })
     await answer(page)
     await boot(page, '/memory/skills', '[data-skills-row]')
 
-    await expect(page.locator('.page-tag')).toContainText('Skills')
+    await expect(page.locator('.page-tag')).toContainText('Queue')
     await expect(page.locator('[data-skills-row]')).toHaveCount(3)
     await expect(page.locator('[data-skills-count]')).toHaveText('1 of 3')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
@@ -73,7 +161,7 @@ test.describe('Memory › Skills', () => {
     const list = await page.locator('.rq-list-pane').boundingBox()
     const detail = await page.locator('.rq-detail').boundingBox()
     expect(detail!.x).toBeGreaterThan(list!.x + list!.width - 2)
-    await expect(page.locator('a[href="/memory/skills"] .memory-nav-count')).toHaveText('3')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('3')
     await page.screenshot({ path: 'test-results/memory-skills-desktop.png', fullPage: true })
   })
 
@@ -87,13 +175,13 @@ test.describe('Memory › Skills', () => {
     expect(state.saves).toHaveLength(1)
     expect(state.saves[0].path).toBe(FIRST.open_path)
     expect(state.saves[0].content).toBe(fileText(FIRST, 'rejected'))
-    await expect(page.locator('a[href="/memory/skills"] .memory-nav-count')).toHaveText('2')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('2')
     await expect(page.locator('[data-skills-notice]')).toContainText(`Rejected “${FIRST.title}”.`)
 
     await page.getByRole('button', { name: 'Undo' }).click()
     await expect(detailTitle(page)).toHaveText(FIRST.title)
     expect(state.saves[1].content).toBe(fileText(FIRST, 'ready'))
-    await expect(page.locator('a[href="/memory/skills"] .memory-nav-count')).toHaveText('3')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('3')
 
     await page.locator('[data-skills-row][aria-selected="true"]').focus()
     await page.keyboard.press('ArrowDown')

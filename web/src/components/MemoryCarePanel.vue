@@ -1,10 +1,7 @@
 <template>
   <section class="mc" aria-labelledby="mc-title">
-    <button v-if="proposalPath" type="button" class="mc-back" @click="closeProposal">
-      <span aria-hidden="true">‹</span> Workspace care
-    </button>
-    <h2 id="mc-title" ref="titleEl" class="mc-title" tabindex="-1">{{ proposalPath ? 'Review proposal' : 'Workspace care' }}</h2>
-    <p v-if="!proposalPath" class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
+    <h2 id="mc-title" class="mc-title" tabindex="-1">Workspace care</h2>
+    <p class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
 
     <SkeletonLoader v-if="!report && !care.error" label="Loading workspace care" variant="custom">
       <div class="mc-card">
@@ -42,8 +39,6 @@
       </div>
     </SkeletonLoader>
     <p v-else-if="!report" class="mc-note mc-note--error" role="alert">Could not read the care report: {{ care.error }}</p>
-
-    <CareProposalReview v-else-if="proposalPath" :report="report" :path="proposalPath" />
 
     <div v-else class="mc-card">
       <div class="mc-summary">
@@ -183,11 +178,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
-import CareProposalReview from './CareProposalReview.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import {
   careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
@@ -209,13 +203,12 @@ import { useUnsureStore } from '../stores/unsure'
  * What needs the person leads; the steps and the run's notes fold away below.
  * Every button goes somewhere that already exists — the file viewer, a new chat
  * with a draft that is never sent, the care schedule's own run-now — or to the
- * proposal review (`?proposal=<vault path>`), whose only write is Reject.
+ * the exact proposal in Queue.
  */
 const store = useProjectStore()
 const care = useCareReportStore()
 const unsure = useUnsureStore()
 const fileViewer = useFileViewerStore()
-const route = useRoute()
 const router = useRouter()
 
 const changes = useChangesStore()
@@ -308,28 +301,6 @@ function onToggle(event: Event, which: Disclosure): void {
 const status = ref('')
 const fixing = ref('')
 
-/** The proposal the review is showing: only a proposal path, never any file. */
-const proposalPath = computed(() => {
-  const raw = route.query.proposal
-  return typeof raw === 'string' && /^Workspace\/Proposals\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(raw) ? raw : ''
-})
-
-// The review is this page with `?proposal=`: opening and closing it keeps the path.
-function closeProposal(): void {
-  void router.push({ query: {} })
-}
-
-// Focus follows the view: into the review's heading when it opens, and back to
-// the item's Review proposal button when it closes.
-const titleEl = ref<HTMLElement | null>(null)
-watch(proposalPath, async (now, before) => {
-  await nextTick()
-  const back = !now && before
-    ? document.querySelector<HTMLElement>(`.mc-action[data-path="${CSS.escape(before)}"]`)
-    : null
-  ;(back ?? titleEl.value)?.focus()
-})
-
 /** Open a vault file (at a heading, if named) only once the engine serves it; a gone file gets a calm line. */
 async function openChecked(path: string, heading = ''): Promise<void> {
   try {
@@ -351,12 +322,15 @@ async function act(item: CareNeed): Promise<void> {
   if (!current) return
   const action = needAction(item)
   if (action === 'proposal') {
-    void router.push({ query: { proposal: item.path } })
+    void router.push({
+      path: memorySectionPath('queue'),
+      query: { proposal: item.path, section: 'skills', workspace: current.workspace },
+    })
     return
   }
   // The Unsure page, where each suggestion has its own Approve and Reject.
   if (action === 'unsure') {
-    void router.push(memorySectionPath('unsure'))
+    void router.push({ path: memorySectionPath('queue'), query: { section: 'unsure' } })
     return
   }
   // The guide's regions are nearly full: the same trim chat as Memory's Always

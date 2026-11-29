@@ -25,11 +25,13 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ciao.memory_queue_review import (
+    ARCHIVE_AFTER,
     STATEMENT_CHARS,
     CareResult,
     Proposal,
     RetentionChanges,
     ReviewAction,
+    ReviewConflict,
     advance_retention,
     record_care,
     record_evidence,
@@ -55,6 +57,7 @@ _STAGING = ".pending-write"
 _EVIDENCE_CHARS = 24_000
 _REPLY_CHARS = 32_000
 _MAX_PROPOSALS = 8
+_REVIEW_PAGE_SIZE = 25
 _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
 _EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
@@ -70,11 +73,11 @@ _EXTRACTION_INSTRUCTIONS = (
 _Identity = Annotated[str, Field(min_length=1, max_length=512)]
 SourceKind = Literal["chat_archive", "task_completion", "project_closure"]
 CaptureStatus = Literal[
-    "ready", "private", "empty", "claimed", "proposed", "invalid_output", "provider_error", "interrupted",
+    "ready", "private", "empty", "claimed", "proposed", "invalid_output", "provider_error", "interrupted", "discarded",
 ]
 ExtractionStatus = Literal[
     "private", "empty", "claimed", "proposed", "invalid_output", "provider_error",
-    "interrupted", "unavailable", "retry_pending",
+    "interrupted", "discarded", "unavailable", "retry_pending",
 ]
 _Settlement = Literal["empty", "proposed", "invalid_output", "provider_error", "interrupted"]
 
@@ -113,7 +116,7 @@ class Capture(BaseModel):
 
     schema_version: Literal[5]
     source: SourceRef
-    route: ModelRoute
+    route: ModelRoute | None
     status: CaptureStatus
     evidence: str = Field(repr=False, max_length=_EVIDENCE_CHARS)
     evidence_observed_at: AwareDatetime | None
@@ -200,18 +203,19 @@ class CaptureStore:
         self._partition = _partition_name(self._lifetime_id)
 
     @contextmanager
-    def _locked(self) -> Iterator[int]:
+    def _locked(self, *, create: bool = True, blocking: bool = True) -> Iterator[int]:
         with ExitStack() as files:
             runtime = open_directory_nofollow(str(self._runtime))
             files.callback(os.close, runtime)
-            root, _ = open_or_create_private_dir(runtime, _DIR)
+            root, _ = open_or_create_private_dir(runtime, _DIR, create=create)
             files.callback(os.close, root)
-            directory, _ = open_or_create_private_dir(root, self._partition)
+            directory, _ = open_or_create_private_dir(root, self._partition, create=create)
             files.callback(os.close, directory)
             # Flush new directory entries even when another creator won.
-            fsync_directory(runtime)
-            fsync_directory(root)
-            lock_exclusive(directory)
+            if create:
+                fsync_directory(runtime)
+                fsync_directory(root)
+            lock_exclusive(directory, blocking=blocking)
             _discard_staging(directory)
             yield directory
 
@@ -232,11 +236,15 @@ class CaptureStore:
             if (
                 row.source.workspace_lifetime_id != lifetime_id
                 or row.source.capture_id != capture_id
+                or (row.route is None) != (row.status == "discarded")
                 or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
                 or bool(row.proposals) != (row.status == "proposed")
                 or (row.status in {"ready", "claimed", "proposed", "interrupted"}
                     and row.evidence_observed_at is None)
                 or (row.status == "private" and row.evidence_observed_at is not None)
+                or (row.status == "discarded" and (
+                    row.evidence_observed_at is not None or row.attempts or row.explicit or row.conflicting
+                ))
                 or (row.status == "claimed" and row.attempts == 0)
                 or (row.status == "interrupted" and row.attempts != _EXTRACTION_ATTEMPTS)
                 or any(
@@ -288,8 +296,90 @@ class CaptureStore:
     def get(self, capture_id: str) -> Capture:
         if _CAPTURE_ID.fullmatch(capture_id) is None:
             raise ValueError("Invalid Memory Queue capture ID.")
-        with self._locked() as directory:
+        with self._locked(create=False) as directory:
             return self._read(directory, capture_id)
+
+    def discard_capture(self, capture_id: str) -> None:
+        if _CAPTURE_ID.fullmatch(capture_id) is None:
+            raise ValueError("Invalid Memory Queue capture ID.")
+        with self._locked(create=False) as directory:
+            row = self._read(directory, capture_id)
+            if row.status == "private":
+                raise FileNotFoundError("Memory Queue capture not found.")
+            if row.status == "proposed":
+                raise ReviewConflict("Memory Queue evidence was already staged.")
+            if row.status != "discarded":
+                self._write_discard_receipt(directory, row.source)
+
+    def revoke_capture(self, source: SourceRef) -> None:
+        """Revoke unstaged evidence even when its producer has not delivered it yet."""
+        if source.workspace_lifetime_id != self._lifetime_id:
+            raise ValueError("Source belongs to another workspace lifetime.")
+        with self._locked(blocking=False) as directory:
+            try:
+                row = self._read(directory, source.capture_id)
+            except FileNotFoundError:
+                pass
+            else:
+                if row.status in {"discarded", "proposed"}:
+                    return
+            self._write_discard_receipt(directory, source)
+
+    @staticmethod
+    def _write_discard_receipt(directory: int, source: SourceRef) -> None:
+        CaptureStore._write(directory, source.capture_id, Capture(
+            schema_version=5, source=source, status="discarded", route=None,
+            evidence="", evidence_observed_at=None,
+        ))
+
+    def review_page(self, after: str = "") -> tuple[list[Capture], str | None]:
+        """Return a bounded page of evidence, proposals and retained outcomes."""
+        if after and _CAPTURE_ID.fullmatch(after) is None:
+            raise ValueError("Invalid Memory Queue cursor.")
+        rows: list[Capture] = []
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return rows, None
+            for name in sorted(os.listdir(directory)):
+                capture_id = name.removesuffix(".json")
+                if name == capture_id or capture_id <= after or _CAPTURE_ID.fullmatch(capture_id) is None:
+                    continue
+                row = self._read(directory, capture_id)
+                if row.status != "ready" and not any(visible_proposal(item) for item in row.proposals):
+                    continue
+                if len(rows) == _REVIEW_PAGE_SIZE:
+                    return rows, rows[-1].source.capture_id
+                rows.append(row)
+        return rows, None
+
+    def stage_from_capture(self, capture_id: str, statement: str) -> Proposal:
+        """Stage one human-authored proposal against a saved evidence ID."""
+        if _CAPTURE_ID.fullmatch(capture_id) is None:
+            raise ValueError("Invalid Memory Queue capture ID.")
+        if len(statement) > STATEMENT_CHARS:
+            raise ValueError("Memory Queue statement is too long.")
+        clean = redact_text(statement.encode("utf-8", errors="replace").decode("utf-8")).strip()
+        if not clean or len(clean) > STATEMENT_CHARS:
+            raise ValueError("Invalid Memory Queue statement.")
+        with self._locked(create=False) as directory:
+            row = self._read(directory, capture_id)
+            if row.status == "private":
+                raise FileNotFoundError("Memory Queue capture not found.")
+            if row.status == "proposed" and row.attempts == 0 and row.proposals[0].statement == clean:
+                return row.proposals[0]
+            if row.status != "ready" or row.evidence_observed_at is None:
+                raise ReviewConflict("Memory Queue evidence is no longer available for staging.")
+            proposal = Proposal(
+                id=f"{capture_id}:0", statement=clean, created_at=utc_time(self._clock()),
+                explicit=True, conflicting=row.conflicting,
+                last_evidence_at=row.evidence_observed_at, evidence_ids=(capture_id,),
+            )
+            self._write(directory, capture_id, row.model_copy(update={
+                "status": "proposed", "proposals": (proposal,), "evidence": "",
+            }))
+            return proposal
 
     @staticmethod
     def _proposal_rows(directory: int, lifetime_id: str) -> Iterator[tuple[str, Capture]]:
@@ -325,7 +415,14 @@ class CaptureStore:
 
     def record_applied(self, proposal_id: str, *, expected_revision: int) -> Proposal:
         """Record success reported by a trusted apply path; this method does no vault writes."""
-        return self._review(proposal_id, expected_revision, "confirm_applied", None)
+        def confirm(_directory: int, current: Proposal) -> Proposal:
+            if current.application is not None:
+                raise ReviewConflict("A managed note requires its publication receipt.")
+            return review_proposal(
+                current, "confirm_applied", expected_revision=expected_revision, now=utc_time(self._clock()),
+            )
+
+        return self._update_proposal(proposal_id, confirm)
 
     def _review(
         self, proposal_id: str, expected_revision: int, action: ReviewAction,
@@ -351,6 +448,63 @@ class CaptureStore:
                 finished_at=utc_time(finished_at), now=utc_time(self._clock()),
             ),
         )
+
+    def run_care(
+        self, run_id: str, *, still_current: Callable[[], bool] | None = None,
+    ) -> tuple[int, int] | None:
+        """Review the current revisions under one lock; archive old exact duplicates."""
+        reviewed = archived = 0
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return reviewed, archived
+            now = utc_time(self._clock())
+            rows = list(self._proposal_rows(directory, self._lifetime_id))
+            # A keeper is an active proposal for the same source and exact text.
+            # Prefer approved and protected proposals, then the oldest proposal.
+            keepers: dict[tuple[str, str | None], Proposal] = {}
+            for _, row in rows:
+                for item in row.proposals:
+                    if item.status not in {"pending", "approved_unapplied"}:
+                        continue
+                    key = (row.source.group_id, item.statement)
+                    keeper = keepers.get(key)
+                    if keeper is None or _care_priority(item) < _care_priority(keeper):
+                        keepers[key] = item
+            # Admit the batch synchronously under the partition lock, after
+            # the scan and before any writes. Dispatch preflight alone is stale.
+            if still_current is not None and not still_current():
+                return None
+            for capture_id, row in rows:
+                updated = []
+                for item in row.proposals:
+                    if (
+                        item.status == "pending" and item.last_evidence_at <= now
+                        and (item.care_review is None or item.care_review.run_id != run_id)
+                    ):
+                        duplicate = (
+                            keepers[(row.source.group_id, item.statement)].id != item.id
+                            and not item.explicit and not item.conflicting
+                            and item.statement is not None and "[redacted]" not in item.statement.casefold()
+                            and now >= item.last_evidence_at + ARCHIVE_AFTER
+                        )
+                        checked = record_care(
+                            item, expected_revision=item.revision, run_id=run_id,
+                            result="low_value" if duplicate else "keep", finished_at=now, now=now,
+                        )
+                        # Publish the duplicate decision and archive together.
+                        # A crash cannot leave a low-value stamp whose keeper
+                        # could disappear before the next sweep.
+                        retained = advance_retention(checked, now) if duplicate else checked
+                        reviewed += checked is not item
+                        archived += retained.status == "archived"
+                        updated.append(retained)
+                    else:
+                        updated.append(item)
+                if tuple(updated) != row.proposals:
+                    self._write(directory, capture_id, row.model_copy(update={"proposals": tuple(updated)}))
+        return reviewed, archived
 
     def record_qualifying_evidence(
         self, proposal_id: str, *, expected_revision: int, source_capture_id: str,
@@ -378,7 +532,7 @@ class CaptureStore:
             raise ValueError("Invalid Memory Queue proposal ID.")
         capture_id, index_text = match.groups()
         index = int(index_text)
-        with self._locked() as directory:
+        with self._locked(create=False) as directory:
             row = self._read(directory, capture_id)
             if index >= len(row.proposals):
                 raise FileNotFoundError("Memory Queue proposal not found.")
@@ -389,10 +543,50 @@ class CaptureStore:
                 self._write(directory, capture_id, row.model_copy(update={"proposals": proposals}))
             return updated
 
+    @contextmanager
+    def edit_note_application(
+        self, proposal_id: str,
+    ) -> Iterator[tuple[int, Proposal, Callable[[Proposal], None]]]:
+        """Keep the partition locked across an intent and its final receipt."""
+        match = _PROPOSAL_ID.fullmatch(proposal_id)
+        if match is None:
+            raise ValueError("Invalid Memory Queue proposal ID.")
+        capture_id, index_text = match.groups()
+        index = int(index_text)
+        with self._locked(create=False) as directory:
+            row = self._read(directory, capture_id)
+            if index >= len(row.proposals):
+                raise FileNotFoundError("Memory Queue proposal not found.")
+
+            def save(updated: Proposal) -> None:
+                proposals = (*row.proposals[:index], updated, *row.proposals[index + 1:])
+                self._write(directory, capture_id, row.model_copy(update={"proposals": proposals}))
+
+            yield directory, row.proposals[index], save
+
+    def applied_notes(self) -> list[Proposal]:
+        """Return only committed typed receipts, never legacy status-only records."""
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return []
+            receipts = [
+                item for _, row in self._proposal_rows(directory, self._lifetime_id)
+                for item in row.proposals if item.outcome == "applied" and item.application is not None
+            ]
+            if receipts:
+                fsync_directory(directory)
+            return receipts
+
     def sweep(self) -> RetentionChanges:
         """Run retention only; each changed receipt is atomically replaced once."""
         awakened = archived = purged = 0
-        with self._locked() as directory:
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return RetentionChanges(0, 0, 0)
             for completed in self._sweep_partition(directory, self._lifetime_id, utc_time(self._clock())):
                 awakened += completed.awakened
                 archived += completed.archived
@@ -456,9 +650,11 @@ class CaptureStore:
 
     def _settle(
         self, capture_id: str, attempt: int, status: _Settlement, statements: tuple[str, ...],
-    ) -> None:
+    ) -> bool:
         with self._locked() as directory:
             row = self._read(directory, capture_id)
+            if row.status == "discarded":
+                return False
             if row.status != "claimed" or row.attempts != attempt or row.evidence_observed_at is None:
                 raise RuntimeError("Cannot settle a superseded Memory Queue extraction attempt.")
             now = utc_time(self._clock())
@@ -474,12 +670,13 @@ class CaptureStore:
                 "status": status, "proposals": proposals,
                 "evidence": row.evidence if status == "interrupted" else "",
             }))
+            return True
 
     def _settle_and_release(
         self, lease: int, capture_id: str, attempt: int, status: _Settlement, statements: tuple[str, ...],
-    ) -> None:
+    ) -> bool:
         try:
-            self._settle(capture_id, attempt, status, statements)
+            return self._settle(capture_id, attempt, status, statements)
         finally:
             os.close(lease)
 
@@ -488,6 +685,8 @@ class CaptureStore:
         try:
             with self._locked() as directory:
                 row = self._read(directory, capture_id)
+                if row.status == "discarded":
+                    return
                 if row.status != "claimed" or row.attempts != attempt:
                     raise RuntimeError("Cannot roll back a superseded Memory Queue claim.")
                 self._write(directory, capture_id, row.model_copy(update={
@@ -504,6 +703,17 @@ class VerifiedTransport(Protocol):
     async def __call__(
         self, model: str, evidence: str, /, *, instructions: str, request_id: str,
     ) -> str: ...
+
+
+def visible_proposal(item: Proposal) -> bool:
+    return (
+        item.status in {"pending", "approved_unapplied", "snoozed", "archived"}
+        or item.outcome == "dismissed" or (item.outcome == "applied" and item.application is not None)
+    )
+
+
+def _care_priority(item: Proposal) -> tuple[bool, bool, datetime, str]:
+    return item.status != "approved_unapplied", not (item.explicit or item.conflicting), item.created_at, item.id
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -548,6 +758,7 @@ async def run_extraction(
     row = await asyncio.to_thread(store.get, capture_id)
     if row.status != "ready" and row.status != "claimed":
         return row.status
+    assert row.route is not None
     transport = verified_transports.get(row.route)
     if transport is None:
         return "unavailable"
@@ -565,22 +776,35 @@ async def run_extraction(
         assert row.status != "ready"
         return row.status
     try:
+        # The claim and the coroutine handoff are separate. Recheck under the
+        # partition lock before authorizing delivery; a subsequent revocation
+        # may stop settlement but cannot recall a request already authorized.
+        try:
+            current = await asyncio.to_thread(store.get, capture_id)
+        except asyncio.CancelledError:
+            rollback = loop.run_in_executor(None, store._rollback_and_release, lease, capture_id, row.attempts)
+            lease = None
+            rollback.add_done_callback(_observe_settlement)
+            raise
+        if current.status == "discarded":
+            return "discarded"
         try:
             outcome, proposals = await _extract(transport, row, capture_id)
         except TimeoutError:
             if row.attempts < _EXTRACTION_ATTEMPTS:
-                return "retry_pending"
+                current = await asyncio.to_thread(store.get, capture_id)
+                return "discarded" if current.status == "discarded" else "retry_pending"
             outcome, proposals = "interrupted", ()
         settlement = loop.run_in_executor(
             None, store._settle_and_release, lease, capture_id, row.attempts, outcome, proposals,
         )
         lease = None  # the settlement owns it until disk commit, even on cancellation
         try:
-            await asyncio.shield(settlement)
+            settled = await asyncio.shield(settlement)
         except asyncio.CancelledError:
             settlement.add_done_callback(_observe_settlement)
             raise
-        return outcome
+        return outcome if settled else "discarded"
     finally:
         if lease is not None:
             os.close(lease)
@@ -602,7 +826,7 @@ def _rollback_abandoned_admission(
                 rollback.add_done_callback(_observe_settlement)
 
 
-def _observe_settlement(future: asyncio.Future[None]) -> None:
+def _observe_settlement[T](future: asyncio.Future[T]) -> None:
     if not future.cancelled():
         future.exception()
 
@@ -610,6 +834,7 @@ def _observe_settlement(future: asyncio.Future[None]) -> None:
 async def _extract(
     transport: VerifiedTransport, row: Capture, capture_id: str,
 ) -> tuple[_Settlement, tuple[str, ...]]:
+    assert row.route is not None
     evidence = json.dumps({"source_kind": row.source.kind, "text": row.evidence}, ensure_ascii=False)
     try:
         # Enter the transport directly. wait_for would schedule another task

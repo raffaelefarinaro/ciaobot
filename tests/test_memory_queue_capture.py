@@ -194,6 +194,54 @@ async def test_private_source_leaves_only_a_receipt_and_cannot_be_recaptured(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["claimed", "in_flight", "retry"])
+async def test_revocation_prevents_dispatch_or_settlement_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str,
+) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat", event_id="archive")
+    store.capture(source, ROUTE, "snapshot", private=False)
+    if phase == "retry":
+        await crash_during_extraction(tmp_path, source.capture_id)
+    real_claim = store._claim
+
+    def revoke_after_claim(capture_id: str):
+        claim = real_claim(capture_id)
+        registered_store(tmp_path).revoke_capture(source)
+        return claim
+
+    if phase != "in_flight":
+        monkeypatch.setattr(store, "_claim", revoke_after_claim)
+    calls = 0
+
+    async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
+        nonlocal calls
+        calls += 1
+        await asyncio.to_thread(registered_store(tmp_path).revoke_capture, source)
+        return '{"proposals":[{"statement":"Must not settle."}]}'
+
+    assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "discarded"
+    assert calls == (1 if phase == "in_flight" else 0)
+    reopened = registered_store(tmp_path)
+    receipt = reopened.capture(source, ROUTE, "delayed delivery", private=False)
+    assert (receipt.status, receipt.evidence, receipt.route, receipt.proposals, receipt.attempts) == (
+        "discarded", "", None, (), 0,
+    )
+    assert await run_extraction(reopened, source.capture_id, {ROUTE: transport}) == "discarded"
+
+
+def test_revoke_keeps_applied_audit(tmp_path: Path) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat", event_id="archive")
+    store.capture(source, ROUTE, "snapshot", private=False)
+    proposal = store.stage_from_capture(source.capture_id, "Statement.")
+    approved = store.review(proposal.id, action="approve", expected_revision=proposal.revision)
+    applied = store.record_applied(proposal.id, expected_revision=approved.revision)
+    store.revoke_capture(source)
+    assert registered_store(tmp_path).get(source.capture_id).proposals == (applied,)
+
+
+@pytest.mark.asyncio
 async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path: Path) -> None:
     store = registered_store(tmp_path)
     source = SourceRef(workspace_lifetime_id="work", kind="task_completion", source_id="task/identity",
@@ -378,11 +426,12 @@ async def test_cancelled_awaiter_does_not_release_lease_before_result_is_saved(
     settled = threading.Event()
     real_settle = store._settle
 
-    def pause_before_settle(*args) -> None:
+    def pause_before_settle(*args) -> bool:
         settling.set()
         assert commit.wait(timeout=3)
-        real_settle(*args)
+        result = real_settle(*args)
         settled.set()
+        return result
 
     monkeypatch.setattr(store, "_settle", pause_before_settle)
 

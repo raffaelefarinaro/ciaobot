@@ -2905,7 +2905,7 @@ export const useProjectStore = defineStore('projects', () => {
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
     if (pending) {
-      if (options?.requireNew) throw new Error('A chat is already opening in this project. Try again.')
+      if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
       if (isolatedChatCreations.has(projectId)) {
         await pending.catch(() => undefined)
         return createChat(projectId, title, seedDraft, runtime, options)
@@ -2913,7 +2913,7 @@ export const useProjectStore = defineStore('projects', () => {
       return pending
     }
 
-    if (options?.requireNew) isolatedChatCreations.add(projectId)
+    if (options?.requireNew || options?.shouldOpen) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
@@ -4258,10 +4258,12 @@ export const useProjectStore = defineStore('projects', () => {
    * with a draft that cannot be saved): the caller must not go on to open a
    * chat that belongs to the workspace it was told to stay out of.
    */
-  async function ensureWorkspaceForChat(chatId: string): Promise<boolean> {
+  async function ensureWorkspaceForChat(chatId: string, shouldOpen?: () => boolean): Promise<boolean> {
+    if (shouldOpen && !shouldOpen()) return false
     const project = projectFor(chatId)
     if (!project || project.workspace === activeWorkspace.value) return true
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return false
+    if (shouldOpen && !shouldOpen()) return false
     if (activeChatId.value) disconnectWs(activeChatId.value)
     activeWorkspace.value = project.workspace
     persistState()
@@ -4314,8 +4316,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
   ) {
-    if (opts?.shouldOpen && !opts.shouldOpen()) return
-    if (!(await ensureWorkspaceForChat(chatId))) return
+    if (!(await ensureWorkspaceForChat(chatId, opts?.shouldOpen))) return
     if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Ask the same guards that veto a workspace switch before anything moves.
     // A guard belongs to a surface holding a draft it cannot save — the task

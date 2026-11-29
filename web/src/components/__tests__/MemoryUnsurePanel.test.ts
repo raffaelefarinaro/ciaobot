@@ -418,6 +418,17 @@ describe('MemoryUnsurePanel', () => {
     expect(again.findAll('[data-unsure-row]')).toHaveLength(3)
   })
 
+  it('keeps the last items visible and warns when a refresh fails', async () => {
+    answer(listOf([item('a')]))
+    const wrapper = await mountPanel()
+    answer(new Error('read failed'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.findAll('[data-unsure-row]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('the displayed items may be out of date')
+  })
+
   it('says so when nothing is waiting, and offers a retry when the read fails', async () => {
     answer(listOf([]))
     const empty = await mountPanel()

@@ -240,7 +240,7 @@ async def test_archive_refusal_after_the_transcript_await_mutates_nothing(
     def gated_read(_ctx, _chat):
         reading.set()
         release.wait(5)
-        return 0, None
+        return None
 
     monkeypatch.setattr(pcm, "_read_archive_inputs", gated_read)
     archiving = asyncio.create_task(pcm.archive_chat(chat.chat_id))

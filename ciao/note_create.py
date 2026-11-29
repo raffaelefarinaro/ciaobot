@@ -172,7 +172,7 @@ def _folder_parts(raw: str) -> list[str]:
     return parts
 
 
-def _check_title(title: str) -> str:
+def note_stem(title: str) -> str:
     if (
         not title.strip()
         or _CONTROL_RE.search(title)
@@ -194,7 +194,7 @@ def _check_title(title: str) -> str:
 def plan_destination(notes_root: Path, folder: str, title: str) -> tuple[Path, str]:
     """Where the note goes and its vault-relative path; creates nothing."""
     parts = _folder_parts(folder)
-    stem = _check_title(title)
+    stem = note_stem(title)
     try:
         root = note_paths.canonical_vault(notes_root)
         current = root

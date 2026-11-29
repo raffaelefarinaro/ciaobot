@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 ARCHIVE_AFTER = timedelta(days=7)
 PURGE_DETAIL_AFTER = timedelta(days=30)
 STATEMENT_CHARS = 1_500
+NOTE_TITLE_CHARS = 100
 
 ReviewAction = Literal["approve", "confirm_applied", "dismiss", "snooze", "reopen"]
 CareResult = Literal["low_value", "keep", "failed", "unavailable"]
@@ -45,6 +46,22 @@ class CareReview(BaseModel):
     finished_at: AwareDatetime
 
 
+class NoteApplication(BaseModel):
+    """Private intent; the enclosing proposal's applied outcome commits it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    actor: Literal["user"] = "user"
+    revision: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=NOTE_TITLE_CHARS)
+    filename: str = Field(pattern=r"^Memory - [^/\\]+\x2emd$", max_length=240)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    device: int = Field(ge=0)
+    directory_inode: int = Field(gt=0)
+    note_inode: int = Field(gt=0)
+
+
 class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -63,6 +80,7 @@ class Proposal(BaseModel):
     reviewed_at: AwareDatetime | None = None
     archived_at: AwareDatetime | None = None
     last_action: ReviewAction | None = Field(default=None, repr=False)
+    application: NoteApplication | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def check_lifecycle(self) -> Proposal:
@@ -74,6 +92,10 @@ class Proposal(BaseModel):
             or (self.outcome is not None) != reviewed
             or (self.archived_at is not None) != (self.status in {"archived", "purged"})
             or bool(self.evidence_ids) != (self.status != "purged")
+            or (self.application is not None and not (
+                (self.status == "approved_unapplied" and self.revision == self.application.revision)
+                or (self.outcome == "applied" and self.revision == self.application.revision + 1)
+            ))
             or (self.archived_at is not None and (
                 self.explicit or self.conflicting or self.care_review is None
                 or self.care_review.result != "low_value"
@@ -99,6 +121,8 @@ def review_proposal(
     """Replay only the immediately preceding matching decision."""
     if action not in _FROM or (action == "snooze") != (snoozed_until is not None):
         raise ValueError("Invalid Memory Queue decision.")
+    if proposal.application is not None and action != "confirm_applied":
+        raise ReviewConflict("Check the pending note application before changing this decision.")
     until = utc_time(snoozed_until) if snoozed_until is not None else None
     if (
         proposal.last_action == action and proposal.snoozed_until == until
@@ -136,7 +160,7 @@ def record_evidence(
 ) -> Proposal:
     if source_capture_id in proposal.evidence_ids:
         return proposal
-    if proposal.revision != expected_revision or proposal.status not in {
+    if proposal.application is not None or proposal.revision != expected_revision or proposal.status not in {
         "pending", "snoozed", "approved_unapplied",
     }:
         raise ReviewConflict("Memory Queue proposal changed or no longer accepts evidence.")

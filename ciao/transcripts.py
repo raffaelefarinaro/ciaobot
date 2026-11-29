@@ -38,6 +38,7 @@ from ciao.models import (
 
 
 logger = logging.getLogger(__name__)
+_MAX_QUEUE_CHAT_EVIDENCE_CHARS = 12_000
 
 # The SDK's slash-command / auto-activation marker, injected into an
 # assistant's text when a skill is loaded without a tool call. Either plain
@@ -419,6 +420,7 @@ class TranscriptStore:
         is_error: bool = False,
         is_partial: bool = False,
         origin: str = "",
+        foreground_origin: str = "",
     ) -> None:
         transcript = self._load_current(ctx, provider)
         if not transcript:
@@ -440,11 +442,26 @@ class TranscriptStore:
         transcript["selected_model"] = request.model
         if session_id:
             transcript["session_id"] = session_id
+        # Record where the human display text starts, without copying it. An
+        # injected delimiter or file expansion must never become Queue evidence.
+        prompt = request.display_prompt or request.prompt
+        human_start: int | None = None
+        if not (origin or foreground_origin or request.unattended or request.compact):
+            prefix = request.injected_context_prefix
+            if prefix and request.display_prompt.startswith(prefix):
+                human_start = len(prefix)
+            elif not prefix and not prompt.startswith("[CIAO_CONTEXT_BEGIN]"):
+                human_start = 0
         transcript.setdefault("turns", []).append(
             {
                 "timestamp": _now_iso(),
                 "input_kind": input_kind,
-                "prompt": request.display_prompt or request.prompt,
+                "prompt": prompt,
+                # Foreground notices still own the turn index recorded by the
+                # chat registry. Keep their provenance separate from native
+                # background notices, which do not own a foreground index.
+                "foreground_origin": foreground_origin,
+                "queue_human_start": human_start,
                 "mode": request.mode,
                 "resume_session": request.resume_session or "",
                 "image_count": len(request.images),
@@ -628,6 +645,7 @@ class TranscriptStore:
         last_effective_model: str,
         session_id: str,
         provider: str = "claude",
+        queue_evidence: Callable[[str], None] | None = None,
     ) -> Path | None:
         transcript = self._load_current(ctx, provider)
         if not transcript or not transcript.get("turns"):
@@ -645,6 +663,8 @@ class TranscriptStore:
         path = archive_dir / f"{started_at}-{session_slug}.md"
         path.write_text(body, encoding="utf-8", newline="")
         self._delete_current(ctx, provider)
+        if queue_evidence is not None:
+            queue_evidence(self._queue_human_evidence(transcript))
         return path
 
     def current_path(self, ctx: ChatContext, provider: str = "claude") -> Path:
@@ -667,6 +687,34 @@ class TranscriptStore:
         transcript = self._load_current(ctx, provider)
         turns = transcript.get("turns") if isinstance(transcript, dict) else None
         return len(turns) if isinstance(turns, list) else 0
+
+    @staticmethod
+    def _queue_human_evidence(transcript: dict[str, Any]) -> str:
+        """Select bounded user text from the exact input to this archive."""
+        turns = transcript.get("turns")
+        remaining = _MAX_QUEUE_CHAT_EVIDENCE_CHARS
+        prompts: list[str] = []
+        for turn in turns if isinstance(turns, list) else ():
+            if (
+                not isinstance(turn, dict) or turn.get("origin")
+                or turn.get("foreground_origin") != ""
+            ):
+                continue
+            # Older transcripts do not prove whether an attended prompt came
+            # from a person or from the engine, even without a capsule.
+            prompt = turn.get("prompt")
+            if not isinstance(prompt, str):
+                continue
+            start = turn.get("queue_human_start")
+            if type(start) is not int or not 0 <= start <= len(prompt):
+                continue
+            prompt = prompt[start:].strip()[:remaining]
+            if prompt:
+                prompts.append(prompt)
+                remaining -= len(prompt) + 2
+                if remaining <= 0:
+                    break
+        return "\n\n".join(prompts)
 
     def current_messages(
         self, ctx: ChatContext, provider: str = "claude"

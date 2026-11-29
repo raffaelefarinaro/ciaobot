@@ -394,9 +394,9 @@ def open_directory_nofollow(path: str) -> int:
 
 
 def open_or_create_private_dir(
-    parent_fd: int, name: str,
+    parent_fd: int, name: str, *, create: bool = True,
 ) -> tuple[int, DirectoryIdentity]:
-    """Create a private directory only if absent; never chmod an existing one.
+    """Open a private directory, creating it if allowed; never chmod an existing one.
 
     The final component is opened with ``O_NOFOLLOW`` and checked against the
     named inode. A just-created directory is owned by this process, so its mode
@@ -406,10 +406,11 @@ def open_or_create_private_dir(
     """
     if not name or "/" in name or name in {".", ".."}:
         raise ValueError("a staging directory name must be one component")
-    try:
-        os.mkdir(name, 0o700, dir_fd=parent_fd)
-    except FileExistsError:
-        pass
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
     # No chmod follows: a directory that replaced the one created above must
     # never be modified. 0700 passed to mkdir is only narrowed by umask, so a
     # genuinely new directory is already private; anything else is refused.

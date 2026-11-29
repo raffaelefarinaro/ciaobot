@@ -59,7 +59,7 @@ watch(() => projects.activeWorkspace, ws => {
   void changes.refresh()
 }, { immediate: true })
 
-const skillsPath = memorySectionPath('skills')
+const skillsPath = { path: memorySectionPath('queue'), query: { section: 'skills' } }
 const changesPath = memorySectionPath('changes')
 
 const skillList = computed(() => (
