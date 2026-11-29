@@ -461,23 +461,26 @@ class UpdateNormalizer:
         value = call.raw_input.get("sessionID") if isinstance(call.raw_input, Mapping) else None
         return value if child_tool_id(value) is not None else None
 
+    def _round_for_call(self, child_id: str, call: _Call) -> _ChildRound | None:
+        if call.child is not None and call.child.child_id == child_id:
+            return call.child
+        # Input carrying sessionID can arrive after a fast round already ended.
+        # Prefer the first round opened since this call began over a later active
+        # round, and ignore earlier ended rounds when a follow-up has yet to start.
+        for closed in self._closed_children.values():
+            if closed.child_id == child_id and closed.owner == call.owner and closed.started_at >= call.observed_at:
+                return closed
+        child = self._children.get(child_id)
+        return child if child is not None and child.owner == call.owner else None
+
     def _ack_child(self, child_id: str, call_id: str, call: _Call) -> list[StreamEvent]:
         self._acknowledged_agents[call_id] = None
         while len(self._acknowledged_agents) > _CHILD_LIMIT:
             del self._acknowledged_agents[next(iter(self._acknowledged_agents))]
-        # A follow-up was already associated at tool input or is waiting for `running`.
-        # For a fresh launch with a mismatched title, use the first round since the call
-        # was announced, even if it ended before its acknowledgement arrived.
-        child = call.child
-        if child is None or child.child_id != child_id:
-            child = self._children.get(child_id)
-            if self._requested_child(call) is None:
-                fallback = child or self._closed_child(child_id)
-                child = next((
-                    closed for closed in self._closed_children.values()
-                    if closed.child_id == child_id and closed.owner == call.owner
-                    and closed.started_at >= call.observed_at
-                ), fallback)
+        child = self._round_for_call(child_id, call)
+        if child is None and self._requested_child(call) is None:
+            # A fresh launch can acknowledge a terminal-first notification.
+            child = self._closed_child(child_id)
         if child is not None and child.owner == call.owner:
             if child.status and call_id in child.calls:
                 return []  # the terminal notification already settled this transcript call
@@ -644,12 +647,19 @@ class UpdateNormalizer:
         if self._children_stopped or call.name != "subagent" or not isinstance(call.raw_input, Mapping):
             return
         if call.child is not None:
-            self._attach_call(call.child, call_id, call)
+            if call_id in call.child.calls:
+                self._attach_call(call.child, call_id, call)
             return
         requested = call.acknowledged_child or self._requested_child(call)
-        child = self._children.get(requested) if requested is not None else None
-        if child is not None and child.owner == call.owner:
-            self._attach_call(child, call_id, call)
+        child = self._round_for_call(requested, call) if requested is not None else None
+        if child is not None:
+            if child.status:
+                # Pin the round without adding an already-settled transcript
+                # alias. The acknowledgement will emit that call's result.
+                call.child = child
+                self._pending_agents.pop(call_id, None)
+            else:
+                self._attach_call(child, call_id, call)
             return
         self._pending_agents[call_id] = call
         while len(self._pending_agents) > _CHILD_LIMIT:

@@ -1835,25 +1835,25 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
     session._shell_task = None
     session._shell_commands = {}
     session._normalizer = normalizer
+    session.session_id = normalizer.session_id
+    session._replaying = False
     session._deferred_ends = []
     session._end_tasks = set()
     session._ended_shells = {}
     session.continuation_hook = None
     session._late_speaking = False
     session._prompt_active = False
-    session._touch_late = lambda events, *, substantive: None  # type: ignore[method-assign]
+    projected: list[object] = []
+    session._touch_late = lambda events, *, substantive: projected.extend(events)  # type: ignore[method-assign]
 
     def feed(line: str) -> list[object]:
         message = json.loads(line)
+        start = len(projected)
         if message.get("method") == "session/update":
-            events = normalizer.feed(message["params"]["update"])
+            session.on_update(message["params"])
         elif message.get("method") == "opencode/session/child_update":
-            events = provider.ext_update(normalizer, "opencode/session/child_update", message["params"])
-        else:
-            return []
-        session._finish_shells(events)
-        session._track_shells(events)
-        return list(events)
+            session.on_ext("opencode/session/child_update", message["params"], provider.ext_update)
+        return projected[start:]
 
     run = (fixtures / "opencode_subagent_run.jsonl").read_text(encoding="utf-8").splitlines()
     # The child's completion is the first child frame after the prompt's own result (id 3).

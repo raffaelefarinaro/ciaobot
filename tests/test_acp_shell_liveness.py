@@ -408,6 +408,97 @@ async def test_native_round_is_counted_once_when_the_title_differs(
 
 
 @pytest.mark.asyncio
+async def test_reassigned_title_match_finishes_without_a_transcript_result(tmp_path: Path) -> None:
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
+    session = _session_stub()
+    emitted: list[tuple[Any, bool]] = []
+    counts: list[int] = []
+    session._touch_late = lambda events, *, substantive: emitted.extend(  # type: ignore[method-assign]
+        (event, substantive) for event in events
+    )
+    session.shells_hook = lambda: counts.append(session.running_agents)
+    lines = [json.loads(line) for line in _SUBAGENT_RUN.read_text(encoding="utf-8").splitlines()]
+    created = next(line for line in lines if line.get("params", {}).get("status") == "created")
+    launch = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "completed")
+
+    def feed(frame: dict[str, Any]) -> None:
+        _feed(session, provider, normalizer, json.dumps(frame))
+
+    for frame in lines[:lines.index(created) + 1]:
+        feed(frame)
+    # The existing Agent row provisionally claimed A. The explicit acknowledgement names B.
+    assert not any(getattr(event, "tool_name", "") == "Subagent" for event, _ in emitted)
+    child_a = created["params"]["childSessionId"]
+    child_b = {**created["params"], "childSessionId": "ses_b", "title": "Other title"}
+    feed({**created, "params": child_b})
+    launch["params"]["update"]["rawOutput"]["metadata"]["sessionID"] = child_b["childSessionId"]
+    feed(launch)
+    emitted.clear()
+
+    feed({**created, "params": {**created["params"], "status": "completed"}})
+    await _settle_ends(session)  # no subsequent wire traffic is needed to deliver A's end
+    assert [(event.type, event.tool_use_id, substantive) for event, substantive in emitted] == [
+        ("shell_finished", f"child:{child_a}", False),
+    ]
+    assert counts == [1, 2, 1]
+
+    feed({**created, "params": {**child_b, "status": "completed"}})
+    await _settle_ends(session)
+    assert counts == [1, 2, 1, 0]
+    assert [event.tool_use_id for event, _ in emitted if event.type == "shell_finished"] == [
+        f"child:{child_a}", launch["params"]["update"]["toolCallId"],
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("another_round", ["absent", "running", "completed"])
+async def test_reused_child_that_finishes_before_its_id_is_populated_settles_the_named_call(
+    tmp_path: Path, another_round: str,
+) -> None:
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
+    session = _session_stub()
+    emitted: list[Any] = []
+    session._touch_late = lambda events, *, substantive: emitted.extend(events)  # type: ignore[method-assign]
+    lines = [json.loads(line) for line in _SUBAGENT_RUN.read_text(encoding="utf-8").splitlines()]
+    pending = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "pending")
+    populated = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "in_progress")
+    launch = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "completed")
+    running = next(line for line in lines if line.get("params", {}).get("status") == "running")
+    terminal = next(line for line in lines if line.get("params", {}).get("status") == "completed")
+    child_id = running["params"]["childSessionId"]
+
+    def feed(frame: dict[str, Any]) -> None:
+        _feed(session, provider, normalizer, json.dumps(frame))
+
+    for frame in lines:
+        feed(frame)
+    await _settle_ends(session)
+    assert session.running_agents == 0
+    for frame in (pending, populated, launch):
+        frame["params"]["update"]["toolCallId"] = "call_followup"
+    populated["params"]["update"]["rawInput"]["sessionID"] = child_id
+
+    feed(pending)
+    feed(running)
+    feed({**terminal, "params": {**terminal["params"], "status": "failed"}})
+    if another_round != "absent":
+        feed(running)
+    # The next round may start before populated input and settle before the acknowledgement.
+    feed(populated)
+    if another_round == "completed":
+        feed(terminal)
+    feed(launch)
+    feed(launch)
+    await _settle_ends(session)
+
+    results = [event for event in emitted if event.type == "tool_result" and event.tool_use_id == "call_followup"]
+    assert [(event.background, event.subagent_status, event.is_error) for event in results] == [(False, "failed", True)]
+    assert session.running_agents == (1 if another_round == "running" else 0)
+
+
+@pytest.mark.asyncio
 async def test_repeated_native_child_round_and_nested_owner_count_independently(tmp_path: Path) -> None:
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")

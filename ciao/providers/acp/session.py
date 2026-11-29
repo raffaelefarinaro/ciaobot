@@ -412,6 +412,10 @@ class AcpSession:
         if self._replaying or not isinstance(payload, Mapping):
             return
         events = hook(self._normalizer, method, payload)
+        # A native round can finish without a transcript result, e.g. after
+        # its provisional Agent row was reassigned to another child.
+        for child in self._normalizer.take_finished_children():
+            self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
         if events:
             self._note_update(events, kind="ext")
         else:
@@ -444,8 +448,6 @@ class AcpSession:
                 shell = self._shells.release(event.tool_use_id)
                 if shell is not None:
                     self._end_shell(event.tool_use_id, shell, event.exit_code)
-        for child in self._normalizer.take_finished_children():
-            self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
 
     def _end_shell(
         self, call_id: str, shell: TrackedShell, exit_code: int | None, *, claiming: bool = False
