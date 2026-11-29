@@ -99,15 +99,6 @@ describe('ConfirmDialog', () => {
     expect(document.activeElement).toBe(confirm)
   })
 
-  it('confirms on Enter without activating the cancel action', async () => {
-    const answer = openDialog()
-    await settle()
-    const cancel = find<HTMLButtonElement>('.confirm-action--cancel')
-
-    press(cancel, 'Enter')
-    await expect(answer).resolves.toBe(true)
-  })
-
   it('cancels on Escape and returns focus to the opening control', async () => {
     const trigger = document.createElement('button')
     trigger.type = 'button'
@@ -207,13 +198,13 @@ describe('ConfirmDialog', () => {
       await answer
     })
 
-    it('still confirms on Enter elsewhere and copies the typed reason out', async () => {
+    it('copies the typed reason when the confirm action is activated', async () => {
       const answer = openReason()
       await settle()
       const field = find<HTMLTextAreaElement>('.decision-reason textarea')
       field.value = 'wrong person'
       field.dispatchEvent(new Event('input', { bubbles: true }))
-      press(find('.confirm-action--cancel'), 'Enter')
+      find<HTMLButtonElement>('.confirm-action--danger').click()
       await expect(answer).resolves.toEqual({ confirmed: true, reason: 'wrong person' })
     })
 

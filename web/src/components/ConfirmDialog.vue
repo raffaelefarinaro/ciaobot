@@ -58,7 +58,6 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { onKeyStroke } from '@vueuse/core'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingConfirm } from '../lib/confirm'
 import DecisionReason from './DecisionReason.vue'
@@ -93,18 +92,6 @@ function onEscapeKeyDown(event: KeyboardEvent) {
   event.preventDefault()
   cancel()
 }
-
-function onEnter(event: KeyboardEvent) {
-  if (!request.value) return
-  // Enter in the reason field is a newline, and on a chip it toggles the chip.
-  const target = event.target
-  if (target instanceof HTMLTextAreaElement) return
-  if (target instanceof Element && target.closest('.decision-reason')) return
-  event.preventDefault()
-  accept()
-}
-
-onKeyStroke('Enter', onEnter)
 
 onBeforeUnmount(() => {
   request.value?.resolve(false)
