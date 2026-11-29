@@ -147,6 +147,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 - Reuse the closest shared pattern, component, primitive or token. Extend shared primitives with a named variant rather than restyling them per container. Use `AppIcon.vue` for icons and one shared component for a shared fact or action. Keep destructive actions distinct and clearly named; confirm irreversible consequences where appropriate.
 - Use density to express priority: card for a decision, quiet row for supporting information, disclosure for optional detail. Use real counts for queues and aggregates, not a digit for a binary unread mark. Keep working transient at its source, and a pending decision visible where it can be resolved. Name a memory insight for its source conversation; do not count internal memory work as ordinary unread chat. Metadata marks such as task, code or clock do not stand in for live state.
+- Background-run completion notices omit the collapsed verdict badge; details retain known outcomes and diagnostics.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. See [loading placeholders](web/README.md#loading-placeholders).
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. A shortcut has one owner; a blocking prompt can claim workspace digits only while showing them on its own choices.
 

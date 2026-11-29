@@ -75,7 +75,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <AppIcon :name="icon" :size="14" />
         <span class="injected-card-kind">{{ summary.label }}</span>
         <span v-if="summary.facts" class="injected-card-facts">· {{ summary.facts }}</span>
-        <span v-if="summary.tone" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
+        <span v-if="summary.tone && prompt.kind !== 'background_run'" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
         <svg class="injected-card-chevron" :class="{ open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
       </button>
       <router-link
@@ -97,7 +97,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <ul class="injected-card-runs">
           <li v-for="(run, idx) in prompt.runs" :key="`${run.runId}-${idx}`">
             <div class="injected-card-run-head">
-              <span class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
+              <span v-if="run.verdict !== 'unknown'" class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
               <strong>{{ run.label }}</strong>
               <code class="injected-card-id">{{ run.runId }}</code>
               <span v-if="run.exitCode !== null" class="injected-card-muted">exit {{ run.exitCode }}</span>
