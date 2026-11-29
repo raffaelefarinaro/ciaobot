@@ -14,10 +14,11 @@ type Story = StoryObj<typeof meta>
 
 export const Failed: Story = {
   play: async ({ canvas, userEvent }) => {
-    expect(canvas.getByText('Check failed')).toBeTruthy()
-    await userEvent.click(canvas.getByRole('button', { expanded: false }))
-    expect(canvas.getAllByText('failed')).toHaveLength(2)
-    expect(canvas.getByRole('region', { name: 'Last 1 lines of Synthetic check' })).toBeTruthy()
+    const collapsed = canvas.getByRole('button', { expanded: false })
+    expect(collapsed).toHaveAccessibleDescription('Check failed')
+    await userEvent.click(collapsed)
+    expect(canvas.getByText('failed', { exact: true })).toBeVisible()
+    expect(canvas.getByRole('region', { name: 'Last 1 lines of Synthetic check' })).toHaveTextContent('Check failed')
   },
 }
 export const NoOutput: Story = {

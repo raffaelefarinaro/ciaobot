@@ -117,16 +117,21 @@ def test_subagent_reference_describes_the_dispatch_row_with_nested_calls() -> No
     assert "Activity" in bullet
     assert "dispatch row" in bullet.lower()
     assert "nested" in bullet.lower()
-    # Ciaobot no longer keeps a running list, a count or a read-only view.
-    for retired in ("**Running**", "**1 agent**", "read-only", "composer"):
+    for retired in ("**Running**", "**1 agent**", "read-only"):
         assert retired not in bullet, retired
+
+
+def test_subagent_reference_scopes_activity_counts_to_the_live_provider_session() -> None:
+    bullet = _subagent_bullet().lower()
+    assert "composer and chat activity marks count children" in bullet
+    assert "tracked by the live provider session" in bullet
+    assert "not an independent process check" in bullet
 
 
 def test_subagent_reference_keeps_the_stop_caution() -> None:
     bullet = _subagent_bullet().lower()
-    assert "keeps no running list" in bullet
-    assert "is not proof" in bullet
-    assert "same worktree" in bullet
+    assert "a quiet trace or clean worktree is not proof a worker stopped" in bullet
+    assert "do not dispatch a second worker into the same worktree until the first is known stopped" in bullet
 
 
 def test_capabilities_index_is_small_and_every_named_reference_ships() -> None:
