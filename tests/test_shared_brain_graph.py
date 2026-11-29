@@ -485,7 +485,7 @@ def test_macos_registration_pin_gates_note_reads(setup, monkeypatch, change):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS registration identity")
 @pytest.mark.parametrize("invalid", [
-    "failure", "short", "long", "missing_uuid", "zero_uuid", "unknown_capability",
+    "missing_symbol", "failure", "short", "long", "missing_uuid", "zero_uuid", "unknown_capability",
     "unsupported_capability", "missing_file_id", "missing_birth", "bad_time",
 ])
 def test_macos_bad_attributes_cannot_authorize_note_reads(setup, monkeypatch, invalid):
@@ -518,7 +518,7 @@ def test_macos_bad_attributes_cannot_authorize_note_reads(setup, monkeypatch, in
         ctypes.memmove(buffer, header.pack(length, common, volume, 0, 0, 0) + payload, size)
         return 0
 
-    monkeypatch.setattr(graph.folder_io, "_fgetattrlist", fgetattrlist)
+    monkeypatch.setattr(graph.folder_io, "_fgetattrlist", None if invalid == "missing_symbol" else fgetattrlist)
     monkeypatch.setattr(graph.Directory, "read", lambda *args: pytest.fail("read an unproved root"))
     client = signed_in(TestClient(create_app(config)))
     response = client.get(f"{URL}?workspace=personal")

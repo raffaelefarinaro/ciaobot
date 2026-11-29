@@ -264,9 +264,12 @@ def _linux_birthtime_ns(fd: int) -> int | None:
 
 
 RegistrationIdentity = tuple[int, int, int] | tuple[str, int, int]
+_fgetattrlist: Callable[..., int] | None = None
 
 
 def _darwin_attributes(fd: int, common: int, volume: int, size: int) -> bytes | None:
+    if _fgetattrlist is None:
+        return None
     # Darwin sys/attr.h: attrlist has five attribute groups. Request returned
     # masks and a full length so unsupported or truncated data cannot be a pin.
     requested_common = common | _ATTR_CMN_RETURNED_ATTRS
@@ -824,9 +827,14 @@ def read_all(fd: int, limit: int) -> bytes:
 
 if sys.platform == "darwin":
     _libc = ctypes.CDLL(None, use_errno=True)
-    _fgetattrlist = _libc.fgetattrlist
-    _fgetattrlist.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
-    _fgetattrlist.restype = ctypes.c_int
+    try:
+        _darwin_fgetattrlist = _libc.fgetattrlist
+    except AttributeError:
+        pass
+    else:
+        _darwin_fgetattrlist.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+        _darwin_fgetattrlist.restype = ctypes.c_int
+        _fgetattrlist = _darwin_fgetattrlist
     _fsetxattr = _libc.fsetxattr
     _fsetxattr.argtypes = [
         ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p,
