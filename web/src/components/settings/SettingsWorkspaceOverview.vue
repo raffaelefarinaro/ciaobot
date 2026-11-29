@@ -1,8 +1,11 @@
 <template>
   <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
   <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" />
-  <div v-else-if="workspacesError" class="card"><p class="hint hint--warn">{{ workspacesError }}</p></div>
-  <template v-else-if="form">
+  <div v-if="workspacesLoaded && workspacesError" class="card">
+    <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
+    <button type="button" class="btn-small" data-testid="retry-overview-workspaces" @click="fetchWorkspacesList()">Retry workspaces</button>
+  </div>
+  <template v-if="workspacesLoaded && form">
     <div class="card">
       <div class="settings-card-header">
         <div class="overview-title">
@@ -61,7 +64,7 @@
       </div>
     </div>
   </template>
-  <div v-else class="card"><p class="hint">This workspace is not in the registry.</p></div>
+  <div v-else-if="workspacesLoaded && !workspacesError" class="card"><p class="hint">This workspace is not in the registry.</p></div>
 </template>
 
 <script setup lang="ts">
@@ -90,6 +93,7 @@ const {
   activeWorkspaceForm: form,
   workspaceArchivable,
   archiveWorkspace,
+  fetchWorkspacesList,
 } = admin
 </script>
 

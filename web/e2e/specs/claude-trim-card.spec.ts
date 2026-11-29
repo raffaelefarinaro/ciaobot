@@ -34,6 +34,20 @@ async function openCard(page: Page, id: string, patches: Array<Record<string, un
 }
 
 test.describe('Claude context trimming card', () => {
+  test('Overview workspace load failure offers retry', async ({ page }, testInfo) => {
+    await isolate(page, `overview-error-${testInfo.workerIndex}`)
+    let failing = true
+    await page.route('**/api/workspaces', async route => {
+      if (failing) return route.fulfill({ status: 503, json: { error: 'Unavailable' } })
+      await route.fallback()
+    })
+    await boot(page, '/settings/workspace', '[data-testid="retry-overview-workspaces"]')
+    await page.locator('[data-testid="retry-overview-workspaces"]').locator('..').screenshot({ path: testInfo.outputPath('overview-error.png') })
+    failing = false
+    await page.getByRole('button', { name: 'Retry workspaces' }).click()
+    await expect(page.locator('#workspace-name-input')).toBeVisible()
+  })
+
   test('workspace load failure offers retry', async ({ page }, testInfo) => {
     await isolate(page, `trim-error-${testInfo.workerIndex}`)
     let failing = true

@@ -20,6 +20,7 @@ vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return state.failWorkspaces ? Promise.reject(new Error('offline')) : Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
+    if (path === '/api/projects') return Promise.resolve([])
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -193,6 +194,71 @@ describe('Settings > Providers Claude context trimming card', () => {
       await flushPromises()
       expect(wrapper.text()).not.toContain('Failed to load workspaces')
       expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps Overview draft visible and offers retry when a registry refresh fails', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('#workspace-name-input').setValue('personal-renamed')
+      state.failWorkspaces = true
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      await wrapper.vm.$router.push('/settings/providers')
+      await flushPromises()
+      await wrapper.vm.$router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Failed to load workspaces')
+      expect((wrapper.get('#workspace-name-input').element as HTMLInputElement).value).toBe('personal-renamed')
+      expect(wrapper.find('.workspace-discard').exists()).toBe(true)
+      state.failWorkspaces = false
+      await wrapper.get('[data-testid="retry-overview-workspaces"]').trigger('click')
+      await flushPromises()
+      expect((wrapper.get('#workspace-name-input').element as HTMLInputElement).value).toBe('personal-renamed')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves a draft separately when the active workspace is archived remotely', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      state.workspaces = {
+        ...workspaces(),
+        active: 'other',
+        primary: 'other',
+        workspaces: [{ name: 'other', vault_root: 'other/memory-vault', default_provider: 'claude', color: 'pink' }],
+      }
+      await useProjectStore().refreshWorkspaceRegistry()
+      await flushPromises()
+      const recovery = wrapper.get('[data-testid="removed-workspace-draft"]')
+      expect(recovery.text()).toContain('personal')
+      const saved = (recovery.get('textarea').element as HTMLTextAreaElement).value
+      expect(JSON.parse(saved)).toMatchObject({ name: 'personal', claude_trim: { 'tool:NotebookEdit': false } })
+      expect(wrapper.get('.trim-card').text()).toContain('Workspace: other')
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
+      await recovery.get('button').trigger('click')
+      expect(wrapper.find('[data-testid="removed-workspace-draft"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves an unsaved workspace name when its workspace disappears', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('#workspace-name-input').setValue('new-name')
+      state.workspaces = {
+        ...workspaces(),
+        active: 'other',
+        primary: 'other',
+        workspaces: [{ name: 'other', vault_root: 'other/memory-vault', default_provider: 'claude', color: 'pink' }],
+      }
+      await useProjectStore().refreshWorkspaceRegistry()
+      await flushPromises()
+      const saved = (wrapper.get('[data-testid="removed-workspace-draft"] textarea').element as HTMLTextAreaElement).value
+      expect(JSON.parse(saved)).toMatchObject({ name: 'personal', workspace_name_draft: 'new-name' })
     } finally { wrapper.unmount() }
   })
 

@@ -102,6 +102,7 @@ export function useWorkspaceAdmin(deps: {
   // `form.name`, not bound to it: `form.name` is the form's identity (baseline,
   // key, PATCH path), and changing it mid-edit would re-key the card and lose focus.
   const workspaceNameDraft = ref('')
+  const removedWorkspaceDrafts = ref<Array<{ name: string; content: string }>>([])
 
   // Shown on the Overview when a created workspace could not be opened
   // because unsaved changes to the active one were kept.
@@ -361,10 +362,22 @@ export function useWorkspaceAdmin(deps: {
   watch(
     () => projectStore.activeWorkspace,
     (next, prev) => {
-      if (prev && prev !== next) discardWorkspace(prev)
+      if (prev && prev !== next) {
+        const form = workspaceForms.value.find(f => f.name === prev)
+        const removed = !projectStore.workspaces.some(w => w.name === prev)
+        const dirty = form && (workspaceBaseline.value[prev] !== JSON.stringify(form) || workspaceNameDraft.value.trim() !== prev)
+        const savedRename = workspacesSaving.value === prev && next === workspaceNameDraft.value.trim() && next !== prev
+        if (form && removed && dirty && !savedRename) {
+          removedWorkspaceDrafts.value.push({
+            name: prev,
+            content: JSON.stringify({ ...form, name: prev, workspace_name_draft: workspaceNameDraft.value }, null, 2),
+          })
+        }
+        discardWorkspace(prev)
+      }
       workspaceNameDraft.value = next || ''
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   // A switch the user starts while the active workspace has unsaved edits asks
@@ -401,6 +414,7 @@ export function useWorkspaceAdmin(deps: {
     newWorkspaceForm,
     workspaceBaseline,
     workspaceNameDraft,
+    removedWorkspaceDrafts,
     workspaceLinkStatus,
     defaultWorkspaceProvider,
     blankWorkspaceForm,

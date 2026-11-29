@@ -9,6 +9,16 @@
       <div class="page-grid settings-grid">
       <div ref="mainEl" class="page-main settings-main">
 
+      <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
+        <p class="section-title">Unsaved changes for {{ draft.name }}</p>
+        <p class="hint" role="alert">This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.</p>
+        <label class="settings-field">
+          <span class="ws-label">Saved draft for {{ draft.name }}</span>
+          <textarea class="routine-input" rows="6" readonly :value="draft.content" />
+        </label>
+        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">Dismiss draft</button>
+      </div>
+
       <!-- HOME TAB -->
       <template v-if="currentTab === 'home'">
         <!-- Package update. The first section of General. Up to date with nothing
