@@ -84,6 +84,26 @@ describe('ProjectSidebar chat actions', () => {
     vi.restoreAllMocks()
   })
 
+  it('uses the workspace accent for Delete chat while still requiring confirmation', async () => {
+    const store = useProjectStore()
+    const deleteChat = vi.spyOn(store, 'deleteChat')
+    const wrapper = await mountSidebar()
+    await wrapper.get('[aria-label="Chat actions"]').trigger('click')
+    await flushPromises()
+    const deleteButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === 'Delete')!
+    deleteButton.click()
+    await flushPromises()
+
+    const request = pendingConfirm.value
+    request?.resolve(false)
+    expect(request?.confirmLabel).toBe('Delete chat')
+    expect(request?.destructive).toBe(false)
+    expect(request?.message).toContain('It cannot be recovered.')
+    expect(deleteChat).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('does not replace a retry created while confirmation and history loading are pending', async () => {
     const store = useProjectStore()
     const wrapper = await mountSidebar()

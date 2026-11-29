@@ -2054,7 +2054,6 @@ async function confirmDeleteChat(chatId: string) {
   if (!await askConfirm('Delete this chat permanently? It cannot be recovered.', {
     title: 'Delete chat',
     confirmLabel: 'Delete chat',
-    destructive: true,
   })) return
   try {
     await store.deleteChat(chatId)
