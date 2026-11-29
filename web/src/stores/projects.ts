@@ -2948,6 +2948,7 @@ export const useProjectStore = defineStore('projects', () => {
           const unchangedLocally = () => matches(chats.value.find(chat => chat.chat_id === id))
             && activeChatId.value !== id && besideChatId.value !== id && !mountedChats.has(id)
             && !readChatDraft(id) && !(messages.value[id]?.length)
+            && !annotations.hasStagedAttachments(id)
             && !streaming.value[id] && !projectStreaming.value[id]
           const changed = () => new Error('The unfinished chat has changed; its draft was not replaced.')
           // Yield so finally cannot run before the in-flight entry is installed.

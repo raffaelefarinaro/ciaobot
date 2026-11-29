@@ -119,6 +119,32 @@ it('never overwrites a draft added to a partial chat before retry', async () => 
   expect(post).toHaveBeenCalledTimes(1)
 })
 
+it.each(['before', 'during'])('refuses attachments staged %s validation on a previously mounted partial chat', async timing => {
+  const store = useProjectStore()
+  const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
+  post.mockResolvedValueOnce(partial)
+  const failure = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+  const options = { requireNew: true, shouldOpen: () => false }
+  await expect(store.createChat('p', partial.title, 'search draft', undefined, options)).rejects.toThrow()
+  failure.mockRestore()
+  const unmount = store.registerMountedChat('partial')
+  unmount()
+  let finish!: (value: unknown) => void
+  if (timing === 'before') store.addPendingImageRefs('partial', ['existing.png'])
+  else get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const retry = store.createChat('p', partial.title, 'search draft', undefined, options)
+  if (timing === 'during') {
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    store.addPendingImageRefs('partial', ['existing.png'])
+    finish(partial)
+  }
+  await expect(retry).rejects.toThrow('changed')
+  expect(store.pendingImagesFor('partial')).toEqual(['existing.png'])
+  expect(readChatDraft('partial')).toBe('')
+  expect(store.messages.partial).toEqual([])
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
 it.each(['active', 'mounted', 'beside'])('refuses a %s partial chat while validation is pending', async state => {
   const store = useProjectStore()
   const partial = { chat_id: 'partial', project_id: 'p', title: 'Find saved chats', created_at: 'created', session_id: '', archived: false }
