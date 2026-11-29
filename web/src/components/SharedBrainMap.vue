@@ -165,7 +165,7 @@ const connectionDescriptions = computed(() => (graph.value?.connections ?? []).f
 .shared-map-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .shared-map-header p { font-weight: 600; }
 button, summary { cursor: pointer; min-height: 44px; }
-button { color: var(--fg); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 0 var(--space-3); }
+button { color: var(--fg); background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 0 var(--space-3); }
 .shared-map-legend, .shared-map-notice { color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; }
 .shared-map-citation { display: grid; gap: var(--space-1); max-width: 42rem; color: var(--fg2); font-size: var(--text-sm); }
 .shared-map-citation select { min-height: 44px; width: 100%; color: var(--fg); background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 0 var(--space-2); }
