@@ -15,14 +15,13 @@ from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
-from ciao.shared_brain_review import ReviewRotation
 from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.schedule_dispatch import _review_managed_queue
 from ciao.web.transcript_service import _messages_from_archived_transcript
-from ciao.workspaces import acquire_workspace_registry
+from ciao.workspaces import active_registry_owner, acquire_workspace_registry
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
 from tests.test_shared_brain_graph import approved_identity
 from tests.test_workspace_archive import _app, _manager
@@ -37,6 +36,9 @@ def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from ciao.fts_search import ConnectedRegistration
+    from ciao.shared_brain_review import ReviewRotation
+
     tmp_path = tmp_path.resolve()
     install = tmp_path / "install"
     install.mkdir()
@@ -58,13 +60,16 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert not list(config.state_path.parent.glob("shared-brain-care-*.json"))
 
     def fail_capture(*args, **kwargs):
+        assert active_registry_owner(config.state_path.parent) is not None
         raise OSError("synthetic Queue write failure")
 
     with monkeypatch.context() as fault:
         fault.setattr(CaptureStore, "capture", fail_capture)
         assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "unavailable"
     checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
-    rotation = ReviewRotation(checkpoint)
+    rotation = ReviewRotation(
+        checkpoint, config=config, registration=ConnectedRegistration.capture(config.state_path.parent),
+    )
     assert rotation.receipt("clean") is None
     assert CaptureStore(config.state_path.parent, workspace).review_page() == ([], None)
 
@@ -115,7 +120,19 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert "Useful synthetic team evidence." not in request.display_prompt
     assert note.read_bytes() == source
 
+    opened_again = client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id})
+    assert opened_again.status_code == 201
+    second_chat = manager.get_chat(opened_again.json()["chat_id"])
+    assert second_chat is not None
+    manager._providers[second_chat.chat_id] = _RealPathProviderService(second_chat, script, asyncio.Event())
     note.write_text("Changed content.", encoding="utf-8")
+    stale_send = manager.start_stream(
+        second_chat.chat_id, QUEUE_DRAFT_STARTER, _memory_draft_intent="foreground",
+    )
+    frames = [frame async for frame in stale_send.subscribe()]
+    assert len(received) == 1
+    assert "captured evidence is no longer available" in repr(frames)
+
     stale = client.post(queue_path, json={"action": "stage", "capture_id": capture_id, "statement": "Reviewed."})
     assert stale.status_code == 409
     assert client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id}).status_code == 409

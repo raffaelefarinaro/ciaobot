@@ -16,7 +16,7 @@ import os
 import re
 import stat
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,7 +106,7 @@ class SourceRef(BaseModel):
     source_id: _Identity
     event_id: _Identity
     chat_id: _Identity | None = None
-    external: ExternalCareSource | None = Field(default=None, repr=False, exclude_if=lambda value: value is None)
+    external: ExternalCareSource | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def _validate_source(self) -> SourceRef:
@@ -154,18 +154,22 @@ class Capture(BaseModel):
         default=(), repr=False, max_length=_MAX_PROPOSALS,
     )
 
-    def attended_evidence(self, read_external: Callable[[SourceRef], str] | None = None) -> str:
+    @contextmanager
+    def attended_evidence(
+        self, read_external: Callable[[SourceRef], AbstractContextManager[str]] | None = None,
+    ) -> Iterator[str]:
         """Resolve an unstaged capture at the attended drafting boundary."""
         if self.status != "ready":
             raise FileNotFoundError("Captured evidence is no longer available.")
         if self.source.kind != "external_care":
-            return self.evidence
+            yield self.evidence
+            return
         if read_external is None:
             raise ReviewConflict("The linked note must be checked before it can be reviewed.")
-        evidence = read_external(self.source)
-        if not evidence.strip() or len(evidence) > _EVIDENCE_CHARS:
-            raise ReviewConflict("The linked note has no available review excerpt.")
-        return evidence
+        with read_external(self.source) as evidence:
+            if not evidence.strip() or len(evidence) > _EVIDENCE_CHARS:
+                raise ReviewConflict("The linked note has no available review excerpt.")
+            yield evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,7 +312,9 @@ class CaptureStore:
 
     @staticmethod
     def _write(directory: int, capture_id: str, row: Capture) -> None:
-        data = row.model_dump_json().encode("utf-8")
+        # Keep the established row shape for every existing source kind.
+        exclude = {"source": {"external"}} if row.source.external is None else None
+        data = row.model_dump_json(exclude=exclude).encode("utf-8")
         if len(data) > _MAX_ROW_BYTES:
             raise ValueError("Memory Queue capture exceeds the storage limit.")
         _atomic_replace(directory, f"{capture_id}.json", data)
@@ -409,7 +415,7 @@ class CaptureStore:
 
     def stage_from_capture(
         self, capture_id: str, statement: str, *,
-        read_external: Callable[[SourceRef], str] | None = None,
+        read_external: Callable[[SourceRef], AbstractContextManager[str]] | None = None,
     ) -> Proposal:
         """Stage one human-authored proposal against a saved evidence ID."""
         if _CAPTURE_ID.fullmatch(capture_id) is None:
@@ -427,15 +433,15 @@ class CaptureStore:
                 return row.proposals[0]
             if row.status != "ready" or row.evidence_observed_at is None:
                 raise ReviewConflict("Memory Queue evidence is no longer available for staging.")
-            row.attended_evidence(read_external)
-            proposal = Proposal(
-                id=f"{capture_id}:0", statement=clean, created_at=utc_time(self._clock()),
-                explicit=True, conflicting=row.conflicting,
-                last_evidence_at=row.evidence_observed_at, evidence_ids=(capture_id,),
-            )
-            self._write(directory, capture_id, row.model_copy(update={
-                "status": "proposed", "proposals": (proposal,), "evidence": "",
-            }))
+            with row.attended_evidence(read_external):
+                proposal = Proposal(
+                    id=f"{capture_id}:0", statement=clean, created_at=utc_time(self._clock()),
+                    explicit=True, conflicting=row.conflicting,
+                    last_evidence_at=row.evidence_observed_at, evidence_ids=(capture_id,),
+                )
+                self._write(directory, capture_id, row.model_copy(update={
+                    "status": "proposed", "proposals": (proposal,), "evidence": "",
+                }))
             return proposal
 
     @staticmethod

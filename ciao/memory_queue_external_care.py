@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,7 +18,7 @@ from ciao.shared_brain import MAX_BRAINS_PER_WORKSPACE
 if TYPE_CHECKING:
     from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
     from ciao.shared_brain_graph import Directory
-    from ciao.shared_brain_review import EvidenceNote, RootOpener
+    from ciao.shared_brain_review import EvidenceNote, ReviewPage, RootOpener
 
 
 def _revision(note: EvidenceNote) -> str:
@@ -26,10 +26,11 @@ def _revision(note: EvidenceNote) -> str:
     return hashlib.sha256(json.dumps(value).encode("ascii")).hexdigest()
 
 
-def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: SourceRef) -> str:
+@contextmanager
+def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: SourceRef) -> Iterator[str]:
     """Resolve an exact revision after the caller claims the workspace registry."""
     from ciao.shared_brain_graph import open_registered_brain
-    from ciao.shared_brain_review import enabled_links, read_note, rotation_key
+    from ciao.shared_brain_review import enabled_links, read_note, review_registry_guard, rotation_key
 
     locator = source.external
     if locator is None or source.workspace_lifetime_id != workspace.lifetime_id:
@@ -40,15 +41,18 @@ def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: S
     )
     if link is None:
         raise ReviewConflict("The linked source is no longer registered.")
-    try:
-        registration = ConnectedRegistration.capture(Path(config.state_path).parent)
-        with open_registered_brain(config, workspace, registration, link) as directory:
-            note = read_note(directory, locator.path)
-    except (OSError, ConnectedWorkspaceChanged, ValueError) as exc:
-        raise ReviewConflict("The sampled linked note is no longer available.") from exc
-    if _revision(note) != source.event_id:
-        raise ReviewConflict("The linked note changed since Workspace Care sampled it.")
-    return note.text
+    with ExitStack() as claim:
+        try:
+            registration = ConnectedRegistration.capture(Path(config.state_path).parent)
+            verify = claim.enter_context(review_registry_guard(config, registration))
+            with open_registered_brain(config, workspace, registration, link) as directory:
+                note = read_note(directory, locator.path)
+            verify()
+        except (OSError, ConnectedWorkspaceChanged, ValueError) as exc:
+            raise ReviewConflict("The sampled linked note is no longer available.") from exc
+        if _revision(note) != source.event_id:
+            raise ReviewConflict("The linked note changed since Workspace Care sampled it.")
+        yield note.text
 
 
 def capture_external_care(
@@ -57,17 +61,17 @@ def capture_external_care(
 ) -> dict[str, object]:
     """Acknowledge a batch only after all exact source references are durable."""
     from ciao.shared_brain_graph import open_registered_brain
-    from ciao.shared_brain_review import ReviewRotation, enabled_links, read_note, registered_rotation_keys, rotation_key
+    from ciao.shared_brain_review import (
+        ReviewRotation, enabled_links, read_note, registered_rotation_keys, review_registry_guard, rotation_key,
+    )
 
     links = enabled_links(workspace)
     if not links or not still_current():
         return {}
     runtime = Path(config.state_path).parent
     scope = hashlib.sha256(workspace.lifetime_id.encode()).hexdigest()
-    rotation = ReviewRotation(runtime / f"shared-brain-care-{scope}.json")
-    if rotation.receipt(run_id) is not None:
-        return {"external_care": "completed"}
     registration = ConnectedRegistration.capture(runtime)
+    rotation = ReviewRotation(runtime / f"shared-brain-care-{scope}.json", config=config, registration=registration)
     keys = registered_rotation_keys(workspace)
     roots: dict[str, RootOpener] = {}
     pages: list[str] = []
@@ -83,41 +87,53 @@ def capture_external_care(
         if not still_current():
             raise ReviewConflict("Workspace Care run changed.")
 
-    for link in links[:MAX_BRAINS_PER_WORKSPACE]:
-        if not still_current():
-            return {}
-        key = rotation_key(workspace.name, link)
-        open_root = partial(open_current_root, link)
-        try:
-            page = rotation.sample(key, open_root, run_id, registered_keys=keys)
-        except (OSError, ValueError):
-            unavailable += 1
-            continue
-        roots[key] = open_root
-        pages.append(page.page_id)
+    def collect(key: str, collected: list[SourceRef], page: ReviewPage) -> None:
         for note in page.notes:
             if note.text.strip():
                 locator = ExternalCareSource(link_key=key, path=note.path)
-                findings.append(SourceRef(
+                collected.append(SourceRef(
                     workspace_lifetime_id=workspace.lifetime_id, kind="external_care",
                     source_id=locator.source_id, event_id=_revision(note), external=locator,
                 ))
-    if not pages:
-        return {"external_care": "unavailable"}
+    with review_registry_guard(config, registration) as verify:
+        if rotation.receipt(run_id) is not None:
+            return {"external_care": "completed"}
+        for link in links[:MAX_BRAINS_PER_WORKSPACE]:
+            if not still_current():
+                return {}
+            key = rotation_key(workspace.name, link)
+            open_root = partial(open_current_root, link)
+            collected: list[SourceRef] = []
+            try:
+                page = rotation.sample(
+                    key, open_root, run_id, registered_keys=keys, deliver=partial(collect, key, collected),
+                )
+            except (OSError, ValueError):
+                unavailable += 1
+                continue
+            if page.unresolved:
+                return {"external_care": "unavailable"}
+            roots[key] = open_root
+            pages.append(page.page_id)
+            findings.extend(collected)
+        if not pages:
+            return {"external_care": "unavailable"}
 
-    @contextmanager
-    def publish_findings() -> Iterator[None]:
-        registration.verify()
         for source in findings:
             locator = source.external
             assert locator is not None
             with roots[locator.link_key]() as directory:
                 if _revision(read_note(directory, locator.path)) != source.event_id:
                     raise ReviewConflict("A linked note changed before capture.")
+            verify()
             store.capture(source, None, "", private=False)
-        if not still_current():
-            raise ReviewConflict("Workspace Care run changed before acknowledgement.")
-        yield
 
-    rotation.acknowledge(run_id, roots, pages, publish_guard=publish_findings)
+        @contextmanager
+        def publish_ack() -> Iterator[None]:
+            if not still_current():
+                raise ReviewConflict("Workspace Care run changed before acknowledgement.")
+            verify()
+            yield
+
+        rotation.acknowledge(run_id, roots, pages, publish_guard=publish_ack)
     return {"external_care": "partial" if unavailable else "completed"}

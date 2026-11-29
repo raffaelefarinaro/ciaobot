@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,9 @@ def partition(runtime: Path, lifetime_id: str = "work") -> Path:
 
 
 @pytest.mark.asyncio
-async def test_external_care_capture_only_resolves_at_attended_review(tmp_path: Path) -> None:
+async def test_external_care_capture_only_resolves_at_attended_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = registered_store(tmp_path)
     locator = ExternalCareSource(link_key="a" * 64, path="notes/synthetic.md")
     source = SourceRef(
@@ -46,12 +49,12 @@ async def test_external_care_capture_only_resolves_at_attended_review(tmp_path: 
     assert store.capture(source, None, "", private=False) == row
     assert await run_extraction(store, source.capture_id, {}) == "unavailable"
     assert store.get(source.capture_id).attempts == 0
-    with pytest.raises(ReviewConflict):
-        row.attended_evidence()
+    with pytest.raises(ReviewConflict), row.attended_evidence():
+        pytest.fail("External Care must not deliver without authority.")
     with pytest.raises(ReviewConflict):
         store.stage_from_capture(source.capture_id, "My proposal")
 
-    def changed_source(expected: SourceRef) -> str:
+    def changed_source(expected: SourceRef) -> AbstractContextManager[str]:
         assert expected == source
         raise ReviewConflict("The linked note changed.")
 
@@ -59,15 +62,34 @@ async def test_external_care_capture_only_resolves_at_attended_review(tmp_path: 
         store.stage_from_capture(source.capture_id, "My proposal", read_external=changed_source)
     assert store.get(source.capture_id) == row
 
-    def reviewed_source(expected: SourceRef) -> str:
-        assert expected == source
-        return "Only the checked excerpt may reach the attended review."
+    checking = False
+    excerpt = "Only the checked excerpt may reach the attended review."
 
-    assert row.attended_evidence(reviewed_source) == reviewed_source(source)
-    proposal = store.stage_from_capture(source.capture_id, "My proposal", read_external=reviewed_source)
+    @contextmanager
+    def reviewed_source(expected: SourceRef):
+        nonlocal checking
+        assert expected == source
+        checking = True
+        try:
+            yield excerpt
+        finally:
+            checking = False
+
+    with row.attended_evidence(reviewed_source) as evidence:
+        assert evidence == excerpt and checking
+
+    write = CaptureStore._write
+
+    def guarded_write(*args):
+        assert checking
+        return write(*args)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(CaptureStore, "_write", staticmethod(guarded_write))
+        proposal = store.stage_from_capture(source.capture_id, "My proposal", read_external=reviewed_source)
     assert proposal.evidence_ids == (source.capture_id,)
     persisted = (partition(tmp_path) / f"{source.capture_id}.json").read_text()
-    assert reviewed_source(source) not in persisted
+    assert excerpt not in persisted
     assert proposal.status == "pending"
     approved = store.review(proposal.id, expected_revision=proposal.revision, action="approve")
     assert approved.status == "approved_unapplied"

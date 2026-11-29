@@ -20,7 +20,7 @@ from ciao.memory_queue_capture import (
     run_extraction,
 )
 from ciao.memory_queue_external_care import read_external_care
-from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current
+from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ QUEUE_DRAFT_STARTER = (
 @contextmanager
 def registered_queue(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator[CaptureStore]:
     """Keep registry ownership ahead of the partition lock on reads and writes."""
-    with acquire_workspace_registry(config) as owner:
+    with acquire_workspace_registry(config) as owner, registry_owner_scope(owner):
         ensure_registry_current(config)
         current = config.workspace(workspace.name)
         if (
@@ -81,7 +81,8 @@ def read_draft_evidence(config: CiaoConfig, workspace: WorkspaceConfig, capture_
     """Read only still-available, unstaged evidence for an attended chat draft."""
     with registered_queue(config, workspace) as store:
         capture = store.get(capture_id)
-        return capture.attended_evidence(partial(read_external_care, config, workspace))
+        with capture.attended_evidence(partial(read_external_care, config, workspace)) as evidence:
+            return evidence
 
 
 async def draft_captured_event(
