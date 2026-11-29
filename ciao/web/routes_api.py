@@ -2709,6 +2709,7 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
             return JSONResponse({"error": "prompt is required"}, status_code=400)
         images = [str(x) for x in body.get("images", []) if str(x)]
         chat = pcm.set_chat_retry(chat_id, prompt, image_refs=images, reason="manual",
+                                  _prompt_parts=(("", prompt.strip()),),
                                   **({"require_empty": True} if body.get("require_empty") is True else {}))
         if chat is None and body.get("require_empty") is True and pcm.get_chat(chat_id) is not None:
             return JSONResponse({"error": "retry slot is not empty or unavailable"}, status_code=409)

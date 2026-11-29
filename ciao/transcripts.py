@@ -1227,7 +1227,10 @@ _ARCHIVE_EFFECTIVE_MODEL_RE = re.compile(r"^- Effective model:\s*(.*)$")
 _ARCHIVE_FOREGROUND_ORIGIN = "- Foreground origin: "
 # Engine-authored wakes and inputs with no provable human provenance.
 # An excluded turn can still carry separately verified human parts.
-_ARCHIVE_FOREGROUND_NOTICES = frozenset({"background_run", "chat_action", "cli_task_wake", "loop_stop", "excluded"})
+_ARCHIVE_FOREGROUND_NOTICES = frozenset({
+    "background_run", "chat_action", "cli_task_wake", "loop_stop", "restart_resume", "reload",
+    "retry", "excluded",
+})
 
 
 def _text_block(body: str) -> list[str]:

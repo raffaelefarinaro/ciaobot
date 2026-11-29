@@ -159,7 +159,7 @@ class _AdmissionSnapshot:
     """Only fields staged by synchronous turn admission, preserving identities."""
 
     _target_fields = (
-        "retry_status", "retry_prompt", "retry_image_refs", "retry_next_at",
+        "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
         "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
         "retry_unattended", "pending_question", "pending_permission", "last_error",
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
@@ -306,6 +306,7 @@ from ciao.models import (
     StreamEvent,
     PromptParts,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 from ciao.os_support.files import open_fd, publish_new_from_fd, write_all
 from ciao.os_support.locks import lock_exclusive, unlock
@@ -363,6 +364,7 @@ from ciao.web.chat_broker import (
     edit_pending_list,
     excludes_queue_evidence,
     queued_prompt_parts,
+    transcript_input_origin,
     remove_pending_list,
     take_pending_list,
     reorder_pending_list,
@@ -533,6 +535,7 @@ def _drop_retired_retry(cd: dict) -> dict:
         **cd,
         "retry_status": "",
         "retry_prompt": "",
+        "retry_prompt_parts": {},
         "retry_image_refs": [],
         "retry_next_at": "",
         "retry_kind": "",
@@ -551,6 +554,15 @@ def _literal_schedule_id(chat_id: str, row: dict[str, Any]) -> str:
               "retry_unattended", "session_id")
     data = json.dumps([chat_id, *(row.get(key) for key in fields)], sort_keys=True, default=str)
     return "legacy-" + uuid.uuid5(uuid.NAMESPACE_URL, data).hex
+
+
+def _stored_retry_prompt_parts(row: dict[str, Any]) -> PromptParts:
+    """Restore provenance only for the saved retry it was recorded with."""
+    record = row.get("retry_prompt_parts")
+    schedule_id = row.get("retry_schedule_id")
+    if not schedule_id or not isinstance(record, dict) or record.get("schedule_id") != schedule_id:
+        return ()
+    return verified_prompt_parts(record.get("parts"), str(row.get("retry_prompt") or ""))
 
 
 def _recovery_state(marker: object) -> str:
@@ -1094,6 +1106,7 @@ class ChatInfo:
     # archived/deleted.
     retry_status: str = ""
     retry_prompt: str = ""
+    retry_prompt_parts: PromptParts = ()
     retry_image_refs: list[str] = field(default_factory=list)
     retry_next_at: str = ""
     retry_last_error: str = ""
@@ -1742,6 +1755,7 @@ class ProjectChatManager:
                 archive_path=cd.get("archive_path", ""),
                 retry_status=cd.get("retry_status", "") if cd.get("retry_status", "") in _RETRY_STATUSES else "",
                 retry_prompt=cd.get("retry_prompt", ""),
+                retry_prompt_parts=_stored_retry_prompt_parts(cd),
                 retry_image_refs=list(cd.get("retry_image_refs", [])),
                 retry_next_at=_load_retry_timing(cd)[0],
                 retry_last_error=cd.get("retry_last_error", ""),
@@ -1886,6 +1900,10 @@ class ProjectChatManager:
                     "archive_path": c.archive_path,
                     "retry_status": c.retry_status,
                     "retry_prompt": c.retry_prompt,
+                    "retry_prompt_parts": ({
+                        "schedule_id": c.retry_schedule_id,
+                        "parts": [list(part) for part in c.retry_prompt_parts],
+                    } if c.retry_prompt_parts else {}),
                     "retry_image_refs": c.retry_image_refs,
                     "retry_next_at": c.retry_next_at,
                     "retry_last_error": c.retry_last_error,
@@ -2257,7 +2275,7 @@ class ProjectChatManager:
                 ),
             }
             if _empty_retry:
-                fields = ("retry_status", "retry_prompt", "retry_image_refs", "retry_last_error",
+                fields = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error",
                           "retry_interval_seconds", "retry_unattended", "retry_recovery",
                           "retry_next_at", "retry_kind", "retry_attempts", "retry_schedule_id")
                 source = current["chats"][_empty_retry]
@@ -2274,6 +2292,7 @@ class ProjectChatManager:
                         and isinstance(marker, dict) and marker.get("mode") == "continue"):
                     cleared = {
                         "retry_status": "stopped", "retry_prompt": "", "retry_image_refs": [],
+                        "retry_prompt_parts": {},
                         "retry_next_at": "", "retry_last_error": "", "retry_attempts": 0,
                         "retry_kind": "", "retry_interval_seconds": _RETRY_INTERVAL_SECONDS,
                         "retry_unattended": False, "retry_recovery": "", "retry_schedule_id": "",
@@ -5073,6 +5092,8 @@ class ProjectChatManager:
             foreground_origin = turn["foreground_origin"]
             inputs = []
             for role, content in turn["inputs"]:
+                if foreground_origin == "reload":
+                    continue  # The hidden continuation owns no registry turn.
                 if (role == "user" and foreground_origin != "excluded") or (role == "system" and foreground_origin):
                     content = cli_envelopes.strip_injected_context(content)
                 if not content.strip() or (role == "user" and cli_envelopes.is_hidden_continuation(content)):
@@ -7652,6 +7673,7 @@ class ProjectChatManager:
         ]
         origin = shared_origin(selected)
         evidence_excluded = any(excludes_queue_evidence(e) for e in selected)
+        parts = queued_prompt_parts(selected) if evidence_excluded and origin in {"", "retry"} else ()
         if not text and not images:
             return False  # nothing to send (images gone): entries stay waiting
         send_ids = [
@@ -7683,7 +7705,7 @@ class ProjectChatManager:
         try:
             stream = self.start_stream(
                 chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
-                _archive_prompt_parts=queued_prompt_parts(selected) if evidence_excluded and not origin else (),
+                _archive_prompt_parts=parts,
             )
         except BaseException:
             # The turn did not start: the entries are still waiting.
@@ -8096,6 +8118,12 @@ class ProjectChatManager:
         else:
             prompt = current_prompt
             image_refs = self._image_refs(current_images)
+        prompt_parts: PromptParts = ()
+        if not (resume_continue or unattended):
+            clean_prompt = prompt.strip()
+            prompt_parts = verified_prompt_parts(stream.archive_prompt_parts, clean_prompt)
+            if not prompt_parts and clean_prompt:
+                prompt_parts = ((stream.foreground_origin, clean_prompt),)
         if kind in {"connection", "auth"}:
             interval = _RETRY_CONNECTION_INTERVAL_SECONDS
         else:
@@ -8114,6 +8142,7 @@ class ProjectChatManager:
             interval_seconds=interval,
             unattended=unattended,
             _owner=stream,
+            _prompt_parts=prompt_parts,
         )
         if armed is None:
             return False
@@ -8348,6 +8377,7 @@ class ProjectChatManager:
             if claim and (claim != _abandoned_claim or not _recovery_claim_abandoned(marker)):
                 return False
             cleared = {"retry_status": "stopped", "retry_prompt": "", "retry_image_refs": [],
+                       "retry_prompt_parts": {},
                        "retry_next_at": "", "retry_last_error": "", "retry_attempts": 0,
                        "retry_kind": "", "retry_interval_seconds": _RETRY_INTERVAL_SECONDS,
                        "retry_unattended": False, "retry_recovery": ""}
@@ -8386,12 +8416,13 @@ class ProjectChatManager:
                 or chat.failure_id != failure_id
                 or chat.retry_status == "pending" or self._broker.get(chat_id) is not None):
             return False
-        fields = ("retry_status", "retry_prompt", "retry_image_refs", "retry_last_error",
+        fields = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error",
                   "retry_interval_seconds", "retry_unattended", "retry_next_at", "retry_kind",
                   "retry_attempts", "retry_recovery", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in fields}
         chat.retry_status = "pending"
         chat.retry_prompt = _RESUME_CONTINUE_PROMPT
+        chat.retry_prompt_parts = ()
         chat.retry_image_refs = []
         chat.retry_last_error = last_error
         chat.retry_interval_seconds = _RETRY_INTERVAL_SECONDS
@@ -8433,6 +8464,7 @@ class ProjectChatManager:
         unattended: bool = False,
         _owner: ChatStream | None = None,
         _network: bool = False,
+        _prompt_parts: PromptParts = (),
         require_empty: bool = False,
     ) -> ChatInfo | None:
         """Mark a chat turn for deferred retry, hourly unless told otherwise.
@@ -8449,7 +8481,7 @@ class ProjectChatManager:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
             return None
-        names = ("retry_status", "retry_prompt", "retry_image_refs", "retry_last_error", "retry_interval_seconds",
+        names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error", "retry_interval_seconds",
                  "retry_unattended", "retry_recovery", "retry_next_at", "retry_kind", "retry_attempts", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in names}
         if _owner is not None:
@@ -8461,6 +8493,7 @@ class ProjectChatManager:
                 chat.retry_attempts = 0
         chat.retry_status = "pending"
         chat.retry_prompt = clean_prompt
+        chat.retry_prompt_parts = verified_prompt_parts(_prompt_parts, clean_prompt) if not unattended else ()
         chat.retry_image_refs = list(image_refs or [])
         chat.retry_last_error = reason
         chat.retry_interval_seconds = interval_seconds
@@ -8507,10 +8540,11 @@ class ProjectChatManager:
             if not observed_id or not self.stop_recovery(chat_id, observed_id):
                 raise ValueError("recovery is in flight or changed")
             return chat
-        names = ("retry_status", "retry_prompt", "retry_image_refs", "retry_next_at", "retry_last_error",
+        names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at", "retry_last_error",
                  "retry_attempts", "retry_kind", "retry_interval_seconds", "retry_unattended", "retry_recovery", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in names}
         chat.retry_status, chat.retry_prompt, chat.retry_image_refs = "stopped", "", []
+        chat.retry_prompt_parts = ()
         chat.retry_next_at, chat.retry_last_error, chat.retry_attempts = "", "", 0
         chat.retry_kind, chat.retry_interval_seconds, chat.retry_unattended, chat.retry_recovery = "", _RETRY_INTERVAL_SECONDS, False, ""
         chat.retry_schedule_id = ""
@@ -8546,8 +8580,10 @@ class ProjectChatManager:
             return "not_found"
         live = self._broker.get(chat_id)
         text = (prompt or "").strip()
+        prompt_parts: PromptParts = ()
         if not text and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND:
             text = chat.retry_prompt
+            prompt_parts = chat.retry_prompt_parts
         if not text and live is not None and not live.background:
             text = (live.prompt_text or "").strip()
         if not text:
@@ -8565,6 +8601,7 @@ class ProjectChatManager:
             reason=_NETWORK_RETRY_REASON,
             interval_seconds=_network_retry_interval(chat.retry_attempts),
             _network=True,
+            _prompt_parts=prompt_parts,
         )
         if armed is None:
             return "no_prompt"
@@ -8623,6 +8660,7 @@ class ProjectChatManager:
         if self._broker.get(chat_id) is not None:
             return None
         retry_prompt = chat.retry_prompt
+        retry_parts = verified_prompt_parts(chat.retry_prompt_parts, retry_prompt)
         retry_unattended = chat.retry_unattended
         network = chat.retry_kind == _NETWORK_RETRY_KIND
         if network and chat.retry_attempts >= _MAX_NETWORK_RETRIES:
@@ -8693,6 +8731,7 @@ class ProjectChatManager:
             return self.start_stream(
                 chat_id, retry_prompt, images=images or None, is_retry=True,
                 unattended=network or retry_unattended, origin="retry",
+                _archive_prompt_parts=retry_parts,
             )
         except Exception:
             if firing_expected is not None:
@@ -8779,7 +8818,7 @@ class ProjectChatManager:
         before = {
             name: copy.deepcopy(getattr(chat, name))
             for name in (
-                "retry_status", "retry_prompt", "retry_image_refs", "retry_next_at",
+                "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
                 "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
                 "retry_unattended", "retry_recovery", "retry_schedule_id",
             )
@@ -8813,6 +8852,7 @@ class ProjectChatManager:
     def _reset_chat_retry_fields(self, chat: ChatInfo, *, status: str = "") -> None:
         chat.retry_status = status
         chat.retry_prompt = ""
+        chat.retry_prompt_parts = ()
         chat.retry_image_refs = []
         chat.retry_next_at = ""
         chat.retry_last_error = ""
@@ -9099,7 +9139,7 @@ class ProjectChatManager:
         if _memory_pass_dispatch and (compact or chat_meta is None):
             raise ValueError("Only a queued memory pass may be dispatched")
         stream = ChatStream(prompt_text=prompt)
-        stream.foreground_origin = origin or ("excluded" if _evidence_excluded or unattended else "")
+        stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         stream.archive_prompt_parts = _archive_prompt_parts
         stream.care_dispatch_token = _care_dispatch_token
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
@@ -10239,6 +10279,10 @@ class ProjectChatManager:
             # fail and overwrite the pending retry's prompt, losing the original
             # request and every earlier wake. Ride along on the retry instead.
             self._advance_retry_generation(chat.chat_id)
+            parts = verified_prompt_parts(chat.retry_prompt_parts, chat.retry_prompt)
+            if not parts and chat.retry_prompt:
+                parts = (("excluded", chat.retry_prompt),)
+            chat.retry_prompt_parts = (*parts, (origin, prompt))
             chat.retry_prompt = f"{chat.retry_prompt}\n\n{prompt}" if chat.retry_prompt else prompt
             self._save()
             self._publish_retry(chat)

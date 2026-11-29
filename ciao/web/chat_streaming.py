@@ -68,6 +68,7 @@ from ciao.web.chat_broker import (
     apply_file_touches_to_payload,
     event_to_json,
     excludes_queue_evidence,
+    transcript_input_origin,
     public_queue,
 )
 from ciao.web.file_snapshots import SnapshotStore
@@ -1364,7 +1365,7 @@ class ChatStreaming:
                 current_prompt = combined_text
                 current_images = merged_images or None
                 current_turn_index = turn_index2
-                current_origin = turn_origin or ("excluded" if excludes_queue_evidence(next_pending) else "")
+                current_origin = transcript_input_origin(turn_origin, excluded=excludes_queue_evidence(next_pending))
                 stream.foreground_origin = current_origin
                 stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
                 compact = False

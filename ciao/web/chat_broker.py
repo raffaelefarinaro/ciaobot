@@ -135,6 +135,13 @@ def excludes_queue_evidence(entry: dict) -> bool:
     return bool(entry.get("origin")) or entry.get("evidence_excluded") is not False
 
 
+def transcript_input_origin(origin: str, *, excluded: bool) -> str:
+    """A Retry card describes delivery, not who authored the saved input."""
+    if origin == "retry":
+        return "excluded"
+    return origin or ("excluded" if excluded else "")
+
+
 def queued_prompt_parts(entries: list[dict]) -> PromptParts:
     """Preserve the exact parked send boundaries, including unknown legacy entries."""
     parts: list[tuple[str, str]] = []

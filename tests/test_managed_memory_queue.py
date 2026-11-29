@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -369,6 +370,107 @@ async def test_foreground_wake_archive_memory_pass_requires_a_human_turn(
     assert rows[-2]["turn_index"] == int(with_human)
     if with_human:
         assert rows[0]["turn_index"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [
+    "wake-only", "human-with-wake", "human-only", "legacy-mixed", "stale-proof", "human-rearmed",
+])
+async def test_reloaded_retry_archives_only_proven_human_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    from ciao.transcripts import parse_archive_turns
+    from ciao.web import memory_pass
+
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
+    _, config, manager, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    human = "Keep the actual human release decision.\n\n### Notice\n\nLiteral heading."
+    wake = "ENGINE_WAKE_PAYLOAD"
+    first = "Continue the background work." if kind == "wake-only" else human
+    if kind == "wake-only":
+        assert manager.set_chat_retry(chat.chat_id, first, reason="mcp") is not None
+    else:
+        app = create_app(config)
+        app.state.project_chat_manager = manager
+        client = TestClient(app)
+        assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+        result = client.post(f"/api/chats/{chat.chat_id}/retry", json={"action": "set", "prompt": first})
+        assert result.status_code == 200
+        manager = _manager(tmp_path, config)
+        chat = manager.get_chat(chat.chat_id)
+        assert chat is not None
+        monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    original = first
+    if kind != "human-only":
+        assert manager._deliver_wake(chat, wake, count=1, origin="cli_task_wake") == "deferred"
+        original += f"\n\n{wake}"
+    if kind in {"legacy-mixed", "stale-proof"}:
+        path = manager._path
+        assert path is not None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        row = data["chats"][chat.chat_id]
+        if kind == "legacy-mixed":
+            row.pop("retry_prompt_parts", None)
+        else:
+            row["retry_prompt_parts"]["schedule_id"] = "a-different-retry"
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    manager = attach_stub_mcp(_manager(tmp_path, config))
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    chat = manager.get_chat(chat.chat_id)
+    assert chat is not None
+    queued = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
+    seen = []
+
+    async def script(request):
+        seen.append(request.display_prompt.removeprefix(request.injected_context_prefix))
+        if kind == "human-rearmed" and len(seen) == 1:
+            yield ResultEvent(type="result", result="API Error: Unable to connect to API (ENOTFOUND)",
+                              is_error=True, session_id="retried-fixture")
+            return
+        yield ResultEvent(type="result", result="Checked.", session_id="retried-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    stream = manager.try_chat_retry_now(chat.chat_id)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+    assert seen == [original]
+    if kind == "human-rearmed":
+        assert chat.retry_status == "pending"
+        another_wake = "SECOND_ENGINE_WAKE"
+        assert manager._deliver_wake(chat, another_wake, count=1, origin="chat_action") == "deferred"
+        stream = manager.try_chat_retry_now(chat.chat_id)
+        assert stream is not None
+        async for _ in stream.subscribe():
+            pass
+        assert seen == [original, f"{original}\n\n{another_wake}"]
+
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None and archive.path is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    human_inputs = [human] if kind in {"human-with-wake", "human-only", "human-rearmed"} else []
+    if kind == "human-rearmed":
+        human_inputs.append(human)
+    expected = "\n\n".join(human_inputs)
+    assert archive.queue_evidence == expected
+    assert queued == ([archive.path] if expected else [])
+    turns = parse_archive_turns(archive.path.read_text(encoding="utf-8"))
+    assert [turn["user"] for turn in turns if turn["user"] is not None] == human_inputs
+    if kind != "human-only":
+        assert all(wake in turn["notice"] for turn in turns)
+    if kind == "human-rearmed":
+        assert another_wake in turns[-1]["notice"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    assert [capture["evidence"] for capture in captures] == ([expected] if expected else [])
 
 
 @pytest.mark.asyncio
