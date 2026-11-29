@@ -163,6 +163,69 @@ async def test_run_oneshot_dispatches_acp_descriptor(monkeypatch, tmp_path: Path
     assert any(call["method"] == "session/new" for call in read_calls(calls))
 
 
+@pytest.mark.parametrize("case", ["unoffered", "unadvertised", "rejected", "unconfirmed"])
+@pytest.mark.asyncio
+async def test_strict_oneshot_never_sends_evidence_on_the_adapter_default(
+    monkeypatch, tmp_path: Path, case: str,
+) -> None:
+    model_id = "vendor/selected"
+    model_options = ["vendor/default"]
+    if case in {"rejected", "unconfirmed"}:
+        model_options.append(model_id)
+    options = [{**_OPTIONS[0], "currentValue": "plan"}]
+    if case != "unadvertised":
+        options.append({
+            "id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "vendor/default",
+            "options": [{"value": value, "name": value} for value in model_options],
+        })
+    calls = _install(
+        monkeypatch, tmp_path, config_options=options,
+        config_error="selection rejected" if case == "rejected" else "",
+        prompts=[{"steps": [{"update": _TEXT}]}],
+    )
+
+    with pytest.raises(OneShotError, match="Could not confirm the selected model") as raised:
+        await run_oneshot(
+            "private evidence", system_prompt="Extract proposals", model=model_id,
+            provider="fake", require_selected_model=True,
+        )
+
+    assert not raised.value.transient
+    assert not any(call["method"] == "session/prompt" for call in read_calls(calls))
+
+
+@pytest.mark.asyncio
+async def test_strict_oneshot_sends_evidence_when_the_selected_model_is_confirmed(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    model_id = "vendor/selected"
+    model_option = {
+        "id": "model", "name": "Model", "category": "model", "type": "select",
+        "currentValue": "vendor/default",
+        "options": [{"value": v, "name": v} for v in ("vendor/default", model_id)],
+    }
+    calls = _install(
+        monkeypatch, tmp_path,
+        config_options=[model_option, *_OPTIONS],
+        config_set_response=[{**model_option, "currentValue": model_id}, *_OPTIONS],
+        prompts=[{"steps": [{"update": _TEXT}]}],
+    )
+
+    assert await run_oneshot(
+        "private evidence", system_prompt="Extract proposals", model=model_id,
+        provider="fake", require_selected_model=True,
+    ) == "PONG"
+    wire_calls = read_calls(calls)
+    model_set = next(
+        index for index, call in enumerate(wire_calls)
+        if call["method"] == "session/set_config_option" and call["params"]["configId"] == "model"
+    )
+    prompt_sent = next(index for index, call in enumerate(wire_calls) if call["method"] == "session/prompt")
+    assert wire_calls[model_set]["params"]["value"] == model_id
+    assert model_set < prompt_sent
+
+
 
 @pytest.mark.asyncio
 async def test_oneshot_cleanup_failure_does_not_replace_the_reply(

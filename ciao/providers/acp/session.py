@@ -171,6 +171,10 @@ class ModeNotApplied(Exception):
         self.mode = mode
 
 
+class ModelNotConfirmed(Exception):
+    """The adapter did not confirm the selected model before the prompt."""
+
+
 def _update_body(update: Mapping[str, Any]) -> dict[str, Any]:
     inner = update.get("update")
     if (
@@ -730,7 +734,10 @@ class AcpSession:
                 self._journal_event(event)
         flush()
 
-    async def apply(self, *, mode: BridgeMode, model: str, thinking: str) -> list[StreamEvent]:
+    async def apply(
+        self, *, mode: BridgeMode, model: str, thinking: str,
+        require_selected_model: bool = False,
+    ) -> list[StreamEvent]:
         """Hold the agent at the chat's mode, model and thinking level before a turn.
 
         A mode other than ``bypass`` is fail-closed: when the agent offers no value for it,
@@ -750,7 +757,7 @@ class AcpSession:
                 ))
                 continue
             events.extend(await self._set_option(choice.config_id, picked, strict=strict))
-        if model:
+        if model or require_selected_model:
             # The model is set exactly when the agent offers it. A bare tier name (opus) is the
             # one alias mapped: to the offered model that has that word. Anything else is not
             # guessed at and not sent, so the agent keeps its default; one status line per
@@ -758,7 +765,11 @@ class AcpSession:
             offered = self._offered(self.spec.model_config_id)
             target = model if model in offered else resolve_tier(model, offered)
             if target is not None:
-                events.extend(await self._set_option(self.spec.model_config_id, target))
+                events.extend(await self._set_option(
+                    self.spec.model_config_id, target, confirm_model=require_selected_model,
+                ))
+            elif require_selected_model:
+                raise ModelNotConfirmed()
             elif offered and not self._model_reported:
                 self._model_reported = True
                 events.append(SystemStatusEvent(
@@ -771,16 +782,27 @@ class AcpSession:
                 events.extend(await self._set_option(self.spec.thought_config_id, thinking))
         return events
 
-    async def _set_option(self, config_id: str, value: str, *, strict: bool = False) -> list[StreamEvent]:
-        if self._normalizer.current_values.get(config_id) == value:
+    async def _set_option(
+        self, config_id: str, value: str, *, strict: bool = False, confirm_model: bool = False,
+    ) -> list[StreamEvent]:
+        if not confirm_model and self._normalizer.current_values.get(config_id) == value:
             return []
         failed = False
+        response = None
         try:
-            await self._connection.conn.set_config_option(config_id, self.session_id, value)
+            response = await self._connection.conn.set_config_option(config_id, self.session_id, value)
         except RequestError as exc:
             # The adapter's error text can carry paths and settings, so only its type is logged.
             logger.warning("%s could not set %s (%s).", self.spec.id, config_id, type(exc).__name__)
             failed = True
+        if confirm_model:
+            reported = [
+                option.get("currentValue")
+                for option in _config_options(response)
+                if option.get("id") == config_id
+            ]
+            if reported != [value]:
+                raise ModelNotConfirmed()
         # Raised outside the handler: no adapter exception is chained to the turn's error.
         if failed:
             if strict:

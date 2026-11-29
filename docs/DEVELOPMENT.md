@@ -757,6 +757,11 @@ applies to every provider and caller: a prompt asking for JSON does not
 establish a schema contract. Handle malformed JSON and JSON with the wrong
 shape through the caller's failure path.
 
+One-shot plan mode and an empty working directory do not establish a
+tool-free session. `require_selected_model=True` refuses to send the prompt
+if the adapter cannot confirm the requested model (including resolution of
+a supported tier alias); it does not change tool availability.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the
