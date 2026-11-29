@@ -125,7 +125,7 @@ def read_excerpt(path: Path | None) -> Excerpt | None:
     users = [
         turn["user"]
         for turn in parse_archive_turns(text)
-        if turn.get("notice") is None and isinstance(turn.get("user"), str)
+        if isinstance(turn.get("user"), str)
         and turn["user"].strip() and not is_unattended_turn(turn["user"])
     ]
     if not users:

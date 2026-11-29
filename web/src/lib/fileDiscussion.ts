@@ -39,14 +39,17 @@ export interface FileDiscussionOptions {
    * work discussed in a personal chat is read against the wrong vault.
    */
   workspace?: string
+  /** Cancel navigation if the initiating context changed during an async step. */
+  stillCurrent?: () => boolean
 }
 
 /** The chat that was opened, or null when it could not be (a toast says why). */
 export async function startFileDiscussion(
   store: ProjectStore,
-  { path, seed, title, workspace }: FileDiscussionOptions,
+  { path, seed, title, workspace, stillCurrent }: FileDiscussionOptions,
 ): Promise<ChatInfo | null> {
   if (!path) return null
+  if (stillCurrent && !stillCurrent()) return null
   const target = workspace || store.activeWorkspace
   // Resolved through the store's own lookup rather than a fourth copy of the
   // `is_auto && name === 'General'` predicate, and resolved BEFORE the switch:
@@ -66,10 +69,12 @@ export async function startFileDiscussion(
     try {
       identity = (await api.get<{ path: string }>(`/api/workspace-file-path?path=${encodeURIComponent(path)}`)).path
     } catch (e) {
+      if (stillCurrent && !stillCurrent()) return null
       store.pushErrorToast('Could not start discussion', e instanceof Error ? e.message : String(e))
       return null
     }
   }
+  if (stillCurrent && !stillCurrent()) return null
   // Read after the await: the user may have switched workspace or chat meanwhile.
   const previous = store.activeWorkspace
   const previousChatId = store.activeChatId
@@ -77,6 +82,7 @@ export async function startFileDiscussion(
     try {
       // A declined settings guard is the user's own Cancel: no chat, no toast.
       if ((await store.switchWorkspace(target)) === false) return null
+      if (stillCurrent && !stillCurrent()) return null
     } catch (e) {
       // Inside the guard, not above it: the contract is "the chat, or null and
       // a toast", and `switchWorkspace` can reject on its own (it awaits a
@@ -96,15 +102,16 @@ export async function startFileDiscussion(
   const pending = store.fileComments[path] ?? []
   const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
   try {
-    const chat = await store.createChat(
-      general.project_id,
-      title || `Discuss ${path.split('/').pop() || path}`,
-      draft,
-    )
+    const chatTitle = title || `Discuss ${path.split('/').pop() || path}`
+    const chat = stillCurrent
+      ? await store.createChat(general.project_id, chatTitle, draft, undefined, { shouldOpen: stillCurrent })
+      : await store.createChat(general.project_id, chatTitle, draft)
+    if (stillCurrent && !stillCurrent()) return null
     // Pin it so the chat opens split-view with the file itself visible.
-    if (identity) await store.pinFile(chat.chat_id, identity)
+    if (identity && (!stillCurrent || stillCurrent())) await store.pinFile(chat.chat_id, identity)
     return chat
   } catch (e) {
+    if (stillCurrent && !stillCurrent()) return null
     // The switch is committed before the POST, so a rejected creation would
     // otherwise leave the app scoped to a workspace the user never asked for,
     // with nothing to show for the click but a toast. Putting the workspace

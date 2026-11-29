@@ -321,7 +321,8 @@ class _FakePCM:
         self.chats.append(chat)
         return chat
 
-    def start_stream(self, chat_id, prompt, images=None):
+    def start_stream(self, chat_id, prompt, images=None, *, _evidence_excluded=False):
+        assert _evidence_excluded
         self.streamed = {"chat_id": chat_id, "prompt": prompt}
         self.sent.append(self.streamed)
         return SimpleNamespace()

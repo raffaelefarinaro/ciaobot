@@ -1997,10 +1997,10 @@ class CiaoControlPlane:
             result["requested_mode"] = requested_mode
         text = (prompt or "").strip()
         if text:
-            if self.pcm.queue_message(chat.chat_id, text):
+            if self.pcm.queue_message(chat.chat_id, text, _evidence_excluded=True):
                 result["send_status"] = "queued"
             else:
-                self.pcm.start_stream(chat.chat_id, text)
+                self.pcm.start_stream(chat.chat_id, text, _evidence_excluded=True)
                 result["send_status"] = "started"
         return _ok(result)
 
@@ -2064,9 +2064,9 @@ class CiaoControlPlane:
         text = prompt.strip()
         if not text:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
-        if self.pcm.queue_message(chat_id, text):
+        if self.pcm.queue_message(chat_id, text, _evidence_excluded=True):
             return _ok({"chat_id": chat_id, "status": "queued"})
-        self.pcm.start_stream(chat_id, text)
+        self.pcm.start_stream(chat_id, text, _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
 
     def chat_needs_action(
@@ -2650,18 +2650,35 @@ class CiaoControlPlane:
                 planned[key] = self._task_project(workspace, str(value)) if value else None
             else:
                 planned[key] = value
-        document = self._task_call(
-            workspace,
-            lambda store: store.update(
-                str(task_id or "").strip(),
+        clean_id = str(task_id or "").strip()
+        capture_workspace = self.config.workspace(workspace) if planned.get("status") == "done" else None
+
+        def update(store: TaskBoardStore) -> tuple[TaskDocument, bool]:
+            closing = (
+                capture_workspace is not None and capture_workspace._lifetime_persisted
+                and store.get(clean_id).record.status != "done"
+            )
+            written = store.update(
+                clean_id,
                 expected_revision=str(expected_revision or ""),
                 changes=planned,
                 body=body,
                 actor=actor,
                 resolution=resolution,
                 placement=planned_placement,
-            ),
-        )
+            )
+            return written, closing
+
+        document, closing = self._task_call(workspace, update)
+        if closing and document.record.status == "done":
+            completion = _latest_completion(document.body)
+            if completion is not None:
+                from ciao.memory_queue_intake import capture_event
+
+                capture_event(
+                    self.config, capture_workspace, "task_completion", document.record.id, completion.id,
+                    completion.resolution, private=actor != "user",
+                )
         return self._task_with_attempt(workspace, document, include_body=True)
 
     def _check_resolution_target(

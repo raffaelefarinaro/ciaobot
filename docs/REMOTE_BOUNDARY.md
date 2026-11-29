@@ -106,6 +106,11 @@ carried by the session.
   An SSH local forward counts as the host; that caller can already read `.env`.
   Any password change re-keys the session signer, so every other device is
   signed out and must sign in with the new password.
+- The `create_note` action on `POST /api/memory/managed-queue` requires
+  both the signed session and `host_browser_request`. Queue reads and review
+  decisions still use the normal session boundary. Its GET response reports
+  `note_creation_on_host` so the PWA can hide creation and recovery controls
+  for remote callers.
 - The browser terminal's grant (`ciao_terminal`) is revoked by the auth
   actions, and it is revoked by the *bearer*, never by the session. A
   `POST /api/auth/logout` revokes the grant that request presents and

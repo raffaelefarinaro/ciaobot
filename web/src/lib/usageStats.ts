@@ -43,6 +43,7 @@ export interface UsageStats {
   projects: UsageProject[]
   hours: Array<number | null> // always length 24
   models: UsageModel[]
+  managed_note_count: number | null
 }
 
 const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
@@ -70,6 +71,7 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
     today: pick(o.today, TODAY_KEYS),
     totals: pick(o.totals, COUNT_KEYS),
     previous: pick(o.previous, COUNT_KEYS),
+    managed_note_count: num(obj(o.managed_notes).user),
     daily_messages: list(o.daily_messages).map(obj)
       .filter(d => typeof d.date === 'string' && DATE_RE.test(d.date))
       .map(d => ({ date: d.date as string, count: num(d.count) })),

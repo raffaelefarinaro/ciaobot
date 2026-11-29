@@ -14,6 +14,7 @@ manager still patch the code that executes.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -46,6 +47,7 @@ from ciao.models import (
     SystemStatusEvent,
     ThinkingEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 from ciao.provider_service import ProviderService, capabilities_for
 from ciao.providers.connect_errors import annotate_reauth
@@ -65,6 +67,8 @@ from ciao.web.chat_broker import (
     EventsHub,
     apply_file_touches_to_payload,
     event_to_json,
+    excludes_queue_evidence,
+    transcript_input_origin,
     public_queue,
 )
 from ciao.web.file_snapshots import SnapshotStore
@@ -319,6 +323,7 @@ class ChatStreamingHost(Protocol):
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
     ) -> AsyncGenerator[StreamEvent, None]: ...
 
     def _drive_stream(
@@ -336,6 +341,8 @@ class ChatStreamingHost(Protocol):
         request: AgentRequest,
         outcome: StreamOutcome,
         journal: TurnJournal,
+        *,
+        origin: str = "",
     ) -> None: ...
 
     async def _await_between_turns_drain(self, chat_id: str) -> None: ...
@@ -623,6 +630,7 @@ class ChatStreaming:
         current_prompt = prompt
         current_images = images
         current_turn_index = turn_index
+        current_origin = stream.foreground_origin
         # ``prompt`` is the bare command when the drive began as a compaction,
         # so the late title below must not read it as the user's words.
         began_compact = compact
@@ -666,6 +674,13 @@ class ChatStreaming:
                 turn_succeeded = False
                 # The turn index the answer is filed under.
                 turn_verify_index: int | None = None
+                executing_chat = self._host._chats.get(chat_id)
+                turn = (
+                    executing_chat.turn_reference(current_turn_index)
+                    if executing_chat is not None and current_turn_index is not None else None
+                )
+                execution = stream.start_execution(turn)
+                publish_execution = functools.partial(stream.publish, execution=execution)
                 turn_publish_generation = stream.begin_publish_turn(current_turn_index)
                 turn_steps = TextStepJoiner()
                 turn_segment = FinalAnswerTracker()
@@ -678,6 +693,7 @@ class ChatStreaming:
                     run_unattended: bool = turn_unattended,
                     run_turn_index: int | None = current_turn_index,
                     run_compact: bool = compact,
+                    run_origin: str = current_origin,
                 ) -> None:
                     nonlocal turn_assistant_text, turn_answer_text, turn_answer_ready
                     nonlocal turn_succeeded, turn_verify_index
@@ -694,6 +710,7 @@ class ChatStreaming:
                         images=run_images,
                         unattended=run_unattended,
                         compact=run_compact,
+                        origin=run_origin,
                     ):
                         if isinstance(event, PromptCancelledEvent):
                             self._host.on_prompt_cancelled(
@@ -770,7 +787,7 @@ class ChatStreaming:
                                 cancelled_chat.context_digest = ""
                                 self._host._save()
                         if payload:
-                            stream.publish(payload)
+                            publish_execution(payload)
                             if isinstance(event, ResultEvent):
                                 turn_result_published = True
                         if (
@@ -993,13 +1010,13 @@ class ChatStreaming:
                             current_turn_index,
                         )
                         current_turn_index = None
-                        stream.publish(
+                        publish_execution(
                             self._host._stop_result_payload(
                                 chat_id, turn_index=None, text=""
                             )
                         )
                     else:
-                        stream.publish(
+                        publish_execution(
                             self._host._stop_result_payload(
                                 chat_id,
                                 turn_index=current_turn_index,
@@ -1029,7 +1046,7 @@ class ChatStreaming:
                             turn_steps.text, None, turn_segment
                         )
                         turn_answer_ready = True
-                        stream.publish(
+                        publish_execution(
                             self._host._stop_result_payload(
                                 chat_id,
                                 turn_index=current_turn_index,
@@ -1045,7 +1062,7 @@ class ChatStreaming:
                         last_assistant_text = ""
                         last_answer_text = ""
                         if not turn_result_published:
-                            stream.publish(
+                            publish_execution(
                                 self._host._stop_result_payload(
                                     chat_id,
                                     turn_index=current_turn_index,
@@ -1056,7 +1073,7 @@ class ChatStreaming:
                         logger.info(
                             "Send to archived chat %s rejected mid-stream", chat_id
                         )
-                        stream.publish(
+                        publish_execution(
                             {
                                 "type": "error",
                                 "message": "This chat has been archived.",
@@ -1084,7 +1101,7 @@ class ChatStreaming:
                         error_chat = self._host._chats.get(chat_id)
                         error_model = error_chat.model if error_chat else ""
                         error_session = error_chat.session_id if error_chat else ""
-                        stream.publish(
+                        publish_execution(
                             {
                                 "type": "result",
                                 "text": display_error,
@@ -1108,6 +1125,7 @@ class ChatStreaming:
                                     unattended=turn_unattended,
                                     require_mcp=False,
                                 )
+                                error_request.archive_prompt_parts = stream.archive_prompt_parts
                                 self._host._transcripts.record_turn(
                                     error_request,
                                     ctx=ChatContext.for_web(chat_id),
@@ -1120,6 +1138,7 @@ class ChatStreaming:
                                     context_label=error_chat.title,
                                     provider=error_chat.provider,
                                     is_error=True,
+                                    foreground_origin=current_origin,
                                 )
                             except Exception:
                                 logger.exception(
@@ -1238,6 +1257,9 @@ class ChatStreaming:
                         current_turn_index = None
                         compact = False
                         hidden_turn = True
+                        current_origin = "reload"
+                        stream.foreground_origin = current_origin
+                        stream.archive_prompt_parts = ()
                         continue
                 # Stop can arrive while provider reload is awaiting. The
                 # earlier snapshot was consumed before that await, so recheck
@@ -1343,6 +1365,9 @@ class ChatStreaming:
                 current_prompt = combined_text
                 current_images = merged_images or None
                 current_turn_index = turn_index2
+                current_origin = transcript_input_origin(turn_origin, excluded=excludes_queue_evidence(next_pending))
+                stream.foreground_origin = current_origin
+                stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
                 compact = False
                 hidden_turn = False
         finally:
@@ -1691,6 +1716,8 @@ class ChatStreaming:
         request: AgentRequest,
         outcome: StreamOutcome,
         journal: TurnJournal,
+        *,
+        origin: str = "",
     ) -> None:
         """Persist a force-stopped provider pass as a partial transcript turn."""
         if request.compact:
@@ -1717,6 +1744,7 @@ class ChatStreaming:
                 tool_events=outcome.tool_events,
                 is_error=False,
                 is_partial=True,
+                foreground_origin=origin,
             )
             journal.mark_committed()
         except Exception:
@@ -1733,6 +1761,7 @@ class ChatStreaming:
         outcome: StreamOutcome,
         terminal: ResultEvent,
         journal: TurnJournal,
+        origin: str,
     ) -> None:
         """Persist a terminal that reached the outcome before an abort landed.
 
@@ -1757,6 +1786,7 @@ class ChatStreaming:
                 tool_events=outcome.tool_events,
                 is_error=bool(terminal.is_error),
                 is_partial=bool(terminal.stopped),
+                foreground_origin=origin,
             )
             journal.mark_committed()
         except Exception:
@@ -1772,6 +1802,7 @@ class ChatStreaming:
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
         capability_timeout_s: float = CAPABILITY_QUESTION_TIMEOUT_S,
         capability_image_message: str = CAPABILITY_IMAGE_MESSAGE,
     ) -> AsyncGenerator[StreamEvent, None]:
@@ -1884,16 +1915,28 @@ class ChatStreaming:
                     return
 
         outcome = StreamOutcome(effective_model=chat.model)
+        active = self._host._broker.get(chat_id)
+        if origin == "excluded" and active is not None:
+            request.archive_prompt_parts = active.archive_prompt_parts
         journal = self._host._transcripts.open_turn_journal(
             ChatContext.for_web(chat_id), chat.provider
         )
         # A compaction has no user turn for crash recovery to restore; an
         # unbegun journal records nothing.
         if not request.compact:
+            provenance = request.archive_prompt_parts
+            # Keep the crash journal's existing prompt bound. An over-limit
+            # coalesced input recovers as a notice, without guessed boundaries.
+            if provenance:
+                journal_prompt = "\n\n".join(text for _, text in provenance)
+            else:
+                journal_prompt = request.display_prompt or request.prompt
             journal.begin(
                 {
                     "provider": chat.provider,
-                    "prompt": (request.display_prompt or request.prompt)[:2000],
+                    "prompt": journal_prompt[:2000],
+                    "foreground_origin": origin,
+                    "prompt_parts": verified_prompt_parts(provenance, journal_prompt[:2000]),
                     "started_at": chat_service._now_iso(),
                 }
             )
@@ -1934,10 +1977,11 @@ class ChatStreaming:
                         outcome=outcome,
                         terminal=terminal,
                         journal=journal,
+                        origin=origin,
                     )
                 else:
                     self._host._record_stopped_turn(
-                        chat_id, chat, request, outcome, journal
+                        chat_id, chat, request, outcome, journal, origin=origin
                     )
                 raise
             except Exception:
@@ -1965,10 +2009,11 @@ class ChatStreaming:
                             outcome=outcome,
                             terminal=terminal,
                             journal=journal,
+                            origin=origin,
                         )
                     else:
                         self._host._record_stopped_turn(
-                            chat_id, chat, request, outcome, journal
+                            chat_id, chat, request, outcome, journal, origin=origin
                         )
                 raise
             response_text = outcome.response_text
@@ -2009,6 +2054,7 @@ class ChatStreaming:
                     # durable but flagged partial so a reload renders it as cut
                     # short rather than as a finished answer.
                     is_partial=stopped,
+                    foreground_origin=origin,
                 )
             journal.mark_committed()
         finally:
@@ -2167,6 +2213,8 @@ class ChatStreaming:
         if provider_service is None:
             return
         stream: ChatStream | None = None
+        drain_chat = self._host._chats.get(chat_id)
+        drain_turn = drain_chat.turn_reference(drain_chat.user_turn_count - 1) if drain_chat is not None else None
         cancelled = False
         superseded = False
         events = provider_service.drain_events()
@@ -2257,6 +2305,8 @@ class ChatStreaming:
                 )
                 if stream is None:
                     stream = ChatStream(background=True)
+                    stream.admitted_turn = drain_turn
+                    stream.start_execution(drain_turn)
                     self._host._broker.register(chat_id, stream)
                     self._host._events.publish(
                         {
@@ -2272,7 +2322,12 @@ class ChatStreaming:
                     # The same card a wake draws: the notice, then the reply it produced.
                     stream.publish({"type": "user_echo", "text": pending_echo, "origin": "background_run"})
                     pending_echo = None
-                stream.publish(payload)
+                live_chat = self._host._chats.get(chat_id)
+                live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
+                # Keep the browser stream intact even if a newer turn briefly
+                # took over. Its completion cannot be attributed to this drain.
+                execution = stream.execution if live_chat is drain_chat and live_turn == drain_turn else None
+                stream.publish(payload, execution=execution)
                 if isinstance(event, PermissionRequestEvent):
                     self._host._notify_permission(chat_id, event)
                 if isinstance(event, ResultEvent):

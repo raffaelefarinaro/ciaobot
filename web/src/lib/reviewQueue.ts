@@ -77,6 +77,6 @@ export function keyBelongsElsewhere(target: EventTarget | null, queue: Element |
   if (target instanceof HTMLElement && target.isContentEditable) return true
   // A chat or terminal in the slot beside the page keeps its own keys.
   if (target.closest('.chat-split-side')) return true
-  const owner = target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tablist"], [role="slider"], .title-rail')
+  const owner = target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tablist"], [role="slider"], .title-rail, .mm-queue-switch')
   return !!owner && !(queue && queue.contains(owner))
 }

@@ -769,8 +769,8 @@ a supported tier alias); it does not change tool availability.
 
 #### Memory Queue extraction foundation
 
-`CaptureStore` is separate from the attended memory-pass coordinator. A future
-producer must call it only on a newly observed source event with authoritative
+`CaptureStore` is separate from the attended memory-pass coordinator. A
+producer calls it only on a newly observed source event with authoritative
 workspace lifetime, object and event IDs, the event's resolved model route,
 and already selected evidence. Each store requires a persisted
 `WorkspaceConfig.lifetime_id`; its private partition is independent of the
@@ -780,6 +780,28 @@ replacement. It does not look at historical files. Duplicate delivery
 returns the first receipt, including the initial privacy decision and route.
 Explicitly private events keep a receipt without evidence. Other evidence is
 bounded and redacted on a best-effort basis; callers still own source selection.
+The managed Queue admits evidence from newly committed chat archives, task
+completions and project closures. The archive writer selects interactive text
+from its current transcript input using the engine-recorded origin and offset
+into the display prompt; it never guesses where an injected capsule ends.
+Attended engine wakes, retries, mixed-origin sends and older turns without
+trusted provenance are excluded from evidence. A parked entry without an
+explicit human provenance marker still sends normally after restart, but it
+cannot contribute evidence. Project closure captures the closing note and
+newly archived eligible chats with their normal chat capture IDs. In a partial
+close, only chats whose archive and removal were committed contribute. There
+is no historical rescan. Task evidence is the recorded completion resolution;
+agent-relayed resolutions receive content-free receipts.
+
+Staging drops the raw evidence snapshot and preserves its ID. Discard evidence
+replaces an unstaged snapshot with a content-free receipt (no route or evidence
+time), without touching the source archive. Explicit chat deletion also writes
+this receipt before deleting an archive, even if capture delivery has not run
+yet. A busy registry or partition returns a retryable conflict before deleting
+the source. Redelivery, dispatch authorization and retry honor the tombstone. An
+already authorized transport request cannot be recalled, but its result cannot
+settle against the tombstone. Staged proposals and their decision/application
+audit are independent records. Existing attended memory passes still run.
 
 `run_extraction` requires an exact route in an engine-supplied transport
 registry. `unavailable` leaves the capture intact. A durable claim keeps the
@@ -797,16 +819,45 @@ the attempt budget under the capture lease before releasing it.
 Register an adapter only once it can exclude native tools, MCP, and executable
 hooks or extensions **before** evidence enters the session and confirm the
 selected model. The worker's typed callback and output validator cannot provide
-that guarantee inside an agent process. The current production registry is
-unwired. The existing attended extraction and upgrade behavior are unchanged.
+that guarantee inside an agent process. OpenCode's experimental stateless text
+endpoint accepted the exact model and sent no tools in a clean synthetic
+profile, but provider request-body configuration added tools to an otherwise
+identical call. No supported production profile has been verified to exclude
+those overlays and executable extensions while reusing installed authentication
+without sharing its database. Automatic extraction remains unavailable.
 
-`CaptureStore.groups()` is the internal, lifetime-scoped review projection: the
-group ID identifies a workspace lifetime and source object (including source kind); each
-entry keeps the event identity and the proposal's stable ID and revision.
-Approve only marks `approved_unapplied`; `record_applied` separately records
-success from a trusted future apply path. A stale write is refused unless it
+Memory · Queue shows pending, dismissed, approved-unapplied and retained archived
+proposals grouped by source. The group ID identifies a workspace lifetime and
+source object (including source kind); each entry keeps its event identity,
+proposal ID and revision.
+Approve only marks `approved_unapplied`. A stale write is refused unless it
 repeats the last matching decision. This does not replace the existing PWA
 proposal-file or Unsure feeds.
+
+On the device running Ciaobot, **Review note to create** in Memory · Queue opens
+a separate confirmation for an approved revision. The `create_note` action accepts only a title and the
+exact approved body, and derives a new `Memory - <title>.md` note in the
+workspace's own vault using the normal note name and frontmatter rules.
+Shared, overlapping, outside-install, and different-device vaults are refused.
+The engine holds registry and partition ownership, prepares and fsyncs a private
+file, and records a private intent before an exclusive hard link publishes it.
+It records success only after syncing the destination directory and verifying the
+visible directory chain and published artifact. The chain check and the hard link
+are separate operations: an independent rename between them can leave a note in
+the directory held open by the engine. If the post-link check sees that the
+directory is detached, no success receipt is written. The engine leaves both
+the linked note and any files in the replacement directory alone. The checks
+sample attachment; they cannot rule out a move away and back between checks.
+An interrupted operation keeps its ID and a private link to the staged inode.
+It can finalize only against the original directory, inode, and bytes.
+If proof is missing or changed, it stays unconfirmed. Recovery never recreates,
+overwrites or deletes a note. Replaying a
+committed operation returns its saved receipt, even if the user later removes
+the file. Memory · Changes and Usage read committed user receipts; neither
+counts an intent or reports it as Care work. Changes can offer a link when the
+current file at the saved vault path has matching bytes. That check does not
+prove file identity; the historical event and Usage count survive deletion.
+Undo is unavailable for this action.
 
 `CaptureStore.sweep()` archives only unresolved inferred proposals in its partition
 at least seven days after the latest qualifying evidence and only with a
@@ -818,8 +869,39 @@ conflicting, snoozed and approved-unapplied proposals are exempt; a due snooze
 returns to pending and needs a fresh care review. Thirty days after actual
 archive, statement text and supporting evidence references are dropped.
 Dismissed and applied decision records and existing Changes/undo history are
-outside this retention path. There is no scheduled invocation yet, and no
-upgrade migration for the undeployed prototype format.
+outside this retention path. Serving startup and the hourly sweep also advance
+retention for current registered lifetimes.
+
+After a clean packaged Workspace Care dispatch, the engine requires the
+terminal of its own admitted execution (and an attributed follow-up terminal
+if it launched background work). ACP emits an opaque execution-round identity
+for each tracked OpenCode child, including rounds first seen as `running` and
+children attached to an existing Agent card. Managed Care requires every
+tracked round to settle successfully exactly once. Its follow-up terminal must
+come from the owned stream that settled the last required round, after that
+settlement. Another native drain on the same registry turn cannot substitute.
+The broker attaches execution identity to buffered frames without changing their browser
+payloads. A hidden reload that reuses the stream and turn index starts a
+different execution. The dispatch
+owns a bounded watch opened before admission. It reads both native drains
+and foreground wakes in registration order, even when they finish before
+subscription. Each terminal carries the producing execution's turn reference
+captured at launch, so an older native result cannot borrow a later wake's
+turn. Ambiguous, overlapping or over-capacity admissions block review. The
+watch is released on every exit. The engine
+rechecks the execution, turn identity, Stop count and registered workspace
+lifetime at the review lock. After reading the partition and before writing
+any receipts, the synchronous admission check also requires no pending retry,
+open question or approval, or newly archived target. This is the batch's
+admission point; the Queue lock protects receipt writes, not subsequent
+chat-state changes. A stopped, cancelled or superseded execution cannot
+authorize review. Care retains unique statements, explicit drafts and conflicts; an
+inferred duplicate can archive only after the age threshold and only while a
+pending or approved proposal for the exact statement and source remains. The
+low-value verdict and archive are published in the same receipt replacement
+against the reviewed revision. Managed review counts are recorded on the job
+run. The provider receives no managed Queue payload and has no role in these
+decisions.
 
 Retired-lifetime maintenance is separate from active queue reads. The workspace
 archive route prepares a private intent only for an existing partition whose

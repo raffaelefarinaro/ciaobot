@@ -31,6 +31,7 @@ from ciao.web.routes_chat_actions import (
 )
 from ciao.web.auth import AuthMiddleware, make_serializer
 from ciao.web.loop_watchdog import EventLoopWatchdog, InFlightRequests, RequestTimingMiddleware
+from ciao.web.managed_memory_queue import managed_memory_queue
 from ciao.web.request_limits import ApiRequestBodyLimitMiddleware
 from ciao.web.agent_assets import (
     agent_assets_endpoint,
@@ -159,6 +160,8 @@ from ciao.web.routes_api import (
     memory_changes,
     unsure_list,
     skill_proposals,
+    memory_proposals,
+    proposal_decision,
     vault_markdown_paths,
     system_prompt,
     workspace_binary,
@@ -461,6 +464,9 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
         Route("/api/memory/changes", memory_changes, methods=["GET"]),
         Route("/api/memory/skill-proposals", skill_proposals, methods=["GET"]),
+        Route("/api/memory/managed-queue", managed_memory_queue, methods=["GET", "POST"]),
+        Route("/api/memory/proposals", memory_proposals, methods=["GET"]),
+        Route("/api/memory/proposal-decision", proposal_decision, methods=["POST"]),
         Route("/api/vault/note", vault_delete_note, methods=["DELETE"]),
         Route("/api/workspace-image", workspace_image, methods=["GET"]),
         Route("/api/workspace-binary", workspace_binary, methods=["GET"]),

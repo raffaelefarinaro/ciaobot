@@ -1,6 +1,4 @@
-import { defineComponent, h } from 'vue'
 import type { Component } from 'vue'
-import type { RouteRecordRaw } from 'vue-router'
 import type { MemoryGraphEntryCoverage } from '../stores/memoryMap'
 import { useMemoryMapStore } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
@@ -279,7 +277,7 @@ export type SkillsMode = 'loaded' | 'empty'
 export function skillsRoutes(mode: SkillsMode = 'loaded'): FixtureRoute[] {
   return [{
     method: 'GET',
-    path: `/api/memory/skill-proposals?workspace=${mapWorkspace}`,
+    path: `/api/memory/proposals?workspace=${mapWorkspace}`,
     respond: () => response(mode === 'empty' ? skillFixtureList(mapWorkspace, []) : skillFixtureList(mapWorkspace)),
   }]
 }
@@ -361,31 +359,31 @@ export function categoriesRoutes(options: {
 
 // ── Routers ──────────────────────────────────────────────────────────────────
 
-/** Inert Memory destinations so the tiles' RouterLinks resolve without mounting the app. */
-export function memoryRouterRoutes(): RouteRecordRaw[] {
-  return [{
-    path: '/memory/:section?',
-    component: defineComponent({ render: () => h('p', 'Inert Memory destination for workshop routing only.') }),
-  }]
-}
-
 // ── Connected mounts ─────────────────────────────────────────────────────────
 
 export type MapFixtureOptions = {
-  section?: 'unsure' | 'skills'
+  section?: 'unsure' | 'skills' | 'queue'
   view?: 'graph' | 'list'
   selectedId?: string
 }
 
 /** Mounts the production MemoryMapView section owner into the preview's boundary. */
 export function mountMapFixture(host: HTMLElement, component: Component, options: MapFixtureOptions = {}): ConnectedFixture {
+  const source = options.section === 'queue' ? undefined : options.section
+  const inertDestination = { render: () => null }
   return mountConnected(host, {
     component,
-    routerRoutes: memoryRouterRoutes(),
+    entry: {
+      path: '/memory/:section?',
+      location: options.section ? `/memory/queue${source ? `?section=${source}` : ''}` : '/memory/map',
+    },
+    routerRoutes: [
+      { path: '/', component: inertDestination },
+      { path: '/chat/:chatId', component: inertDestination },
+    ],
     seed: (pinia) => {
       useProjectStore(pinia).activeWorkspace = mapWorkspace
       const mm = useMemoryMapStore(pinia)
-      if (options.section) mm.setSection(options.section)
       if (options.view) {
         mm.section = 'map'
         mm.view = options.view

@@ -1,0 +1,536 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from ciao.control_plane import CiaoControlPlane
+from ciao.memory_queue_capture import CaptureStore
+from ciao.memory_queue_intake import capture_chat_archive
+from ciao.models import AgentRequest, ChatContext, ResultEvent
+from ciao.transcripts import transcript_has_human_turn
+from ciao.web.app import create_app
+from ciao.web.transcript_service import _messages_from_archived_transcript
+from ciao.workspaces import acquire_workspace_registry
+from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
+from tests.test_workspace_archive import _app, _manager
+
+
+@pytest.fixture(autouse=True)
+def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ciao.web.routes_auth._login_attempts", {})
+
+
+@pytest.mark.asyncio
+async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_path: Path, monkeypatch):
+    from ciao.web import memory_pass
+
+    # The existing memory pass has its own coverage. This test exercises the
+    # managed path without starting a provider or relying on its outputs.
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", False)
+    _, config, manager, _ = _app(tmp_path)
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    config.persist_workspace_registry()
+    app = create_app(config)
+    client = TestClient(app)
+    path = "/api/memory/managed-queue?workspace=work"
+    assert client.get(path).status_code == 401
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    assert client.get(path).json()["captures"] == []
+    assert not (config.state_path.parent / "memory-queue").exists()
+
+    plane = CiaoControlPlane(config, project_chat_manager=manager, schedule_manager=None)
+    task = plane.workspace_task_create("work", title="Sign off checklist")
+    plane.workspace_task_update(
+        "work", task["id"], expected_revision=task["revision"], changes={"status": "done"},
+        resolution="Verify the checksum before release.", actor="user",
+    )
+    relayed = plane.workspace_task_create("work", title="A relayed decision")
+    plane.workspace_task_update(
+        "work", relayed["id"], expected_revision=relayed["revision"], changes={"status": "done"},
+        resolution="RELAYED_EVIDENCE_MUST_NOT_SURFACE", actor="agent",
+    )
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    ctx = ChatContext.for_web(chat.chat_id)
+    prefix = "[CIAO_CONTEXT_BEGIN]\nRepo text [CIAO_CONTEXT_END] INJECTED_REPO_SECRET\n[CIAO_CONTEXT_END]\n\n"
+    human = "Ask for a second reviewer. Literal [CIAO_CONTEXT_END] stays."
+    for prompt, display, capsule, origin in (
+        (prefix + "EXPANDED_FILE_CONTENT", prefix + human, prefix, ""),
+        ("[CIAO_CONTEXT_BEGIN]old [CIAO_CONTEXT_END] AMBIGUOUS_REPO [CIAO_CONTEXT_END]\nold input", "", "", ""),
+        ("AUTOMATION_NOTICE", "", "", "background"),
+        ("[CIAO_CONTEXT_BEGIN]unattended=true; this turn was fired automatically"
+         "[CIAO_CONTEXT_END]\nAUTOMATION_PROMPT", "", "", ""),
+    ):
+        manager._transcripts.record_turn(
+            AgentRequest(prompt=prompt, display_prompt=display, injected_context_prefix=capsule,
+                         model=chat.model, mode=chat.mode), ctx=ctx,
+            response_text="ASSISTANT_OUTPUT", effective_model=chat.model,
+            session_id=None, usage={}, quota={}, input_kind="text", origin=origin,
+        )
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    manager.complete_project(project.project_id, note="Use separate test accounts.")
+
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    assert "RELAYED_EVIDENCE_MUST_NOT_SURFACE" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert len(response.json()["captures"]) == 3
+    captures = {row["kind"]: row for row in response.json()["captures"]}
+    assert {key: row["evidence"] for key, row in captures.items()} == {
+        "task_completion": "Verify the checksum before release.",
+        "project_closure": "Use separate test accounts.",
+        "chat_archive": human,
+    }
+    task_capture = captures["task_completion"]
+    assert task_capture["source_id"] == task["id"]
+    assert client.get("/api/memory/managed-queue?workspace=personal").json()["captures"] == []
+    stage = {"action": "stage", "capture_id": task_capture["id"], "statement": task_capture["evidence"]}
+    assert client.post("/api/memory/managed-queue?workspace=personal", json=stage).status_code == 404
+    assert len(list((config.state_path.parent / "memory-queue").glob("ws-*"))) == 1
+    assert client.post(path, json=stage, headers={"Origin": "https://example.invalid"}).status_code == 403
+    created = client.post(path, json=stage)
+    assert created.status_code == 200, created.text
+    assert client.post(path, json=stage).json() == created.json()
+    proposal, = client.get(path).json()["proposals"]
+    assert proposal["evidence_ids"] == [task_capture["id"]]
+    work = config.workspace("work")
+    assert work is not None
+    assert CaptureStore(config.state_path.parent, work).get(task_capture["id"]).evidence == ""
+    approve = {"action": "approve", "proposal_id": proposal["id"], "revision": proposal["revision"]}
+    assert client.post(path, json={**approve, "revision": True}).status_code == 400
+    assert client.post(path, json=approve).json()["status"] == "approved_unapplied"
+    assert client.post(path, json={**approve, "action": "dismiss"}).status_code == 409
+    assert client.post(path, json={**approve, "action": "confirm_applied"}).status_code == 400
+    assert client.get(path).json()["proposals"][0]["status"] == "approved_unapplied"
+    dismiss = {**approve, "action": "dismiss", "revision": proposal["revision"] + 1}
+    assert client.post(path, json=dismiss).json()["outcome"] == "dismissed"
+    reloaded = TestClient(create_app(config))
+    assert reloaded.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    dismissed, = reloaded.get(path).json()["proposals"]
+    assert dismissed["outcome"] == "dismissed"
+    assert dismissed["group_id"] == proposal["group_id"]
+    assert dismissed["evidence_ids"] == proposal["evidence_ids"]
+    discard = {"action": "discard", "capture_id": captures["project_closure"]["id"]}
+    assert client.post(path, json=discard).json()["status"] == "discarded"
+    assert client.post(path, json=discard).json()["status"] == "discarded"
+    assert client.post(path, json={**stage, "capture_id": discard["capture_id"]}).status_code == 409
+    assert [row["id"] for row in client.get(path).json()["captures"]] == [captures["chat_archive"]["id"]]
+    assert not (Path(config.workspace_vault_root("work")) / "Workspace" / "Proposals").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_delete", ["captured", "delayed", "discarded"])
+async def test_chat_delete_revokes_captured_and_delayed_evidence(tmp_path: Path, before_delete: str) -> None:
+    _, config, manager, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    _record(manager, chat)
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None and archive.path.exists()
+    if before_delete != "delayed":
+        # Use the managed ingress without running the legacy provider.
+        capture_chat_archive(config, config.workspace("work"), chat.chat_id, archive.queue_evidence,
+                             provider=chat.provider, model=chat.model)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = "/api/memory/managed-queue?workspace=work"
+    if before_delete == "discarded":
+        capture, = client.get(path).json()["captures"]
+        assert client.post(path, json={"action": "discard", "capture_id": capture["id"]}).status_code == 200
+        assert archive.path.exists()
+    assert manager.delete_chat(chat.chat_id)
+    work = config.workspace("work")
+    assert work is not None
+    capture_chat_archive(config, work, chat.chat_id, archive.queue_evidence, provider=chat.provider, model=chat.model)
+    assert client.get(path).json()["captures"] == []
+    store = CaptureStore(config.state_path.parent, work)
+    rows = list((config.state_path.parent / "memory-queue").glob("ws-*/*.json"))
+    row, = rows
+    assert store.get(row.stem).status == "discarded"
+    assert "Human contribution." not in row.read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contended", ["registry", "partition"])
+async def test_delete_preserves_source_during_queue_contention_and_retries(tmp_path: Path, contended: str):
+    _, config, manager, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    _record(manager, chat)
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None
+    capture_chat_archive(config, config.workspace("work"), chat.chat_id, archive.queue_evidence,
+                         provider=chat.provider, model=chat.model)
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = f"/api/chats/{chat.chat_id}"
+    workspace = config.workspace("work")
+    assert workspace is not None
+    store = CaptureStore(config.state_path.parent, workspace)
+    lock = acquire_workspace_registry(config) if contended == "registry" else store._locked()
+    with lock:
+        response = client.delete(path)
+        assert response.status_code == 409, response.text
+        assert "try again" in response.json()["error"].lower()
+        assert archive.path.exists() and manager.get_chat(chat.chat_id) is chat
+    queue_path = "/api/memory/managed-queue?workspace=work"
+    assert len(client.get(queue_path).json()["captures"]) == 1
+    assert client.delete(path).json()["deleted"]
+    assert client.get(queue_path).json()["captures"] == []
+
+
+@pytest.mark.parametrize("archive_fails", [True, False])
+def test_project_close_captures_just_its_successfully_archived_chats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive_fails: bool,
+) -> None:
+    _, config, manager, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    _record(manager, chat)
+    if archive_fails:
+        with monkeypatch.context() as patch:
+            def fail_archive(**_kwargs):
+                raise OSError("fixture archive failure")
+
+            patch.setattr(manager._transcripts, "archive_session", fail_archive)
+            with pytest.raises(OSError, match="fixture archive failure"):
+                manager.complete_project(project.project_id, note="Closure note.")
+        assert not (config.state_path.parent / "memory-queue").exists()
+    manager.complete_project(project.project_id, note="Closure note.")
+    work = config.workspace("work")
+    assert work is not None
+    capture_chat_archive(config, work, chat.chat_id, "Retry must not replace evidence.",
+                         provider=chat.provider, model=chat.model)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    rows = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    assert {row["kind"]: row["evidence"] for row in rows} == {
+        "chat_archive": "Human contribution.", "project_closure": "Closure note.",
+    }
+    assert len(rows) == 2
+
+
+def _record(manager, chat) -> None:
+    manager._transcripts.record_turn(
+        AgentRequest(prompt="Human contribution.", model=chat.model, mode=chat.mode),
+        ctx=ChatContext.for_web(chat.chat_id), response_text="Assistant content",
+        effective_model=chat.model, session_id=None, usage={}, quota={}, input_kind="text",
+        provider=chat.provider,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["started", "queued", "error", "stopped", "mixed", "mixed-legacy"])
+async def test_real_attended_wake_never_becomes_archived_human_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str,
+) -> None:
+    from ciao.web import memory_pass
+
+    mixed = delivery in {"mixed", "mixed-legacy"}
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", mixed)
+    _, config, manager, _ = _app(tmp_path)
+    attach_stub_mcp(manager)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    secret = "ENGINE_WAKE_PAYLOAD"
+    human = "Keep the user-authored release decision."
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    received: list[str] = []
+    passes = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: passes.append(args[2]))
+    co_selected = "A co-selected human message.\n\n### Notice\n\nThis heading is literal."
+
+    async def script(request):
+        received.append(request.display_prompt)
+        if (delivery == "queued" or mixed) and human in request.display_prompt:
+            entered.set()
+            await release.wait()
+        if delivery == "error" and secret in request.display_prompt:
+            raise ValueError("Wake failed on the provider")
+        if delivery == "stopped" and secret in request.display_prompt:
+            entered.set()
+            await release.wait()
+            raise ValueError("Provider acknowledged the stop")
+        yield ResultEvent(type="result", result="Checked.", session_id="wake-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, release)
+    if delivery == "queued" or mixed:
+        stream = manager.start_stream(chat.chat_id, human, origin="chat_action" if mixed else "")
+        await asyncio.wait_for(entered.wait(), 2)
+        assert manager._deliver_wake(chat, secret, count=1, origin="cli_task_wake") == "queued"
+        if mixed:
+            assert manager.queue_message(chat.chat_id, co_selected)
+            assert await asyncio.wait_for(manager.stop_chat(chat.chat_id), 3)
+            async for _ in stream.subscribe():
+                pass
+            waiting = [entry["id"] for entry in chat.pending_queue]
+            assert len(waiting) == 2
+            if delivery == "mixed-legacy":
+                chat.pending_queue[1].pop("evidence_excluded")
+            assert await manager.send_queued_now(chat.chat_id, waiting)
+            stream = manager.get_active_stream(chat.chat_id)
+        else:
+            release.set()
+    else:
+        _record(manager, chat)
+        assert manager._deliver_wake(chat, secret, count=1, origin="cli_task_wake") == "started"
+        stream = manager.get_active_stream(chat.chat_id)
+        if delivery == "stopped":
+            await asyncio.wait_for(entered.wait(), 2)
+            assert await asyncio.wait_for(manager.stop_chat(chat.chat_id), 3)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+    assert any(secret in text for text in received)
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    if mixed:
+        assert passes == ([archive.path] if delivery == "mixed" else [])
+        rows = _messages_from_archived_transcript(manager, config, chat)
+        assert rows is not None
+        user_rows = [row for row in rows if row["role"] == "user"]
+        assert [row["content"] for row in user_rows] == ([co_selected] if delivery == "mixed" else [])
+        assert any(row["role"] == "system" and row["content"] == secret for row in rows)
+        assert all(secret not in row["content"] for row in user_rows)
+    if delivery == "mixed-legacy":
+        assert captures == []
+    else:
+        capture, = captures
+        expected = {"queued": human, "mixed": co_selected}
+        assert capture["evidence"] == expected.get(delivery, "Human contribution.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_human", [False, True], ids=["wake-only", "mixed"])
+async def test_foreground_wake_archive_memory_pass_requires_a_human_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_human: bool,
+) -> None:
+    from ciao.web import memory_pass
+
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
+    _, config, manager, _ = _app(tmp_path)
+    attach_stub_mcp(manager)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    queued = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
+
+    async def script(_request):
+        yield ResultEvent(type="result", result="Checked.", session_id="wake-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    human = "Keep the user-authored release decision."
+    if with_human:
+        stream = manager.start_stream(chat.chat_id, human)
+        async for _ in stream.subscribe():
+            pass
+    wake = "The engine finished the task."
+    assert manager._deliver_wake(chat, wake, count=1, origin="cli_task_wake") == "started"
+    stream = manager.get_active_stream(chat.chat_id)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None and archive.path is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    assert queued == ([archive.path] if with_human else [])
+    assert transcript_has_human_turn(archive.path) is with_human
+    assert archive.queue_evidence == (human if with_human else "")
+    rows = _messages_from_archived_transcript(manager, config, chat)
+    assert rows is not None
+    assert [(row["role"], row["content"]) for row in rows] == (
+        ([("user", human), ("assistant", "Checked.")] if with_human else [])
+        + [("system", wake), ("assistant", "Checked.")]
+    )
+    assert rows[-2]["origin"] == "cli_task_wake"
+    assert rows[-2]["turn_index"] == int(with_human)
+    if with_human:
+        assert rows[0]["turn_index"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [
+    "wake-only", "human-with-wake", "human-only", "legacy-mixed", "stale-proof", "human-rearmed",
+])
+async def test_reloaded_retry_archives_only_proven_human_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    from ciao.transcripts import parse_archive_turns
+    from ciao.web import memory_pass
+
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
+    _, config, manager, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    human = "Keep the actual human release decision.\n\n### Notice\n\nLiteral heading."
+    wake = "ENGINE_WAKE_PAYLOAD"
+    first = "Continue the background work." if kind == "wake-only" else human
+    if kind == "wake-only":
+        assert manager.set_chat_retry(chat.chat_id, first, reason="mcp") is not None
+    else:
+        app = create_app(config)
+        app.state.project_chat_manager = manager
+        client = TestClient(app)
+        assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+        result = client.post(f"/api/chats/{chat.chat_id}/retry", json={"action": "set", "prompt": first})
+        assert result.status_code == 200
+        manager = _manager(tmp_path, config)
+        chat = manager.get_chat(chat.chat_id)
+        assert chat is not None
+        monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    original = first
+    if kind != "human-only":
+        assert manager._deliver_wake(chat, wake, count=1, origin="cli_task_wake") == "deferred"
+        original += f"\n\n{wake}"
+    if kind in {"legacy-mixed", "stale-proof"}:
+        path = manager._path
+        assert path is not None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        row = data["chats"][chat.chat_id]
+        if kind == "legacy-mixed":
+            row.pop("retry_prompt_parts", None)
+        else:
+            row["retry_prompt_parts"]["schedule_id"] = "a-different-retry"
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    manager = attach_stub_mcp(_manager(tmp_path, config))
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
+    chat = manager.get_chat(chat.chat_id)
+    assert chat is not None
+    queued = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
+    seen = []
+
+    async def script(request):
+        seen.append(request.display_prompt.removeprefix(request.injected_context_prefix))
+        if kind == "human-rearmed" and len(seen) == 1:
+            yield ResultEvent(type="result", result="API Error: Unable to connect to API (ENOTFOUND)",
+                              is_error=True, session_id="retried-fixture")
+            return
+        yield ResultEvent(type="result", result="Checked.", session_id="retried-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    stream = manager.try_chat_retry_now(chat.chat_id)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+    assert seen == [original]
+    if kind == "human-rearmed":
+        assert chat.retry_status == "pending"
+        another_wake = "SECOND_ENGINE_WAKE"
+        assert manager._deliver_wake(chat, another_wake, count=1, origin="chat_action") == "deferred"
+        stream = manager.try_chat_retry_now(chat.chat_id)
+        assert stream is not None
+        async for _ in stream.subscribe():
+            pass
+        assert seen == [original, f"{original}\n\n{another_wake}"]
+
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None and archive.path is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    human_inputs = [human] if kind in {"human-with-wake", "human-only", "human-rearmed"} else []
+    if kind == "human-rearmed":
+        human_inputs.append(human)
+    expected = "\n\n".join(human_inputs)
+    assert archive.queue_evidence == expected
+    assert queued == ([archive.path] if expected else [])
+    turns = parse_archive_turns(archive.path.read_text(encoding="utf-8"))
+    assert [turn["user"] for turn in turns if turn["user"] is not None] == human_inputs
+    if kind != "human-only":
+        assert all(wake in turn["notice"] for turn in turns)
+    if kind == "human-rearmed":
+        assert another_wake in turns[-1]["notice"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    assert [capture["evidence"] for capture in captures] == ([expected] if expected else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["send", "drain"])
+async def test_reloaded_legacy_parked_message_sends_without_becoming_human_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str,
+) -> None:
+    from ciao.web import memory_pass
+
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", False)
+    _, config, original, _ = _app(tmp_path)
+    config.persist_workspace_registry()
+    project = original.create_project("Fixture project", workspace="work")
+    chat = original.create_chat(project.project_id, title="Fixture chat")
+    legacy = "Legacy parked text with no trusted origin."
+    human = "A newly authored decision survived parking."
+    chat.pending_queue = [
+        {"id": "old", "text": legacy, "images": []},
+        {"id": "current", "text": human, "images": [], "evidence_excluded": False},
+    ]
+    original._save()
+
+    manager = attach_stub_mcp(_manager(tmp_path, config))
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    chat = manager.get_chat(chat.chat_id)
+    assert chat is not None
+    project = manager.get_project(chat.project_id)
+    entry = asyncio.Event()
+    release = asyncio.Event()
+    received = []
+
+    async def provider(request):
+        received.append(request.display_prompt)
+        if "Start the current turn" in request.display_prompt:
+            entry.set()
+            await release.wait()
+        yield ResultEvent(type="result", result="Checked.", session_id="resumed-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, provider, release)
+    if delivery == "drain":
+        stream = manager.start_stream(chat.chat_id, "Start the current turn.")
+        await asyncio.wait_for(entry.wait(), 2)
+        assert await manager.send_queued_now(chat.chat_id, ["old", "current"])
+        release.set()
+    else:
+        _record(manager, chat)
+        assert await manager.send_queued_now(chat.chat_id, ["old", "current"])
+        stream = manager.get_active_stream(chat.chat_id)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+    assert any(legacy in prompt for prompt in received)
+    assert any(human in prompt for prompt in received)
+    assert chat.pending_queue == []
+    archived = await manager.archive_chat(chat.chat_id)
+    assert archived is not None
+    await manager.run_archive_postprocess(chat.chat_id, archived, chat, project)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    capture, = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    assert capture["evidence"] == (
+        f"Start the current turn.\n\n{human}" if delivery == "drain" else f"Human contribution.\n\n{human}"
+    )

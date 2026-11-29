@@ -714,7 +714,7 @@ async def test_compact_stream_is_not_a_user_turn(tmp_path: Path) -> None:
     stream = manager.start_stream(chat.chat_id, "/compact", compact=True)
     events = [event async for event in stream.subscribe()]
 
-    assert seen == [{"prompt": "/compact", "unattended": False, "compact": True}]
+    assert seen == [{"prompt": "/compact", "unattended": False, "compact": True, "origin": ""}]
     assert all(event.get("type") != "user_echo" for event in events)
     assert chat.user_turn_count == turns_before
     assert chat.context_digest == ""
@@ -846,6 +846,7 @@ def test_stopped_compaction_records_no_transcript_turn(tmp_path: Path) -> None:
         outcome=outcome,
         terminal=terminal,
         journal=journal,
+        origin="",
     )
 
     assert manager._transcripts.current_messages(ctx, chat.provider) == []

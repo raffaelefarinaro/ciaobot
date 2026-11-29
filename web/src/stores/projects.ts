@@ -260,6 +260,10 @@ export const useProjectStore = defineStore('projects', () => {
   // The engine's Claude context-trim catalog (Settings > Overview card). Kept from the last response that carried it.
   const claudeTrimOptions = ref<ClaudeTrimOption[]>([])
   const activeWorkspace = ref<WorkspaceName>('personal')
+  const workspaceScopeReady = computed(() => workspaceRegistryStatus.value === 'ready'
+    && workspaces.value.some(workspace => workspace.name === activeWorkspace.value))
+  // Registry reconciliation and restoring saved state are not user navigation.
+  const lastWorkspaceSwitch = ref<{ workspace: WorkspaceName } | null>(null)
   let workspaceSelectionEpoch = 0
   watch(activeWorkspace, () => { workspaceSelectionEpoch++ }, { flush: 'sync' })
   const activeChatId = ref<string | null>(null)
@@ -2905,7 +2909,7 @@ export const useProjectStore = defineStore('projects', () => {
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
     if (pending) {
-      if (options?.requireNew) throw new Error('A chat is already opening in this project. Try again.')
+      if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
       if (isolatedChatCreations.has(projectId)) {
         await pending.catch(() => undefined)
         return createChat(projectId, title, seedDraft, runtime, options)
@@ -2913,7 +2917,7 @@ export const useProjectStore = defineStore('projects', () => {
       return pending
     }
 
-    if (options?.requireNew) isolatedChatCreations.add(projectId)
+    if (options?.requireNew || options?.shouldOpen) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
@@ -4258,10 +4262,12 @@ export const useProjectStore = defineStore('projects', () => {
    * with a draft that cannot be saved): the caller must not go on to open a
    * chat that belongs to the workspace it was told to stay out of.
    */
-  async function ensureWorkspaceForChat(chatId: string): Promise<boolean> {
+  async function ensureWorkspaceForChat(chatId: string, shouldOpen?: () => boolean): Promise<boolean> {
+    if (shouldOpen && !shouldOpen()) return false
     const project = projectFor(chatId)
     if (!project || project.workspace === activeWorkspace.value) return true
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return false
+    if (shouldOpen && !shouldOpen()) return false
     if (activeChatId.value) disconnectWs(activeChatId.value)
     activeWorkspace.value = project.workspace
     persistState()
@@ -4314,8 +4320,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
   ) {
-    if (opts?.shouldOpen && !opts.shouldOpen()) return
-    if (!(await ensureWorkspaceForChat(chatId))) return
+    if (!(await ensureWorkspaceForChat(chatId, opts?.shouldOpen))) return
     if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Ask the same guards that veto a workspace switch before anything moves.
     // A guard belongs to a surface holding a draft it cannot save — the task
@@ -4442,6 +4447,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (activeChatId.value) disconnectWs(activeChatId.value)
     if (besideChatId.value) { disconnectWs(besideChatId.value); besideChatId.value = null }
     activeWorkspace.value = ws
+    lastWorkspaceSwitch.value = { workspace: ws }
     // A workspace switch expresses scope, not a request to open an arbitrary
     // conversation. Selecting the first chat here also made the switch (and
     // cross-workspace "new chat") wait for that chat's complete transcript
@@ -7257,7 +7263,8 @@ export const useProjectStore = defineStore('projects', () => {
 
   return {
     // State
-    projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
+    projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceScopeReady, lastWorkspaceSwitch,
+    workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
     chatActions, pendingChatModeWrites,

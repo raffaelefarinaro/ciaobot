@@ -39,6 +39,13 @@ beforeEach(() => {
 })
 
 describe('UsageView', () => {
+  it('shows the separate count of user-confirmed memory notes when known', async () => {
+    get.mockResolvedValue({ ...SAMPLE, managed_notes: { user: 3 } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('User-confirmed memory notes: 3')
+  })
+
   it('shows the seven totals with deltas against the previous period', async () => {
     get.mockResolvedValue(SAMPLE)
     const wrapper = mountView()

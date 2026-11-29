@@ -103,6 +103,22 @@ describe('MemoryChangesPanel', () => {
     expect(wrapper.findAll('.mch-row').map(r => r.attributes('data-change-kind'))).toEqual(['skill-suggestion'])
   })
 
+  it('describes current matching bytes separately from the recorded creation', async () => {
+    const entry = {
+      id: 'created', kind: 'note-created', area: 'notes', title: 'Release verification', undo: false,
+      path: 'Memory - Release verification.md', open_path: 'vault/Memory - Release verification.md',
+    } as const
+    serve({ ...changesFeed, groups: [{
+      ...changesFeed.groups[1], entries: [entry, { ...entry, id: 'missing', path: '', open_path: '' }],
+    }] })
+    const wrapper = await mountPanel()
+    expect(wrapper.get('.mch-lede').text()).toContain('Care and memory-pass activity, plus notes you confirmed')
+    const [matching, missing] = wrapper.findAll('[data-change-kind="note-created"]')
+    expect(matching.get('.mch-source').text()).toContain('Current file matches saved bytes')
+    expect(missing.get('.mch-source').text()).toContain('Could not verify current file bytes')
+    expect(wrapper.find('.mch-undo').exists()).toBe(false)
+  })
+
   it('undoes a note line in a chat with the note pinned and the earlier text quoted', async () => {
     serve(changesFeed)
     const wrapper = await mountPanel()
@@ -159,7 +175,7 @@ describe('MemoryChangesPanel', () => {
     expect(rows.map(row => row.findAll('button').map(b => b.text()))).toEqual([['Review'], [], [], []])
     await rows[0].get('.mch-link').trigger('click')
     await flushPromises()
-    expect(wrapper.router.currentRoute.value.path).toBe('/memory/skills')
+    expect(wrapper.router.currentRoute.value.path).toBe('/memory/queue')
     expect(wrapper.router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/shorten-weekly-summary.md')
   })
 

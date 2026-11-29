@@ -383,6 +383,18 @@ export function isProposalPath(path: string): boolean {
   return PROPOSAL_PATH.test(path)
 }
 
+export function isWorkspaceBoundProposal(path: unknown, workspace: unknown): boolean {
+  return typeof path === 'string' && isProposalPath(path) && workspace !== undefined
+}
+
+export function isMemoryQueueRoute(route: { name: unknown; params: { section?: unknown } }): boolean {
+  return route.name === 'memory' && route.params.section === 'queue'
+}
+
+export function proposalScopeBlocked(path: unknown, workspace: unknown, active: string, ready: boolean): boolean {
+  return isWorkspaceBoundProposal(path, workspace) && (!ready || workspace !== active)
+}
+
 /** What an item's own destination is, from its path alone. */
 export function needAction(item: CareNeed): CareNeedAction {
   if (!item.path) return 'none'

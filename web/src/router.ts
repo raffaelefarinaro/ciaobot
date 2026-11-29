@@ -1,6 +1,27 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, type NavigationGuard, type RouteRecordRaw } from 'vue-router'
+import { isProposalPath } from './lib/careReport'
 
 export const routes: RouteRecordRaw[] = [
+  {
+    path: '/proposals',
+    redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }),
+  },
+  {
+    path: '/memory/review',
+    redirect: to => to.query.proposal === undefined
+      ? { path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }
+      : { name: 'memory', params: { section: 'review' }, query: to.query, hash: to.hash },
+  },
+  {
+    path: '/memory/care',
+    redirect: to => typeof to.query.proposal === 'string' && isProposalPath(to.query.proposal)
+      ? { path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }
+      : { name: 'memory', params: { section: 'care' }, query: to.query, hash: to.hash },
+  },
+  {
+    path: '/memory/:legacy(unsure|skills)',
+    redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: to.query.section ?? String(to.params.legacy).toLowerCase() }, hash: to.hash }),
+  },
   {
     path: '/onboarding',
     name: 'onboarding',
@@ -59,7 +80,7 @@ export const routes: RouteRecordRaw[] = [
   {
     // One route per memory section, listed in the sidebar like Settings'
     // tabs. Bare /memory lands on the last section visited (MemoryMapView).
-    path: '/memory/:section(map|categories|unsure|skills|changes|care)?',
+    path: '/memory/:section(map|categories|queue|changes|care|review)?',
     name: 'memory',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
@@ -124,7 +145,7 @@ export const router = createRouter({
   routes,
 })
 
-router.beforeEach(async (to) => {
+export const authGuard: NavigationGuard = async (to) => {
   if (to.meta.requiresAuth) {
     const { useAuthStore } = await import('./stores/auth')
     const auth = useAuthStore()
@@ -135,4 +156,5 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { ...to.query, returnTo: to.fullPath } }
     }
   }
-})
+}
+router.beforeEach(authGuard)

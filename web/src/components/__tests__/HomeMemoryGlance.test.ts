@@ -65,7 +65,7 @@ describe('HomeMemoryGlance', () => {
     await flushPromises()
 
     const links = wrapper.findAllComponents(RouterLinkStub)
-    expect(links.map(link => link.props('to'))).toEqual(['/memory/skills', '/memory/changes'])
+    expect(links.map(link => link.props('to'))).toEqual([{ path: '/memory/queue', query: { section: 'skills' } }, '/memory/changes'])
     expect(links[0].text()).toContain('Skill suggestions')
     expect(links[0].text()).toContain('2 skill suggestions waiting for a decision.')
     expect(links[0].attributes('aria-label')).toBe('Skill suggestions. 2 skill suggestions waiting for a decision.')

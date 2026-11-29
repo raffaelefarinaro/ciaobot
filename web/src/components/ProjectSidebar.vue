@@ -106,8 +106,8 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'memory' }"
             title="memory"
-            :data-count="memoryWaiting || undefined"
-            :aria-label="memoryWaiting ? `memory — ${memoryWaiting} waiting on Unsure and Skills` : 'memory'"
+            :data-count="memoryWaiting ? `${memoryWaiting}${memoryIncomplete ? '+' : ''}` : undefined"
+            :aria-label="memoryWaiting ? `memory — ${memoryIncomplete ? 'at least ' : ''}${memoryWaiting} waiting in Queue${memoryIncomplete ? '; some sources could not be fully checked' : ''}` : 'memory'"
           >
             <!-- Book/tray: rectilinear like the rest of the rail, which the
                  organic-curve brain never was. -->
@@ -389,7 +389,7 @@
               v-if="memoryNavCount(item.section) !== null"
               class="memory-nav-count"
               aria-hidden="true"
-            >{{ memoryNavCount(item.section)?.toLocaleString() }}</span>
+            >{{ memoryNavCount(item.section)?.toLocaleString() }}{{ item.section === 'queue' && memoryIncomplete ? '+' : '' }}</span>
           </SidebarRow>
         </template>
         <!-- The explainer lives on the site, not in the app: one quiet row, last. -->
@@ -981,7 +981,8 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useUnsureStore } from '../stores/unsure'
-import { useSkillProposalsStore } from '../stores/skillProposals'
+import { useMemoryProposalsStore } from '../stores/skillProposals'
+import { isMemoryQueueRoute, proposalScopeBlocked } from '../lib/careReport'
 import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
@@ -1122,13 +1123,24 @@ watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
 const unsureWaiting = computed(() => (
   unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0
 ))
-const skillProposals = useSkillProposalsStore()
-watch(() => store.activeWorkspace, ws => skillProposals.show(ws), { immediate: true })
+const skillProposals = useMemoryProposalsStore()
+const route = useRoute()
+const proposalReadsBlocked = computed(() => isMemoryQueueRoute(route)
+  && proposalScopeBlocked(route.query.proposal, route.query.workspace, store.activeWorkspace, store.workspaceScopeReady))
+watch(() => proposalReadsBlocked.value ? '' : store.activeWorkspace,
+  ws => skillProposals.show(ws), { immediate: true })
 /** Skill suggestions waiting in the selected workspace; 0 while unknown. */
 const skillsWaiting = computed(() => (
-  skillProposals.list && skillProposals.list.workspace === store.activeWorkspace ? skillProposals.list.counts.waiting : 0
+  !proposalReadsBlocked.value && skillProposals.list?.workspace === store.activeWorkspace
+    ? skillProposals.list.counts.waiting : 0
 ))
-const memoryWaiting = computed(() => unsureWaiting.value + skillsWaiting.value)
+const memoryIncomplete = computed(() => {
+  const workspace = store.activeWorkspace
+  const skills = skillProposals.list
+  return proposalReadsBlocked.value || !workspace || unsure.list?.workspace !== workspace || skills?.workspace !== workspace ||
+      !!unsure.error || !!skillProposals.error || (!skills.found && skills.folder_state !== 'missing') || !!skills.skipped || skills.truncated
+})
+const memoryWaiting = computed(() => (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value))
 
 // Memory's sections. Scoped counts come from the stores so they use the same
 // workspace rule as each page's list — a count that disagreed with the rows
@@ -1140,9 +1152,7 @@ const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
   { items: [
     // The list of what Ciaobot could not settle; its count is the lines still
     // waiting (not the approved ones the next care run applies).
-    { section: 'unsure', label: 'Unsure' },
-    // Skill-edit proposals waiting on the person; counted like Unsure.
-    { section: 'skills', label: 'Skills' },
+    { section: 'queue', label: 'Queue' },
     // What Ciaobot changed on its own: a record to read, not a queue, so no count.
     { section: 'changes', label: 'Changes' },
     // The last daily care run, read from its report file: no count either.
@@ -1162,6 +1172,7 @@ function memoryNavCount(section: MemorySection): number | null {
     // ask for attention no click can clear, and the map's own note count already
     // says how much of the vault there is.
     case 'categories': return null
+    case 'queue': return memoryWaiting.value || null
     case 'unsure': return unsureWaiting.value || null
     case 'skills': return skillsWaiting.value || null
     case 'changes': return null
@@ -1172,7 +1183,7 @@ function memoryNavLabel(item: MemoryNavItem): string {
   const count = memoryNavCount(item.section)
   if (count === null) return item.label
   if (item.section === 'map') return `${item.label}, ${count} notes`
-  if (item.section === 'unsure' || item.section === 'skills') return `${item.label}, ${count} waiting`
+  if (item.section === 'queue') return `${item.label}, ${memoryIncomplete.value ? 'at least ' : ''}${count} waiting${memoryIncomplete.value ? '; some sources could not be fully checked' : ''}`
   return `${item.label}, ${count}`
 }
 const hasBlockingHousekeeping = computed(() => housekeeping.actions.some(action => action.blocking))
@@ -1187,7 +1198,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', closeWorkspaceMenuOnOutside)
 })
 
-const route = useRoute()
 const router = useRouter()
 const historyNav = useHistoryNav()
 // A browser owns ⌘[ / ⌘] for its own back/forward, so the hint names that

@@ -429,6 +429,7 @@ async def test_reassigned_title_match_finishes_without_a_transcript_result(tmp_p
         feed(frame)
     # The existing Agent row provisionally claimed A. The explicit acknowledgement names B.
     assert not any(getattr(event, "tool_name", "") == "Subagent" for event, _ in emitted)
+    a_started, = (event for event, _ in emitted if event.type == "child_round")
     child_a = created["params"]["childSessionId"]
     child_b = {**created["params"], "childSessionId": "ses_b", "title": "Other title"}
     feed({**created, "params": child_b})
@@ -438,7 +439,10 @@ async def test_reassigned_title_match_finishes_without_a_transcript_result(tmp_p
 
     feed({**created, "params": {**created["params"], "status": "completed"}})
     await _settle_ends(session)  # no subsequent wire traffic is needed to deliver A's end
-    assert [(event.type, event.tool_use_id, substantive) for event, substantive in emitted] == [
+    assert [(event.round_id, event.status, substantive) for event, substantive in emitted
+            if event.type == "child_round"] == [(a_started.round_id, "completed", False)]
+    assert [(event.type, event.tool_use_id, substantive) for event, substantive in emitted
+            if event.type != "child_round"] == [
         ("shell_finished", f"child:{child_a}", False),
     ]
     assert counts == [1, 2, 1]

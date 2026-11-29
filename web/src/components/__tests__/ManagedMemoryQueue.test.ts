@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { expect, it, vi } from 'vitest'
+import ManagedMemoryQueue from '../ManagedMemoryQueue.vue'
+import { api } from '../../lib/api'
+import { useProjectStore } from '../../stores/projects'
+
+vi.mock('../../lib/api', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
+
+it('stages captured evidence and approves it without claiming application', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useProjectStore().activeWorkspace = 'work'
+  const id = 'a'.repeat(64)
+  const source = { id, kind: 'task_completion', evidence: 'Check the checksum.' }
+  const proposal = {
+    id: `${id}:0`, group_id: 'source-group', kind: source.kind, statement: source.evidence,
+    revision: 1, status: 'pending', evidence_ids: [id],
+  }
+  const path = '/api/memory/managed-queue?workspace=work'
+  const base = { workspace: 'work', next_after: null }
+  vi.mocked(api.get)
+    .mockResolvedValueOnce({ ...base, captures: [source], proposals: [] })
+    .mockResolvedValueOnce({ ...base, captures: [], proposals: [proposal] })
+    .mockResolvedValueOnce({ ...base, captures: [], proposals: [{ ...proposal, status: 'approved_unapplied' }] })
+  vi.mocked(api.post).mockResolvedValue({})
+  const wrapper = mount(ManagedMemoryQueue, { global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(wrapper.get('summary').text()).toContain('Completed task')
+  async function click(label: string) {
+    const button = wrapper.findAll('button').find(item => item.text() === label)
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+  }
+  await click('Draft proposal')
+  expect(wrapper.get('textarea').element.value).toBe(source.evidence)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(api.post).toHaveBeenNthCalledWith(1, path, { action: 'stage', capture_id: id, statement: source.evidence })
+  expect(wrapper.text()).toContain('Needs review')
+  await click('Approve')
+  await flushPromises()
+  expect(api.post).toHaveBeenNthCalledWith(2, path, { action: 'approve', proposal_id: proposal.id, revision: 1 })
+  expect(wrapper.text()).toContain('Approved · not applied')
+  wrapper.unmount()
+})
+
+it('groups persisted outcomes and discards unstaged evidence', async () => {
+  vi.clearAllMocks()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useProjectStore().activeWorkspace = 'work'
+  const source = { id: 'capture-3', kind: 'task_completion', evidence: 'Unstaged text.' }
+  const pending = {
+    id: 'capture-1:0', group_id: 'group', kind: source.kind, statement: 'Pending statement.',
+    revision: 1, status: 'pending', evidence_ids: ['capture-1'], care_review: 'keep',
+  }
+  const dismissed = {
+    ...pending, id: 'capture-2:0', statement: 'Dismissed statement.',
+    revision: 2, status: 'reviewed', outcome: 'dismissed', evidence_ids: ['capture-2'],
+  }
+  const base = { workspace: 'work', next_after: null, proposals: [pending, dismissed] }
+  vi.mocked(api.get)
+    .mockResolvedValueOnce({ ...base, captures: [source] })
+    .mockResolvedValueOnce({ ...base, captures: [] })
+  const wrapper = mount(ManagedMemoryQueue, { global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(wrapper.findAll('.managed-queue-group')).toHaveLength(1)
+  expect(wrapper.get('h3').text()).toContain('2 proposals')
+  const entries = wrapper.findAll('li')
+  expect(entries[0].text()).toContain('Kept by Care')
+  expect(entries[1].get('.managed-queue-source').text()).toContain('Dismissed')
+  expect(entries[1].find('button').exists()).toBe(false)
+  const discard = wrapper.findAll('button').find(button => button.text() === 'Discard evidence')
+  expect(discard).toBeDefined()
+  await discard!.trigger('click')
+  await flushPromises()
+  expect(api.post).toHaveBeenCalledWith('/api/memory/managed-queue?workspace=work', {
+    action: 'discard', capture_id: source.id,
+  })
+  expect(wrapper.text()).not.toContain(source.evidence)
+  expect(wrapper.text()).toContain('Captured evidence discarded.')
+  wrapper.unmount()
+})

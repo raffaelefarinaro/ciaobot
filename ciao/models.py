@@ -103,6 +103,24 @@ THINKING_LEVELS: dict[str, tuple[str, ...]] = provider_registry.thinking_levels(
 COMPACT_COMMAND = "/compact"
 
 
+PromptParts = tuple[tuple[str, str], ...]
+
+
+def verified_prompt_parts(parts: object, prompt: str) -> PromptParts:
+    """Read engine-recorded (origin, text) parts only if they reconstruct the input."""
+    if not isinstance(parts, (list, tuple)):
+        return ()
+    result: list[tuple[str, str]] = []
+    for part in parts:
+        if (
+            not isinstance(part, (list, tuple)) or len(part) != 2
+            or not isinstance(part[0], str) or not isinstance(part[1], str) or not part[1]
+        ):
+            return ()
+        result.append((part[0], part[1]))
+    return tuple(result) if "\n\n".join(text for _, text in result) == prompt else ()
+
+
 @dataclass(slots=True)
 class AgentRequest:
     """Provider request payload."""
@@ -155,6 +173,8 @@ class AgentRequest:
     # inferred from ``[CIAO_CONTEXT_BEGIN]`` delimiters in user text: a provider
     # may strip or re-route this prefix, and nothing else.
     injected_context_prefix: str = ""
+    # Private archive provenance for coalesced parked sends; never a provider field.
+    archive_prompt_parts: PromptParts = ()
     # A manual context compaction (the chat's Compact button). The turn carries
     # no user prompt, context capsule, file references or images: Claude sends
     # the bare ``/compact`` command, and opencode calls its compact endpoint.
@@ -203,6 +223,14 @@ class StreamEvent:
     """Base normalized stream event."""
 
     type: str
+
+
+@dataclass(slots=True)
+class ChildRoundEvent(StreamEvent):
+    """Live provider lifecycle, independent of the child card and its tool aliases."""
+
+    round_id: str
+    status: str
 
 
 @dataclass(slots=True)
@@ -259,8 +287,8 @@ class ToolUseEvent(StreamEvent):
     control_surface: str = ""
     # On a ``tool_result`` event: whether the call failed. ``None`` = unknown.
     is_error: bool | None = None
-    # On a ``tool_result`` for a backgrounded subagent: True when it only acknowledges the
-    # launch and the subagent keeps running. Its completion comes later as its own result.
+    # A live subagent launch: an ACP child node without a matching call, or a
+    # ``tool_result`` that only acknowledges an Agent call. Completion comes later.
     background: bool = False
     # On a ``tool_result`` that closes an OpenCode subagent: its terminal child status
     # (``completed``, ``failed`` or ``interrupted``). Empty otherwise.

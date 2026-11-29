@@ -56,6 +56,13 @@ async function engine(page: Page): Promise<Engine> {
       items: UNSURE_FIXTURE_ITEMS, counts: { waiting: UNSURE_FIXTURE_ITEMS.length, ticked: 0 },
     },
   }))
+  await page.route(/\/api\/memory\/proposals\?/, route => route.fulfill({ json: {
+    workspace: 'alpha', found: true, folder_state: 'available', counts: { waiting: 1 }, skipped: 0, truncated: false,
+    items: [{ path: CARE_PROPOSAL_PATH, open_path: `${VAULT}/${CARE_PROPOSAL_PATH}`, revision: 'a'.repeat(64),
+      identity: '1:2', withheld: false, type: 'guide-edit', target: 'AGENTS.md', title: 'Trim the guide',
+      summary: 'Removes an outdated status section.', rationale: 'Nobody uses it.', proposed_change: 'Delete the section.',
+      evidence: [], created: '2026-11-26', status: 'draft', body: 'Loaded into every chat.', problems: [] }],
+  } }))
   await page.route(/\/api\/workspace-file-path\?/, route => {
     const path = new URL(route.request().url()).searchParams.get('path') || ''
     return path.startsWith('alpha/') || path.startsWith(`${INSTALL}/`)
@@ -116,9 +123,11 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
 
   test('Approve on a proposal pins the proposal file', async ({ page }) => {
     const seen = await engine(page)
-    await boot(page, `/memory/care?proposal=${CARE_PROPOSAL_PATH}`, 'text=Trim the guide')
-    await page.getByRole('button', { name: 'Approve' }).click()
+    await boot(page, '/memory/care', '.mc-need')
+    await page.getByRole('button', { name: /^Review proposal: / }).click()
+    await page.getByRole('button', { name: 'Approve in a chat: Trim the guide' }).click()
     await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
+    await expect(page.locator('textarea.chat-input')).toHaveValue(new RegExp('I approve this proposal:'))
   })
 
   test('Optimize pins the workspace guide', async ({ page }) => {

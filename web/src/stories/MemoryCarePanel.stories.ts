@@ -3,7 +3,7 @@ import { expect, waitFor } from 'storybook/test'
 import MemoryCarePanel from '../components/MemoryCarePanel.vue'
 import type { CareReport } from '../lib/careReport'
 import type { FixtureRoute } from './fixtureBoundary'
-import { careProposalRoutes, careReports, careRoute, careUnsureRoute, changesRoute, CARE_PROPOSAL_PATH, CARE_WORKSPACE } from './careFixture'
+import { careReports, careRoute, careUnsureRoute, changesRoute, CARE_WORKSPACE } from './careFixture'
 import { unsureFixtureList } from './unsureFixture'
 import { assertFenceQuiet, renderHome } from './homeWindowsFixture'
 
@@ -80,78 +80,6 @@ export const StepsOpened: Story = {
     await waitFor(() => expect((toggle.parentElement as HTMLDetailsElement).open).toBe(true))
     expect(canvas.getAllByText('done')).toHaveLength(5)
     expect(toggle.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
-  },
-}
-
-export const ProposalReview: Story = {
-  ...story(careReports.needsYou, { route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes() }),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Trim the guide' })).toBeTruthy())
-    expect(canvas.getByText('Guide change')).toBeTruthy()
-    expect(canvas.getByRole('heading', { name: 'What it changes' })).toBeTruthy()
-    expect(canvas.getByText('The change is made in a chat, with you.')).toBeTruthy()
-    expect(canvas.getByRole('button', { name: 'Approve' })).toBeTruthy()
-    expect(canvas.getByRole('button', { name: 'Reject' })).toBeTruthy()
-    await assertFenceQuiet(canvas)
-  },
-}
-
-export const ProposalLoading: Story = {
-  ...story(careReports.needsYou, { route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes('held') }),
-  play: async ({ canvas, canvasElement }) => {
-    expect(await canvas.findByRole('status', { name: 'Loading proposal' })).toBeTruthy()
-    // The review's own card and ProposalDetail boxes, with the footer's two
-    // decisions, instead of the old "Reading the proposal…" sentence.
-    const card = canvasElement.querySelector('[data-sk-proposal-card]')
-    expect(card).not.toBeNull()
-    expect(card!.querySelector('[data-sk-proposal-detail] .pd-title .sk-line')).not.toBeNull()
-    expect(card!.querySelector('.pd-meta .pd-kind')).not.toBeNull()
-    expect(card!.querySelector('.pd-change .pd-change-head')).not.toBeNull()
-    expect(card!.querySelectorAll('.pd-diff-row')).toHaveLength(4)
-    expect(card!.querySelectorAll('.cpr-actions .sk-btn')).toHaveLength(2)
-    expect(card!.querySelector('.cpr-actions .sk-cpr-file .sk-line')).not.toBeNull()
-    expect((card!.querySelector('.cpr-actions .sk-cpr-file') as HTMLElement).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
-    expect(canvas.queryByText('Reading the proposal…')).toBeNull()
-    expect(canvas.queryByRole('button', { name: 'Approve' })).toBeNull()
-    expect(canvas.queryByRole('button', { name: 'Reject' })).toBeNull()
-    // The section's aria-labelledby resolves while there is no proposal title.
-    const region = canvasElement.querySelector('section.cpr')!
-    const labelId = region.getAttribute('aria-labelledby')!
-    expect(labelId).toBe('cpr-title')
-    expect(canvasElement.querySelector(`#${labelId}`)?.textContent).toBe('Review proposal')
-    // The placeholder's diff lines start at the same column as the loaded diff.
-    const diffRow = card!.querySelector('.pd-diff-row') as HTMLElement
-    expect(getComputedStyle(diffRow).paddingLeft).toBe('30px')
-  },
-}
-
-export const ProposalLoadingNarrow: Story = {
-  ...story(careReports.needsYou, { narrow: true, route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes('held') }),
-  play: async ({ canvas, canvasElement }) => {
-    expect(await canvas.findByRole('status', { name: 'Loading proposal' })).toBeTruthy()
-    const card = canvasElement.querySelector('[data-sk-proposal-card]') as HTMLElement
-    expect(card.getBoundingClientRect().width).toBeLessThanOrEqual(390)
-  },
-}
-
-export const ProposalRejected: Story = {
-  ...story(careReports.needsYou, { route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes() }),
-  play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Trim the guide' })).toBeTruthy())
-    await userEvent.click(canvas.getByRole('button', { name: 'Reject' }))
-    await waitFor(() => expect(canvas.getByText('This proposal was rejected. Nothing else was changed.')).toBeTruthy())
-    expect(canvas.queryByRole('button', { name: 'Approve' })).toBeNull()
-    await assertFenceQuiet(canvas)
-  },
-}
-
-export const ProposalReviewNarrow: Story = {
-  ...story(careReports.needsYou, { narrow: true, route: `/?proposal=${CARE_PROPOSAL_PATH}`, extra: careProposalRoutes() }),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Trim the guide' })).toBeTruthy())
-    for (const name of ['Approve', 'Reject']) {
-      expect(canvas.getByRole('button', { name }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
-    }
   },
 }
 

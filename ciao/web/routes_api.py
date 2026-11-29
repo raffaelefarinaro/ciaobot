@@ -15,13 +15,14 @@ import math
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
@@ -54,7 +55,7 @@ from ciao.repo_location import resolve_chat_location
 from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mutation
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
-from ciao.skill_proposals import read_skill_proposals
+from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals, read_skill_proposals
 from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
@@ -95,6 +96,7 @@ from ciao.care_report import (
     read_care_report,
 )
 from ciao.changes_feed import UNDO_LOG_RELATIVE, read_changes
+from ciao.memory_queue_apply import managed_note_receipts
 from ciao.provider_service import capabilities_for, supported_providers
 from ciao.subprocess_step import run_step
 from ciao.schedule_command import normalize_schedule_command
@@ -2707,6 +2709,7 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
             return JSONResponse({"error": "prompt is required"}, status_code=400)
         images = [str(x) for x in body.get("images", []) if str(x)]
         chat = pcm.set_chat_retry(chat_id, prompt, image_refs=images, reason="manual",
+                                  _prompt_parts=(("", prompt.strip()),),
                                   **({"require_empty": True} if body.get("require_empty") is True else {}))
         if chat is None and body.get("require_empty") is True and pcm.get_chat(chat_id) is not None:
             return JSONResponse({"error": "retry slot is not empty or unavailable"}, status_code=409)
@@ -4767,10 +4770,76 @@ async def skill_proposals(request: Request) -> JSONResponse:
 
     `?workspace=<name>` answers :func:`ciao.skill_proposals.read_skill_proposals`
     plus each item's `open_path` (the file as the file viewer opens it). The
-    client names a workspace, never a path. Approve and Reject are not here:
-    the page opens an attended chat, or saves the file's `status:` line through
-    `POST /api/workspace-file`, exactly as the care page's proposal review does.
+    client names a workspace, never a path. Decisions are separate: an attended
+    chat for approval, or the workspace-confined proposal-decision route.
     """
+    return await _proposal_list(request, skills_only=True)
+
+
+async def memory_proposals(request: Request) -> JSONResponse:
+    """GET all supported open proposal files in the selected workspace."""
+    return await _proposal_list(request, skills_only=False)
+
+
+_PROPOSAL_UNDO: OrderedDict[str, tuple[tuple[str, str, str, str, str, str], str]] = OrderedDict()
+_PROPOSAL_UNDO_LIMIT = 128
+
+
+async def proposal_decision(request: Request) -> JSONResponse:
+    """Conditionally reject or undo one proposal in the named workspace."""
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "Invalid request"}, status_code=400)
+    if not isinstance(body, dict) or not all(isinstance(body.get(key), str) for key in ("workspace", "path", "kind", "revision", "op")):
+        return JSONResponse({"error": "Invalid request"}, status_code=400)
+    workspace = body["workspace"]
+    config = request.app.state.config
+    if not workspace or config.workspace(workspace) is None:
+        return JSONResponse({"error": "workspace is required"}, status_code=400)
+    manager = getattr(request.app.state, "schedule_manager", None)
+    if manager is None:
+        return JSONResponse({"error": "Workspace care status is unavailable"}, status_code=503)
+    try:
+        observed = manager.get_with_revision(system_schedule_id(CARE_SCHEDULE_BASE_ID, workspace))
+    except (ScheduleStoreCorrupt, OSError):
+        return JSONResponse({"error": "Workspace care status is unavailable"}, status_code=503)
+    if observed is not None and observed[0].last_status == "running":
+        return JSONResponse({"error": "Workspace care is running"}, status_code=423)
+    previous = body.get("previous_status", "")
+    identity = body.get("identity", "")
+    if not isinstance(previous, str) or not isinstance(identity, str):
+        return JSONResponse({"error": "Invalid request"}, status_code=400)
+    restore_text = ""
+    if body["op"] == "undo":
+        receipt = body.get("receipt")
+        record = _PROPOSAL_UNDO.get(receipt) if isinstance(receipt, str) else None
+        expected = (workspace, body["path"], body["kind"], body["revision"], identity, previous)
+        if record is None or record[0] != expected:
+            return JSONResponse({"error": "The undo receipt is invalid or expired"}, status_code=409)
+        restore_text = record[1]
+        if not restore_text:
+            return JSONResponse({"error": "The undo receipt is invalid or expired"}, status_code=409)
+    try:
+        vault = Path(config.workspace_vault_root(workspace)).resolve()
+        result = await asyncio.to_thread(decide_proposal, vault, body["path"], body["kind"], body["revision"], body["op"], previous, identity, restore_text)
+    except (ProposalConflict, OSError, UnicodeError, ValueError, RecursionError):
+        return JSONResponse({"error": "The proposal changed or cannot be safely written"}, status_code=409)
+    except QueueLockError:
+        return JSONResponse({"error": "The proposal is busy"}, status_code=503)
+    original = result.pop("_original")
+    if body["op"] == "reject":
+        result["receipt"] = secrets.token_urlsafe(32)
+        key = (workspace, body["path"], body["kind"], result["revision"], result["identity"], result["previous_status"])
+        _PROPOSAL_UNDO[result["receipt"]] = (key, original)
+        while len(_PROPOSAL_UNDO) > _PROPOSAL_UNDO_LIMIT:
+            _PROPOSAL_UNDO.popitem(last=False)
+    elif body["op"] == "undo":
+        _PROPOSAL_UNDO.pop(body["receipt"], None)
+    return JSONResponse(result)
+
+
+async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse:
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
     if not workspace or config.workspace(workspace) is None:
@@ -4780,7 +4849,16 @@ async def skill_proposals(request: Request) -> JSONResponse:
     except (AttributeError, ValueError, OSError) as exc:
         logger.warning("skill proposals: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "the workspace's vault is not available"}, status_code=503)
-    payload: dict[str, Any] = await asyncio.to_thread(read_skill_proposals, vault)
+    if not skills_only and "legacy_key" in request.query_params:
+        item = await asyncio.to_thread(read_legacy_review, vault, workspace, request.query_params["legacy_key"])
+        return JSONResponse({"workspace": workspace, "item": item})
+    if not skills_only and "path" in request.query_params:
+        item = await asyncio.to_thread(read_exact_proposal, vault, request.query_params["path"])
+        if item is not None:
+            item["open_path"] = _care_display_path(config, vault / item["path"])
+        return JSONResponse({"workspace": workspace, "item": item})
+    reader = read_skill_proposals if skills_only else read_proposals
+    payload: dict[str, Any] = await asyncio.to_thread(reader, vault)
     for item in payload["items"]:
         item["open_path"] = _care_display_path(config, vault / item["path"])
     payload["workspace"] = workspace
@@ -4824,7 +4902,8 @@ async def memory_changes(request: Request) -> JSONResponse:
     """
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
-    if not workspace or config.workspace(workspace) is None:
+    owner = config.workspace(workspace)
+    if owner is None:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
     try:
         vault = Path(config.workspace_vault_root(workspace)).resolve()
@@ -4832,7 +4911,13 @@ async def memory_changes(request: Request) -> JSONResponse:
         logger.warning("memory changes: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
     passes = _finished_memory_passes(request, workspace)
-    body: dict[str, Any] = await asyncio.to_thread(read_changes, vault, passes)
+    def read() -> dict[str, Any]:
+        receipts = managed_note_receipts(config, owner)
+        body = read_changes(vault, passes, managed=receipts)
+        body["managed_notes_available"] = receipts is not None
+        return body
+
+    body = await asyncio.to_thread(read)
     for group in body["groups"]:
         for entry in group["entries"]:
             path = entry.get("path") or ""
@@ -8046,7 +8131,7 @@ def _open_merge_chat(request: Request, branch: str) -> dict:
     chat = pcm.create_chat(
         project.project_id, title=title, model=config.claude_default_model
     )
-    pcm.start_stream(chat.chat_id, prompt)
+    pcm.start_stream(chat.chat_id, prompt, _evidence_excluded=True)
     return {"ok": True, "chat_id": chat.chat_id, "project_id": project.project_id}
 
 
@@ -8311,7 +8396,7 @@ async def local_backup_setup_chat(request: Request) -> JSONResponse:
         project.project_id,
         title=backup_service.SETUP_CHAT_TITLE,
     )
-    pcm.start_stream(chat.chat_id, backup_service.render_setup_prompt(config, context))
+    pcm.start_stream(chat.chat_id, backup_service.render_setup_prompt(config, context), _evidence_excluded=True)
     service.begin_guided_setup()
     return JSONResponse(
         {
@@ -8354,7 +8439,8 @@ async def usage_stats_endpoint(request: Request) -> JSONResponse:
 
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
-    if not workspace or config.workspace(workspace) is None:
+    owner = config.workspace(workspace)
+    if owner is None:
         return JSONResponse(
             {"error": "workspace must name a registered workspace"}, status_code=400
         )
@@ -8365,7 +8451,21 @@ async def usage_stats_endpoint(request: Request) -> JSONResponse:
     sources = usage_stats.snapshot_sources(
         config, request.app.state.project_chat_manager, workspace
     )
-    data = await asyncio.to_thread(usage_stats.compute_usage_stats, sources, range_days)
+    def read() -> dict[str, Any]:
+        now = datetime.now(UTC)
+        data = usage_stats.compute_usage_stats(sources, range_days, now=now)
+        receipts = managed_note_receipts(config, owner)
+        dates = set(usage_stats.selected_days(now.astimezone().date(), range_days))
+        data["managed_notes"] = {
+            "user": None if receipts is None else sum(
+                1 for item in receipts
+                if item.application is not None and item.application.actor == "user"
+                and item.reviewed_at is not None and item.reviewed_at.astimezone().date() in dates
+            ),
+        }
+        return data
+
+    data = await asyncio.to_thread(read)
     return JSONResponse(data)
 
 

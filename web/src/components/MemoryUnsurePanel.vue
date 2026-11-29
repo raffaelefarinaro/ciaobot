@@ -19,6 +19,7 @@
     </div>
 
     <template v-else>
+      <p v-if="unsure.error && list" class="rq-care-note" role="status">Could not refresh the list; the displayed items may be out of date.</p>
       <!-- What the last action did, with its Undo, sits where the eye already is:
            over the open item's buttons, under the card, or here once nothing is left. -->
       <div v-if="notice && noticeAt === 'top'" class="rq-notice " data-unsure-notice>
@@ -281,6 +282,7 @@ import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
  * Every write goes through `/api/memory/unsure`, which names the line by a
  * hash of its text, so a stale page changes nothing.
  */
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const unsure = useUnsureStore()
@@ -548,7 +550,7 @@ function onListKeydown(event: KeyboardEvent): void {
 
 function onWindowKeydown(event: KeyboardEvent): void {
   const key = queueKey(event)
-  if (!key || !root.value?.isConnected || !items.value.length) return
+  if (!props.active || !key || !root.value?.isConnected || !items.value.length) return
   if (keyBelongsElsewhere(event.target, root.value)) return
   // A menu, sheet, confirm or the file viewer over the page owns the keyboard.
   if (fileViewer.isOpen || document.querySelector('[data-dismissable-layer], [aria-modal="true"]')) return

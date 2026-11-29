@@ -1,0 +1,170 @@
+"""Browser-owned staging and review of managed Memory Queue proposals."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from threading import Event
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.memory_queue_apply import NoteApplicationConflict, create_managed_note
+from ciao.memory_queue_capture import SourceRef, visible_proposal
+from ciao.memory_queue_intake import registered_queue
+from ciao.memory_queue_review import NOTE_TITLE_CHARS, STATEMENT_CHARS, ReviewConflict
+from ciao.web.routes_api import host_browser_request
+from ciao.workspaces import WorkspaceRegistryConflict
+
+_HEADERS = {"Cache-Control": "no-store"}
+
+
+class _Stage(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["stage"]
+    capture_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    statement: Annotated[str, Field(min_length=1, max_length=STATEMENT_CHARS)]
+
+
+class _Discard(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["discard"]
+    capture_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class _Decision(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["approve", "dismiss", "reopen"]
+    proposal_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}:[0-7]$")]
+    revision: Annotated[int, Field(ge=1)]
+
+
+class _CreateNote(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["create_note"]
+    proposal_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}:[0-7]$")]
+    revision: Annotated[int, Field(ge=1)]
+    title: Annotated[str, Field(min_length=1, max_length=NOTE_TITLE_CHARS)]
+    body: Annotated[str, Field(min_length=1, max_length=STATEMENT_CHARS)]
+
+
+def _source(source: SourceRef) -> dict[str, str | None]:
+    return {
+        "kind": source.kind, "source_id": source.source_id, "event_id": source.event_id,
+        "chat_id": source.chat_id, "group_id": source.group_id,
+    }
+
+
+def _queue_request(
+    config: CiaoConfig, workspace: WorkspaceConfig, after: str,
+    change: _Stage | _Discard | _Decision | _CreateNote | None, allowed: Callable[[], bool], on_host: bool,
+) -> dict:
+    with registered_queue(config, workspace) as store:
+        if isinstance(change, _Discard):
+            store.discard_capture(change.capture_id)
+            return {"id": change.capture_id, "status": "discarded"}
+        elif isinstance(change, _Stage):
+            proposal = store.stage_from_capture(change.capture_id, change.statement)
+        elif isinstance(change, _Decision):
+            proposal = store.review(change.proposal_id, expected_revision=change.revision, action=change.action)
+        elif isinstance(change, _CreateNote):
+            proposal = create_managed_note(
+                config, workspace.name, store, change.proposal_id, revision=change.revision,
+                title=change.title, body=change.body, allowed=allowed,
+            )
+            assert proposal.application is not None
+            return {
+                "id": proposal.id, "revision": proposal.revision, "status": proposal.status, "outcome": proposal.outcome,
+                "operation_id": proposal.application.operation_id, "note_path": proposal.application.filename,
+                "undo_supported": False,
+            }
+        else:
+            rows, next_after = store.review_page(after)
+            return {
+                "workspace": workspace.name, "next_after": next_after,
+                "note_creation_on_host": on_host,
+                "captures": [
+                    {**_source(row.source), "id": row.source.capture_id, "evidence": row.evidence}
+                    for row in rows if row.status == "ready"
+                ],
+                "proposals": [
+                    {
+                        **_source(row.source), "id": item.id, "statement": item.statement,
+                        "status": item.status, "revision": item.revision, "evidence_ids": item.evidence_ids,
+                        "outcome": item.outcome,
+                        "application_title": item.application.title
+                        if item.application is not None and item.outcome != "applied" else None,
+                        "note_path": item.application.filename
+                        if item.outcome == "applied" and item.application is not None else None,
+                        "care_review": item.care_review.result if item.care_review is not None else None,
+                    }
+                    for row in rows for item in row.proposals
+                    if visible_proposal(item)
+                ],
+            }
+        return {"id": proposal.id, "revision": proposal.revision, "status": proposal.status, "outcome": proposal.outcome}
+
+
+async def managed_memory_queue(request: Request) -> JSONResponse:
+    config = request.app.state.config
+    workspace = config.workspace(request.query_params.get("workspace", ""))
+    if workspace is None:
+        return JSONResponse({"error": "A registered workspace is required."}, status_code=400, headers=_HEADERS)
+    change: _Stage | _Discard | _Decision | _CreateNote | None = None
+    cancelled = Event()
+    manager = getattr(request.app.state, "project_chat_manager", None)
+    on_host = host_browser_request(request)
+
+    def allowed() -> bool:
+        return (
+            not cancelled.is_set()
+            and not getattr(config, "bootstrap_mode", False)
+            and not getattr(manager, "restart_draining", False)
+        )
+
+    try:
+        if request.method == "POST":
+            body = await request.json()
+            action = body.get("action") if isinstance(body, dict) else None
+            if action == "stage":
+                change = _Stage.model_validate(body)
+            elif action == "discard":
+                change = _Discard.model_validate(body)
+            elif action == "create_note":
+                if not on_host:
+                    return JSONResponse(
+                        {"error": "Create or check this note from the device running Ciaobot."},
+                        status_code=403, headers=_HEADERS,
+                    )
+                change = _CreateNote.model_validate(body)
+            else:
+                change = _Decision.model_validate(body)
+        payload = await asyncio.to_thread(
+            _queue_request, config, workspace, request.query_params.get("after", ""), change, allowed, on_host,
+        )
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    except FileNotFoundError:
+        return JSONResponse({"error": "Queue item not found."}, status_code=404, headers=_HEADERS)
+    except NoteApplicationConflict as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409, headers=_HEADERS)
+    except (ReviewConflict, WorkspaceRegistryConflict):
+        return JSONResponse({"error": "The Queue changed. Refresh and try again."}, status_code=409, headers=_HEADERS)
+    except (ValueError, RecursionError):
+        return JSONResponse({"error": "Invalid Queue request."}, status_code=400, headers=_HEADERS)
+    except OSError:
+        if isinstance(change, _CreateNote):
+            return JSONResponse(
+                {"error": "Publication could not be confirmed. Retry with the same title to check the saved operation."},
+                status_code=503, headers=_HEADERS,
+            )
+        return JSONResponse({"error": "The Queue is unavailable."}, status_code=503, headers=_HEADERS)
+    return JSONResponse(payload, headers=_HEADERS)

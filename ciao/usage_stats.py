@@ -459,6 +459,13 @@ def _days(last: date, count: int) -> list[date]:
     return [last - timedelta(days=offset) for offset in range(count - 1, -1, -1)]
 
 
+def selected_days(today: date, range_days: int | str) -> list[date]:
+    """The engine-local dates included in the selected Usage period."""
+    count = range_days if isinstance(range_days, int) else 1
+    last = today - timedelta(days=1) if range_days == "yesterday" else today
+    return _days(last, count)
+
+
 def _totals(buckets: list[DayBucket]) -> dict[str, int]:
     projects: set[str] = set()
     for bucket in buckets:
@@ -488,10 +495,10 @@ def build_response(
     def pick(days: list[date]) -> list[DayBucket]:
         return [buckets.get(day) or DayBucket() for day in days]
 
-    count = range_days if isinstance(range_days, int) else 1
-    last = today - timedelta(days=1 if range_days == "yesterday" else 0)
-    current = pick(_days(last, count))
-    previous = pick(_days(last - timedelta(days=count), count))
+    dates = selected_days(today, range_days)
+    count = len(dates)
+    current = pick(dates)
+    previous = pick(_days(dates[0] - timedelta(days=1), count))
     prior = pick(_days(today - timedelta(days=1), AVG_DAYS))
     today_totals = _totals(pick([today]))
     prior_daily = [_totals([bucket]) for bucket in prior]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ import pytest
 
 from ciao.models import AssistantTextDelta, ResultEvent, ToolUseEvent
 from ciao.web import chat_streaming, project_chats
+from ciao.web.chat_broker import ChatStream, ExecutionIdentity
 from ciao.web.chat_streaming import ChatStreaming
 from tests.test_continuation_claim_session import _end, _session
 
@@ -53,25 +55,21 @@ class _Broker:
         return self.owner
 
     def register(self, chat_id: str, stream: Any) -> None:
-        return None
+        self.owner = stream
 
     def clear(self, chat_id: str, stream: Any) -> None:
-        return None
+        if self.owner is stream:
+            self.owner = None
 
 
-class _FakeStream:
+class _FakeStream(ChatStream):
     """Records what the drain publishes to the live stream, in order."""
 
     published: list[dict[str, Any]] = []
 
-    def __init__(self, background: bool = False) -> None:
-        self.background = background
-
-    def publish(self, payload: dict[str, Any]) -> None:
+    def publish(self, payload: dict[str, Any], *, execution: ExecutionIdentity | None = None) -> None:
         _FakeStream.published.append(payload)
-
-    def __getattr__(self, name: str) -> Any:
-        return lambda *args, **kwargs: None
+        super().publish(payload, execution=execution)
 
 
 class _Host:
@@ -129,13 +127,15 @@ def _run(manager: Any, session: Any, recorder: _Recorder, broker: _Broker, steps
                 await asyncio.sleep(step)
             elif isinstance(step, tuple) and step == ("drain",):
                 if drain.done():
+                    drain.result()
                     drain = asyncio.create_task(ChatStreaming(host).drain_between_turns("chat-1", "p"))  # type: ignore[arg-type]
             else:
                 step()
                 await asyncio.sleep(0)  # let the drain run between two session events
         await asyncio.sleep(after)
         drain.cancel()
-        await asyncio.gather(drain, return_exceptions=True)
+        with suppress(asyncio.CancelledError):
+            await drain
 
     asyncio.run(main())
 

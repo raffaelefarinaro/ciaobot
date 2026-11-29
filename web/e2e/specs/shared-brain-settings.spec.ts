@@ -131,10 +131,23 @@ test.describe('shared brains card', () => {
       data: { shared_brains: [{ path: '/synthetic/local-folder', kind: 'folder' }] },
     })
     expect(response.ok()).toBe(true)
-    await panel.getByRole('button', { name: 'Link folder' }).click()
-    await expect(panel.getByRole('alert')).toContainText('Shared brains changed')
-    await expect(panel.getByRole('alert')).toBeFocused()
+    // Hold the fixture's successful refresh while the conflict and stale-list alerts coexist.
+    let releaseRefresh!: () => void
+    const heldRefresh = new Promise<void>(resolve => { releaseRefresh = resolve })
+    await page.route('**/api/workspaces/alpha/shared-brains', async route => {
+      await heldRefresh
+      await route.continue()
+    }, { times: 1 })
+    const conflictAlert = panel.getByRole('alert').filter({ hasText: 'Shared brains changed' })
+    try {
+      await panel.getByRole('button', { name: 'Link folder' }).click()
+      await expect(panel.getByRole('button', { name: 'Checking...' })).toBeDisabled()
+      await expect(conflictAlert).toBeVisible()
+    } finally {
+      releaseRefresh()
+    }
     await expect(panel.getByText('local-folder', { exact: true })).toBeVisible()
+    await expect(conflictAlert).toBeFocused()
     await expect(panel.getByText('hidden-notes', { exact: true })).toHaveCount(0)
   })
 

@@ -1,7 +1,7 @@
 <template>
   <section class="mch" aria-labelledby="mch-title">
     <h2 id="mch-title" class="mch-title">Changes</h2>
-    <p class="mch-lede">What Ciaobot changed on its own, newest first. Undo opens a chat with the earlier text, ready to put it back.</p>
+    <p class="mch-lede">Recorded Care and memory-pass activity, plus notes you confirmed, newest first. Where Undo is available, it opens a chat with the earlier text.</p>
 
     <div class="mch-filters" role="group" aria-label="Show">
       <button
@@ -47,6 +47,7 @@
         The undo log (Workspace/Memory-Consolidations.md) could not be read safely, so replaced and removed lines are not listed.
       </p>
       <p v-else-if="feed.undo_log === 'tail'" class="mch-note">The undo log is long; only its newest entries are listed.</p>
+      <p v-if="feed.managed_notes_available === false" class="mch-note">Could not read the managed note receipts.</p>
       <p v-if="changes.error" class="mch-note">Could not refresh. Showing the last list read.</p>
       <p class="sr-only" role="status">{{ status }}</p>
 
@@ -125,10 +126,9 @@ import { memorySectionPath } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
 
 /**
- * Memory · Changes: what Ciaobot changed on its own, grouped by the last care
- * run and by day, newest first, read from the records the engine already keeps
- * (`GET /api/memory/changes`). Every string is model-written and shown as
- * text. Nothing here writes: Undo opens a chat with the entry's note (or the
+ * Memory · Changes: engine activity and user-confirmed notes, grouped by the
+ * last care run and by day, newest first (`GET /api/memory/changes`).
+ * All strings are shown as text. Undo opens a chat with the entry's note (or the
  * guide, for a region) pinned and the undo log's earlier text quoted as data,
  * and the person decides there.
  */
@@ -178,7 +178,7 @@ async function undo(entry: ChangeEntry): Promise<void> {
 /** A skill suggestion is decided on the Skills page, opened at its own proposal. */
 function review(entry: ChangeEntry): void {
   const path = entry.path || ''
-  if (isProposalPath(path)) void router.push({ path: memorySectionPath('skills'), query: { proposal: path } })
+  if (isProposalPath(path)) void router.push({ path: memorySectionPath('queue'), query: { proposal: path } })
 }
 </script>
 

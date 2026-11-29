@@ -77,6 +77,8 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
     """
     try:
         async for payload in stream.subscribe():
+            if payload.get("type") == "child_round":
+                continue  # Dispatch uses the round identity; the UI uses the existing child cards.
             try:
                 await websocket.send_json(payload)
             except (WebSocketDisconnect, RuntimeError):

@@ -10,6 +10,8 @@ import type { SkillProposalItem, SkillProposalList } from '../lib/skillProposals
 export function skillFixtureItems(workspace: string): SkillProposalItem[] {
   const at = (slug: string) => ({
     path: `Workspace/Proposals/${slug}.md`,
+    revision: 'a'.repeat(64),
+    identity: '1:1',
     open_path: `memory-vault/${workspace}/Workspace/Proposals/${slug}.md`,
   })
   return [

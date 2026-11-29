@@ -31,6 +31,32 @@ def test_event_to_json_carries_the_denied_tool_on_a_status() -> None:
     assert plain == {"type": "status", "message": "Compacted context"}
 
 
+def test_dispatch_watch_is_owned_bounded_and_never_replays_into_next_dispatch() -> None:
+    broker = ChatStreamBroker()
+    watch = broker.watch_dispatch("chat-1")
+    assert watch is not None
+    assert broker.watch_dispatch("chat-1") is None
+    broker.register("chat-2", ChatStream(background=True))
+    assert watch.settled
+
+    for index in range(32):
+        stream = ChatStream(background=index % 2 == 0)
+        broker.register("chat-1", stream)
+        stream.finish()
+        broker.clear("chat-1", stream)
+    assert watch.ambiguous and watch.take() is None
+    broker.release_dispatch_watch("chat-1", watch)
+
+    successor = broker.watch_dispatch("chat-1")
+    assert successor is not None and successor.settled
+    broker.release_dispatch_watch("chat-1", watch)
+    assert broker.watch_dispatch("chat-1") is None  # stale release cannot detach the new owner
+    broker.register("chat-1", ChatStream(background=True))
+    broker.register("chat-1", ChatStream())
+    assert successor.ambiguous and successor.take() is None
+    broker.release_dispatch_watch("chat-1", successor)
+
+
 def test_event_to_json_text_delta() -> None:
     assert event_to_json(AssistantTextDelta(type="assistant", text="hi")) == {
         "type": "text_delta",

@@ -2,11 +2,12 @@
   <div class="memory-map">
     <!-- The sections are listed in the sidebar (like Settings' tabs), so the
          header only names where you are: no mode switch, no tab row. -->
-    <PaneHeader :page-tag="`Memory · ${SECTION_LABELS[mm.section]}`" @open-sidebar="emit('open-sidebar')" />
+    <PaneHeader :page-tag="route.params.section === 'review' ? 'Memory · Legacy review' : `Memory · ${SECTION_LABELS[mm.section]}`" @open-sidebar="emit('open-sidebar')" />
 
     <!-- Categories is configuration, not a queue: no always-loaded budget rail
          beside it, and one column for the whole list and its drawer. -->
-    <div v-if="mm.section === 'categories'" class="mm-review-wrap">
+    <LegacyProposalReview v-if="route.params.section === 'review'" />
+    <div v-else-if="mm.section === 'categories'" class="mm-review-wrap">
       <div class="page-grid page-grid--single mm-review-grid">
         <div class="page-main">
           <MemoryCategoriesPanel />
@@ -14,28 +15,22 @@
       </div>
     </div>
 
-    <!-- Unsure is the list of what Ciaobot could not settle: one Markdown file,
-         one row per line. The rail holds two docked windows: how the list works
-         (with its counts) and what every chat loads. -->
-    <div v-else-if="mm.section === 'unsure'" class="mm-review-wrap">
-      <div class="page-grid mm-review-grid">
+    <div v-else-if="mm.section === 'queue'" class="mm-review-wrap">
+      <div class="page-grid mm-review-grid" :class="{ 'page-grid--single': queueSection !== 'unsure' }">
         <div class="page-main">
-          <MemoryUnsurePanel />
+          <div class="mm-queue-switch" role="group" aria-label="Queue sections">
+            <button type="button" :aria-pressed="queueSection === 'unsure'" @click="selectQueueSection('unsure')"><span aria-hidden="true">{{ queueSection === 'unsure' ? '✓ ' : '' }}</span>Unsure</button>
+            <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>Proposals</button>
+            <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>Captured activity</button>
+          </div>
+          <MemoryUnsurePanel v-show="queueSection === 'unsure'" :active="queueSection === 'unsure'" />
+          <ManagedMemoryQueue v-if="queueSection === 'managed'" />
+          <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />
         </div>
-        <aside class="page-rail mm-review-rail" aria-label="About the Unsure list">
+        <aside v-if="queueSection === 'unsure'" class="page-rail mm-review-rail" aria-label="About the Unsure list">
           <MemoryUnsureRail />
           <MemoryGuideBudget />
         </aside>
-      </div>
-    </div>
-
-    <!-- Skills: the open skill-edit proposals, the same queue as Unsure. No
-         rail: the list and the open suggestion take the whole page. -->
-    <div v-else-if="mm.section === 'skills'" class="mm-review-wrap">
-      <div class="page-grid page-grid--single mm-review-grid">
-        <div class="page-main">
-          <MemorySkillsPanel />
-        </div>
       </div>
     </div>
 
@@ -329,6 +324,8 @@ import MemoryUnsurePanel from './MemoryUnsurePanel.vue'
 import MemoryUnsureRail from './MemoryUnsureRail.vue'
 import MemoryCarePanel from './MemoryCarePanel.vue'
 import MemorySkillsPanel from './MemorySkillsPanel.vue'
+import ManagedMemoryQueue from './ManagedMemoryQueue.vue'
+import LegacyProposalReview from './LegacyProposalReview.vue'
 import MemoryChangesPanel from './MemoryChangesPanel.vue'
 import MemoryChangesRail from './MemoryChangesRail.vue'
 import MemoryCareRail from './MemoryCareRail.vue'
@@ -1293,11 +1290,21 @@ function setMapView(next: 'graph' | 'list') {
 
 const route = useRoute()
 const viewRouter = useRouter()
+type QueueSection = 'unsure' | 'skills' | 'managed'
+const queueSection = ref<QueueSection>('unsure')
+function selectQueueSection(section: QueueSection): void {
+  void viewRouter.push({ query: { ...route.query, section }, hash: route.hash })
+}
+watch(() => [route.query.proposal, route.query.section] as const, ([proposal, section]) => {
+  if (section === 'unsure' || section === 'managed') queueSection.value = section
+  else queueSection.value = typeof proposal === 'string' || section === 'skills' ? 'skills' : 'unsure'
+}, { immediate: true })
 const SECTION_LABELS: Record<MemorySection, string> = {
   map: 'Map',
   categories: 'Categories',
+  queue: 'Queue',
   unsure: 'Unsure',
-  skills: 'Skills',
+  skills: 'Queue',
   changes: 'Changes',
   care: 'Workspace care',
 }
@@ -1306,6 +1313,7 @@ const SECTION_LABELS: Record<MemorySection, string> = {
 // bounce through the bare address.
 watch(() => route.params.section, (param) => {
   if (!route.path.startsWith('/memory')) return
+  if (param === 'review') return
   if (isMemorySection(param)) {
     mm.setSection(param)
     return
@@ -1565,6 +1573,17 @@ onBeforeUnmount(() => {
 .mm-review-grid {
   padding-block: var(--space-5) var(--space-6);
 }
+.mm-queue-switch { display: flex; gap: var(--space-2); margin-bottom: var(--space-4); }
+.mm-queue-switch button {
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  color: var(--fg);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.mm-queue-switch button[aria-pressed="true"] { border-color: var(--accent); }
 /* Unsure's rail: two docked windows, one gap between them. */
 .mm-review-rail {
   display: flex;

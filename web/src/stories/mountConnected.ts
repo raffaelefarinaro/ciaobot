@@ -5,6 +5,8 @@ import { activeFixtureBoundary, type FixtureBoundary } from './fixtureBoundary'
 
 export type ConnectedFixtureConfig = {
   component: Component
+  /** Mount a route-owned component at its production location instead of `/`. */
+  entry?: { path: string; location: string }
   /** Extra vue-router destinations (must be inert: no bootstrap, no fetches). */
   routerRoutes?: RouteRecordRaw[]
   seed?: (pinia: Pinia) => void
@@ -20,7 +22,7 @@ export type ConnectedFixture = {
 
 /**
  * A separate Vue app prevents fixture plugins leaking into Storybook's app.
- * The connected owner mounts as the `/` route of a fresh memory router with a
+ * The connected owner mounts at its entry route (default `/`) in a fresh memory router with a
  * fresh Pinia. It never installs a boundary: the preview decorator fences every
  * story from `parameters.fixture`, and the routes that story declared there are
  * the only ones answered. Mounting with no active boundary is a story bug.
@@ -32,7 +34,7 @@ export function mountConnected(host: HTMLElement, config: ConnectedFixtureConfig
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/', component: config.component },
+      { path: config.entry?.path ?? '/', component: config.component },
       ...(config.routerRoutes ?? []),
     ],
   })
@@ -56,7 +58,7 @@ export function mountConnected(host: HTMLElement, config: ConnectedFixtureConfig
     // Seed store state only, never app orchestration; the owner's real
     // watchers and clients stay untouched.
     config.seed?.(pinia)
-    void router.replace('/')
+    void router.replace(config.entry?.location ?? '/')
     app.mount(host)
     return { app, pinia, router, boundary, dispose }
   } catch (error) {

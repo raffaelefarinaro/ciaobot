@@ -131,7 +131,7 @@ describe('sections', () => {
   })
 
   test('the sections are the map, categories, the Unsure list, Skills, Changes and Workspace care', () => {
-    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'unsure', 'skills', 'changes', 'care'])
+    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'])
     expect(memorySectionPath('skills')).toBe('/memory/skills')
     expect(memorySectionPath('changes')).toBe('/memory/changes')
     expect(memorySectionPath('care')).toBe('/memory/care')

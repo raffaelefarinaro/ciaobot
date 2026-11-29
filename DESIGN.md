@@ -111,6 +111,12 @@ components:
 
 # Ciaobot Design System
 
+Memory → Queue is the canonical review destination. It has Unsure, Proposals and
+Captured activity sections. Unsure and Proposals stay mounted to retain undo;
+only the visible section handles review shortcuts. Old Unsure, Skills and proposal
+bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
+proposal links have a separate read-only view.
+
 ## Overview
 
 Settings navigation separates the install-wide **Workspaces** page from the active workspace group. Workspaces lists active workspaces and provides create, reorder, archive and restore; selecting Settings on a row opens that workspace's Overview. The workspace's named heading visually owns the indented Overview, Skills, Subagents, Commands and MCP servers links. Overview contains only the selected workspace's settings. This supersedes older descriptions below that place All workspaces on Overview.

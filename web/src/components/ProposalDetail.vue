@@ -43,7 +43,7 @@
       <ReviewSources :sources="sources" :vault-root="vaultRoot" />
     </section>
 
-    <section v-if="proposal.body && !compact" class="pd-section" :aria-labelledby="`${titleId}-more`">
+    <section v-if="proposal.body" class="pd-section" :aria-labelledby="`${titleId}-more`">
       <h4 :id="`${titleId}-more`" class="pd-label">More detail</h4>
       <p class="pd-text pd-text--muted">{{ proposal.body }}</p>
     </section>
@@ -79,7 +79,7 @@ const props = withDefaults(defineProps<{
   /** The file as the file viewer opens it; its vault folder confines the evidence links. */
   openPath: string
   titleId: string
-  /** The phone card: no body, tighter type. */
+  /** The phone card uses tighter type. */
   compact?: boolean
   /** What the checker finds wrong with the file, as the engine reported it. */
   problems?: string[]

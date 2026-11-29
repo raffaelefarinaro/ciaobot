@@ -7643,6 +7643,32 @@ describe('deep-link chat navigation', () => {
     stop()
   })
 
+  test('workspace scope follows the successful registry and distinguishes an explicit switch', async () => {
+    const store = useProjectStore()
+    store.bootstrapped = true
+    expect(store.activeWorkspace).toBe('personal')
+    expect(store.workspaceScopeReady).toBe(false)
+
+    apiGet.mockRejectedValueOnce(new Error('registry unavailable'))
+    await expect(store.fetchWorkspaces()).rejects.toThrow('registry unavailable')
+    expect(store.workspaceScopeReady).toBe(false)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    const retry = deferred<unknown>()
+    apiGet.mockReturnValueOnce(retry.promise)
+    const loading = store.fetchWorkspaces()
+    expect(store.workspaceScopeReady).toBe(false)
+    retry.resolve({ workspaces: [{ name: 'work' }, { name: 'other' }], active: 'work' })
+    await loading
+    expect(store.activeWorkspace).toBe('work')
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    await store.switchWorkspace('other', { transition: false })
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toEqual({ workspace: 'other' })
+  })
+
   test.each([true, false])('event (rename=%s) fences a blocked read throughout the debounce', async rename => {
     const store = useProjectStore()
     apiGet.mockResolvedValueOnce({ workspaces: [{ name: 'personal' }] })
@@ -7891,6 +7917,44 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('a guarded late creation does not navigate away from the current workspace', async () => {
+    const store = useProjectStore()
+    const chat: ChatInfo = {
+      chat_id: 'c-late', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '2026-08-02T10:00:00Z', archived: false,
+    }
+    let resolvePost!: (value: ChatInfo) => void
+    apiPost.mockReturnValue(new Promise<ChatInfo>(resolve => { resolvePost = resolve }))
+    let current = true
+    const before = store.activeChatId
+    const creating = store.createChat('p1', 'New Chat', 'draft', undefined, { shouldOpen: () => current })
+    current = false
+    resolvePost(chat)
+    await creating
+    expect(store.activeChatId).toBe(before)
+    expect(store.chats.some(c => c.chat_id === 'c-late')).toBe(true)
+  })
+
+  test('a workspace change while the navigation guard is pending prevents late chat navigation', async () => {
+    const store = useProjectStore()
+    const gate = deferred<boolean>()
+    let entered = false
+    store.registerWorkspaceSwitchGuard(async () => { entered = true; return gate.promise })
+    const chat: ChatInfo = {
+      chat_id: 'c-guarded', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '2026-08-02T10:00:00Z', archived: false,
+    }
+    apiPost.mockResolvedValue(chat)
+    let current = true
+    const before = store.activeChatId
+    const creating = store.createChat('p1', 'New Chat', 'draft', undefined, { shouldOpen: () => current })
+    await vi.waitFor(() => expect(entered).toBe(true))
+    current = false
+    gate.resolve(true)
+    await creating
+    expect(store.activeChatId).toBe(before)
+  })
+
   test('does not duplicate a chat when its event arrives before the POST response', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {

@@ -577,7 +577,10 @@ async def _async_main(
         # One-time import of the retired CIAO_WORKSPACES variable; it writes
         # the registry, so it runs under the lock like the persist below.
         config.import_legacy_workspaces_env()
-        if config._workspace_registry_changed:
+        if config._workspace_registry_changed or (
+            config._workspace_registry_bytes is not None
+            and any(not workspace._lifetime_persisted for workspace in config.workspaces.values())
+        ):
             config.persist_workspace_registry()
         if app_engine:
             # App mode: publish the readiness record for the app's probe and
@@ -1555,10 +1558,10 @@ async def _run_server_locked(
 
     bind_watch = asyncio.create_task(_mark_bound_when_serving(server, tracker))
     try:
-        from ciao.memory_queue_maintenance import retired_queue_maintenance
+        from ciao.memory_queue_maintenance import queue_maintenance
 
-        async with retired_queue_maintenance(
-            config.state_path.parent, enabled=not getattr(config, "bootstrap_mode", False),
+        async with queue_maintenance(
+            config.state_path.parent, enabled=not getattr(config, "bootstrap_mode", False), active_config=config,
         ):
             await _serve_with_shared_brain(server, config)
     except RestartRequested as exc:
