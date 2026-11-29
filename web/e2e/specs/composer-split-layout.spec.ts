@@ -1,0 +1,150 @@
+import { expect, test, type Locator } from '@playwright/test'
+import { COMPOSER, boot, isolate } from '../support/app'
+
+async function composerGeometry(bar: Locator) {
+  return bar.evaluate(el => {
+    const rect = (node: Element) => {
+      const { left, right, width } = node.getBoundingClientRect()
+      return { left, right, width }
+    }
+    const provider = el.querySelector('.composer-chip-provider')!
+    const range = document.createRange()
+    range.selectNodeContents(provider)
+    const { left, right, width } = range.getBoundingClientRect()
+    return {
+      bar: rect(el),
+      label: { left, right, width },
+      chip: rect(el.querySelector('.composer-chip')!),
+      attach: rect(el.querySelector('button[aria-label="Attach"]')!),
+      send: rect(el.querySelector('.send-btn')!),
+    }
+  })
+}
+
+test('a pinned note and sidebar leave room for the provider, Attach and Send', async ({ page }, info) => {
+  await isolate(page, `composer-split-${info.project.name}-${info.workerIndex}`)
+  await page.setViewportSize({ width: 990, height: 686 })
+  await page.addInitScript(() => {
+    // The installed Mac app has this bridge when connected to its local engine.
+    Object.defineProperty(window, 'webkit', { value: {
+      messageHandlers: { ciaobotNativeDrop: { postMessage: async () => null } },
+    } })
+  })
+  // Match a draft whose provider has not reported a concrete default model.
+  await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const response = await route.fetch()
+    const json = await response.json()
+    const adjust = (chat: { chat_id: string }) => chat.chat_id === 'beta-chat-1'
+      ? { ...chat, model: 'default' }
+      : chat
+    await route.fulfill({ response, json: Array.isArray(json) ? json.map(adjust) : adjust(json) })
+  })
+  await page.route('**/api/workspace-file?*', route =>
+    route.fulfill({ body: '# Pinned release note', contentType: 'text/plain' }))
+  await boot(page, '/chat/beta-chat-1', COMPOSER)
+
+  await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+  await expect(page.locator('.pinned-file-panel')).toBeVisible()
+  const draft = page.locator(COMPOSER)
+  await draft.fill('Keep the draft in the chat composer')
+  const bar = page.getByRole('group', { name: 'Message composer' })
+  const chip = bar.getByRole('button', { name: 'Claude Code', exact: true })
+  const attach = bar.getByRole('button', { name: 'Attach', exact: true })
+  const send = bar.getByRole('button', { name: 'Send message' })
+  await expect(chip).toBeVisible()
+  await expect(attach).toBeVisible()
+  await expect(send).toBeEnabled()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+
+  const narrow = await composerGeometry(bar)
+  expect(narrow.bar.width).toBeLessThan(300)
+  expect(narrow.label.width).toBeGreaterThan(0)
+  expect(narrow.label.left).toBeGreaterThan(narrow.chip.left)
+  expect(narrow.label.right).toBeLessThan(narrow.chip.right)
+  expect(narrow.chip.right).toBeLessThan(narrow.attach.left)
+  expect(narrow.attach.right).toBeLessThan(narrow.send.left)
+  expect(narrow.send.right).toBeLessThanOrEqual(narrow.bar.right)
+  await expect(bar.locator('.composer-kbd')).toBeHidden()
+  await page.locator('.composer-surface').screenshot({ path: info.outputPath('composer-split-narrow.png') })
+
+  await attach.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menuitem', { name: /Attach a copy/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /Use in place/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(attach).toBeFocused()
+  await expect(draft).toHaveValue('Keep the draft in the chat composer')
+
+  // Widen with both neighbours still open: the normal desktop controls return.
+  await page.setViewportSize({ width: 1500, height: 686 })
+  await expect(page.locator('.pinned-file-panel')).toBeVisible()
+  await expect(bar.locator('.composer-kbd')).toBeVisible()
+  const wide = await composerGeometry(bar)
+  expect(wide.bar.width).toBeGreaterThan(narrow.bar.width)
+  expect(wide.label.width).toBeCloseTo(narrow.label.width, 0)
+  expect(wide.label.right).toBeLessThan(wide.chip.right)
+  expect(wide.chip.right).toBeLessThan(wide.attach.left)
+  await page.locator('.composer-surface').screenshot({ path: info.outputPath('composer-split-wide.png') })
+
+  await page.setViewportSize({ width: 990, height: 686 })
+  await send.click()
+  await expect(draft).toHaveValue('')
+  await expect(page.locator('.message.user')).toContainText('Keep the draft in the chat composer')
+})
+
+test.describe('short touch viewport', () => {
+  test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true })
+
+  test('a live question folds the composer and leaves its primary action tappable', async ({ page }, info) => {
+    await isolate(page, `composer-fold-${info.project.name}-${info.workerIndex}`)
+    let stopSent = false
+    page.on('websocket', socket => {
+      if (!socket.url().endsWith('/ws/chat/alpha-chat-1')) return
+      socket.on('framesent', ({ payload }) => {
+        if (payload === JSON.stringify({ type: 'stop' })) stopSent = true
+      })
+    })
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const bar = page.getByRole('group', { name: 'Message composer' })
+    await bar.locator('.composer-chip').tap()
+    await expect(page.locator('.model-selector')).toBeVisible()
+
+    const response = await page.request.post('/__fixture__/chat-frame', { data: {
+      chat_id: 'alpha-chat-1',
+      frames: [{
+        type: 'tool_use',
+        tool_name: 'AskUserQuestion',
+        request_id: 'folded-composer-question',
+        session_id: 'folded-composer-session',
+        tool_input: JSON.stringify({
+          questions: [{
+            id: 'rollout',
+            question: 'Which rollout should we choose?',
+            options: [{ label: 'Staged' }, { label: 'All at once' }],
+          }],
+        }),
+      }],
+    } })
+    expect(response.ok()).toBe(true)
+    await expect(page.locator('.question-form-card')).toBeVisible()
+    await expect(page.locator('.model-selector')).toHaveCount(0)
+    await expect(bar.locator('.composer-chip')).toBeHidden()
+    await expect(bar.locator('.image-btn')).toBeHidden()
+
+    const stop = bar.getByRole('button', { name: 'Stop generation' })
+    await expect(stop).toBeInViewport({ ratio: 1 })
+    await page.locator('.composer-surface--question').screenshot({ path: info.outputPath('composer-folded.png') })
+    await stop.tap()
+    await expect.poll(() => stopSent).toBe(true)
+
+    const draft = page.locator(COMPOSER)
+    await draft.fill('Follow up on the rollout')
+    const queue = bar.getByRole('button', { name: 'Queue message' })
+    await expect(queue).toBeInViewport({ ratio: 1 })
+    await queue.tap()
+    // The native question still owns the turn; a reachable button shows why it cannot send.
+    await expect(page.getByText('Answer the open question first', { exact: true })).toBeVisible()
+    await expect(draft).toHaveValue('Follow up on the rollout')
+  })
+})
