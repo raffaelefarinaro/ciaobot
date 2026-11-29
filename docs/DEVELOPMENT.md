@@ -762,6 +762,28 @@ tool-free session. `require_selected_model=True` refuses to send the prompt
 if the adapter cannot confirm the requested model (including resolution of
 a supported tier alias); it does not change tool availability.
 
+#### Memory Queue extraction foundation
+
+`CaptureStore` is separate from the attended memory-pass coordinator. A future
+producer must call it only on a newly observed source event with authoritative
+workspace, object and event IDs, the event's resolved model route, and already
+selected evidence. It does not look at historical files. Duplicate delivery
+returns the first receipt, including the initial privacy decision and route.
+Explicitly private events keep a receipt without evidence. Other evidence is
+bounded and redacted on a best-effort basis; callers still own source selection.
+
+`run_extraction` requires an exact route in an engine-supplied transport
+registry. `unavailable` leaves the capture intact. A durable claim clears
+stored evidence before dispatch; if the process dies after claiming, the
+receipt remains `claimed` and is not replayed. Successful output stages plain
+proposed statements under the receipt. There is no application operation.
+
+Register an adapter only once it can exclude native tools, MCP, and executable
+hooks or extensions **before** evidence enters the session and confirm the
+selected model. The worker's typed callback and output validator cannot provide
+that guarantee inside an agent process. The current production registry is
+unwired. The existing attended extraction and upgrade behavior are unchanged.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the
