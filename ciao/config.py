@@ -151,6 +151,7 @@ from ciao.opencode_cli import OpencodeSettings
 
 if TYPE_CHECKING:
     from ciao.memory_queue_maintenance import PreparedQueueRetirement
+    from ciao.os_support.folder_io import RegistrationIdentity
     from ciao.provider_registry import ProviderDescriptor
 
 
@@ -575,7 +576,7 @@ class SharedBrainLink:
     sync_approval: str | None = None
     # Private filesystem evidence captured when the operator links a directory.
     # A link without this evidence cannot authorize graph reads.
-    directory_identity: tuple[int, int, int] | None = None
+    directory_identity: RegistrationIdentity | None = None
 
 
 @dataclass(slots=True)
@@ -684,15 +685,23 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
         )
         enabled = row.get("enabled", True)
         directory_identity = row.get("directory_identity")
-        pinned_identity = None
+        pinned_identity: RegistrationIdentity | None = None
         if (
             isinstance(directory_identity, list)
             and len(directory_identity) == 3
-            and all(type(value) is int and value >= 0 for value in directory_identity)
-            and directory_identity[1] > 0
-            and directory_identity[2] > 0
+            and all(type(value) is int and value > 0 for value in directory_identity[1:])
         ):
-            pinned_identity = (directory_identity[0], directory_identity[1], directory_identity[2])
+            volume, file_id, birth_ns = directory_identity
+            if type(volume) is int and volume >= 0:
+                # Linux and old macOS rows. Only Linux still produces a device-number pin.
+                pinned_identity = (volume, file_id, birth_ns)
+            elif (
+                isinstance(volume, str)
+                and file_id < 2**64 and birth_ns < 2**63
+                and volume != "00000000-0000-0000-0000-000000000000"
+                and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", volume)
+            ):
+                pinned_identity = (volume, file_id, birth_ns)
         links.append(SharedBrainLink(
             name=name, path=path, identity=identity,
             lifetime_id=effective_lifetime,

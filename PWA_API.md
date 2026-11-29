@@ -292,10 +292,14 @@ type SharedBrainGraph = {
 `connections` joins the workspace name to each enabled
 brain ID, including unavailable ones; these edges mean “linked in Settings.”
 Neither these connections nor `citations` contribute to the `degree` of a
-shared note. `available` means the opened folder matches the device, inode
-and birth time recorded when it was linked and does not overlap a protected
-workspace, vault or runtime root. Linux obtains birth time from descriptor
-`statx` where supported. Linux also requires the opened mount to report `/`
+shared note. `available` means the opened folder matches its private
+registration pin and does not overlap a protected workspace, vault or runtime
+root. On macOS the pin is the volume UUID, persistent 64-bit directory ID and
+creation time, all read from the open descriptor. Preview-era macOS pins
+without a volume UUID require unlinking and adding the folder again in
+Settings. On Linux the pin remains device, inode and birth time, using
+descriptor `statx` for birth time where supported. Linux also requires the
+opened mount to report `/`
 as its backing root and checks all placements of the same backing filesystem
 against protected roots from the pinned registry. A placement beneath a
 protected root or ambiguous mount ancestry makes the brain unavailable, even
@@ -312,7 +316,7 @@ Released 1.10.x had workspace vaults and no shared-brain links to migrate.
 An archive restore does not approve a folder for map reads or approve Git
 updates. To populate the map again, unlink and add the folder in Settings on
 a supported filesystem. The endpoint never approves the folder now at a
-previous path, and filesystems without birth-time evidence remain unavailable.
+previous path, and filesystems without the required identity evidence remain unavailable.
 Git links must also have their own `.git` directory and an unambiguous
 `remote.origin.url` matching the exact approved destination. Git parses only
 bounded snapshots of `.git/config` and active `.git/config.worktree` from

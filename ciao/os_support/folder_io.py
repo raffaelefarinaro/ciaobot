@@ -57,6 +57,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
 from ciao.os_support.private import is_private_descriptor_strict
@@ -64,6 +65,14 @@ from ciao.os_support.private import is_private_descriptor_strict
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _OPERATION_ATTR = "com.ciaobot.share" if sys.platform == "darwin" else "user.ciaobot.share"
+_ATTR_CMN_RETURNED_ATTRS = 0x80000000
+_ATTR_CMN_CRTIME = 0x00000200
+_ATTR_CMN_FILEID = 0x02000000
+_ATTR_VOL_INFO = 0x80000000
+_ATTR_VOL_CAPABILITIES = 0x00020000
+_ATTR_VOL_UUID = 0x00040000
+_VOL_CAP_FMT_PERSISTENTOBJECTIDS = 0x00000001
+_FSOPT_REPORT_FULLSIZE = 0x00000004
 _UNSUPPORTED_ERRNOS = frozenset(
     code for code in (
         getattr(errno, "ENOTSUP", None),
@@ -254,14 +263,63 @@ def _linux_birthtime_ns(fd: int) -> int | None:
     return seconds * 1_000_000_000 + nanoseconds if nanoseconds < 1_000_000_000 else None
 
 
-def directory_registration_identity(fd: int) -> tuple[int, int, int] | None:
-    """Device, inode and birth time, or no proof if birth time is unavailable."""
+RegistrationIdentity = tuple[int, int, int] | tuple[str, int, int]
+
+
+def _darwin_attributes(fd: int, common: int, volume: int, size: int) -> bytes | None:
+    # Darwin sys/attr.h: attrlist has five attribute groups. Request returned
+    # masks and a full length so unsupported or truncated data cannot be a pin.
+    requested_common = common | _ATTR_CMN_RETURNED_ATTRS
+    request = ctypes.create_string_buffer(struct.pack("=HH5I", 5, 0, requested_common, volume, 0, 0, 0))
+    header = struct.Struct("=I5I")
+    buffer = ctypes.create_string_buffer(header.size + size)
+    if _fgetattrlist(fd, request, buffer, len(buffer), _FSOPT_REPORT_FULLSIZE) != 0:
+        return None
+    length, returned_common, returned_volume, directory, file, fork = header.unpack_from(buffer)
+    if (
+        length != len(buffer) or returned_common != requested_common
+        or (returned_volume & ~_ATTR_VOL_INFO) != (volume & ~_ATTR_VOL_INFO)
+        or directory or file or fork
+    ):
+        return None
+    return buffer.raw[header.size:]
+
+
+def _darwin_registration_identity(fd: int) -> tuple[str, int, int] | None:
+    # getattrlist(2) requires separate volume and file ID requests. FILEID is
+    # the 64-bit object ID; only use it on a volume that promises persistent IDs.
+    # https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/man/man2/getattrlist.2
+    volume_format = struct.Struct("=I12xI12x16s")
+    volume = _darwin_attributes(
+        fd, 0, _ATTR_VOL_INFO | _ATTR_VOL_CAPABILITIES | _ATTR_VOL_UUID, volume_format.size,
+    )
+    if volume is None:
+        return None
+    capabilities, valid, uuid_bytes = volume_format.unpack(volume)
+    persistent = _VOL_CAP_FMT_PERSISTENTOBJECTIDS
+    if not capabilities & valid & persistent or uuid_bytes == bytes(16):
+        return None
+
+    object_format = struct.Struct("=qqQ")  # 64-bit Darwin timespec, then uint64_t FILEID
+    obj = _darwin_attributes(fd, _ATTR_CMN_CRTIME | _ATTR_CMN_FILEID, 0, object_format.size)
+    if obj is None:
+        return None
+    seconds, nanoseconds, file_id = object_format.unpack(obj)
+    birth_ns = seconds * 1_000_000_000 + nanoseconds
+    if not (0 <= nanoseconds < 1_000_000_000 and 0 < birth_ns < 2**63 and file_id > 0):
+        return None
+    return str(UUID(bytes=uuid_bytes)), file_id, birth_ns
+
+
+def directory_registration_identity(fd: int) -> RegistrationIdentity | None:
+    """Persisted graph pin, distinct from the current open's chain and mount."""
+    if sys.platform == "darwin":
+        return _darwin_registration_identity(fd)
     info = os.fstat(fd)
     birth_ns = getattr(info, "st_birthtime_ns", None)
     if birth_ns is None:
         birth_seconds = getattr(info, "st_birthtime", None)
         if birth_seconds is not None:
-            # Darwin's CPython exposes native fstat birth time as seconds.
             birth_ns = round(birth_seconds * 1_000_000_000)
         elif sys.platform == "linux":
             birth_ns = _linux_birthtime_ns(fd)
@@ -766,6 +824,9 @@ def read_all(fd: int, limit: int) -> bytes:
 
 if sys.platform == "darwin":
     _libc = ctypes.CDLL(None, use_errno=True)
+    _fgetattrlist = _libc.fgetattrlist
+    _fgetattrlist.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+    _fgetattrlist.restype = ctypes.c_int
     _fsetxattr = _libc.fsetxattr
     _fsetxattr.argtypes = [
         ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p,
