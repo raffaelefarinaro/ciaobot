@@ -84,6 +84,7 @@ _SAFE_PLAIN = frozenset({
     "extensions.worktreeconfig", "extensions.objectformat", "extensions.refstorage",
 })
 _ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*"
+_WORKTREE_CONFIG_KEY = "extensions.worktreeconfig"
 _BRANCH_KEY_RE = re.compile(r"branch\..+\.(remote|merge)")
 
 _locks: dict[str, asyncio.Lock] = {}
@@ -263,20 +264,24 @@ def _read_config(parent: int, name: str) -> bytes | None:
     return raw
 
 
-def _parse_config(raw: bytes) -> list[tuple[str, str]]:
+def _query_config(raw: bytes, *query: str) -> bytes:
     # Let Git parse only the checked bytes, with includes off and no repository discovery.
     with tempfile.TemporaryFile() as snapshot:
         snapshot.write(raw)
         snapshot.seek(0)
         result = run_git_sync_bounded(
-            Path("/"), "config", "--file", "-", "--null", "--list", "--no-includes",
+            Path("/"), "config", "--file", "-", "--null", "--no-includes", *query,
             timeout=GIT_TIMEOUT_S, max_output=MAX_CONFIG_BYTES, env=_reviewed_git_env(Path("/")),
             stdin=snapshot.fileno(),
         )
     if result.returncode or result.truncated or (result.stdout and not result.stdout.endswith(b"\0")):
         raise ValueError("Git configuration cannot be read safely")
+    return result.stdout
+
+
+def _parse_config(raw: bytes) -> list[tuple[str, str]]:
     entries = []
-    for entry in result.stdout.decode("utf-8").split("\0")[:-1]:
+    for entry in _query_config(raw, "--list").decode("utf-8").split("\0")[:-1]:
         key, _, value = entry.partition("\n")
         entries.append((key, value))
     return entries
@@ -288,16 +293,24 @@ def _config_entries(read: Callable[[str], bytes | None]) -> list[tuple[str, str]
     if main is None:
         raise ValueError("Git configuration is missing")
     entries = _parse_config(main)
-    worktree = next(
-        (value.strip().lower() for key, value in reversed(entries) if key == "extensions.worktreeconfig"),
-        "false",
-    )
-    if worktree not in ("false", "no", "off", "0"):
-        if worktree not in ("", "true", "yes", "on", "1"):
-            raise ValueError("Git worktree configuration cannot be read safely")
-        supplemental = read("config.worktree")
-        if supplemental is not None:
-            entries += _parse_config(supplemental)
+    count = sum(key == _WORKTREE_CONFIG_KEY for key, _ in entries)
+    if not count:
+        return entries
+    if count != 1:
+        raise ValueError("Git worktree configuration is ambiguous")
+    # --list alone loses the distinction between a bare key and an explicit
+    # empty value. Let Git apply its boolean semantics to the same snapshot.
+    enabled = _query_config(main, "--type=bool", "--get-all", _WORKTREE_CONFIG_KEY)
+    if enabled == b"false\0":
+        return entries
+    if enabled != b"true\0":
+        raise ValueError("Git worktree configuration cannot be read safely")
+    supplemental = read("config.worktree")
+    if supplemental is not None:
+        extra = _parse_config(supplemental)
+        if any(key == _WORKTREE_CONFIG_KEY for key, _ in extra):
+            raise ValueError("Git worktree configuration is ambiguous")
+        entries += extra
     return entries
 
 

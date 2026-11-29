@@ -742,6 +742,51 @@ async def test_fast_forward_preserves_ignored_file_and_head(pair: SimpleNamespac
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("settings", "native_active", "reason"), [
+    ("worktreeConfig =", False, "origin_changed"),
+    ('worktreeConfig = ""', False, "origin_changed"),
+    ("worktreeConfig = false", False, "origin_changed"),
+    ("worktreeConfig", True, ""),
+    ("worktreeConfig = true", True, ""),
+    ("worktreeConfig = 2", True, ""),
+    ("worktreeConfig = malformed", None, "unsafe_config"),
+    ("worktreeConfig = false\n\tworktreeConfig = true", True, "unsafe_config"),
+])
+async def test_worktree_origin_follows_native_git_activation(
+    pair: SimpleNamespace, monkeypatch, settings: str, native_active: bool | None, reason: str,
+) -> None:
+    git(pair.clone, "config", "--unset", "remote.origin.url")
+    metadata = pair.clone / ".git"
+    with (metadata / "config").open("a", encoding="utf-8") as stream:
+        stream.write(f"\n[extensions]\n\t{settings}\n")
+    (metadata / "config.worktree").write_text(
+        f'[remote "origin"]\n\turl = {GITHUB_URL}\n', encoding="utf-8",
+    )
+    native = subprocess.run(
+        ["git", "-C", str(pair.clone), "config", "--get", "remote.origin.url"],
+        env=sb._reviewed_git_env(pair.clone), capture_output=True, text=True, check=False,
+    )
+    if native_active is None:
+        assert native.returncode > 1
+    elif native_active:
+        assert native.returncode == 0 and native.stdout.strip() == GITHUB_URL
+    else:
+        assert native.returncode == 1 and native.stdout == ""
+    head = git(pair.seed, "rev-parse", "HEAD")
+    tip = push_from_seed(pair, "worktree-origin.md")
+    calls = record_git(monkeypatch)
+    result = await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
+    if reason:
+        assert result["reason"] == reason
+        assert not any({"ls-remote", "fetch"}.intersection(args) for args in calls)
+        assert not (pair.clone / "worktree-origin.md").exists()
+    else:
+        _assert_result(result, "updated", "")
+        assert git(pair.clone, "rev-parse", "HEAD") == tip
+        assert git(pair.clone, "rev-parse", "HEAD^") == head
+
+
+@pytest.mark.asyncio
 async def test_tracking_ref_lock_failure_leaves_head_and_can_retry(pair: SimpleNamespace) -> None:
     config = FakeConfig(pair.root)
     link = link_of(pair.clone)

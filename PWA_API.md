@@ -312,8 +312,10 @@ previous path, and filesystems without birth-time evidence remain unavailable.
 Git links must also have their own `.git` directory and an unambiguous
 `remote.origin.url` matching the exact approved destination. Git parses only
 bounded snapshots of `.git/config` and active `.git/config.worktree` from
-stdin, with includes disabled. The endpoint does not run Git against the
-checkout or contact a remote.
+stdin, with includes disabled. Git interprets `extensions.worktreeConfig`:
+a bare setting enables the extra file, an explicitly empty value disables it,
+and malformed or duplicate settings are refused. The endpoint does not run
+Git against the checkout or contact a remote.
 
 `brains[].edges` are undirected relationships between returned notes of the
 same brain, from exact `related:`/`relatedTo:` paths (an omitted extension is

@@ -557,6 +557,42 @@ def test_git_config_includes_and_duplicate_origins_do_not_authorize_read(setup, 
         assert data["citations_truncated"]
 
 
+@pytest.mark.parametrize(("settings", "duplicate_in_worktree"), [
+    ("worktreeConfig =", False),
+    ('worktreeConfig = ""', False),
+    ("worktreeConfig = malformed", False),
+    ("worktreeConfig = false\n\tworktreeConfig = true", False),
+    ("worktreeConfig = true", True),
+])
+def test_inactive_or_invalid_worktree_origin_cannot_authorize_note_reads(
+    setup, monkeypatch, settings, duplicate_in_worktree,
+):
+    config, roots = setup
+    team = roots["team"]
+    workspace = config.workspaces["personal"]
+    workspace.shared_brains[0] = replace(
+        workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
+        sync_approval=graph.shared_brain._sync_approval(str(team), SYNTHETIC_GIT_ORIGIN),
+    )
+    config.persist_workspace_registry()
+    note(team, ".git/config", f"[extensions]\n\t{settings}\n")
+    supplemental = "[extensions]\n\tworktreeConfig = true\n" if duplicate_in_worktree else ""
+    note(team, ".git/config.worktree", supplemental + f'[remote "origin"]\n\turl = {SYNTHETIC_GIT_ORIGIN}\n')
+    note(team, "Private.md", "# Must not be read")
+    reads = []
+    read_regular = graph.folder_io.read_regular
+
+    def metadata_only(parent, name, limit, **kwargs):
+        reads.append(name)
+        return read_regular(parent, name, limit, **kwargs)
+
+    monkeypatch.setattr(graph.folder_io, "read_regular", metadata_only)
+    data = signed_in(TestClient(create_app(config))).get(f"{URL}?workspace=personal").json()
+    assert reads == (["config", "config.worktree"] if duplicate_in_worktree else ["config"])
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["brains"][0]["nodes"] == []
+
+
 def test_zero_note_budget_is_partial_even_when_no_nodes_are_returned(setup, monkeypatch):
     config, roots = setup
     config.workspaces["personal"].shared_brains = [config.workspaces["personal"].shared_brains[0]]
