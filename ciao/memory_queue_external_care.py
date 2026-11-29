@@ -27,7 +27,7 @@ from ciao.workspaces import active_registry_owner, registry_owner_scope
 if TYPE_CHECKING:
     from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
     from ciao.shared_brain_graph import Directory
-    from ciao.shared_brain_review import EvidenceNote, ReviewPage, RootOpener
+    from ciao.shared_brain_review import EvidenceNote, ReviewPage, ReviewRotation, RootOpener
     from ciao.workspaces import WorkspaceRegistryOwnership
 
 logger = logging.getLogger(__name__)
@@ -81,15 +81,39 @@ def _checkpoint(runtime: Path, workspace: WorkspaceConfig) -> Path:
     return runtime / f"shared-brain-care-{scope}.json"
 
 
-def prune_care_checkpoint(config: CiaoConfig, workspace: WorkspaceConfig, keep: set[str]) -> None:
-    """Clear revoked checkpoint paths under the active registry claim."""
+def _existing_rotation(config: CiaoConfig, workspace: WorkspaceConfig) -> ReviewRotation | None:
     from ciao.shared_brain_review import ReviewRotation
 
     runtime = Path(config.state_path).parent
     path = _checkpoint(runtime, workspace)
     if os.path.lexists(path):
         registration = ConnectedRegistration.capture(runtime)
-        ReviewRotation(path, config=config, registration=registration).prune_links(keep)
+        return ReviewRotation(path, config=config, registration=registration)
+    return None
+
+
+def prune_care_checkpoint(config: CiaoConfig, workspace: WorkspaceConfig, keep: set[str]) -> None:
+    """Clear revoked checkpoint paths under the active registry claim."""
+    rotation = _existing_rotation(config, workspace)
+    if rotation is not None:
+        rotation.prune_links(keep)
+
+
+def confirm_rename_destination_cleanup(
+    config: CiaoConfig, owner: WorkspaceRegistryOwnership, previous: WorkspaceConfig, updated: WorkspaceConfig,
+) -> None:
+    """Before a rename, revoke only keys that could become readable at its destination."""
+    from ciao.shared_brain_review import enabled_links, registered_rotation_keys, rotation_key
+
+    if not previous._lifetime_persisted:
+        return
+    dormant = {rotation_key(updated.name, link) for link in enabled_links(updated)} - registered_rotation_keys(previous)
+    if dormant:
+        with registry_owner_scope(owner):
+            rotation = _existing_rotation(config, previous)
+            if rotation is not None:
+                rotation.forget_links(dormant)
+            CaptureStore(Path(owner.key), previous).revoke_external_links(dormant)
 
 
 def confirm_reenabled_link_cleanup(

@@ -552,6 +552,13 @@ class ReviewRotation:
 
     def prune_links(self, keep: set[str]) -> None:
         """Forget revoked paths without changing other links or opaque receipts."""
+        self._prune_links(lambda keys: keys - keep)
+
+    def forget_links(self, keys: set[str]) -> None:
+        """Forget only the specified link entries, including their pending paths."""
+        self._prune_links(keys.intersection)
+
+    def _prune_links(self, select_removed: Callable[[set[str]], set[str]]) -> None:
         with (
             review_registry_guard(self._config, self._registration) as verify,
             self._lock,
@@ -561,7 +568,7 @@ class ReviewRotation:
             parent = folder_io.open_directory_nofollow(str(self._path.parent))
             files.callback(os.close, parent)
             state = self._load()
-            removed = state.links.keys() - keep
+            removed = select_removed(set(state.links))
 
             @contextmanager
             def publish() -> Iterator[None]:

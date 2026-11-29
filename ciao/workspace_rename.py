@@ -151,7 +151,9 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
             )
         move = (source, dest)
 
-    from ciao.fts_search import vault_key_prefix  # noqa: PLC0415
+    from ciao.file_kernel import QueueLockError
+    from ciao.fts_search import ConnectedWorkspaceChanged, vault_key_prefix
+    from ciao.memory_queue_external_care import confirm_rename_destination_cleanup, revoke_removed_links
 
     search_prefix: str | None = vault_key_prefix(
         Path(config.workspace_vault_root(old)), Path(config.workspace_root)
@@ -159,6 +161,14 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
 
     if updated is None:
         updated = preview_renamed_config(existing, old=old, new=new)
+
+    # Old receipts at this destination can survive a failed post-commit scrub.
+    # They are dormant while the source name owns the registry. Leave the
+    # source's active evidence untouched until the entire rename succeeds.
+    try:
+        confirm_rename_destination_cleanup(config, owner, existing, updated)
+    except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError) as exc:
+        raise WorkspaceRenameBusy("Could not clear old linked Queue evidence at the rename destination.") from exc
 
     snapshot = _take_snapshot(
         config, projects, schedules
@@ -246,8 +256,6 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
     except Exception:
         _roll_back(config, projects, snapshot, move, owner)
         raise
-    from ciao.memory_queue_external_care import revoke_removed_links
-
     revoke_removed_links(config, owner, existing, updated)
     if search_prefix is not None:
         # Derived state, pruned only once every reference write succeeded: a

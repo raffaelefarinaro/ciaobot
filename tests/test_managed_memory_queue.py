@@ -269,6 +269,99 @@ def test_workspace_rename_only_scrubs_linked_evidence_after_commit(
         assert json.loads(checkpoint.read_bytes())["links"] == {}
 
 
+def test_rename_back_cannot_revive_dormant_linked_evidence_after_failed_scrub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.shared_brain_review import ReviewRotation, rotation_key
+
+    config, _, initial, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Original revision.", encoding="utf-8")
+    neighbor = brain.parent / "neighbor"
+    neighbor.mkdir()
+    (neighbor / "neighbor.md").write_text("Neighbor revision.", encoding="utf-8")
+    initial.shared_brains.append(SharedBrainLink(
+        name="neighbor", path=str(neighbor), identity=f"folder:{neighbor}", kind="folder",
+        directory_identity=approved_identity(neighbor),
+    ))
+    config.persist_workspace_registry()
+    assert _review_managed_queue(config, initial, "original", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, initial)
+    initial_rows, _ = store.review_page()
+    old = next(row for row in initial_rows if row.source.external and row.source.external.path == "review.md")
+    initial_ids = {row.source.capture_id for row in initial_rows}
+    initial_key = rotation_key(initial.name, initial.shared_brains[0])
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+
+    def refuse_ack(*args, **kwargs):
+        raise OSError("synthetic pending checkpoint")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ReviewRotation, "acknowledge", refuse_ack)
+        assert _review_managed_queue(config, initial, "pending", lambda: True)["external_care"] == "unavailable"
+    before = json.loads(checkpoint.read_bytes())
+    assert before["links"][initial_key]["pending"]["paths"] == ["review.md"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+
+    def review(workspace, capture):
+        return client.post(f"/api/memory/managed-queue?workspace={workspace}", json={
+            "action": "read_linked", "capture_id": capture.source.capture_id,
+        })
+
+    scrub = CaptureStore.revoke_external_links
+
+    def fail_old_scrub(self, keys):
+        if initial_key in keys:
+            raise OSError("synthetic old locator scrub failure")
+        return scrub(self, keys)
+
+    def fail_post_prune(*args, **kwargs):
+        raise OSError("synthetic post-rename checkpoint scrub failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "revoke_external_links", fail_old_scrub)
+        fault.setattr(ReviewRotation, "prune_links", fail_post_prune)
+        assert client.patch("/api/workspaces/work", json={"name": "renamed"}).status_code == 200
+        assert store.get(old.source.capture_id).source.external is not None
+        assert json.loads(checkpoint.read_bytes()) == before
+        assert review("renamed", old).status_code == 409
+        blocked = client.patch("/api/workspaces/renamed", json={"name": "work"})
+        assert blocked.status_code == 409
+        assert config.workspace("work") is None
+    pruned = json.loads(checkpoint.read_bytes())
+    assert initial_key not in pruned["links"] and pruned["receipts"] == before["receipts"]
+
+    current = config.workspace("renamed")
+    assert current is not None
+    assert _review_managed_queue(config, current, "renamed", lambda: True)["external_care"] == "completed"
+    adjacent = [row for row in store.review_page()[0] if row.source.capture_id not in initial_ids]
+    assert len(adjacent) == 2
+    current_checkpoint = checkpoint.read_bytes()
+
+    def refuse_after_registry(self, source, destination):
+        assert config.workspace(destination) is not None
+        raise ValueError("synthetic late rename refusal")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ScheduleStore, "rename_workspace", refuse_after_registry)
+        assert client.patch("/api/workspaces/renamed", json={"name": "work"}).status_code == 400
+    assert checkpoint.read_bytes() == current_checkpoint
+    assert {review("renamed", row).json()["excerpt"] for row in adjacent} == {"Original revision.", "Neighbor revision."}
+    assert store.get(old.source.capture_id).source.external is None
+
+    assert client.patch("/api/workspaces/renamed", json={"name": "work"}).status_code == 200
+    assert review("work", old).status_code == 404
+    restored = config.workspace("work")
+    assert restored is not None
+    assert _review_managed_queue(config, restored, "unchanged", lambda: True)["external_care"] == "completed"
+    assert store.review_page() == ([], None)
+    note.write_text("Fresh revision.", encoding="utf-8")
+    assert _review_managed_queue(config, restored, "fresh", lambda: True)["external_care"] == "completed"
+    [fresh], _ = store.review_page()
+    assert review("work", fresh).json()["excerpt"] == "Fresh revision."
+
+
 def test_reenabling_link_requires_durable_cleanup_after_failed_disable_scrub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

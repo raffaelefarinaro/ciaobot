@@ -621,7 +621,9 @@ or link revocation clears it, and retention clears expired locators after
 seven days. Opaque deduplication and human-authored decision receipts remain.
 A committed unlink or rename also prunes the revoked link’s private checkpoint
 paths, preserving other cursors and opaque receipts. A refused rename leaves
-the old registration and evidence intact. Maintenance retries interrupted cleanup.
+the old registration and its active evidence intact. Before a rename commits,
+it durably removes only dormant destination keys that could otherwise regain
+read authority. Maintenance retries interrupted post-commit cleanup.
 A paused link cannot be re-enabled until its old locators and checkpoint paths
 are durably cleared. A checkpoint retry syncs the parent directory even when
 an earlier rename already made the pruned state visible. The same source
