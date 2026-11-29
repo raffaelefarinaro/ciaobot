@@ -100,7 +100,7 @@ function adoptStoredRow(): boolean {
 async function reloadStored(): Promise<boolean> {
   if (saving.value) return false
   error.value = ''
-  const fresh = await store.refetchSchedules()
+  const fresh = await store.fetchSchedules().then(() => true, () => false)
   if (!fresh) {
     unverified.value = true
     error.value = 'Could not read the current schedule. Reload it before saving.'
@@ -170,12 +170,15 @@ async function save(): Promise<boolean> {
     unverified.value = false
     return true
   } catch (cause) {
-    const failure = cause as { status?: number; refetched?: boolean } | null
+    const failure = cause as { status?: number } | null
     if (failure?.status === 409) {
-      // Success comes from the store's fresh read, never from a changed cached
-      // row. A failed read keeps the last verified row visible, marks it
-      // unverified and blocks writes until the explicit reload succeeds.
-      if (failure.refetched === true) {
+      // Success comes from a fresh read, never from a changed cached row. The
+      // store also refreshes its cache on a conflict; this explicit read is the
+      // one whose outcome decides whether the schedule is verified. A failed
+      // read keeps the last verified row visible, marks it unverified and blocks
+      // writes until the explicit reload succeeds.
+      const fresh = await store.fetchSchedules().then(() => true, () => false)
+      if (fresh) {
         if (!careRow()) {
           draftUnavailable.value = pendingWrite.value
           routine.value = null

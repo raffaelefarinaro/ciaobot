@@ -219,7 +219,7 @@ describe('OnboardingCareStage safety', () => {
       if (url === '/api/schedules') {
         reads += 1
         if (reads === 1) return Promise.resolve([initial]) as never
-        if (reads === 2) return Promise.reject(new Error('offline')) as never
+        if (reads <= 3) return Promise.reject(new Error('offline')) as never
         return Promise.resolve([recovered]) as never
       }
       return Promise.reject(new Error(`unexpected ${url}`)) as never
@@ -342,7 +342,7 @@ describe('OnboardingCareStage safety', () => {
       if (url === '/api/schedules') {
         reads += 1
         if (reads === 1) return Promise.resolve([initial]) as never
-        if (reads === 2) return Promise.reject(new Error('offline')) as never
+        if (reads <= 3) return Promise.reject(new Error('offline')) as never
         return Promise.resolve([]) as never
       }
       return Promise.reject(new Error(`unexpected ${url}`)) as never
@@ -362,6 +362,36 @@ describe('OnboardingCareStage safety', () => {
     expect(wrapper.find('button.reload-schedule').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Unverified')
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenCalledOnce()
+  })
+
+  it('discloses the unsaved draft when the routine disappears on a successful conflict refresh', async () => {
+    const initial = { ...routine, revision: 'care-1' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        return Promise.resolve(reads === 1 ? [initial] : []) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch).mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(false)
+
+    // The conflict re-read succeeded, but it found no routine. The draft is
+    // disclosed rather than hidden behind the removed controls.
+    expect(wrapper.text()).toContain('This workspace no longer has a care schedule.')
+    expect(wrapper.text()).toContain('Your unsaved time (09:15 UTC) was not saved.')
+    expect(wrapper.find('input[type="time"]').exists()).toBe(false)
+    expect(wrapper.find('button.reload-schedule').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Unverified')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
+    expect(api.patch).toHaveBeenCalledOnce()
     expect(await save(wrapper)).toBe(true)
     expect(api.patch).toHaveBeenCalledOnce()
   })

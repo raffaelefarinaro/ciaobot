@@ -316,8 +316,8 @@ export const Conflict: Story = {
     // The draft survives the refresh untouched.
     expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00')
     expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(draftZone)
-    // GET, the refused PATCH, and the one conflict re-read: no automatic retry.
-    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+    // GET, the refused PATCH, and the two conflict re-reads: no automatic retry.
+    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
     const stateLine = [...canvasElement.querySelectorAll('[role="status"]')]
       .map((el) => el.textContent ?? '')
       .find((text) => text.startsWith('StageState:'))!
@@ -371,7 +371,7 @@ export const ConflictUnverified: Story = {
       .find((text) => text.startsWith('StageState:'))!
     expect(blockedState).toContain('"dirty":true')
     expect(blockedState).toContain('"canContinue":false')
-    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
     expect(canvasElement.textContent).toMatch(/Violations: 0\./)
   },
 }
@@ -391,7 +391,7 @@ export const ConflictRecovery: Story = {
         schedules(() => {
           unverifiedReads += 1
           if (unverifiedReads === 1) return json([careRoutine({ revision: 'sb-care-1' })])
-          if (unverifiedReads === 2) return json({ error: 'Synthetic read failure' }, 503)
+          if (unverifiedReads <= 3) return json({ error: 'Synthetic read failure' }, 503)
           return json([careRoutine({ revision: 'sb-care-3', daily_time_utc: '07:30', timezone_name: 'Europe/Paris' })])
         }),
         patchRoutine(() => {
@@ -428,7 +428,7 @@ export const ConflictRecovery: Story = {
       .find((text) => text.startsWith('StageState:'))!
     expect(blockedState).toContain('"dirty":true')
     expect(blockedState).toContain('"canContinue":false')
-    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
 
     // The explicit reload succeeds, adopts the latest row and re-enables saving.
     await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.reload-schedule')!)
@@ -440,12 +440,12 @@ export const ConflictRecovery: Story = {
       .map((el) => el.textContent ?? '')
       .find((text) => text.startsWith('StageState:'))!
     expect(readyState).toContain('"canContinue":true')
-    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
+    expect(canvasElement.textContent).toContain('Fixture requests: 5.')
 
     // Only the next explicit save writes, against the refreshed revision.
     await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
     await waitFor(() => expect(canvasElement.textContent).toContain(`Daily at 09:00 ${browserZone}`))
-    expect(canvasElement.textContent).toContain('Fixture requests: 5.')
+    expect(canvasElement.textContent).toContain('Fixture requests: 6.')
     expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":true,"error":null}.')
     expect(canvasElement.textContent).toMatch(/Violations: 0\./)
   },
@@ -463,7 +463,7 @@ export const RoutineDisappeared: Story = {
         schedules(() => {
           disappearedReads += 1
           if (disappearedReads === 1) return json([careRoutine({ revision: 'sb-care-1' })])
-          if (disappearedReads === 2) return json({ error: 'Synthetic read failure' }, 503)
+          if (disappearedReads <= 3) return json({ error: 'Synthetic read failure' }, 503)
           return json([])
         }),
         patchRoutine(() => {
@@ -497,7 +497,7 @@ export const RoutineDisappeared: Story = {
       .find((text) => text.startsWith('StageState:'))!
     expect(goneState).toContain('"dirty":false')
     expect(goneState).toContain('"canContinue":true')
-    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
+    expect(canvasElement.textContent).toContain('Fixture requests: 5.')
     expect(canvasElement.textContent).toMatch(/Violations: 0\./)
   },
 }
