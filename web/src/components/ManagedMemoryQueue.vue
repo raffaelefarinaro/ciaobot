@@ -19,7 +19,9 @@
           <li v-for="proposal in proposals" :key="proposal.id">
             <p class="managed-queue-text">{{ proposal.statement }}</p>
             <p class="managed-queue-source">
-              {{ proposal.outcome === 'applied' ? 'Note created' : statusLabel[proposal.status] }}
+              {{ proposal.outcome === 'applied' ? 'Note created'
+                : proposal.kind === 'external_care' && proposal.status === 'approved_unapplied' ? 'Approved · review only'
+                : statusLabel[proposal.status] }}
               <span v-if="proposal.status === 'pending' && proposal.care_review === 'keep'"> · Kept by Care</span>
               <span v-for="id in proposal.evidence_ids" :key="id" :title="id"> · Evidence {{ id.slice(0, 8) }}</span>
             </p>
@@ -40,7 +42,8 @@
             </div>
             <div v-else-if="proposal.status !== 'reviewed' && proposal.status !== 'archived'" class="managed-queue-actions">
               <template v-if="proposal.status === 'approved_unapplied'">
-                <button v-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">Review note to create</button>
+                <p v-if="proposal.kind === 'external_care'" class="managed-queue-source">Review only · the source stays in the linked brain.</p>
+                <button v-else-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">Review note to create</button>
                 <p v-else class="managed-queue-source">Create this note on the device running Ciaobot.</p>
               </template>
               <button v-if="proposal.status === 'pending'" type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'approve')">
@@ -79,7 +82,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
 
-type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure'
+type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure' | 'external_care'
 type Capture = { id: string; kind: SourceKind; evidence: string }
 type Status = 'pending' | 'approved_unapplied' | 'snoozed' | 'reviewed' | 'archived'
 type Proposal = {
@@ -98,6 +101,7 @@ const MAX_STATEMENT = 1500
 const MAX_TITLE = 100
 const sourceLabel: Record<SourceKind, string> = {
   chat_archive: 'Archived chat', task_completion: 'Completed task', project_closure: 'Closed project',
+  external_care: 'Linked note · Workspace Care',
 }
 const statusLabel: Record<Status, string> = {
   pending: 'Needs review', approved_unapplied: 'Approved · not applied', snoozed: 'Snoozed',
@@ -175,7 +179,7 @@ async function submit(change: Change, success: string) {
 
 function startDraft(capture: Capture) {
   draftId.value = capture.id
-  draft.value = capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
+  draft.value = capture.kind !== 'external_care' && capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
 }
 
 async function draftInChat(capture: Capture) {

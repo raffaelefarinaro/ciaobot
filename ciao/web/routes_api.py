@@ -2143,7 +2143,7 @@ async def create_project_chat(request: Request) -> JSONResponse:
         except (OSError, ValueError, WorkspaceRegistryConflict):
             return JSONResponse({"error": "Captured evidence is no longer available."}, status_code=409)
         current = config.workspace(project.workspace)
-        if pcm.get_project(project_id) is not project or current is None or current.lifetime_id != workspace.lifetime_id:
+        if pcm.get_project(project_id) is not project or current is not workspace:
             return JSONResponse({"error": "The draft's workspace changed."}, status_code=409)
         draft["_memory_draft"] = (workspace.lifetime_id, capture_id)
     helper = body.get("helper")

@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 from ciao.config import WorkspaceConfig
-from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef, run_extraction
+from ciao.memory_queue_capture import CaptureStore, ExternalCareSource, ModelRoute, SourceRef, run_extraction
+from ciao.memory_queue_review import ReviewConflict
 
 
 ROUTE = ModelRoute(provider="opencode", model="vendor/selected")
@@ -27,6 +28,53 @@ def registered_store(runtime: Path, lifetime_id: str = "work") -> CaptureStore:
 
 def partition(runtime: Path, lifetime_id: str = "work") -> Path:
     return runtime / "memory-queue" / f"ws-{hashlib.sha256(lifetime_id.encode()).hexdigest()}"
+
+
+@pytest.mark.asyncio
+async def test_external_care_capture_only_resolves_at_attended_review(tmp_path: Path) -> None:
+    store = registered_store(tmp_path)
+    locator = ExternalCareSource(link_key="a" * 64, path="notes/synthetic.md")
+    source = SourceRef(
+        workspace_lifetime_id="work", kind="external_care",
+        source_id=locator.source_id, event_id="b" * 64, external=locator,
+    )
+    changed = SourceRef.model_validate({**source.model_dump(), "event_id": "c" * 64})
+    assert source.group_id == changed.group_id and source.capture_id != changed.capture_id
+    with pytest.raises(ValueError, match="only a source reference"):
+        store.capture(source, ROUTE, "Do not retain the note body", private=False)
+    row = store.capture(source, None, "", private=False)
+    assert store.capture(source, None, "", private=False) == row
+    assert await run_extraction(store, source.capture_id, {}) == "unavailable"
+    assert store.get(source.capture_id).attempts == 0
+    with pytest.raises(ReviewConflict):
+        row.attended_evidence()
+    with pytest.raises(ReviewConflict):
+        store.stage_from_capture(source.capture_id, "My proposal")
+
+    def changed_source(expected: SourceRef) -> str:
+        assert expected == source
+        raise ReviewConflict("The linked note changed.")
+
+    with pytest.raises(ReviewConflict, match="changed"):
+        store.stage_from_capture(source.capture_id, "My proposal", read_external=changed_source)
+    assert store.get(source.capture_id) == row
+
+    def reviewed_source(expected: SourceRef) -> str:
+        assert expected == source
+        return "Only the checked excerpt may reach the attended review."
+
+    assert row.attended_evidence(reviewed_source) == reviewed_source(source)
+    proposal = store.stage_from_capture(source.capture_id, "My proposal", read_external=reviewed_source)
+    assert proposal.evidence_ids == (source.capture_id,)
+    persisted = (partition(tmp_path) / f"{source.capture_id}.json").read_text()
+    assert reviewed_source(source) not in persisted
+    assert proposal.status == "pending"
+    approved = store.review(proposal.id, expected_revision=proposal.revision, action="approve")
+    assert approved.status == "approved_unapplied"
+    with pytest.raises(ReviewConflict, match="review-only"):
+        store.record_applied(approved.id, expected_revision=approved.revision)
+    with pytest.raises(ReviewConflict, match="review-only"), store.edit_note_application(approved.id):
+        pytest.fail("External Care must never reach personal note publication.")
 
 
 def test_refuses_unpersisted_workspace_lifetime(tmp_path: Path) -> None:

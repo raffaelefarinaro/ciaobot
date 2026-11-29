@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from threading import Event
 from typing import Annotated, Literal
 
@@ -14,6 +15,7 @@ from starlette.responses import JSONResponse
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.memory_queue_apply import NoteApplicationConflict, create_managed_note
 from ciao.memory_queue_capture import SourceRef, visible_proposal
+from ciao.memory_queue_external_care import read_external_care
 from ciao.memory_queue_intake import registered_queue
 from ciao.memory_queue_review import NOTE_TITLE_CHARS, STATEMENT_CHARS, ReviewConflict
 from ciao.web.routes_api import host_browser_request
@@ -71,7 +73,9 @@ def _queue_request(
             store.discard_capture(change.capture_id)
             return {"id": change.capture_id, "status": "discarded"}
         elif isinstance(change, _Stage):
-            proposal = store.stage_from_capture(change.capture_id, change.statement)
+            proposal = store.stage_from_capture(
+                change.capture_id, change.statement, read_external=partial(read_external_care, config, workspace),
+            )
         elif isinstance(change, _Decision):
             proposal = store.review(change.proposal_id, expected_revision=change.revision, action=change.action)
         elif isinstance(change, _CreateNote):

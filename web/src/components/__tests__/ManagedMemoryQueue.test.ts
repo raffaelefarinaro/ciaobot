@@ -85,6 +85,27 @@ it('groups persisted outcomes and discards unstaged evidence', async () => {
   wrapper.unmount()
 })
 
+it('shows linked Care findings without pre-filling a statement or offering note creation', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useProjectStore().activeWorkspace = 'work'
+  const kind = 'external_care'
+  vi.mocked(api.get).mockResolvedValue({
+    workspace: 'work', next_after: null, note_creation_on_host: true,
+    captures: [{ id: 'linked-capture', kind, evidence: 'Open Draft in chat to review.' }],
+    proposals: [{ id: 'linked-proposal', group_id: 'team', kind, statement: 'Reviewed.',
+      status: 'approved_unapplied', evidence_ids: [] }],
+  })
+  const wrapper = mount(ManagedMemoryQueue, { global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(wrapper.get('summary').text()).toContain('Linked note · Workspace Care')
+  expect(wrapper.text()).toContain('Approved · review only')
+  expect(wrapper.text()).not.toContain('Review note to create')
+  await wrapper.findAll('button').find(button => button.text() === 'Draft proposal')!.trigger('click')
+  expect(wrapper.get('textarea').element.value).toBe('')
+  wrapper.unmount()
+})
+
 it('opens an unsent draft in the evidence workspace without staging a proposal', async () => {
   vi.clearAllMocks()
   const pinia = createPinia()

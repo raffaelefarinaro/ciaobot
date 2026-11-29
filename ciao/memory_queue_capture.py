@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from ciao.memory_queue_review import (
     ARCHIVE_AFTER,
@@ -62,6 +62,7 @@ _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
 _EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
 _CAPTURE_ID = re.compile(r"[0-9a-f]{64}")
+_EXTERNAL_CARE_NOTICE = "Workspace Care sampled a linked note. Open Draft in chat to review the current excerpt."
 _PROPOSAL_ID = re.compile(r"([0-9a-f]{64}):([0-7])")
 _EXTRACTION_INSTRUCTIONS = (
     "Propose durable memory statements supported by the supplied evidence. "
@@ -71,7 +72,7 @@ _EXTRACTION_INSTRUCTIONS = (
 )
 
 _Identity = Annotated[str, Field(min_length=1, max_length=512)]
-SourceKind = Literal["chat_archive", "task_completion", "project_closure"]
+SourceKind = Literal["chat_archive", "task_completion", "project_closure", "external_care"]
 CaptureStatus = Literal[
     "ready", "private", "empty", "claimed", "proposed", "invalid_output", "provider_error", "interrupted", "discarded",
 ]
@@ -80,6 +81,19 @@ ExtractionStatus = Literal[
     "interrupted", "discarded", "unavailable", "retry_pending",
 ]
 _Settlement = Literal["empty", "proposed", "invalid_output", "provider_error", "interrupted"]
+
+
+class ExternalCareSource(BaseModel):
+    """Private locator for a sampled revision; never serialized by the browser API."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    link_key: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    path: _Identity = Field(repr=False)
+
+    @property
+    def source_id(self) -> str:
+        return hashlib.sha256(json.dumps([self.link_key, self.path]).encode("ascii")).hexdigest()
 
 
 class SourceRef(BaseModel):
@@ -92,6 +106,19 @@ class SourceRef(BaseModel):
     source_id: _Identity
     event_id: _Identity
     chat_id: _Identity | None = None
+    external: ExternalCareSource | None = Field(default=None, repr=False, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> SourceRef:
+        if self.kind == "external_care":
+            if (
+                self.external is None or self.source_id != self.external.source_id
+                or self.chat_id is not None or _CAPTURE_ID.fullmatch(self.event_id) is None
+            ):
+                raise ValueError("Invalid external Care source.")
+        elif self.external is not None:
+            raise ValueError("Unexpected external Care source.")
+        return self
 
     @property
     def capture_id(self) -> str:
@@ -126,6 +153,19 @@ class Capture(BaseModel):
     proposals: tuple[Proposal, ...] = Field(
         default=(), repr=False, max_length=_MAX_PROPOSALS,
     )
+
+    def attended_evidence(self, read_external: Callable[[SourceRef], str] | None = None) -> str:
+        """Resolve an unstaged capture at the attended drafting boundary."""
+        if self.status != "ready":
+            raise FileNotFoundError("Captured evidence is no longer available.")
+        if self.source.kind != "external_care":
+            return self.evidence
+        if read_external is None:
+            raise ReviewConflict("The linked note must be checked before it can be reviewed.")
+        evidence = read_external(self.source)
+        if not evidence.strip() or len(evidence) > _EVIDENCE_CHARS:
+            raise ReviewConflict("The linked note has no available review excerpt.")
+        return evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,10 +273,16 @@ class CaptureStore:
             if len(data) > _MAX_ROW_BYTES:
                 raise ValueError
             row = Capture.model_validate_json(data)
+            external = row.source.kind == "external_care"
             if (
                 row.source.workspace_lifetime_id != lifetime_id
                 or row.source.capture_id != capture_id
-                or (row.route is None) != (row.status == "discarded")
+                or (row.route is None) != (external or row.status == "discarded")
+                or (external and not (
+                    row.attempts == 0 and row.status in {"ready", "proposed", "discarded"}
+                    and (row.status != "ready" or row.evidence == _EXTERNAL_CARE_NOTICE)
+                    and all(item.application is None and item.outcome != "applied" for item in row.proposals)
+                ))
                 or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
                 or bool(row.proposals) != (row.status == "proposed")
                 or (row.status in {"ready", "claimed", "proposed", "interrupted"}
@@ -268,12 +314,19 @@ class CaptureStore:
         _atomic_replace(directory, f"{capture_id}.json", data)
 
     def capture(
-        self, source: SourceRef, route: ModelRoute, text: str, *, private: bool,
+        self, source: SourceRef, route: ModelRoute | None, text: str, *, private: bool,
         explicit: bool = False, conflicting: bool = False,
     ) -> Capture:
         """Persist the first evidence and route; duplicate deliveries reuse that row."""
         if source.workspace_lifetime_id != self._lifetime_id:
             raise ValueError("Source belongs to another workspace lifetime.")
+        external = source.kind == "external_care"
+        if external:
+            if route is not None or text or private:
+                raise ValueError("External Care captures accept only a source reference.")
+            text = _EXTERNAL_CARE_NOTICE
+        elif route is None:
+            raise ValueError("A model route is required for this source.")
         capture_id = source.capture_id
         with self._locked() as directory:
             try:
@@ -354,7 +407,10 @@ class CaptureStore:
                 rows.append(row)
         return rows, None
 
-    def stage_from_capture(self, capture_id: str, statement: str) -> Proposal:
+    def stage_from_capture(
+        self, capture_id: str, statement: str, *,
+        read_external: Callable[[SourceRef], str] | None = None,
+    ) -> Proposal:
         """Stage one human-authored proposal against a saved evidence ID."""
         if _CAPTURE_ID.fullmatch(capture_id) is None:
             raise ValueError("Invalid Memory Queue capture ID.")
@@ -371,6 +427,7 @@ class CaptureStore:
                 return row.proposals[0]
             if row.status != "ready" or row.evidence_observed_at is None:
                 raise ReviewConflict("Memory Queue evidence is no longer available for staging.")
+            row.attended_evidence(read_external)
             proposal = Proposal(
                 id=f"{capture_id}:0", statement=clean, created_at=utc_time(self._clock()),
                 explicit=True, conflicting=row.conflicting,
@@ -538,6 +595,8 @@ class CaptureStore:
                 raise FileNotFoundError("Memory Queue proposal not found.")
             current = row.proposals[index]
             updated = change(directory, current)
+            if row.source.kind == "external_care" and updated.outcome == "applied":
+                raise ReviewConflict("Linked-brain findings are review-only.")
             if updated is not current:
                 proposals = (*row.proposals[:index], updated, *row.proposals[index + 1:])
                 self._write(directory, capture_id, row.model_copy(update={"proposals": proposals}))
@@ -557,6 +616,8 @@ class CaptureStore:
             row = self._read(directory, capture_id)
             if index >= len(row.proposals):
                 raise FileNotFoundError("Memory Queue proposal not found.")
+            if row.source.kind == "external_care":
+                raise ReviewConflict("Linked-brain findings are review-only.")
 
             def save(updated: Proposal) -> None:
                 proposals = (*row.proposals[:index], updated, *row.proposals[index + 1:])
@@ -627,7 +688,7 @@ class CaptureStore:
         """Lease the attempt across dispatch; only a dead or finished worker releases it."""
         with self._locked() as directory:
             row = self._read(directory, capture_id)
-            if row.status not in {"ready", "claimed"}:
+            if row.source.kind == "external_care" or row.status not in {"ready", "claimed"}:
                 return row, None
             lease = _open_private_file(directory, f".extract-{capture_id}", os.O_RDWR | os.O_CREAT)
             transferred = False
@@ -756,6 +817,8 @@ async def run_extraction(
 ) -> ExtractionStatus:
     """Stage proposals once for a captured event; never start or resume an agent chat."""
     row = await asyncio.to_thread(store.get, capture_id)
+    if row.source.kind == "external_care":
+        return "unavailable"
     if row.status != "ready" and row.status != "claimed":
         return row.status
     assert row.route is not None

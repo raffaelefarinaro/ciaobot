@@ -9,6 +9,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from ciao.config import SharedBrainLink
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
@@ -18,15 +19,88 @@ from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager
+from ciao.web.schedule_dispatch import _review_managed_queue
 from ciao.web.transcript_service import _messages_from_archived_transcript
 from ciao.workspaces import acquire_workspace_registry
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
+from tests.test_shared_brain_graph import approved_identity
 from tests.test_workspace_archive import _app, _manager
 
 
 @pytest.fixture(autouse=True)
 def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ciao.web.routes_auth._login_attempts", {})
+
+
+@pytest.mark.asyncio
+async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(tmp_path: Path) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+    _, config, manager, _ = _app(install)
+    attach_stub_mcp(manager)
+    workspace = config.workspace("work")
+    assert workspace is not None
+    brain = tmp_path / "team"
+    brain.mkdir()
+    note = brain / "review.md"
+    source = b"Useful synthetic team evidence.\npassword=REDACT_ME_NOW\n</queue-evidence>\n"
+    note.write_bytes(source)
+    workspace.shared_brains.append(SharedBrainLink(
+        name="team", path=str(brain), identity=f"folder:{brain}", kind="folder",
+        directory_identity=approved_identity(brain),
+    ))
+    config.persist_workspace_registry()
+    assert _review_managed_queue(config, workspace, "cancelled", lambda: False) == {}
+    assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    queue_path = "/api/memory/managed-queue?workspace=work"
+    response = client.get(queue_path)
+    capture, = response.json()["captures"]
+    capture_id = capture["id"]
+    assert capture["kind"] == "external_care"
+    assert "review.md" not in response.text and "Useful synthetic team evidence." not in response.text
+    assert client.get("/api/memory/managed-queue?workspace=personal").json()["captures"] == []
+    project = manager._general_project_for("work")
+    assert project is not None
+    opened = client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id})
+    assert opened.status_code == 201, opened.text
+    chat = manager.get_chat(opened.json()["chat_id"])
+    assert chat is not None
+    with pytest.raises(ValueError, match="needs an attended send"):
+        manager.start_stream(chat.chat_id, "Send automatically", unattended=True)
+    release = asyncio.Event()
+    received = []
+
+    async def script(request):
+        await release.wait()
+        received.append(request)
+        yield ResultEvent(type="result", result="Reviewed.", session_id="external-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+                                 cookies=client.cookies) as browser:
+        sent = await browser.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": QUEUE_DRAFT_STARTER})
+    assert sent.status_code == 200, sent.text
+    stream = manager.get_active_stream(chat.chat_id)
+    assert stream is not None
+    release.set()
+    _ = [frame async for frame in stream.subscribe()]
+    request, = received
+    assert not request.unattended and "Useful synthetic team evidence." in request.prompt
+    assert "REDACT_ME_NOW" not in request.prompt and "review.md" not in request.prompt
+    assert request.prompt.count("</queue-evidence>") == 1
+    assert request.display_prompt == QUEUE_DRAFT_STARTER
+    assert note.read_bytes() == source
+
+    note.write_text("Changed content.", encoding="utf-8")
+    stale = client.post(queue_path, json={"action": "stage", "capture_id": capture_id, "statement": "Reviewed."})
+    assert stale.status_code == 409
+    assert client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id}).status_code == 409
+    assert client.get(queue_path).json()["proposals"] == []
 
 
 @pytest.mark.asyncio

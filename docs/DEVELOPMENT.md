@@ -599,6 +599,25 @@ with revocable per-device credentials; those remain follow-up work for #546.
 
 The completed-reply mention route (`/api/chats/{chat_id}/file-paths/resolve`, #2118) is a security-sensitive surface and needs a PR-scoped security review before merge. Its focused regression command is `PYTHONPATH=$PWD .venv/bin/python -m pytest tests/test_chat_file_mentions.py -q`. Root-isolation tests must build real config layouts (legacy and migrated receipt) and must not monkeypatch `agent_root` or `workspace_vault_root`, because a stub can agree with itself about a layout the engine never produces.
 
+### Linked-brain findings in Workspace Care
+
+After a clean, still-current Workspace Care turn, the engine can sample a
+bounded page from enabled, pinned links in that workspace. Sampling runs
+outside the chat, without provider calls. It does not import a linked tree or
+replay historic reports. A page advances only when its exact revisions can
+still be acknowledged and the corresponding reference-only Queue rows are
+durable. The Queue uses workspace lifetime, link identity and relative note
+locator for source identity, with a separate revision for the sampled bytes
+and filesystem identity. A write failure leaves the page pending; publishing
+the same source and revision again is idempotent.
+
+The Queue and its browser payload do not store a copy of the team note. An
+explicit Send or Retry now opens the current registered source again, checks
+the revision, and attaches the bounded redacted excerpt as provider-only data.
+Staging rechecks the same revision. After staging, the human-authored
+statement can be approved or dismissed as a review outcome. A linked finding
+does not authorize a write to either the linked brain or the personal vault.
+
 ### Testing untrusted text guards
 
 When bounding, redacting, filtering or fencing untrusted text, assert what

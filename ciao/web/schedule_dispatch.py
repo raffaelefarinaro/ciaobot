@@ -37,6 +37,8 @@ from ciao import schedules as schedule_support
 from ciao.care_report import read_care_report
 from ciao.config import CiaoConfig
 from ciao.error_log import clear_error_log, tail_error_log
+from ciao.fts_search import ConnectedWorkspaceChanged
+from ciao.memory_queue_external_care import capture_external_care
 from ciao.memory_queue_intake import registered_queue
 from ciao.models import BridgeMode, ImageAttachment
 from ciao.provider_service import ProviderService, supported_providers
@@ -66,16 +68,26 @@ def _review_managed_queue(
 ) -> dict[str, object]:
     if not still_current():
         return {}
+    external: dict[str, object] = {}
     try:
         with registered_queue(config, workspace) as store:
             counts = store.run_care(run_id, still_current=still_current)
+            if counts is not None and any(link.enabled for link in workspace.shared_brains):
+                try:
+                    external = capture_external_care(config, workspace, store, run_id, still_current)
+                except (OSError, ConnectedWorkspaceChanged, ValueError, RecursionError) as exc:
+                    logger.warning("Workspace Care could not check linked notes (%s)", type(exc).__name__)
+                    external = {"external_care": "unavailable"}
     except (OSError, ValueError, RecursionError, WorkspaceRegistryConflict) as exc:
         logger.warning("Workspace Care could not review the managed Queue (%s)", type(exc).__name__)
         return {"managed_queue_review": "unavailable"}
     if counts is None:
         return {}
     reviewed, archived = counts
-    return {"managed_queue_review": "completed", "managed_queue_reviewed": reviewed, "managed_queue_archived": archived}
+    return {
+        "managed_queue_review": "completed", "managed_queue_reviewed": reviewed,
+        "managed_queue_archived": archived, **external,
+    }
 
 
 _RUN_OUTPUT_CLOSE_RE = re.compile(r"</\s*run-output", re.IGNORECASE)
