@@ -488,10 +488,10 @@ def restore_line(
     *,
     lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Add one unticked item line: the page's Undo of a dismissal.
+    """Add one unticked item or discussion bullet: the page's Undo of a dismissal.
 
-    The line must be one unticked `- [ ]` item with text, starting at its
-    bullet (no leading whitespace), at most :data:`MAX_RESTORE_CHARS` characters,
+    The line must be a `- [ ]` item or `- Discuss: …` bullet with text,
+    starting at its bullet (no leading whitespace), at most :data:`MAX_RESTORE_CHARS` characters,
     with no character in Unicode categories Cc (tab included), Cf, Zl or Zp and
     nothing credential-shaped, so the page can never add a ticked line, a second
     line or one a care run would act on. It goes back where it was: after the item
@@ -502,9 +502,12 @@ def restore_line(
     :func:`change_line`. Raises :class:`UnsureError` (`bad_request`) or
     :class:`ciao.file_kernel.QueueLockError`. Returns the list after the write.
     """
-    match = _ITEM.match(line) if _allowed_line(line) and line[1:6] == " [ ] " else None
-    if match is None or match.group(2) != " " or not match.group(4).strip():
-        raise UnsureError("only one unticked item line can be added back", 400, "bad_request")
+    match = _ITEM.match(line) if line[1:6] == " [ ] " else None
+    is_unticked = match is not None and bool(match.group(4).strip())
+    discussion_prefix = "- Discuss: "
+    is_discussion = line.startswith(discussion_prefix) and bool(line[len(discussion_prefix):].strip())
+    if not _allowed_line(line) or not (is_unticked or is_discussion):
+        raise UnsureError("only one unticked item or discussion can be added back", 400, "bad_request")
     if len(line) > MAX_RESTORE_CHARS or redact_text(line) != line:
         raise UnsureError("this line cannot be added back from the page", 400, "bad_request")
     if (before and not is_line_id(before)) or (after and not is_line_id(after)) or not _allowed_line("- " + section):

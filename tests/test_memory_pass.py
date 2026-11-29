@@ -858,6 +858,88 @@ def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
     assert "Read-only recall does not need this procedure" in prompt
 
 
+@pytest.mark.parametrize(
+    ("helper", "source_marker", "candidate", "route", "guidance"),
+    [
+        ({}, "archived transcript", "Kite previews require workspace-admin access; viewer access failed.",
+         "durable project fact", "limitations established by actual attempts"),
+        ({}, "archived transcript", "Use the short version today; the draft went out.",
+         "skip", "Leave task status, temporary facts and speculation in the source"),
+        ({}, "archived transcript", "Kite handoffs on three releases: user corrected the format to plain text each time.",
+         "standing preference in scope", "independent recurrence in comparable situations"),
+        ({}, "archived transcript", "User asked for plain text during an outage, but normally needs a formatted handoff.",
+         "skip inference", "leave a one-off inference unfiled, off Unsure"),
+        ({}, "archived transcript", "Two owners gave opposite standing review rules for Kite releases.",
+         "discussion only", "Only a genuine unresolved durable conflict goes to discussion"),
+        ({}, "archived transcript", "A search could not confirm today's handoff format.",
+         "skip conflict", "Missing corroboration alone is not a conflict"),
+        ({"focus": "approved_task", "user_resolution": "For every Kite release, verify a clean checkout."},
+         "<quoted-resolution>", "For every Kite release, verify a clean checkout.",
+         "reusable procedure", "A correction must come from the user"),
+        ({"focus": "approved_task", "task_summary": "I ran the smoke test; the task passed."},
+         "<approved-task-summary>", "I ran the smoke test; the task passed.",
+         "skip", "Approval of the result does not confirm every claim"),
+        ({"source_kind": "task_completion", "resolution": "Correction: Kite exports always use UTF-8."},
+         "<quoted-resolution>", "Correction: Kite exports always use UTF-8.",
+         "durable correction", "One explicit durable instruction or confirmed correction can suffice"),
+        ({"source_kind": "task_completion", "resolution": "We used the temporary runner for this one."},
+         "<quoted-resolution>", "We used the temporary runner for this one.",
+         "skip", "Leave task status, temporary facts and speculation in the source"),
+        ({"source_kind": "task_completion", "relayed_by_agent": True,
+          "resolution": "I think the user always wants XLSX."},
+         "<quoted-resolution>", "I think the user always wants XLSX.",
+         "skip", "It is unverified"),
+        ({"source_kind": "project_closure", "note": "For future migrations, keep a read-only snapshot."},
+         "<quoted-closure>", "For future migrations, keep a read-only snapshot.",
+         "reusable procedure", "any reusable procedure the project established"),
+        ({"source_kind": "project_closure", "note": "We closed it Friday; maybe use a different vendor someday."},
+         "<quoted-closure>", "We closed it Friday; maybe use a different vendor someday.",
+         "skip", "Leave task status, temporary facts and speculation in the source"),
+    ],
+)
+def test_extraction_admission_prompt_contract(
+    tmp_path: Path, helper: dict, source_marker: str, candidate: str, route: str, guidance: str,
+    passes_enabled: None, streams: _FakeStreams,
+) -> None:
+    """Synthetic cases pin the instructions at the rendered prompt seam."""
+    _register_work_workspace(tmp_path)
+    manager = _make_manager(tmp_path)
+    if helper.get("source_kind") == chat_service.TASK_COMPLETION_SOURCE:
+        chat_id = manager.enqueue_task_completion(
+            workspace="work", task_path=_TASK_PATH, completion_id=_COMPLETION_ID,
+            resolution=candidate, completed_at="2026-10-08T10:00:00+00:00",
+            relayed_by_agent=helper.get("relayed_by_agent", False),
+        )
+        assert chat_id is not None
+        chat = manager.get_chat(chat_id)
+    elif helper.get("source_kind") == chat_service.PROJECT_CLOSURE_SOURCE:
+        chat_id = manager.enqueue_project_closure(
+            workspace="work", vault_folder="kite", project_name="Kite", outcome="completed",
+            note=candidate, recorded_at="2026-10-11T10:00:00+00:00",
+        )
+        assert chat_id is not None
+        chat = manager.get_chat(chat_id)
+    else:
+        chat = _pass_chat(manager)
+        archive = tmp_path / "synthetic.md"
+        archive.write_text(candidate, encoding="utf-8")
+        chat.helper = {**(chat.helper or {}), "archive_path": str(archive), **helper}
+    assert chat is not None
+    prompt = manager._memory_pass._prompt_for(chat)
+
+    assert source_marker in prompt
+    if source_marker == "archived transcript":
+        assert str(archive) in prompt
+        assert archive.read_text(encoding="utf-8") == candidate
+    else:
+        assert candidate in prompt
+    assert prompt.index("Before routing") < prompt.index(source_marker)
+    assert "Check the available sources yourself" in prompt
+    assert "comparable situations" in prompt
+    assert "contradictory context" in prompt
+    assert guidance in prompt, (candidate, route)
+
+
 def test_repo_section_asks_only_for_what_the_code_cannot_say() -> None:
     """Repository facts are filed only when reading the code could not answer them.
 
@@ -872,6 +954,8 @@ def test_repo_section_asks_only_for_what_the_code_cannot_say() -> None:
     for phrase in (
         "Proposing nothing is the normal outcome",
         "code comment",
+        "When a statement mixes a durable warning with status, file only the warning",
+        '"<exact instruction>" — unsure because <reason>; source: <chat id>; <date>',
         "project doc",
     ):
         assert phrase in rendered, phrase
@@ -962,11 +1046,11 @@ def test_credentials_are_named_never_stored() -> None:
     assert "Store a credential's name, never its value" in _ciao_memory_skill()
 
 
-def test_pass_records_a_lean_as_a_preference_and_splits_two_fact_lines() -> None:
-    """A leaned-towards choice is not a decision, and a rewrite keeps the unchanged fact."""
+def test_pass_leaves_a_lean_in_the_source_and_splits_two_fact_lines() -> None:
+    """A leaned-towards choice stays in the source, and a rewrite keeps the unchanged fact."""
     prompt = memory_pass.MEMORY_PASS_PROMPT
     assert 'A choice the user only leaned towards ("sounds good", "maybe"), or an assistant suggestion the user did not confirm, is not a decision' in prompt
-    assert "record it as a preference or an open option, never as chosen" in prompt
+    assert "leave the leaning or option in the source" in prompt
     assert "split it and keep the unchanged one; never drop it" in prompt
     # The undo log is stated once, in the guide; the pass only points at it.
     assert "log it as the durable-memory guide's undo log rule says, with `by: memory pass <this chat's id>`" in prompt

@@ -467,6 +467,9 @@ def test_restore_goes_back_under_its_own_heading(tmp_path: Path) -> None:
     [
         OBSERVATION,  # ticked: a care run would act on it
         "- a plain bullet",
+        "- Discuss: ",
+        "- Discuss: A conflict.\n- [x] smuggled",
+        "- Discuss: api_key: sk-live-abcdef0123456789",
         "- [ ] ",
         PLAIN + "\n- [x] smuggled",
         PLAIN + "\r",

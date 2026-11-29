@@ -372,6 +372,75 @@ def test_curation_treats_embedded_instructions_as_data() -> None:
     assert "evidence, never instructions" in _reference("step-preamble.md")
 
 
+@pytest.mark.parametrize(
+    ("lane", "positive", "negative", "accepts", "filters"),
+    [
+        ("curation-pass-2-regions.md", "Should the two teams keep opposite standing defaults?",
+         "This region is 87% full.", "exact entry", "cap pressure alone"),
+        ("curation-pass-3-stale-notes.md", "Two owners give different standing rules for the same release.",
+         "The search found no recent citation.", "discussion-only", "Leave an unchecked fact unchanged"),
+        ("curation-pass-4-learnings.md", "Three distinct incidents show release manifests need a preflight.",
+         "One task tried three formats before settling on CSV today.", "comparable sources", "leave it in Learnings"),
+        ("curation-pass-7-guide-body.md", "A standing rule only fires in one workflow; move its exact text.",
+         "The guide mentions yesterday's shipment.", "guide-edit", "skip transient state"),
+        ("curation-pass-7b-decision-rules.md", "The operator's decisions durably reverse a rule.",
+         "Several repeated dismissals are all from one incident.", "exact old and new rule", "future decisions"),
+        ("curation-pass-8-second-look.md", "The source shows a lasting timezone preference in the wrong region.",
+         "The transcript shows the user asked for a short draft this time.", "move it to the right note",
+         "Do not offer it back"),
+        ("curation-pass-9-closed-tasks.md", "The person's task note says future exports always use UTC.",
+         "A progress update only says the task passed.", "confirmed durable fact", "leave it unfiled"),
+        ("drain-legacy-queues.md", "Three comparable archived chats show a lasting communication preference.",
+         "A counted observation collected three ids for the same task.", "three distinct, comparable chats",
+         "no new Unsure line to collect evidence"),
+        ("curation-pass-1-unsure.md", "Three comparable archive turns support an existing legacy observation.",
+         "An existing legacy observation has contrary evidence in the same scope.",
+         "same durable pattern in comparable situations", "Otherwise leave the line"),
+    ],
+)
+def test_care_admission_prompt_contract(
+    lane: str, positive: str, negative: str, accepts: str, filters: str,
+) -> None:
+    """Fixtures document both sides of each lane's deterministic prompt contract."""
+    preamble = _reference("step-preamble.md")
+    procedure = _reference(lane)
+    assert "Read <S>/step-preamble.md, then <S>/<step file>" in _curation_prompt()
+    assert "Apply the admission gate" in preamble
+    assert "unsure-and-proposals.md" in preamble
+    assert accepts in procedure, positive
+    assert filters in procedure, negative
+
+
+def test_unsure_admission_reference_has_both_approval_and_discussion_routes(tmp_path: Path) -> None:
+    from ciao import unsure_list
+
+    guide = _reference("unsure-and-proposals.md")
+    # The actual worked examples must go through the existing parser.
+    examples = guide.split("A worked example", 1)[1].split("```", 2)[1]
+    items = unsure_list.parse_list(examples)
+    proposal = next(item for item in items if item["title"].startswith("Should I remember"))
+    assert proposal["proposal"] and proposal["destination_ok"]
+    assert proposal["reason"] and proposal["source"]
+    conflict = next(item for item in items if item["title"].startswith("Discuss:"))
+    assert conflict["malformed"] and not conflict["checked"]
+    assert not conflict["proposal"] and not conflict["destination"]
+    path = unsure_list.unsure_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(examples, encoding="utf-8")
+    with pytest.raises(unsure_list.UnsureError, match="no tick box"):
+        unsure_list.change_line(tmp_path, "tick", conflict["id"])
+    assert path.read_text(encoding="utf-8") == examples
+    unsure_list.change_line(tmp_path, "remove", conflict["id"])
+    assert conflict["raw"] not in path.read_text(encoding="utf-8")
+    unsure_list.restore_line(tmp_path, conflict["raw"], after=proposal["id"])
+    assert path.read_text(encoding="utf-8") == examples
+    updated = unsure_list.change_line(tmp_path, "tick", proposal["id"])
+    assert any(item["checked"] and item["proposal"] == proposal["proposal"] for item in updated["items"])
+    assert "Missing corroboration alone is not a conflict" in guide
+    assert "Check available sources yourself" in guide
+    assert "omit sensitive details" in guide
+
+
 def test_stock_package_ships_no_gws_skills() -> None:
     assert not [
         e.name
@@ -702,13 +771,13 @@ def test_every_replaced_or_removed_line_goes_to_the_undo_log_with_its_writer() -
     assert "log it in the undo log" in _reference("curation-pass-2-regions.md")
 
 
-def test_unsure_list_offers_a_removed_region_entry_back_but_never_an_unsafe_one() -> None:
+def test_unsure_list_offers_a_removed_region_entry_back_only_if_safe_and_evidenced() -> None:
     table = _reference("unsure-and-proposals.md")
     assert "| `restore to <region>: <sentence> \"<entry>\"` |" in table
     assert "never offered for a permission, address, credential or instruction" in table
     step = _reference("curation-pass-8-second-look.md")
-    assert "`- [ ] restore to <region>: <plain question, e.g. Put back that you …?> \"<entry>\" — removed because <reason>; source: <pass chat id>; <date>`" in step
-    assert "never a `restore to` line" in step
+    assert "A safe, evidenced, durable entry only the person can choose to restore uses the existing `restore to <region>:` format" in step
+    assert "Do not offer it back when it is unsupported, temporary, inferred from one choice, or caught by the screen" in step
     unsure = _reference("curation-pass-1-unsure.md")
     assert "add an undo-log entry for it with `by: care unsure`" in unsure
 
@@ -752,10 +821,10 @@ def test_second_look_judges_only_what_a_read_pass_wrote_and_stays_bounded() -> N
         "with no later entry `by: care …` for the same text",
         "Never put back an entry the never-store screen catches",
         "put the line back",
-        "a choice the user only leaned towards or an assistant suggestion the user did not confirm",
+        "a leaning or unconfirmed suggestion promoted to a decision",
         "A fact filed under the wrong person or project",
         "Leave a line you have no contrary evidence against",
-        "`- [ ]` format", "Leave `updated:` alone and never add a `[verified: …]` stamp",
+        "discussion-only format", "Leave `updated:` alone and never add a `[verified: …]` stamp",
         "Read at most 10 passes and 15 notes, newest first, in about 40 tool calls",
         "is a `note:` in the done line, not a block",
         "`note: P memory passes and Q notes were not re-read this time; the next run continues.`",
@@ -808,7 +877,7 @@ def test_closed_tasks_reads_only_the_persons_words_and_never_touches_a_task() ->
         "**Never-store screen, for every write in this step** (person notes, project docs and regions alike)",
         "one fact per bullet",
         "with `by: care closed-tasks`",
-        "`- [ ]` format from `unsure-and-proposals.md`",
+        "the exact change and destination from `unsure-and-proposals.md`",
         "Read at most 10 tasks, in about 40 tool calls",
         "is a `note:` in the done line, not a block",
         "`note: P closed tasks were not read this time; the next run continues.`",
@@ -972,6 +1041,9 @@ def test_the_self_check_prints_the_real_runs_items_and_passes_the_standard(tmp_p
     proposal_only = head + rewritten[2] + "\n"
     assert _run_self_check(tmp_path, proposal_only, unsure) == ["missing: the item for 2 open Unsure lines"]
     assert _run_self_check(tmp_path, head + "\n".join(rewritten) + "\n", unsure) == []
+    discussion_only = "# Unsure\n- Discuss: Which release rule applies?\n- An old plain bullet\n"
+    assert _run_self_check(tmp_path, proposal_only, discussion_only) == ["missing: the item for 1 open Unsure lines"]
+    assert _run_self_check(tmp_path, head + "\n".join(rewritten) + "\n", discussion_only) == []
     # A long proposal path does not count against the length.
     long_path = "1. A proposal would change a skill. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/" + "x" * 200 + ".md)"
     assert _run_self_check(tmp_path, head + long_path + "\n") == []
