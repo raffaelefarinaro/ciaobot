@@ -589,29 +589,31 @@
       <!-- Rail: this automation's own run state. The job-run log covers
            background jobs, not routine runs, so there are no per-routine
            totals to show - only what the schedule itself records. -->
-      <aside class="page-rail" aria-labelledby="schedule-status-title">
-        <h2 id="schedule-status-title" class="rail-title">Status</h2>
-        <div class="rail-kvs">
-          <div class="rail-kv">
-            <span>State</span>
-            <strong :class="{ 'rail-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</strong>
+      <aside class="page-rail schedule-status-rail" aria-label="Automation status">
+        <DockedWindow id="schedule-status-title" title="Status">
+          <dl class="docked-facts" :class="{ 'docked-facts--end': !schedule.last_run_chat_id && !schedule.missed && scheduleHasRun(schedule) }">
+            <div class="docked-fact">
+              <dt>State</dt>
+              <dd :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
+            </div>
+            <div v-if="schedule.enabled && schedule.frequency !== 'manual'" class="docked-fact">
+              <dt>Next run</dt><dd>{{ schedule.next_run ? relativeWhen(schedule.next_run) : 'Not scheduled' }}</dd>
+            </div>
+            <div class="docked-fact">
+              <dt>Last run</dt><dd>{{ scheduleRailLastRunLabel(schedule) }}</dd>
+            </div>
+          </dl>
+          <div v-if="schedule.last_run_chat_id" class="docked-list docked-list--end">
+            <router-link class="docked-row" :to="`/chat/${schedule.last_run_chat_id}`">
+              <span class="docked-row-title">Open last result</span>
+              <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
+            </router-link>
           </div>
-          <div v-if="schedule.frequency !== 'manual'" class="rail-kv">
-            <span>Next run</span><strong>{{ schedule.enabled && schedule.next_run ? relativeWhen(schedule.next_run) : '—' }}</strong>
-          </div>
-          <div class="rail-kv">
-            <span>Last run</span><strong>{{ schedule.last_dispatched_at ? relativeWhen(schedule.last_dispatched_at) : (schedule.last_triggered_on || 'never') }}</strong>
-          </div>
-        </div>
-        <div v-if="schedule.last_run_chat_id" class="rail-list rail-runs">
-          <router-link class="rail-item" :to="`/chat/${schedule.last_run_chat_id}`">
-            Last result
-            <small>{{ lastRunChatTitle(schedule) }}</small>
-          </router-link>
-        </div>
-        <p v-if="schedule.missed" class="rail-note rail-note--attention">
-          A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
-        </p>
+          <p v-if="schedule.missed" class="docked-window-note docked-attention">
+            A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
+          </p>
+          <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">No runs yet.</p>
+        </DockedWindow>
       </aside>
       </div>
     </div>
@@ -636,6 +638,7 @@
 
 <script setup lang="ts">
 import SkeletonLoader from './SkeletonLoader.vue'
+import DockedWindow from './DockedWindow.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
 import { bindsFixedChat, contextBindsFixedChat, scheduleSupportsAutoArchive } from '../lib/scheduleBinding'
@@ -1014,6 +1017,16 @@ const contextGroups = computed(() => {
 function promptTitle(prompt: string): string {
   const first = prompt.split('\n')[0].trim()
   return first.length > 60 ? first.slice(0, 57) + '...' : first
+}
+
+function scheduleHasRun(s: Schedule): boolean {
+  return Boolean(s.last_dispatched_at || s.last_triggered_on || s.last_run_chat_id)
+}
+
+function scheduleRailLastRunLabel(s: Schedule): string {
+  if (s.last_dispatched_at) return relativeWhen(s.last_dispatched_at)
+  if (s.last_triggered_on) return s.last_triggered_on
+  return s.last_run_chat_id ? 'Time not reported' : 'Never'
 }
 
 function nextRunLabel(s: Schedule): string {
@@ -1988,10 +2001,6 @@ function closeSchedule() {
   flex-direction: column;
   gap: var(--space-6);
 }
-.rail-title--spaced { margin-top: var(--space-5); }
-.rail-note--attention { color: var(--warning); }
-.rail-runs { margin-top: var(--space-3); }
-
 .field-info {
   position: relative;
   display: inline-flex;
