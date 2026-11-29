@@ -16,12 +16,11 @@ import os
 import re
 import stat
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
-from uuid import uuid4
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -48,7 +47,11 @@ from ciao.os_support.locks import lock_exclusive
 from ciao.os_support.private import is_private_descriptor_strict
 from ciao.redact import redact_text
 
+if TYPE_CHECKING:
+    from ciao.config import WorkspaceConfig
+
 _DIR = "memory-queue"
+_STAGING = ".pending-write"
 _EVIDENCE_CHARS = 24_000
 _REPLY_CHARS = 32_000
 _MAX_PROPOSALS = 8
@@ -81,7 +84,7 @@ class SourceRef(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    workspace: _Identity
+    workspace_lifetime_id: _Identity = Field(repr=False)
     kind: SourceKind
     source_id: _Identity
     event_id: _Identity
@@ -89,12 +92,12 @@ class SourceRef(BaseModel):
 
     @property
     def capture_id(self) -> str:
-        identity = json.dumps([self.workspace, self.kind, self.source_id, self.event_id])
+        identity = json.dumps([self.workspace_lifetime_id, self.kind, self.source_id, self.event_id])
         return hashlib.sha256(identity.encode("ascii")).hexdigest()
 
     @property
     def group_id(self) -> str:
-        identity = json.dumps([self.workspace, self.kind, self.source_id])
+        identity = json.dumps([self.workspace_lifetime_id, self.kind, self.source_id])
         return hashlib.sha256(identity.encode("ascii")).hexdigest()
 
 
@@ -108,7 +111,7 @@ class ModelRoute(BaseModel):
 class Capture(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal[4]
+    schema_version: Literal[5]
     source: SourceRef
     route: ModelRoute
     status: CaptureStatus
@@ -155,32 +158,47 @@ def _open_private_file(directory: int, name: str, flags: int) -> int:
     return fd
 
 
+def _discard_staging(directory: int) -> None:
+    # The lifetime directory lock protects this one staging name. Unlink
+    # removes the directory entry itself and never follows a symlink.
+    try:
+        os.unlink(_STAGING, dir_fd=directory)
+    except FileNotFoundError:
+        return
+    fsync_directory(directory)
+
+
 class CaptureStore:
-    """One row per event. Descriptor-relative locked writes replace one row atomically."""
+    """One private partition per registered workspace lifetime; one row per event."""
 
     def __init__(
-        self, runtime: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        self, runtime: Path, workspace: WorkspaceConfig, *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        if not workspace._lifetime_persisted or not workspace.lifetime_id:
+            raise ValueError("Memory Queue requires a persisted workspace lifetime.")
         self._runtime = runtime
         self._clock = clock
+        self._lifetime_id = workspace.lifetime_id
+        self._partition = f"ws-{hashlib.sha256(self._lifetime_id.encode()).hexdigest()}"
 
     @contextmanager
     def _locked(self) -> Iterator[int]:
-        runtime_fd = open_directory_nofollow(str(self._runtime))
-        try:
-            directory, _ = open_or_create_private_dir(runtime_fd, _DIR)
-            try:
-                # Flush a new directory entry too, even if another creator won.
-                fsync_directory(runtime_fd)
-                lock_exclusive(directory)
-                yield directory
-            finally:
-                os.close(directory)
-        finally:
-            os.close(runtime_fd)
+        with ExitStack() as files:
+            runtime = open_directory_nofollow(str(self._runtime))
+            files.callback(os.close, runtime)
+            root, _ = open_or_create_private_dir(runtime, _DIR)
+            files.callback(os.close, root)
+            directory, _ = open_or_create_private_dir(root, self._partition)
+            files.callback(os.close, directory)
+            # Flush new directory entries even when another creator won.
+            fsync_directory(runtime)
+            fsync_directory(root)
+            lock_exclusive(directory)
+            _discard_staging(directory)
+            yield directory
 
-    @staticmethod
-    def _read(directory: int, capture_id: str) -> Capture:
+    def _read(self, directory: int, capture_id: str) -> Capture:
         fd = _open_private_file(directory, f"{capture_id}.json", os.O_RDONLY)
         try:
             data = read_all(fd, _MAX_ROW_BYTES + 1)
@@ -191,7 +209,8 @@ class CaptureStore:
                 raise ValueError
             row = Capture.model_validate_json(data)
             if (
-                row.source.capture_id != capture_id
+                row.source.workspace_lifetime_id != self._lifetime_id
+                or row.source.capture_id != capture_id
                 or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
                 or bool(row.proposals) != (row.status == "proposed")
                 or (row.status in {"ready", "claimed", "proposed", "interrupted"}
@@ -217,25 +236,23 @@ class CaptureStore:
         data = row.model_dump_json().encode("utf-8")
         if len(data) > _MAX_ROW_BYTES:
             raise ValueError("Memory Queue capture exceeds the storage limit.")
-        name = f".tmp-{uuid4().hex}"
-        fd = _open_private_file(directory, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        fd = _open_private_file(directory, _STAGING, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         try:
             write_all(fd, data)
             os.fsync(fd)
-            os.replace(name, f"{capture_id}.json", src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(_STAGING, f"{capture_id}.json", src_dir_fd=directory, dst_dir_fd=directory)
             fsync_directory(directory)
         finally:
             os.close(fd)
-            try:
-                os.unlink(name, dir_fd=directory)
-            except FileNotFoundError:
-                pass
+            _discard_staging(directory)
 
     def capture(
         self, source: SourceRef, route: ModelRoute, text: str, *, private: bool,
         explicit: bool = False, conflicting: bool = False,
     ) -> Capture:
         """Persist the first evidence and route; duplicate deliveries reuse that row."""
+        if source.workspace_lifetime_id != self._lifetime_id:
+            raise ValueError("Source belongs to another workspace lifetime.")
         capture_id = source.capture_id
         with self._locked() as directory:
             try:
@@ -247,7 +264,7 @@ class CaptureStore:
                 text[:_EVIDENCE_CHARS].encode("utf-8", errors="replace").decode("utf-8"),
             )[:_EVIDENCE_CHARS].strip()
             row = Capture(
-                schema_version=4, source=source, route=route, evidence=evidence,
+                schema_version=5, source=source, route=route, evidence=evidence,
                 evidence_observed_at=utc_time(self._clock()) if evidence else None,
                 status="private" if private else "ready" if evidence else "empty",
                 explicit=explicit, conflicting=conflicting,
@@ -261,22 +278,20 @@ class CaptureStore:
         with self._locked() as directory:
             return self._read(directory, capture_id)
 
-    def _workspace_proposals(
-        self, directory: int, workspace: str,
-    ) -> Iterator[tuple[str, Capture]]:
+    def _proposal_rows(self, directory: int) -> Iterator[tuple[str, Capture]]:
         for name in sorted(os.listdir(directory)):
             capture_id = name.removesuffix(".json")
             if name == capture_id or _CAPTURE_ID.fullmatch(capture_id) is None:
                 continue
             row = self._read(directory, capture_id)
-            if row.source.workspace == workspace and row.proposals:
+            if row.proposals:
                 yield capture_id, row
 
-    def groups(self, workspace: str) -> tuple[QueueGroup, ...]:
+    def groups(self) -> tuple[QueueGroup, ...]:
         """Workspace-scoped review projection, including archived rows and tombstones."""
         grouped: dict[str, list[QueueEntry]] = {}
         with self._locked() as directory:
-            for _, row in self._workspace_proposals(directory, workspace):
+            for _, row in self._proposal_rows(directory):
                 grouped.setdefault(row.source.group_id, []).extend(
                     QueueEntry(row.source, proposal) for proposal in row.proposals
                 )
@@ -286,24 +301,24 @@ class CaptureStore:
         )
 
     def review(
-        self, proposal_id: str, *, workspace: str, expected_revision: int, action: ReviewAction,
+        self, proposal_id: str, *, expected_revision: int, action: ReviewAction,
         snoozed_until: datetime | None = None,
     ) -> Proposal:
         """Record a user decision without applying it."""
         if action == "confirm_applied":
             raise ValueError("Application must be recorded by the apply path.")
-        return self._review(proposal_id, workspace, expected_revision, action, snoozed_until)
+        return self._review(proposal_id, expected_revision, action, snoozed_until)
 
-    def record_applied(self, proposal_id: str, *, workspace: str, expected_revision: int) -> Proposal:
+    def record_applied(self, proposal_id: str, *, expected_revision: int) -> Proposal:
         """Record success reported by a trusted apply path; this method does no vault writes."""
-        return self._review(proposal_id, workspace, expected_revision, "confirm_applied", None)
+        return self._review(proposal_id, expected_revision, "confirm_applied", None)
 
     def _review(
-        self, proposal_id: str, workspace: str, expected_revision: int, action: ReviewAction,
+        self, proposal_id: str, expected_revision: int, action: ReviewAction,
         snoozed_until: datetime | None,
     ) -> Proposal:
         return self._update_proposal(
-            proposal_id, workspace,
+            proposal_id,
             lambda _directory, current: review_proposal(
                 current, action, expected_revision=expected_revision, now=utc_time(self._clock()),
                 snoozed_until=snoozed_until,
@@ -311,12 +326,12 @@ class CaptureStore:
         )
 
     def record_care_review(
-        self, proposal_id: str, *, workspace: str, expected_revision: int, run_id: str,
+        self, proposal_id: str, *, expected_revision: int, run_id: str,
         result: CareResult, finished_at: datetime,
     ) -> Proposal:
         """Accept a trusted care result only against the revision it reviewed."""
         return self._update_proposal(
-            proposal_id, workspace,
+            proposal_id,
             lambda _directory, current: record_care(
                 current, expected_revision=expected_revision, run_id=run_id, result=result,
                 finished_at=utc_time(finished_at), now=utc_time(self._clock()),
@@ -324,7 +339,7 @@ class CaptureStore:
         )
 
     def record_qualifying_evidence(
-        self, proposal_id: str, *, workspace: str, expected_revision: int, source_capture_id: str,
+        self, proposal_id: str, *, expected_revision: int, source_capture_id: str,
     ) -> Proposal:
         """Associate evidence already captured by a trusted same-workspace producer."""
         if _CAPTURE_ID.fullmatch(source_capture_id) is None:
@@ -332,17 +347,17 @@ class CaptureStore:
 
         def associate(directory: int, current: Proposal) -> Proposal:
             source = self._read(directory, source_capture_id)
-            if source.source.workspace != workspace or source.evidence_observed_at is None:
+            if source.evidence_observed_at is None:
                 raise ValueError("No qualifying Memory Queue evidence in the workspace.")
             return record_evidence(
                 current, source_capture_id, source.evidence_observed_at, expected_revision,
                 explicit=source.explicit, conflicting=source.conflicting,
             )
 
-        return self._update_proposal(proposal_id, workspace, associate)
+        return self._update_proposal(proposal_id, associate)
 
     def _update_proposal(
-        self, proposal_id: str, workspace: str, change: Callable[[int, Proposal], Proposal],
+        self, proposal_id: str, change: Callable[[int, Proposal], Proposal],
     ) -> Proposal:
         match = _PROPOSAL_ID.fullmatch(proposal_id)
         if match is None:
@@ -351,7 +366,7 @@ class CaptureStore:
         index = int(index_text)
         with self._locked() as directory:
             row = self._read(directory, capture_id)
-            if row.source.workspace != workspace or index >= len(row.proposals):
+            if index >= len(row.proposals):
                 raise FileNotFoundError("Memory Queue proposal not found.")
             current = row.proposals[index]
             updated = change(directory, current)
@@ -360,12 +375,12 @@ class CaptureStore:
                 self._write(directory, capture_id, row.model_copy(update={"proposals": proposals}))
             return updated
 
-    def sweep(self, workspace: str) -> RetentionChanges:
+    def sweep(self) -> RetentionChanges:
         """Run retention only; each changed receipt is atomically replaced once."""
         awakened = archived = purged = 0
         with self._locked() as directory:
             now = utc_time(self._clock())
-            for capture_id, row in self._workspace_proposals(directory, workspace):
+            for capture_id, row in self._proposal_rows(directory):
                 updated = tuple(advance_retention(proposal, now) for proposal in row.proposals)
                 if updated == row.proposals:
                     continue
@@ -431,6 +446,20 @@ class CaptureStore:
         finally:
             os.close(lease)
 
+    def _rollback_and_release(self, lease: int, capture_id: str, attempt: int) -> None:
+        """Restore a claim that definitely never entered the transport."""
+        try:
+            with self._locked() as directory:
+                row = self._read(directory, capture_id)
+                if row.status != "claimed" or row.attempts != attempt:
+                    raise RuntimeError("Cannot roll back a superseded Memory Queue claim.")
+                self._write(directory, capture_id, row.model_copy(update={
+                    "status": "ready" if attempt == 1 else "claimed",
+                    "attempts": attempt - 1,
+                }))
+        finally:
+            os.close(lease)
+
 
 class VerifiedTransport(Protocol):
     """A code-registered model-only transport; no paths, chat or tool handles cross it."""
@@ -490,9 +519,10 @@ async def run_extraction(
     try:
         row, lease = await asyncio.shield(admission)
     except asyncio.CancelledError:
-        # The thread cannot be cancelled. Let it relinquish a lease it may have
-        # acquired after the coroutine was stopped, retaining the snapshot.
-        admission.add_done_callback(_release_abandoned_admission)
+        # The thread cannot be cancelled. It may have written the claim, but
+        # this coroutine cannot have entered the transport. Keep the lease
+        # until rollback restores the pre-dispatch attempt budget.
+        admission.add_done_callback(lambda future: _rollback_abandoned_admission(future, store, capture_id))
         raise
     if lease is None:
         assert row.status != "ready"
@@ -519,11 +549,20 @@ async def run_extraction(
             os.close(lease)
 
 
-def _release_abandoned_admission(future: asyncio.Future[tuple[Capture, int | None]]) -> None:
+def _rollback_abandoned_admission(
+    future: asyncio.Future[tuple[Capture, int | None]], store: CaptureStore, capture_id: str,
+) -> None:
     if not future.cancelled() and future.exception() is None:
-        _, lease = future.result()
+        row, lease = future.result()
         if lease is not None:
-            os.close(lease)
+            try:
+                rollback = future.get_loop().run_in_executor(
+                    None, store._rollback_and_release, lease, capture_id, row.attempts,
+                )
+            except RuntimeError:  # Default executor shutdown: release after rollback here.
+                store._rollback_and_release(lease, capture_id, row.attempts)
+            else:
+                rollback.add_done_callback(_observe_settlement)
 
 
 def _observe_settlement(future: asyncio.Future[None]) -> None:
@@ -536,12 +575,12 @@ async def _extract(
 ) -> tuple[_Settlement, tuple[str, ...]]:
     evidence = json.dumps({"source_kind": row.source.kind, "text": row.evidence}, ensure_ascii=False)
     try:
-        reply = await asyncio.wait_for(
-            transport(
+        # Enter the transport directly. wait_for would schedule another task
+        # and open a second cancellation gap after the durable claim.
+        async with asyncio.timeout(_EXTRACTION_TIMEOUT_SECONDS):
+            reply = await transport(
                 row.route.model, evidence, instructions=_EXTRACTION_INSTRUCTIONS, request_id=capture_id,
-            ),
-            timeout=_EXTRACTION_TIMEOUT_SECONDS,
-        )
+            )
     except TimeoutError:
         raise
     except Exception:  # Transport diagnostics may include evidence or credentials.

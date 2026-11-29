@@ -766,8 +766,12 @@ a supported tier alias); it does not change tool availability.
 
 `CaptureStore` is separate from the attended memory-pass coordinator. A future
 producer must call it only on a newly observed source event with authoritative
-workspace, object and event IDs, the event's resolved model route, and already
-selected evidence. It does not look at historical files. Duplicate delivery
+workspace lifetime, object and event IDs, the event's resolved model route,
+and already selected evidence. Each store requires a persisted
+`WorkspaceConfig.lifetime_id`; its private partition is independent of the
+workspace name and no operation opens another lifetime's receipts. On access
+the partition lock clears its single staging file if a writer died before
+replacement. It does not look at historical files. Duplicate delivery
 returns the first receipt, including the initial privacy decision and route.
 Explicitly private events keep a receipt without evidence. Other evidence is
 bounded and redacted on a best-effort basis; callers still own source selection.
@@ -782,6 +786,8 @@ is exhausted, `interrupted` retains the evidence for reconciliation. Remote
 deduplication after uncertain delivery requires the registered transport to
 honor the request ID; it is not provided by the local lock. There is no
 application operation.
+If cancellation wins before control enters the transport, the worker restores
+the attempt budget under the capture lease before releasing it.
 
 Register an adapter only once it can exclude native tools, MCP, and executable
 hooks or extensions **before** evidence enters the session and confirm the
@@ -789,15 +795,15 @@ selected model. The worker's typed callback and output validator cannot provide
 that guarantee inside an agent process. The current production registry is
 unwired. The existing attended extraction and upgrade behavior are unchanged.
 
-`CaptureStore.groups(workspace)` is the internal review projection: the group
-ID identifies a workspace and source object (including source kind); each
+`CaptureStore.groups()` is the internal, lifetime-scoped review projection: the
+group ID identifies a workspace lifetime and source object (including source kind); each
 entry keeps the event identity and the proposal's stable ID and revision.
 Approve only marks `approved_unapplied`; `record_applied` separately records
 success from a trusted future apply path. A stale write is refused unless it
 repeats the last matching decision. This does not replace the existing PWA
 proposal-file or Unsure feeds.
 
-`CaptureStore.sweep(workspace)` archives only unresolved inferred proposals
+`CaptureStore.sweep()` archives only unresolved inferred proposals in its partition
 at least seven days after the latest qualifying evidence and only with a
 successful low-value care result for that exact revision. Adding a distinct,
 same-workspace evidence capture advances the revision, invalidates care, and

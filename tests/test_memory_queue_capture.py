@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,18 +11,121 @@ from pathlib import Path
 
 import pytest
 
+from ciao.config import WorkspaceConfig
 from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef, run_extraction
 
 
 ROUTE = ModelRoute(provider="opencode", model="vendor/selected")
 
 
+def registered_store(runtime: Path, lifetime_id: str = "work") -> CaptureStore:
+    workspace = WorkspaceConfig(
+        name="same-display-name", vault_root="", lifetime_id=lifetime_id, _lifetime_persisted=True,
+    )
+    return CaptureStore(runtime, workspace)
+
+
+def partition(runtime: Path, lifetime_id: str = "work") -> Path:
+    return runtime / "memory-queue" / f"ws-{hashlib.sha256(lifetime_id.encode()).hexdigest()}"
+
+
+def test_refuses_unpersisted_workspace_lifetime(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="persisted"):
+        CaptureStore(tmp_path, WorkspaceConfig(name="unregistered", vault_root=""))
+    assert not (tmp_path / "memory-queue").exists()
+
+
+def test_process_exit_before_replace_leaves_no_staging_on_next_access(tmp_path: Path) -> None:
+    interrupted = subprocess.run(
+        [sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from ciao.config import WorkspaceConfig
+from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef
+
+workspace = WorkspaceConfig(name="same-display-name", vault_root="", lifetime_id="work",
+                            _lifetime_persisted=True)
+store = CaptureStore(Path(sys.argv[1]), workspace)
+source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat", event_id="archive")
+os.replace = lambda *args, **kwargs: os._exit(17)
+store.capture(source, ModelRoute(provider="opencode", model="fixture/model"),
+              "synthetic private evidence", private=False)
+""", str(tmp_path)],
+        check=False,
+        timeout=10,
+    )
+    assert interrupted.returncode == 17
+    staged = partition(tmp_path) / ".pending-write"
+    assert "synthetic private evidence" in staged.read_text()
+    store = registered_store(tmp_path)
+    assert store.groups() == ()
+    assert not staged.exists()
+
+
+@pytest.mark.parametrize("prior_dispatch", [False, True])
+@pytest.mark.asyncio
+async def test_two_cancellations_before_transport_do_not_consume_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_dispatch: bool,
+) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat", event_id="archive")
+    store.capture(source, ROUTE, "snapshot", private=False)
+    if prior_dispatch:
+        await crash_during_extraction(tmp_path, source.capture_id)
+    initial = store.get(source.capture_id)
+    acquired = threading.Event()
+    handoff = threading.Event()
+    rolled_back = threading.Event()
+    real_claim = store._claim
+    real_rollback = store._rollback_and_release
+
+    def pause_after_claim(capture_id: str):
+        result = real_claim(capture_id)
+        acquired.set()
+        assert handoff.wait(timeout=3)
+        return result
+
+    def observe_rollback(*args) -> None:
+        real_rollback(*args)
+        rolled_back.set()
+
+    monkeypatch.setattr(store, "_claim", pause_after_claim)
+    monkeypatch.setattr(store, "_rollback_and_release", observe_rollback)
+    calls = 0
+
+    async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
+        nonlocal calls
+        calls += 1
+        return '{"proposals":[]}'
+
+    for _ in range(2):
+        acquired.clear()
+        handoff.clear()
+        rolled_back.clear()
+        worker = asyncio.create_task(run_extraction(store, source.capture_id, {ROUTE: transport}))
+        try:
+            assert await asyncio.to_thread(acquired.wait, 2)
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+        finally:
+            handoff.set()
+        assert await asyncio.to_thread(rolled_back.wait, 2)
+        assert store.get(source.capture_id) == initial
+
+    assert calls == 0
+    assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "empty"
+    assert calls == 1
+    assert store.get(source.capture_id).attempts == initial.attempts + 1
+
+
 def test_capture_keeps_first_snapshot_and_route_across_concurrent_delivery(tmp_path: Path) -> None:
-    source = SourceRef(workspace="work", kind="task_completion", source_id="task-1",
+    source = SourceRef(workspace_lifetime_id="work", kind="task_completion", source_id="task-1",
                        event_id="completion-1", chat_id="chat-1")
 
     def capture(index: int):
-        return CaptureStore(tmp_path).capture(
+        return registered_store(tmp_path).capture(
             source, ModelRoute(provider="opencode", model=f"vendor/model-{index}"),
             f"evidence-{index}", private=False,
         )
@@ -31,31 +135,34 @@ def test_capture_keeps_first_snapshot_and_route_across_concurrent_delivery(tmp_p
 
     assert len(set(rows)) == 1
     first = rows[0]
-    assert first == CaptureStore(tmp_path).get(source.capture_id)
+    assert first == registered_store(tmp_path).get(source.capture_id)
     assert first.source == source
     assert first.evidence == "evidence-" + first.route.model.rsplit("-", 1)[1]
     assert (tmp_path / "memory-queue").stat().st_mode & 0o777 == 0o700
-    assert (tmp_path / "memory-queue" / f"{source.capture_id}.json").stat().st_mode & 0o777 == 0o600
+    assert partition(tmp_path).stat().st_mode & 0o777 == 0o700
+    assert (partition(tmp_path) / f"{source.capture_id}.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_source_identity_is_scoped_and_preserves_distinct_closures(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
     sources = [
-        SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1"),
-        SourceRef(workspace="work", kind="project_closure", source_id="project-1", event_id="closure-1"),
-        SourceRef(workspace="work", kind="project_closure", source_id="project-1", event_id="closure-2"),
-        SourceRef(workspace="home", kind="project_closure", source_id="project-1", event_id="closure-1"),
+        SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1"),
+        SourceRef(workspace_lifetime_id="work", kind="project_closure", source_id="project-1", event_id="closure-1"),
+        SourceRef(workspace_lifetime_id="work", kind="project_closure", source_id="project-1", event_id="closure-2"),
+        SourceRef(workspace_lifetime_id="home", kind="project_closure", source_id="project-1", event_id="closure-1"),
     ]
     for source in sources:
+        store = registered_store(tmp_path, source.workspace_lifetime_id)
         store.capture(source, ROUTE, "same evidence", private=False)
+        assert store.get(source.capture_id).source == source
     assert len({source.capture_id for source in sources}) == len(sources)
-    assert [store.get(source.capture_id).source for source in sources] == sources
+    with pytest.raises(ValueError, match="another workspace"):
+        registered_store(tmp_path).capture(sources[-1], ROUTE, "wrong lifetime", private=False)
 
 
 @pytest.mark.asyncio
 async def test_no_exact_transport_means_no_dispatch_and_keeps_capture(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="project_closure", source_id="project-1",
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="project_closure", source_id="project-1",
                        event_id="closure-1")
     capture = store.capture(source, ROUTE, "private workspace evidence", private=False)
 
@@ -68,13 +175,13 @@ async def test_no_exact_transport_means_no_dispatch_and_keeps_capture(tmp_path: 
     })
 
     assert result == "unavailable"
-    assert CaptureStore(tmp_path).get(source.capture_id) == capture
+    assert registered_store(tmp_path).get(source.capture_id) == capture
 
 
 @pytest.mark.asyncio
 async def test_private_source_leaves_only_a_receipt_and_cannot_be_recaptured(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
     store.capture(source, ROUTE, "never persist this", private=True)
     store.capture(source, ROUTE, "never persist this", private=False)
 
@@ -82,14 +189,14 @@ async def test_private_source_leaves_only_a_receipt_and_cannot_be_recaptured(tmp
         pytest.fail("private source must never be dispatched")
 
     assert await run_extraction(store, source.capture_id, {ROUTE: forbidden}) == "private"
-    file = tmp_path / "memory-queue" / f"{source.capture_id}.json"
+    file = partition(tmp_path) / f"{source.capture_id}.json"
     assert "never persist this" not in file.read_text()
 
 
 @pytest.mark.asyncio
 async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="task_completion", source_id="task/identity",
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="task_completion", source_id="task/identity",
                        event_id="completion-1", chat_id="chat-1")
     store.capture(
         source, ROUTE, "token = unrelated\npassword: hidden\nKeep weekly notes.", private=False,
@@ -114,7 +221,7 @@ async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path:
     task = asyncio.create_task(run_extraction(store, source.capture_id, {ROUTE: verified_transport}))
     await asyncio.wait_for(started.wait(), 2)
     assert await run_extraction(
-        CaptureStore(tmp_path), source.capture_id, {ROUTE: verified_transport},
+        registered_store(tmp_path), source.capture_id, {ROUTE: verified_transport},
     ) == "claimed"
     finish.set()
     assert await task == "proposed"
@@ -136,8 +243,8 @@ async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path:
 async def test_worker_refuses_invalid_or_action_shaped_model_output(
     tmp_path: Path, response: str,
 ) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
     store.capture(source, ROUTE, "evidence", private=False)
 
     async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
@@ -151,8 +258,8 @@ async def test_worker_refuses_invalid_or_action_shaped_model_output(
 def test_capture_refuses_an_unsafe_directory_and_does_not_follow_a_row_symlink(
     tmp_path: Path,
 ) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
     directory = tmp_path / "memory-queue"
     directory.mkdir(mode=0o755)
     with pytest.raises(OSError):
@@ -160,7 +267,8 @@ def test_capture_refuses_an_unsafe_directory_and_does_not_follow_a_row_symlink(
     directory.chmod(0o700)
     outside = tmp_path / "unrelated"
     outside.write_text("untouched")
-    (directory / f"{source.capture_id}.json").symlink_to(outside)
+    partition(tmp_path).mkdir(mode=0o700)
+    (partition(tmp_path) / f"{source.capture_id}.json").symlink_to(outside)
     with pytest.raises(OSError):
         store.capture(source, ROUTE, "evidence", private=False)
     assert outside.read_text() == "untouched"
@@ -174,9 +282,12 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from ciao.config import WorkspaceConfig
 from ciao.memory_queue_capture import CaptureStore, run_extraction
 
-store = CaptureStore(Path(sys.argv[1]))
+workspace = WorkspaceConfig(name="same-display-name", vault_root="", lifetime_id="work",
+                            _lifetime_persisted=True)
+store = CaptureStore(Path(sys.argv[1]), workspace)
 capture_id = sys.argv[2]
 route = store.get(capture_id).route
 
@@ -194,12 +305,12 @@ asyncio.run(run_extraction(store, capture_id, {route: transport}))
 
 @pytest.mark.asyncio
 async def test_process_exit_reuses_snapshot_and_request_id_and_stages_only_once(tmp_path: Path) -> None:
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
-    store = CaptureStore(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
     store.capture(source, ROUTE, "snapshot", private=False)
     await crash_during_extraction(tmp_path, source.capture_id)
 
-    reopened = CaptureStore(tmp_path)
+    reopened = registered_store(tmp_path)
     row = reopened.capture(source, ROUTE, "replacement", private=False)
     assert row.status == "claimed"
     assert row.evidence == "snapshot"
@@ -223,8 +334,8 @@ async def test_process_exit_reuses_snapshot_and_request_id_and_stages_only_once(
 
 @pytest.mark.asyncio
 async def test_reconciliation_exhaustion_keeps_evidence_without_another_dispatch(tmp_path: Path) -> None:
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
-    store = CaptureStore(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
     store.capture(source, ROUTE, "snapshot", private=False)
     for _ in range(2):
         await crash_during_extraction(tmp_path, source.capture_id)
@@ -238,8 +349,8 @@ async def test_reconciliation_exhaustion_keeps_evidence_without_another_dispatch
 
 @pytest.mark.asyncio
 async def test_unknown_timeout_can_reconcile_with_same_request_key(tmp_path: Path) -> None:
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
-    store = CaptureStore(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
     store.capture(source, ROUTE, "snapshot", private=False)
     keys: list[str] = []
 
@@ -259,8 +370,8 @@ async def test_unknown_timeout_can_reconcile_with_same_request_key(tmp_path: Pat
 async def test_cancelled_awaiter_does_not_release_lease_before_result_is_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
-    store = CaptureStore(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
     store.capture(source, ROUTE, "snapshot", private=False)
     settling = threading.Event()
     commit = threading.Event()
@@ -289,7 +400,7 @@ async def test_cancelled_awaiter_does_not_release_lease_before_result_is_saved(
             pytest.fail("settlement still owns the lease")
 
         assert await run_extraction(
-            CaptureStore(tmp_path), source.capture_id, {ROUTE: forbidden},
+            registered_store(tmp_path), source.capture_id, {ROUTE: forbidden},
         ) == "claimed"
     finally:
         commit.set()
@@ -299,8 +410,8 @@ async def test_cancelled_awaiter_does_not_release_lease_before_result_is_saved(
 
 @pytest.mark.asyncio
 async def test_bound_is_enforced_on_evidence_after_redaction(tmp_path: Path) -> None:
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
-    store = CaptureStore(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
     store.capture(source, ROUTE, "password: x\n" * 2_000 + " beyond budget", private=False)
 
     async def transport(_model: str, evidence: str, *, instructions: str, request_id: str) -> str:
@@ -314,10 +425,10 @@ async def test_bound_is_enforced_on_evidence_after_redaction(tmp_path: Path) -> 
 
 
 def test_corrupt_row_is_neither_replayed_nor_replaced(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
     store.capture(source, ROUTE, "evidence", private=False)
-    file = tmp_path / "memory-queue" / f"{source.capture_id}.json"
+    file = partition(tmp_path) / f"{source.capture_id}.json"
     data = json.loads(file.read_text())
     del data["schema_version"]
     corrupt = json.dumps(data)
@@ -329,8 +440,8 @@ def test_corrupt_row_is_neither_replayed_nor_replaced(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_provider_failure_does_not_store_diagnostics_or_replay(tmp_path: Path) -> None:
-    store = CaptureStore(tmp_path)
-    source = SourceRef(workspace="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
     store.capture(source, ROUTE, "evidence", private=False)
     calls = 0
 
@@ -346,5 +457,5 @@ async def test_provider_failure_does_not_store_diagnostics_or_replay(tmp_path: P
     assert calls == 1
     row = store.get(source.capture_id)
     assert not row.evidence
-    state = tmp_path / "memory-queue" / f"{source.capture_id}.json"
+    state = partition(tmp_path) / f"{source.capture_id}.json"
     assert "sensitive provider diagnostic" not in state.read_text()
