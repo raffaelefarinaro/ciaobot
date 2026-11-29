@@ -121,9 +121,9 @@ same workspace. The engine attaches the selected evidence separately when
 the person sends. They save any suggested statement through the Queue. Chat
 replies grant no authority to apply a proposal.
 Linked-note findings from Workspace Care appear in Captured activity. The
-Queue shows a source notice rather than a copied excerpt. An attended draft
-reopens the sampled revision, and approval records a review without offering
-note creation for this source.
+Queue shows a source notice until the person chooses **Read linked evidence**.
+The exact sampled revision is shown as read-only text in Queue. Approval
+records a review without offering note creation for this source.
 
 ## Overview
 

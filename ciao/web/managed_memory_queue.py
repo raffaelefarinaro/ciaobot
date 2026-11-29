@@ -39,6 +39,13 @@ class _Discard(BaseModel):
     capture_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class _ReadLinked(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["read_linked"]
+    capture_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class _Decision(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -66,9 +73,18 @@ def _source(source: SourceRef) -> dict[str, str | None]:
 
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str,
-    change: _Stage | _Discard | _Decision | _CreateNote | None, allowed: Callable[[], bool], on_host: bool,
-) -> dict:
+    change: _Stage | _Discard | _Decision | _CreateNote | _ReadLinked | None,
+    allowed: Callable[[], bool], on_host: bool,
+) -> dict | JSONResponse:
     with registered_queue(config, workspace) as store:
+        if isinstance(change, _ReadLinked):
+            if not allowed():
+                raise ReviewConflict("Linked Queue review is paused.")
+            with store.read_linked(change.capture_id, partial(read_external_care, config, workspace)) as excerpt:
+                if not allowed():
+                    raise ReviewConflict("Linked Queue review is paused.")
+                # Serialize within the synchronous authority and revision guard.
+                return JSONResponse({"id": change.capture_id, "excerpt": excerpt}, headers=_HEADERS)
         if isinstance(change, _Discard):
             store.discard_capture(change.capture_id)
             return {"id": change.capture_id, "status": "discarded"}
@@ -121,7 +137,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
     workspace = config.workspace(request.query_params.get("workspace", ""))
     if workspace is None:
         return JSONResponse({"error": "A registered workspace is required."}, status_code=400, headers=_HEADERS)
-    change: _Stage | _Discard | _Decision | _CreateNote | None = None
+    change: _Stage | _Discard | _Decision | _CreateNote | _ReadLinked | None = None
     cancelled = Event()
     manager = getattr(request.app.state, "project_chat_manager", None)
     on_host = host_browser_request(request)
@@ -139,6 +155,8 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
             action = body.get("action") if isinstance(body, dict) else None
             if action == "stage":
                 change = _Stage.model_validate(body)
+            elif action == "read_linked":
+                change = _ReadLinked.model_validate(body)
             elif action == "discard":
                 change = _Discard.model_validate(body)
             elif action == "create_note":
@@ -171,4 +189,4 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 status_code=503, headers=_HEADERS,
             )
         return JSONResponse({"error": "The Queue is unavailable."}, status_code=503, headers=_HEADERS)
-    return JSONResponse(payload, headers=_HEADERS)
+    return payload if isinstance(payload, JSONResponse) else JSONResponse(payload, headers=_HEADERS)

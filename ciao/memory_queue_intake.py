@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 
 from ciao.config import CiaoConfig, WorkspaceConfig
@@ -19,7 +18,6 @@ from ciao.memory_queue_capture import (
     VerifiedTransport,
     run_extraction,
 )
-from ciao.memory_queue_external_care import read_external_care
 from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope
 
 logger = logging.getLogger(__name__)
@@ -81,8 +79,9 @@ def read_draft_evidence(config: CiaoConfig, workspace: WorkspaceConfig, capture_
     """Read only still-available, unstaged evidence for an attended chat draft."""
     with registered_queue(config, workspace) as store:
         capture = store.get(capture_id)
-        with capture.attended_evidence(partial(read_external_care, config, workspace)) as evidence:
-            return evidence
+        if capture.source.kind == "external_care" or capture.status != "ready":
+            raise FileNotFoundError("Captured evidence is no longer available.")
+        return capture.evidence
 
 
 async def draft_captured_event(

@@ -608,15 +608,18 @@ replay historic reports. A page advances only when its exact revisions can
 still be acknowledged and the corresponding reference-only Queue rows are
 durable. The Queue uses workspace lifetime, link identity and relative note
 locator for source identity, with a separate revision for the sampled bytes
-and filesystem identity. A write failure leaves the page pending; publishing
-the same source and revision again is idempotent.
+and filesystem identity. A private installation key signs the workspace and
+link lifetimes, locator and revision. A write failure leaves the page pending;
+reusing an existing capture syncs its partition before the page can advance.
 
-The Queue and its browser payload do not store a copy of the team note. An
-explicit Send or Retry now opens the current registered source again, checks
-the revision, and attaches the bounded redacted excerpt as provider-only data.
-Staging rechecks the same revision. After staging, the human-authored
-statement can be approved or dismissed as a review outcome. A linked finding
-does not authorize a write to either the linked brain or the personal vault.
+The Queue does not store a copy of the team note. **Read linked evidence**
+checks the proof before opening the registered source, then builds the
+read-only, uncached browser response under the same registry guard once the
+exact revision matches. Linked evidence is unavailable to chat or provider
+dispatch. Staging rechecks the revision and clears the private locator. Discard
+or link revocation clears it, and retention clears expired locators after
+seven days. Opaque deduplication and human-authored decision receipts remain.
+A linked finding does not authorize a write to either vault.
 
 ### Testing untrusted text guards
 

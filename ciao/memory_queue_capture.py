@@ -62,7 +62,8 @@ _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
 _EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
 _CAPTURE_ID = re.compile(r"[0-9a-f]{64}")
-_EXTERNAL_CARE_NOTICE = "Workspace Care sampled a linked note. Open Draft in chat to review the current excerpt."
+_EXTERNAL_CARE_NOTICE = "Workspace Care sampled a linked note. Choose Read linked evidence to review it here."
+_UNSIGNED_CARE_NOTICE = "Workspace Care sampled a linked note. Open Draft in chat to review the current excerpt."
 _PROPOSAL_ID = re.compile(r"([0-9a-f]{64}):([0-7])")
 _EXTRACTION_INSTRUCTIONS = (
     "Propose durable memory statements supported by the supplied evidence. "
@@ -90,6 +91,7 @@ class ExternalCareSource(BaseModel):
 
     link_key: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     path: _Identity = Field(repr=False)
+    proof: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = Field(default=None, repr=False)
 
     @property
     def source_id(self) -> str:
@@ -112,7 +114,7 @@ class SourceRef(BaseModel):
     def _validate_source(self) -> SourceRef:
         if self.kind == "external_care":
             if (
-                self.external is None or self.source_id != self.external.source_id
+                (self.external is not None and self.source_id != self.external.source_id)
                 or self.chat_id is not None or _CAPTURE_ID.fullmatch(self.event_id) is None
             ):
                 raise ValueError("Invalid external Care source.")
@@ -153,6 +155,13 @@ class Capture(BaseModel):
     proposals: tuple[Proposal, ...] = Field(
         default=(), repr=False, max_length=_MAX_PROPOSALS,
     )
+
+    def linked_evidence_available(self, now: datetime) -> bool:
+        return (
+            self.status == "ready" and self.source.external is not None
+            and self.source.external.proof is not None and self.evidence_observed_at is not None
+            and now < self.evidence_observed_at + ARCHIVE_AFTER
+        )
 
     @contextmanager
     def attended_evidence(
@@ -284,7 +293,10 @@ class CaptureStore:
                 or (row.route is None) != (external or row.status == "discarded")
                 or (external and not (
                     row.attempts == 0 and row.status in {"ready", "proposed", "discarded"}
-                    and (row.status != "ready" or row.evidence == _EXTERNAL_CARE_NOTICE)
+                    and (row.status != "ready" or (
+                        row.source.external is not None
+                        and row.evidence in {_EXTERNAL_CARE_NOTICE, _UNSIGNED_CARE_NOTICE}
+                    ))
                     and all(item.application is None and item.outcome != "applied" for item in row.proposals)
                 ))
                 or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
@@ -328,7 +340,7 @@ class CaptureStore:
             raise ValueError("Source belongs to another workspace lifetime.")
         external = source.kind == "external_care"
         if external:
-            if route is not None or text or private:
+            if route is not None or text or private or source.external is None or source.external.proof is None:
                 raise ValueError("External Care captures accept only a source reference.")
             text = _EXTERNAL_CARE_NOTICE
         elif route is None:
@@ -336,9 +348,14 @@ class CaptureStore:
         capture_id = source.capture_id
         with self._locked() as directory:
             try:
-                return self._read(directory, capture_id)
+                existing = self._read(directory, capture_id)
             except FileNotFoundError:
                 pass
+            else:
+                if external:
+                    # A prior replace can be visible even if its final directory sync failed.
+                    fsync_directory(directory)
+                return existing
             # Redact after bounding. Replace lone surrogates before persisting UTF-8.
             evidence = "" if private else redact_text(
                 text[:_EVIDENCE_CHARS].encode("utf-8", errors="replace").decode("utf-8"),
@@ -358,6 +375,21 @@ class CaptureStore:
         with self._locked(create=False) as directory:
             return self._read(directory, capture_id)
 
+    @contextmanager
+    def read_linked(
+        self, capture_id: str, read_external: Callable[[SourceRef], AbstractContextManager[str]],
+    ) -> Iterator[str]:
+        if _CAPTURE_ID.fullmatch(capture_id) is None:
+            raise ValueError("Invalid Memory Queue capture ID.")
+        with self._locked(create=False) as directory:
+            row = self._read(directory, capture_id)
+            if row.source.kind != "external_care" or row.status != "ready":
+                raise FileNotFoundError("Linked Queue evidence is not available.")
+            if not row.linked_evidence_available(utc_time(self._clock())):
+                raise ReviewConflict("Linked Queue evidence is no longer available.")
+            with row.attended_evidence(read_external) as evidence:
+                yield evidence
+
     def discard_capture(self, capture_id: str) -> None:
         if _CAPTURE_ID.fullmatch(capture_id) is None:
             raise ValueError("Invalid Memory Queue capture ID.")
@@ -367,7 +399,7 @@ class CaptureStore:
                 raise FileNotFoundError("Memory Queue capture not found.")
             if row.status == "proposed":
                 raise ReviewConflict("Memory Queue evidence was already staged.")
-            if row.status != "discarded":
+            if row.status != "discarded" or row.source.external is not None:
                 self._write_discard_receipt(directory, row.source)
 
     def revoke_capture(self, source: SourceRef) -> None:
@@ -380,16 +412,46 @@ class CaptureStore:
             except FileNotFoundError:
                 pass
             else:
-                if row.status in {"discarded", "proposed"}:
+                if row.status == "proposed":
+                    if row.source.external is not None:
+                        self._write(directory, source.capture_id, self._purge_locator(row))
+                    return
+                if row.status == "discarded" and row.source.external is None:
                     return
             self._write_discard_receipt(directory, source)
 
     @staticmethod
-    def _write_discard_receipt(directory: int, source: SourceRef) -> None:
-        CaptureStore._write(directory, source.capture_id, Capture(
-            schema_version=5, source=source, status="discarded", route=None,
+    def _discard_receipt(source: SourceRef) -> Capture:
+        return Capture(
+            schema_version=5, source=source.model_copy(update={"external": None}), status="discarded", route=None,
             evidence="", evidence_observed_at=None,
-        ))
+        )
+
+    @staticmethod
+    def _write_discard_receipt(directory: int, source: SourceRef) -> None:
+        CaptureStore._write(directory, source.capture_id, CaptureStore._discard_receipt(source))
+
+    @staticmethod
+    def _purge_locator(row: Capture) -> Capture:
+        if row.status == "ready":
+            return CaptureStore._discard_receipt(row.source)
+        return row.model_copy(update={"source": row.source.model_copy(update={"external": None})})
+
+    def revoke_external_links(self, link_keys: set[str]) -> None:
+        """Forget paths for revoked links, keeping all opaque receipts."""
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return
+            rows = [
+                (capture_id, row) for capture_id, row in self._capture_rows(directory, self._lifetime_id)
+                if row.source.external is not None and row.source.external.link_key in link_keys
+            ]
+            for capture_id, row in rows:
+                self._write(directory, capture_id, self._purge_locator(row))
+            # A previous scrub might have reached rename without completing its sync.
+            fsync_directory(directory)
 
     def review_page(self, after: str = "") -> tuple[list[Capture], str | None]:
         """Return a bounded page of evidence, proposals and retained outcomes."""
@@ -406,6 +468,9 @@ class CaptureStore:
                 if name == capture_id or capture_id <= after or _CAPTURE_ID.fullmatch(capture_id) is None:
                     continue
                 row = self._read(directory, capture_id)
+                if (row.status == "ready" and row.source.kind == "external_care"
+                    and not row.linked_evidence_available(utc_time(self._clock()))):
+                    continue
                 if row.status != "ready" and not any(visible_proposal(item) for item in row.proposals):
                     continue
                 if len(rows) == _REVIEW_PAGE_SIZE:
@@ -430,9 +495,13 @@ class CaptureStore:
             if row.status == "private":
                 raise FileNotFoundError("Memory Queue capture not found.")
             if row.status == "proposed" and row.attempts == 0 and row.proposals[0].statement == clean:
+                if row.source.external is not None:
+                    self._write(directory, capture_id, self._purge_locator(row))
                 return row.proposals[0]
             if row.status != "ready" or row.evidence_observed_at is None:
                 raise ReviewConflict("Memory Queue evidence is no longer available for staging.")
+            if row.source.kind == "external_care" and not row.linked_evidence_available(utc_time(self._clock())):
+                raise ReviewConflict("Linked Queue evidence is no longer available.")
             with row.attended_evidence(read_external):
                 proposal = Proposal(
                     id=f"{capture_id}:0", statement=clean, created_at=utc_time(self._clock()),
@@ -441,16 +510,21 @@ class CaptureStore:
                 )
                 self._write(directory, capture_id, row.model_copy(update={
                     "status": "proposed", "proposals": (proposal,), "evidence": "",
+                    "source": row.source.model_copy(update={"external": None}),
                 }))
             return proposal
 
     @staticmethod
-    def _proposal_rows(directory: int, lifetime_id: str) -> Iterator[tuple[str, Capture]]:
+    def _capture_rows(directory: int, lifetime_id: str) -> Iterator[tuple[str, Capture]]:
         for name in sorted(os.listdir(directory)):
             capture_id = name.removesuffix(".json")
             if name == capture_id or _CAPTURE_ID.fullmatch(capture_id) is None:
                 continue
-            row = CaptureStore._read_capture(directory, capture_id, lifetime_id)
+            yield capture_id, CaptureStore._read_capture(directory, capture_id, lifetime_id)
+
+    @staticmethod
+    def _proposal_rows(directory: int, lifetime_id: str) -> Iterator[tuple[str, Capture]]:
+        for capture_id, row in CaptureStore._capture_rows(directory, lifetime_id):
             if row.proposals:
                 yield capture_id, row
 
@@ -646,7 +720,7 @@ class CaptureStore:
                 fsync_directory(directory)
             return receipts
 
-    def sweep(self) -> RetentionChanges:
+    def sweep(self, *, enabled_external_keys: set[str] | None = None) -> RetentionChanges:
         """Run retention only; each changed receipt is atomically replaced once."""
         awakened = archived = purged = 0
         with ExitStack() as opened:
@@ -654,7 +728,9 @@ class CaptureStore:
                 directory = opened.enter_context(self._locked(create=False))
             except FileNotFoundError:
                 return RetentionChanges(0, 0, 0)
-            for completed in self._sweep_partition(directory, self._lifetime_id, utc_time(self._clock())):
+            for completed in self._sweep_partition(
+                directory, self._lifetime_id, utc_time(self._clock()), enabled_external_keys=enabled_external_keys,
+            ):
                 awakened += completed.awakened
                 archived += completed.archived
                 purged += completed.purged
@@ -663,15 +739,23 @@ class CaptureStore:
     @staticmethod
     def _sweep_partition(
         directory: int, lifetime_id: str, now: datetime, *, wake_snoozes: bool = True,
+        enabled_external_keys: set[str] | None = None,
     ) -> Iterator[RetentionChanges]:
         """Validate first, then yield the counts of each durably completed write."""
         writes: list[tuple[str, Capture, RetentionChanges]] = []
-        for capture_id, row in CaptureStore._proposal_rows(directory, lifetime_id):
+        for capture_id, original in CaptureStore._capture_rows(directory, lifetime_id):
+            row = original
+            locator = row.source.external
+            if locator is not None and (
+                not wake_snoozes or not row.linked_evidence_available(now)
+                or (enabled_external_keys is not None and locator.link_key not in enabled_external_keys)
+            ):
+                row = CaptureStore._purge_locator(row)
             updated = tuple(
                 advance_retention(proposal, now) if wake_snoozes or proposal.status != "snoozed" else proposal
                 for proposal in row.proposals
             )
-            if updated == row.proposals:
+            if updated == row.proposals and row is original:
                 continue
             awakened = archived = purged = 0
             for before, after in zip(row.proposals, updated, strict=True):

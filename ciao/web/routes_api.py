@@ -454,6 +454,13 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     )
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
+                if existing is not None and (renaming or "shared_brains" in body):
+                    from ciao.memory_queue_external_care import revoke_removed_links
+
+                    try:
+                        await run_while_claimed(revoke_removed_links, Path(registry_owner.key), existing, workspace)
+                    except OSError:
+                        return JSONResponse({"error": "Could not clear linked Queue evidence. Try again."}, status_code=503)
                 created = not renaming and workspace.name not in previous_workspaces
                 candidate_workspaces = {**previous_workspaces, workspace.name: workspace}
                 with workspace_registry_lock(config):
@@ -2143,7 +2150,7 @@ async def create_project_chat(request: Request) -> JSONResponse:
         except (OSError, ValueError, WorkspaceRegistryConflict):
             return JSONResponse({"error": "Captured evidence is no longer available."}, status_code=409)
         current = config.workspace(project.workspace)
-        if pcm.get_project(project_id) is not project or current is not workspace:
+        if pcm.get_project(project_id) is not project or current is None or current.lifetime_id != workspace.lifetime_id:
             return JSONResponse({"error": "The draft's workspace changed."}, status_code=409)
         draft["_memory_draft"] = (workspace.lifetime_id, capture_id)
     helper = body.get("helper")

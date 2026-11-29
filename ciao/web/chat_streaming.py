@@ -1944,7 +1944,7 @@ class ChatStreaming:
                 raise ValueError("The captured evidence is no longer available. Open a new draft from the Queue.") from exc
             current = self._host._config.workspace(project.workspace)
             if (self._host._projects.get(chat.project_id) is not project or chat.memory_draft != draft
-                    or current is not workspace):
+                    or current is None or current.lifetime_id != lifetime):
                 raise ValueError("This chat no longer owns the captured evidence.")
             # This is provider context, not part of the display prompt, retry
             # text, user echo, or the journal's human input.

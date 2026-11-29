@@ -8,6 +8,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ async def test_external_care_capture_only_resolves_at_attended_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = registered_store(tmp_path)
-    locator = ExternalCareSource(link_key="a" * 64, path="notes/synthetic.md")
+    locator = ExternalCareSource(link_key="a" * 64, path="notes/synthetic.md", proof="c" * 64)
     source = SourceRef(
         workspace_lifetime_id="work", kind="external_care",
         source_id=locator.source_id, event_id="b" * 64, external=locator,
@@ -95,7 +96,7 @@ async def test_external_care_capture_only_resolves_at_attended_review(
         proposal = store.stage_from_capture(source.capture_id, "My proposal", read_external=reviewed_source)
     assert proposal.evidence_ids == (source.capture_id,)
     persisted = (partition(tmp_path) / f"{source.capture_id}.json").read_text()
-    assert excerpt not in persisted
+    assert excerpt not in persisted and "notes/synthetic.md" not in persisted and "proof" not in persisted
     assert proposal.status == "pending"
     approved = store.review(proposal.id, expected_revision=proposal.revision, action="approve")
     assert approved.status == "approved_unapplied"
@@ -103,6 +104,48 @@ async def test_external_care_capture_only_resolves_at_attended_review(
         store.record_applied(approved.id, expected_revision=approved.revision)
     with pytest.raises(ReviewConflict, match="review-only"), store.edit_note_application(approved.id):
         pytest.fail("External Care must never reach personal note publication.")
+
+
+@pytest.mark.parametrize("operation", ["discard", "revoke", "expire", "unlink", "staged"])
+def test_linked_receipts_drop_private_locators_without_losing_dedup(
+    tmp_path: Path, operation: str,
+) -> None:
+    now = datetime(2026, 11, 1, tzinfo=UTC)
+    store = CaptureStore(tmp_path, WorkspaceConfig(
+        name="work", vault_root="", lifetime_id="work", _lifetime_persisted=True,
+    ), clock=lambda: now)
+    locator = ExternalCareSource(link_key="a" * 64, path="notes/private.md", proof="c" * 64)
+    source = SourceRef(workspace_lifetime_id="work", kind="external_care",
+                       source_id=locator.source_id, event_id="b" * 64, external=locator)
+    store.capture(source, None, "", private=False)
+    if operation == "discard":
+        store.discard_capture(source.capture_id)
+    elif operation == "revoke":
+        store.revoke_capture(source)
+    elif operation == "staged":
+        @contextmanager
+        def note(_source):
+            yield "Synthetic excerpt."
+
+        staged = store.stage_from_capture(source.capture_id, "My decision", read_external=note)
+        assert staged.statement == "My decision"
+        # A prior candidate's staged rows may still contain locators.
+        legacy = store.get(source.capture_id).model_copy(update={"source": source})
+        with store._locked() as fd:
+            store._write(fd, source.capture_id, legacy)
+        store.sweep()
+    else:
+        if operation == "expire":
+            now += timedelta(days=7)
+            assert store.review_page() == ([], None)
+        store.sweep(enabled_external_keys=set() if operation == "unlink" else {locator.link_key})
+    receipt = store.get(source.capture_id)
+    assert receipt.source.external is None
+    assert receipt.source.capture_id == source.capture_id and receipt.source.group_id == source.group_id
+    assert store.capture(source, None, "", private=False) == receipt
+    assert receipt.status == ("proposed" if operation == "staged" else "discarded")
+    if operation == "staged":
+        assert receipt.proposals == (staged,)
 
 
 def test_refuses_unpersisted_workspace_lifetime(tmp_path: Path) -> None:

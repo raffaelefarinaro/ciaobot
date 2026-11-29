@@ -92,7 +92,7 @@ it('shows linked Care findings without pre-filling a statement or offering note 
   const kind = 'external_care'
   vi.mocked(api.get).mockResolvedValue({
     workspace: 'work', next_after: null, note_creation_on_host: true,
-    captures: [{ id: 'linked-capture', kind, evidence: 'Open Draft in chat to review.' }],
+    captures: [{ id: 'linked-capture', kind, evidence: 'Read linked evidence to review.' }],
     proposals: [{ id: 'linked-proposal', group_id: 'team', kind, statement: 'Reviewed.',
       status: 'approved_unapplied', evidence_ids: [] }],
   })
@@ -100,6 +100,7 @@ it('shows linked Care findings without pre-filling a statement or offering note 
   await flushPromises()
   expect(wrapper.get('summary').text()).toContain('Linked note · Workspace Care')
   expect(wrapper.text()).toContain('Approved · review only')
+  expect(wrapper.text()).not.toContain('Draft in chat')
   expect(wrapper.text()).not.toContain('Review note to create')
   await wrapper.findAll('button').find(button => button.text() === 'Draft proposal')!.trigger('click')
   expect(wrapper.get('textarea').element.value).toBe('')

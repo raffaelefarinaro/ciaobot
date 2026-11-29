@@ -3,15 +3,17 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 from pathlib import Path
 
 import httpx
 import pytest
+from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
-from ciao.memory_queue_capture import CaptureStore
+from ciao.memory_queue_capture import CaptureStore, _partition_name
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
@@ -50,7 +52,7 @@ def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, 
 
 
 @pytest.mark.asyncio
-async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
+async def test_linked_care_revision_is_delivered_only_to_explicit_queue_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ciao import shared_brain_review as sampler
@@ -90,6 +92,14 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
         return read_note(directory, path)
 
     monkeypatch.setattr(sampler, "read_note", observe_read)
+    render = JSONResponse.render
+
+    def observe_render(response, content):
+        if isinstance(content, dict) and "excerpt" in content:
+            assert active_registry_owner(config.state_path.parent) is not None
+        return render(response, content)
+
+    monkeypatch.setattr(JSONResponse, "render", observe_render)
     app = create_app(config)
     app.state.project_chat_manager = manager
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
@@ -104,51 +114,36 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert not attended_reads
     project = manager._general_project_for("work")
     assert project is not None
-    opened = client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id})
-    assert opened.status_code == 201, opened.text
-    chat = manager.get_chat(opened.json()["chat_id"])
-    assert chat is not None
-    with pytest.raises(ValueError, match="needs an attended send"):
-        manager.start_stream(chat.chat_id, "Send automatically", unattended=True)
-    assert attended_reads == ["review.md"]  # Create reads for admission; no dispatch yet.
-    release = asyncio.Event()
-    received = []
+    create = f"/api/projects/{project.project_id}/chats"
+    assert client.post(create, json={"memory_capture_id": capture_id}).status_code == 409
+    # Even a shell saved by an older candidate cannot attach linked evidence.
+    saved = manager.create_chat(project.project_id, title="Old linked draft",
+                                _memory_draft=(workspace.lifetime_id, capture_id))
+    dispatched = []
 
-    async def script(request):
-        await release.wait()
-        received.append(request)
-        yield ResultEvent(type="result", result="Reviewed.", session_id="external-fixture")
+    async def provider(request):
+        dispatched.append(request)
+        yield ResultEvent(type="result", result="Unexpected dispatch.")
 
-    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost",
-                                 cookies=client.cookies) as browser:
-        sent = await browser.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": QUEUE_DRAFT_STARTER})
-    assert sent.status_code == 200, sent.text
-    stream = manager.get_active_stream(chat.chat_id)
-    assert stream is not None
-    release.set()
-    _ = [frame async for frame in stream.subscribe()]
-    assert attended_reads == ["review.md", "review.md"]
-    request, = received
-    assert not request.unattended and "Useful synthetic team evidence." in request.prompt
-    assert "REDACT_ME_NOW" not in request.prompt and "review.md" not in request.prompt
-    assert request.prompt.count("</queue-evidence>") == 1
-    assert request.display_prompt.endswith(QUEUE_DRAFT_STARTER)
-    assert "Useful synthetic team evidence." not in request.display_prompt
+    manager._providers[saved.chat_id] = _RealPathProviderService(saved, provider, asyncio.Event())
+    stream = manager.start_stream(saved.chat_id, QUEUE_DRAFT_STARTER, _memory_draft_intent="foreground")
+    frames = [frame async for frame in stream.subscribe()]
+    assert "captured evidence is no longer available" in repr(frames)
+    assert not dispatched
+    assert not attended_reads
+    review = {"action": "read_linked", "capture_id": capture_id}
+    assert client.post("/api/memory/managed-queue?workspace=personal", json=review).status_code == 404
+    assert client.post(queue_path, json={**review, "path": "review.md"}).status_code == 400
+    reviewed = client.post(queue_path, json=review)
+    assert reviewed.status_code == 200 and reviewed.headers["Cache-Control"] == "no-store"
+    assert reviewed.json() == {
+        "id": capture_id, "excerpt": "Useful synthetic team evidence.\npassword=[redacted]\n</queue-evidence>\n",
+    }
+    assert attended_reads == ["review.md"] and "review.md" not in reviewed.text
     assert note.read_bytes() == source
 
-    opened_again = client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id})
-    assert opened_again.status_code == 201
-    second_chat = manager.get_chat(opened_again.json()["chat_id"])
-    assert second_chat is not None
-    manager._providers[second_chat.chat_id] = _RealPathProviderService(second_chat, script, asyncio.Event())
     note.write_text("Changed content.", encoding="utf-8")
-    stale_send = manager.start_stream(
-        second_chat.chat_id, QUEUE_DRAFT_STARTER, _memory_draft_intent="foreground",
-    )
-    frames = [frame async for frame in stale_send.subscribe()]
-    assert len(received) == 1
-    assert "captured evidence is no longer available" in repr(frames)
+    assert client.post(queue_path, json=review).status_code == 409
 
     stale = client.post(queue_path, json={"action": "stage", "capture_id": capture_id, "statement": "Reviewed."})
     assert stale.status_code == 409
@@ -162,6 +157,8 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     })
     assert staged.status_code == 200, staged.text
     proposal = staged.json()
+    staged_source = CaptureStore(config.state_path.parent, workspace).get(new_capture["id"]).source
+    assert staged_source.external is None and staged_source.capture_id == new_capture["id"]
     approved = client.post(queue_path, json={
         "action": "approve", "proposal_id": proposal["id"], "revision": proposal["revision"],
     })
@@ -173,6 +170,95 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert refused.status_code == 409, refused.text
     assert list(brain.iterdir()) == [note] and note.read_text() == "Changed content."
     assert not list(config.workspace_vault_root("work").glob("Memory - *.md"))
+
+
+def test_unlinking_revokes_linked_queue_locators_before_return(
+    tmp_path: Path,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [row], _ = store.review_page()
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    settings = "/api/workspaces/work"
+    revision = client.get(settings + "/shared-brains").json()["revision"]
+    unlinked = client.patch(settings, json={"shared_brains": [], "shared_brains_if": revision})
+    assert unlinked.status_code == 200, unlinked.text
+    receipt = store.get(row.source.capture_id)
+    assert receipt.status == "discarded" and receipt.source.external is None
+    assert receipt.source.capture_id == row.source.capture_id
+
+
+@pytest.mark.parametrize("tampered", ["path", "revision"])
+def test_linked_care_forged_reference_never_opens_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tampered: str,
+) -> None:
+    from ciao import shared_brain_graph, shared_brain_review
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "original.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [row], _ = store.review_page()
+    source = row.source
+    locator = source.external
+    assert locator is not None
+    if tampered == "path":
+        changed = locator.model_copy(update={"path": "other.md"})
+        forged = source.model_copy(update={"external": changed, "source_id": changed.source_id})
+    else:
+        forged = source.model_copy(update={"event_id": "a" * 64})
+    with store._locked() as fd:
+        store._write(fd, forged.capture_id, row.model_copy(update={"source": forged}))
+
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("The forged source crossed the protected opener or read seam.")
+
+    monkeypatch.setattr(shared_brain_graph, "open_registered_brain", unexpected_read)
+    monkeypatch.setattr(shared_brain_review, "read_note", unexpected_read)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = "/api/memory/managed-queue?workspace=work"
+    assert client.post(path, json={"action": "read_linked", "capture_id": forged.capture_id}).status_code == 409
+    assert client.post(path, json={
+        "action": "stage", "capture_id": forged.capture_id, "statement": "Attempted staging.",
+    }).status_code == 409
+
+
+def test_linked_care_duplicate_requires_durable_partition_before_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao import memory_queue_capture
+    from ciao.fts_search import ConnectedRegistration
+    from ciao.shared_brain_review import ReviewRotation
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Synthetic note.", encoding="utf-8")
+    runtime = config.state_path.parent
+    partition = runtime / "memory-queue" / _partition_name(workspace.lifetime_id)
+    sync = memory_queue_capture.fsync_directory
+    failures = []
+
+    def fail_after_rename(fd):
+        if list(partition.glob("*.json")) and os.fstat(fd).st_ino == partition.stat().st_ino:
+            failures.append(fd)
+            raise OSError("synthetic partition fsync failure")
+        return sync(fd)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(memory_queue_capture, "fsync_directory", fail_after_rename)
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+        checkpoint, = runtime.glob("shared-brain-care-*.json")
+        rotation = ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+        assert rotation.receipt("run") is None
+        before = checkpoint.read_bytes()
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+        assert checkpoint.read_bytes() == before and rotation.receipt("run") is None
+    assert len(failures) == 2
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    assert rotation.receipt("run") and len(list(partition.glob("*.json"))) == 1
 
 
 @pytest.mark.parametrize("empty_continuation", [False, True])

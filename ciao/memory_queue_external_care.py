@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
+import secrets
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -11,8 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
-from ciao.memory_queue_capture import CaptureStore, ExternalCareSource, SourceRef
+from ciao.memory_queue_capture import CaptureStore, ExternalCareSource, SourceRef, _atomic_replace, _open_private_file
 from ciao.memory_queue_review import ReviewConflict
+from ciao.os_support.folder_io import fsync_directory, open_directory_nofollow, open_or_create_private_dir, read_all
 from ciao.shared_brain import MAX_BRAINS_PER_WORKSPACE
 
 if TYPE_CHECKING:
@@ -26,6 +30,52 @@ def _revision(note: EvidenceNote) -> str:
     return hashlib.sha256(json.dumps(value).encode("ascii")).hexdigest()
 
 
+def _proof_key(runtime: Path, *, create: bool = False) -> bytes:
+    """Private installation key, opened only under the workspace registry claim."""
+    with ExitStack() as files:
+        parent = open_directory_nofollow(str(runtime.resolve()))
+        files.callback(os.close, parent)
+        directory, _ = open_or_create_private_dir(parent, "external-care", create=create)
+        files.callback(os.close, directory)
+        try:
+            fd = _open_private_file(directory, "proof-key", os.O_RDONLY)
+        except FileNotFoundError:
+            if not create:
+                raise
+            key = secrets.token_bytes(32)
+            _atomic_replace(directory, "proof-key", key)
+        else:
+            files.callback(os.close, fd)
+            key = read_all(fd, 33)
+            if len(key) != 32:
+                raise OSError("Invalid linked Care proof key.")
+        if create:
+            fsync_directory(directory)
+            fsync_directory(parent)
+        return key
+
+
+def _source_proof(
+    key: bytes, workspace: WorkspaceConfig, link: SharedBrainLink, locator: ExternalCareSource, revision: str,
+) -> str:
+    payload = ["linked-care-source-v1", workspace.lifetime_id, link.lifetime_id, locator.link_key, locator.path, revision]
+    return hmac.digest(key, json.dumps(payload).encode("ascii"), "sha256").hex()
+
+
+def revoke_removed_links(runtime: Path, previous: WorkspaceConfig, updated: WorkspaceConfig) -> None:
+    """Forget Queue locators before publishing an operator's link revocation."""
+    from ciao.shared_brain_review import enabled_links, rotation_key
+
+    if not previous._lifetime_persisted:
+        return
+    removed = (
+        {rotation_key(previous.name, link) for link in enabled_links(previous)}
+        - {rotation_key(updated.name, link) for link in enabled_links(updated)}
+    )
+    if removed:
+        CaptureStore(runtime, previous).revoke_external_links(removed)
+
+
 @contextmanager
 def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: SourceRef) -> Iterator[str]:
     """Resolve an exact revision after the caller claims the workspace registry."""
@@ -33,7 +83,7 @@ def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: S
     from ciao.shared_brain_review import enabled_links, read_note, review_registry_guard, rotation_key
 
     locator = source.external
-    if locator is None or source.workspace_lifetime_id != workspace.lifetime_id:
+    if locator is None or locator.proof is None or source.workspace_lifetime_id != workspace.lifetime_id:
         raise ReviewConflict("The linked source is no longer registered.")
     link = next(
         (link for link in enabled_links(workspace) if rotation_key(workspace.name, link) == locator.link_key),
@@ -45,6 +95,9 @@ def read_external_care(config: CiaoConfig, workspace: WorkspaceConfig, source: S
         try:
             registration = ConnectedRegistration.capture(Path(config.state_path).parent)
             verify = claim.enter_context(review_registry_guard(config, registration))
+            proof = _source_proof(_proof_key(Path(config.state_path).parent), workspace, link, locator, source.event_id)
+            if not hmac.compare_digest(locator.proof, proof):
+                raise ReviewConflict("The linked source proof is invalid.")
             with open_registered_brain(config, workspace, registration, link) as directory:
                 note = read_note(directory, locator.path)
             verify()
@@ -87,14 +140,24 @@ def capture_external_care(
         if not still_current():
             raise ReviewConflict("Workspace Care run changed.")
 
-    def collect(key: str, collected: list[SourceRef], page: ReviewPage) -> None:
+    signing_key: bytes | None = None
+
+    def collect(link: SharedBrainLink, key: str, collected: list[SourceRef], page: ReviewPage) -> None:
+        nonlocal signing_key
         for note in page.notes:
             if note.text.strip():
+                if signing_key is None:
+                    signing_key = _proof_key(runtime, create=True)
                 locator = ExternalCareSource(link_key=key, path=note.path)
+                revision = _revision(note)
+                locator = locator.model_copy(update={
+                    "proof": _source_proof(signing_key, workspace, link, locator, revision),
+                })
                 collected.append(SourceRef(
                     workspace_lifetime_id=workspace.lifetime_id, kind="external_care",
-                    source_id=locator.source_id, event_id=_revision(note), external=locator,
+                    source_id=locator.source_id, event_id=revision, external=locator,
                 ))
+
     with review_registry_guard(config, registration) as verify:
         if rotation.receipt(run_id) is not None:
             return {"external_care": "completed"}
@@ -106,7 +169,7 @@ def capture_external_care(
             collected: list[SourceRef] = []
             try:
                 page = rotation.sample(
-                    key, open_root, run_id, registered_keys=keys, deliver=partial(collect, key, collected),
+                    key, open_root, run_id, registered_keys=keys, deliver=partial(collect, link, key, collected),
                 )
             except (OSError, ValueError):
                 unavailable += 1
