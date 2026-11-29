@@ -840,6 +840,13 @@ no matching receipt, the writer is refused and the witnessed bytes stay in
 place for recovery. Writers that copy registry rows omit the witness from
 their new payload. Restore registers a fresh lifetime.
 
+Whole-install relocation rewrites the registry under that same guard after
+the engine stops and the install is renamed. It claims the runtime at its
+current location, including an external runtime that did not move. If the
+rewrite is refused, the existing move rollback puts the install back and
+uses the source runtime for any reverse rewrite. A Linux move launched as
+root performs the registry step as the service account.
+
 `sweep_retired_queues` reconciles pending intents, then checks the current
 registry and validates the whole retired partition before changing any row.
 The engine runs it off-loop at serving startup and hourly outside bootstrap.

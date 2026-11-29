@@ -92,7 +92,6 @@ TERMINAL_PHASES = frozenset({"done", "failed", "rolled_back", "rollback_failed"}
 _RUNTIME_JSON = (
     "web_projects.json",
     "state.json",
-    "workspaces.json",
     "background/state.json",
 )
 # Never walked for symlinks: large, and nothing Ciaobot links from lives there.
@@ -750,10 +749,64 @@ def relink_symlinks(root: Path, old: str, new: str) -> int:
     return count
 
 
-def rewrite_workspace_state(root: Path, old: str, new: str) -> None:
-    """Rewrite everything inside the moved workspace that names ``old``."""
-    rewrite_env_file(root / ".env", old, new)
+def _rewrite_workspace_registry(runtime: Path, old: str, new: str, *, user: str | None = None) -> None:
+    """Reconcile and rewrite the registry at the runtime's current location."""
+    if not os.path.lexists(runtime / "workspaces.json"):
+        return
+    if user is not None and _running_as_root():
+        import pwd
+
+        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)
+        if account.pw_uid != os.geteuid():
+            # The root Linux move job must take the claim and write receipts
+            # and registry bytes as the service user, never as root.
+            result = subprocess.run(
+                [sys.executable, "-I", "-c",
+                 "import sys; from pathlib import Path; "
+                 "from ciao.workspace_move import _rewrite_workspace_registry; "
+                 "_rewrite_workspace_registry(Path(sys.argv[1]), sys.argv[2], sys.argv[3])",
+                 str(runtime), old, new],
+                cwd="/", user=account.pw_uid, group=account.pw_gid,
+                extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+                capture_output=True, text=True, check=False,
+            )
+            if result.returncode:
+                raise MoveError(f"could not rewrite the workspace registry: {_completed_detail(result)}")
+            return
+
+    from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, acquire_registry_at
+
+    with acquire_registry_at(runtime) as owner:
+        raw = owner.current
+        if raw is None:
+            return
+        try:
+            text = raw.decode("utf-8")
+            data = json.loads(text)
+        except ValueError:
+            return  # Preserve unreadable registry bytes, as for other move files.
+        rewritten = _rewrite_tree(data, old, new)
+        if rewritten == data:
+            return
+        # Only the exact old bytes may carry this witness. The claim's
+        # replacement guard confirms its receipt before dropping it.
+        if isinstance(rewritten, list):
+            for row in rewritten:
+                if isinstance(row, dict):
+                    row.pop(QUEUE_RETIREMENT_WITNESS, None)
+        indent = 2 if text.lstrip().startswith(("{\n", "[\n")) else None
+        payload = json.dumps(rewritten, indent=indent, ensure_ascii=False) + "\n"
+        owner.replace(payload.encode("utf-8"), expected=raw)
+
+
+def rewrite_workspace_state(
+    root: Path, old: str, new: str, *,
+    registry_runtime: Path | None = None, registry_user: str | None = None,
+) -> None:
+    """Rewrite the moved workspace's path records and its authoritative registry."""
     runtime = root / ".runtime"
+    _rewrite_workspace_registry(registry_runtime or runtime, old, new, user=registry_user)
+    rewrite_env_file(root / ".env", old, new)
     for name in _RUNTIME_JSON:
         rewrite_json_file(runtime / name, old, new)
     migration = runtime / "migration"
@@ -851,6 +904,11 @@ class MacServiceDefinition:
     def backup(self, dest: Path) -> None:
         shutil.copy2(self.path, dest)
 
+    def runtime_override(self) -> str | None:
+        env = self._load().get("EnvironmentVariables")
+        value = env.get("CIAO_RUNTIME_ROOT") if isinstance(env, dict) else None
+        return value if isinstance(value, str) else None
+
     def repoint(self, old: Path, new: Path) -> None:
         from ciao.update_host import _write_plist
 
@@ -932,6 +990,9 @@ class LinuxServiceDefinition:
 
     def user(self) -> str | None:
         return self._setting("User")
+
+    def runtime_override(self) -> str | None:
+        return self._environment("CIAO_RUNTIME_ROOT")
 
     def drop_ins_naming(self, folder: Path) -> list[Path]:
         """Drop-ins (``<unit>.d/*.conf``) that name ``folder``: the move rewrites only the unit."""
@@ -1317,19 +1378,22 @@ def _drain_request(post: PostJson, url: str, step: str, owner: str) -> dict[str,
         raise MoveError(f"the running engine gave no usable answer to the {step}: {exc}") from exc
 
 
-def _server_lock_held(workspace: Path) -> bool:
-    """Whether a process holds ``workspace``'s engine ``server.lock``.
-
-    The runtime root is resolved the way the engine resolves it:
-    ``CIAO_RUNTIME_ROOT`` from the workspace's ``.env``, else ``.runtime``.
-    """
+def _workspace_runtime_root(
+    workspace: Path, *, override: str | None = None, home: Path | None = None,
+) -> Path:
+    """Resolve the detached service override or the workspace's ``.env`` runtime."""
     from ciao.macos_service import read_dotenv
 
-    runtime_raw = read_dotenv(workspace / ".env").get("CIAO_RUNTIME_ROOT", "").strip()
-    runtime = Path(runtime_raw).expanduser() if runtime_raw else workspace / ".runtime"
-    if not runtime.is_absolute():
-        runtime = workspace / runtime
-    return _runtime_lock_held(runtime)
+    runtime_raw = (override or read_dotenv(workspace / ".env").get("CIAO_RUNTIME_ROOT", "")).strip()
+    if home is not None and (runtime_raw == "~" or runtime_raw.startswith("~/")):
+        runtime_raw = str(home / runtime_raw[2:])
+    runtime = Path(runtime_raw or ".runtime").expanduser()
+    return (workspace / runtime).resolve()
+
+
+def _server_lock_held(workspace: Path) -> bool:
+    """Whether a process holds ``workspace``'s engine ``server.lock``."""
+    return _runtime_lock_held(_workspace_runtime_root(workspace))
 
 
 def _runtime_lock_held(runtime: Path) -> bool:
@@ -1463,8 +1527,6 @@ def run_move(
         op.updated_at = _now()
         write_operation(op, state_dir)
 
-    # The folder the engine is running from: where to look for its lock.
-    engine_root = source
     forward_denial_before_start = ""
     forward_exit_before_start: int | None = None
 
@@ -1473,7 +1535,7 @@ def run_move(
         # last writes go to absolute paths under the folder, so the stop is
         # confirmed only once `server.lock` is released as well.
         deadline = clock() + _STOP_TIMEOUT
-        while get(f"{base}/api/startup-status") is not None or _server_lock_held(engine_root):
+        while get(f"{base}/api/startup-status") is not None or _runtime_lock_held(engine_runtime):
             if clock() >= deadline:
                 return False
             sleep(_POLL_INTERVAL)
@@ -1525,6 +1587,14 @@ def run_move(
     # Drain, then stop. Nothing has changed on disk yet, so a failure here
     # leaves the engine where it was, admitting turns again.
     try:
+        override = (
+            service.runtime_override()
+            if isinstance(service, (LinuxServiceDefinition, MacServiceDefinition)) else None
+        )
+        source_runtime = _workspace_runtime_root(source, override=override, home=claude_home)
+        target_runtime = Path(rewrite_prefix(str(source_runtime), str(source.resolve()), str(target)))
+        registry_user = service.user() if isinstance(service, LinuxServiceDefinition) else None
+        engine_runtime = source_runtime
         advance("draining")
         deadline = clock() + _DRAIN_TIMEOUT
         idle = 0
@@ -1572,9 +1642,11 @@ def run_move(
             target.rmdir()
         os.rename(source, target)
         moved = True
-        engine_root = target
+        engine_runtime = target_runtime
         advance("rewriting")
-        rewrite_workspace_state(target, str(source), str(target))
+        rewrite_workspace_state(
+            target, str(source), str(target), registry_runtime=target_runtime, registry_user=registry_user,
+        )
         copy_claude_sessions(source, target, home=claude_home)
         rekey_claude_json(str(source), str(target), home=claude_home)
         advance("repointing")
@@ -1631,7 +1703,10 @@ def run_move(
                 errors.append(f"moving the folder back: {rollback_exc}")
             else:
                 try:
-                    rewrite_workspace_state(source, str(target), str(source))
+                    rewrite_workspace_state(
+                        source, str(target), str(source),
+                        registry_runtime=source_runtime, registry_user=registry_user,
+                    )
                 except Exception as rollback_exc:  # noqa: BLE001
                     errors.append(f"rewriting the folder's paths back: {rollback_exc}")
         try:

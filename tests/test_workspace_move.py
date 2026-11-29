@@ -494,6 +494,98 @@ def test_run_move_moves_repoints_and_restarts(tmp_path: Path) -> None:
     assert workspace_move.read_operation(tmp_path / "state").phase == "done"
 
 
+@pytest.mark.parametrize("layout", ["default", "inside", "external"])
+@pytest.mark.parametrize("outcome", ["done", "rolled_back", "corrupt"])
+def test_install_move_preserves_pending_queue_retirement(tmp_path: Path, layout: str, outcome: str) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    from ciao.memory_queue_capture import CaptureStore
+    from ciao.memory_queue_maintenance import prepare_queue_retirement, sweep_retired_queues
+    from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, acquire_registry_at
+    from tests.test_memory_queue_maintenance import Clock, stage, workspace, write_registry
+
+    clock = Clock()
+    retired = workspace("retiring", name="work")
+    source = tmp_path / "old"
+    target = tmp_path / "new"
+    runtime = {
+        "default": source / ".runtime",
+        "inside": source / "engine" / "runtime",
+        "external": tmp_path / "engine-runtime",
+    }[layout]
+    before: bytes
+    capture_id: str
+
+    def prepare(_source: Path) -> None:
+        nonlocal before, capture_id
+        if layout != "default":
+            (source / ".env").write_text(f"CIAO_WORKSPACE=.\nCIAO_RUNTIME_ROOT={runtime}\n")
+        runtime.mkdir(parents=True, exist_ok=True)
+        store = CaptureStore(runtime, retired, clock=clock)
+        capture, proposal = asyncio.run(stage(store, retired, "event"))
+        capture_id = capture.capture_id
+        store.record_care_review(proposal, expected_revision=1, run_id="care", result="low_value",
+                                 finished_at=clock.now)
+        active = {"name": "personal", "lifetime_id": "keep", "vault_root": str(source / "notes")}
+        write_registry(runtime, json.dumps([active, {"name": retired.name, "lifetime_id": retired.lifetime_id}]).encode())
+        with acquire_registry_at(runtime) as owner:
+            retirement = prepare_queue_retirement(owner, retired)
+            assert retirement is not None
+            before = retirement.commit_registry(json.dumps([active]).encode(), owner=owner, expected=owner.current)
+        if outcome == "corrupt":
+            intent, = (runtime / "memory-queue").glob(".retirement-intent-*")
+            intent.write_text("unreadable")
+
+    result, _, _ = _run(tmp_path, _Host(start_ok=outcome != "rolled_back"), prepare=prepare)
+    assert result.phase == ("rolled_back" if outcome == "corrupt" else outcome), result.error
+    if outcome == "corrupt":
+        assert (runtime / "workspaces.json").read_bytes() == before
+        assert not target.exists()
+        return
+
+    final = target if outcome == "done" else source
+    if final == target and layout != "external":
+        runtime = target / runtime.relative_to(source)
+    assert len(list((runtime / "memory-queue").glob(".retired-*"))) == 1
+    clock.now += timedelta(days=7)
+    swept = sweep_retired_queues(runtime, clock=clock)
+    assert (swept.archived, swept.deferred) == (1, 0)
+    assert CaptureStore(runtime, retired, clock=clock).get(capture_id).proposals[0].status == "archived"
+    with acquire_registry_at(runtime) as owner:
+        row, = json.loads(owner.current)
+        assert row["vault_root"] == str(final / "notes")
+        assert QUEUE_RETIREMENT_WITNESS not in row
+        owner.replace(json.dumps([{**row, "color": "cyan"}]).encode(), expected=owner.current)
+
+
+def test_root_registry_rewrite_delegates_to_the_engine_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pwd
+
+    runtime = tmp_path / "engine-runtime"
+    runtime.mkdir()
+    registry = runtime / "workspaces.json"
+    original = b'[{"name":"personal","vault_root":"/old/vault"}]'
+    registry.write_bytes(original)
+    account = SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=90, pw_name="engine")
+    monkeypatch.setattr(workspace_move, "_running_as_root", lambda: True)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: account if name == "engine" else None)
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid, 91])
+
+    def refused(argv, **kwargs):
+        assert argv[1] == "-I"
+        assert argv[-3:] == [str(runtime), "/old", "/new"]
+        assert (kwargs["user"], kwargs["group"], kwargs["extra_groups"]) == (account.pw_uid, 90, [90, 91])
+        return SimpleNamespace(returncode=1, stdout="", stderr="witness could not be preserved")
+
+    monkeypatch.setattr(workspace_move.subprocess, "run", refused)
+    with pytest.raises(workspace_move.MoveError, match="witness could not be preserved"):
+        workspace_move.rewrite_workspace_state(
+            tmp_path, "/old", "/new", registry_runtime=runtime, registry_user="engine",
+        )
+    assert registry.read_bytes() == original
+
+
 def test_protected_destination_probe_denial_does_not_drain_or_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1271,9 +1363,9 @@ def test_rollback_moves_the_folder_back_before_rewriting_it(tmp_path: Path, monk
     seen: list[tuple[str, bool]] = []
     real = workspace_move.rewrite_workspace_state
 
-    def recording(root: Path, old: str, new: str) -> None:
+    def recording(root: Path, old: str, new: str, **kwargs: Any) -> None:
         seen.append((new, Path(new).is_dir()))
-        real(root, old, new)
+        real(root, old, new, **kwargs)
 
     monkeypatch.setattr(workspace_move, "rewrite_workspace_state", recording)
     result, _service, _posts = _run(tmp_path, _Host(start_ok=False))
