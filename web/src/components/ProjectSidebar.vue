@@ -982,7 +982,7 @@ import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../sto
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useUnsureStore } from '../stores/unsure'
 import { useMemoryProposalsStore } from '../stores/skillProposals'
-import { isWorkspaceBoundProposal } from '../lib/careReport'
+import { isMemoryQueueRoute, proposalScopeBlocked } from '../lib/careReport'
 import ChatSignals from './ChatSignals.vue'
 import { useDragSort, type DragCommit } from '../composables/useDragSort'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
@@ -1125,20 +1125,19 @@ const unsureWaiting = computed(() => (
 ))
 const skillProposals = useMemoryProposalsStore()
 const route = useRoute()
-const proposalScopeBlocked = computed(() => route.path === '/memory/queue'
-  && isWorkspaceBoundProposal(route.query.proposal, route.query.workspace)
-  && (!store.workspaceScopeReady || route.query.workspace !== store.activeWorkspace))
-watch(() => proposalScopeBlocked.value ? '' : store.activeWorkspace,
+const proposalReadsBlocked = computed(() => isMemoryQueueRoute(route)
+  && proposalScopeBlocked(route.query.proposal, route.query.workspace, store.activeWorkspace, store.workspaceScopeReady))
+watch(() => proposalReadsBlocked.value ? '' : store.activeWorkspace,
   ws => skillProposals.show(ws), { immediate: true })
 /** Skill suggestions waiting in the selected workspace; 0 while unknown. */
 const skillsWaiting = computed(() => (
-  !proposalScopeBlocked.value && skillProposals.list?.workspace === store.activeWorkspace
+  !proposalReadsBlocked.value && skillProposals.list?.workspace === store.activeWorkspace
     ? skillProposals.list.counts.waiting : 0
 ))
 const memoryIncomplete = computed(() => {
   const workspace = store.activeWorkspace
   const skills = skillProposals.list
-  return proposalScopeBlocked.value || !workspace || unsure.list?.workspace !== workspace || skills?.workspace !== workspace ||
+  return proposalReadsBlocked.value || !workspace || unsure.list?.workspace !== workspace || skills?.workspace !== workspace ||
       !!unsure.error || !!skillProposals.error || (!skills.found && skills.folder_state !== 'missing') || !!skills.skipped || skills.truncated
 })
 const memoryWaiting = computed(() => (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value))

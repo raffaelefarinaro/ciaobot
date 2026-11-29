@@ -154,7 +154,12 @@ test.describe('Memory › Skills', () => {
     expect(writes).toEqual([])
   }
 
-  test('the startup default cannot authorize a personal-bound proposal before the registry', async ({ page }) => {
+  test('the startup default cannot authorize a personal-bound proposal before the registry',
+    ({ page }) => checkProvisionalPersonalLink(page, '/memory/queue'))
+  test('a trailing slash cannot bypass the sidebar guard for a bound proposal',
+    ({ page }) => checkProvisionalPersonalLink(page, '/memory/queue/'))
+
+  async function checkProvisionalPersonalLink(page: Page, path: string) {
     const reads: string[] = []
     const writes: string[] = []
     let releaseWorkspaces!: () => void
@@ -178,7 +183,7 @@ test.describe('Memory › Skills', () => {
         writes.push(request.url())
       }
     })
-    const link = `/memory/queue?workspace=personal&proposal=${encodeURIComponent(FIRST.path)}#top`
+    const link = `${path}?workspace=personal&proposal=${encodeURIComponent(FIRST.path)}#top`
     try {
       await boot(page, link, '[data-skills-scope], #msk-detail-title')
       await page.keyboard.press('a')
@@ -195,7 +200,75 @@ test.describe('Memory › Skills', () => {
     await expect(page).toHaveURL(new URL(link, page.url()).href)
     expect(reads).toEqual([])
     expect(writes).toEqual([])
-  })
+  }
+
+  test('an unrelated switch clears the original binding after a held registry refresh',
+    ({ page }) => checkSwitchDuringRegistryRefresh(page, false))
+  test('a held workspace switch cannot clear a replacement proposal link',
+    ({ page }) => checkSwitchDuringRegistryRefresh(page, true))
+
+  async function checkSwitchDuringRegistryRefresh(page: Page, replaceLink: boolean) {
+    const reads: string[] = []
+    await page.route('**/api/memory/proposals?*', async route => {
+      const query = new URL(route.request().url()).searchParams
+      const workspace = query.get('workspace')
+      reads.push(`${workspace}:${query.get('path') ?? 'list'}`)
+      const item = { ...FIRST, title: `Proposal in ${workspace}` }
+      await route.fulfill({ json: query.has('path') ? { workspace, item } : {
+        workspace, found: true, items: [item], counts: { waiting: 1 }, skipped: 0, truncated: false,
+      } })
+    })
+    const original = `/memory/queue?section=skills&workspace=beta&proposal=${encodeURIComponent(FIRST.path)}&source=care#top`
+    await boot(page, original, '[data-skills-missing]')
+    await expect(activeWorkspaceButton(page)).toContainText('Alpha')
+    await expect.poll(async () => (await (await page.request.get('/__fixture__/ws-count')).json()).open).toBeGreaterThan(0)
+
+    let releaseRegistry!: () => void
+    const heldRegistry = new Promise<void>(resolve => { releaseRegistry = resolve })
+    await page.route('**/api/workspaces', async route => {
+      await heldRegistry
+      await route.continue()
+    })
+    const refresh = page.waitForRequest(request => new URL(request.url()).pathname === '/api/workspaces')
+    const replacement = `/memory/queue?section=skills&workspace=alpha&proposal=${encodeURIComponent(SECOND.path)}&source=changes#new`
+    try {
+      const result = await page.request.post('/__fixture__/inbox', { data: { events: [{ type: 'workspaces_changed' }] } })
+      expect(result.ok()).toBe(true)
+      await refresh
+      await expect(page.locator('[data-skills-scope]')).toBeVisible()
+      await activeWorkspaceButton(page).click()
+      await page.getByRole('menu', { name: 'Choose workspace' }).getByRole('menuitem', { name: /Gamma/ }).click()
+      await expect(activeWorkspaceButton(page)).toContainText('Gamma')
+      await expect(page).toHaveURL(new URL(original, page.url()).href)
+
+      if (replaceLink) {
+        // Replace the deep link without remounting the Queue or releasing the pending read.
+        await page.evaluate(location => {
+          const root = document.querySelector('#app') as Element & {
+            __vue_app__: { config: { globalProperties: { $router: { replace: (path: string) => Promise<unknown> } } } }
+          }
+          return root.__vue_app__.config.globalProperties.$router.replace(location)
+        }, replacement)
+      }
+      await expect(page.locator('[data-skills-scope]')).toBeVisible()
+      await expect(detailTitle(page)).toHaveCount(0)
+      expect(reads).toEqual([])
+    } finally {
+      releaseRegistry()
+    }
+    if (replaceLink) {
+      await expect(page.locator('[data-skills-missing]')).toBeVisible()
+      const expected = new URL(replacement, page.url())
+      await expect(page).toHaveURL(url => url.pathname === expected.pathname && url.hash === expected.hash
+        && url.searchParams.toString() === expected.searchParams.toString())
+      expect(reads).toEqual([])
+    } else {
+      await expect(page).toHaveURL(new URL('/memory/queue?section=skills&source=care#top', page.url()).href)
+      await expect(detailTitle(page)).toHaveText('Proposal in gamma')
+      expect(reads).toContain('gamma:list')
+      expect(reads.every(read => read === 'gamma:list')).toBe(true)
+    }
+  }
 
   test('legacy selection survives reload and selector navigation without firing review shortcuts', async ({ page }) => {
     const state = await answer(page)

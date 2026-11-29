@@ -39,7 +39,7 @@ async function mountSidebar(
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' } },
-      { path: '/memory/:section?', component: { template: '<div />' } },
+      { path: '/memory/:section?', name: 'memory', alias: '/memory-alias/:section?', component: { template: '<div />' } },
     ],
   })
   await router.push(path)
@@ -398,10 +398,11 @@ describe('ProjectSidebar memory section', () => {
     apiGet.mockResolvedValue({ rows: [] })
   })
 
-  it('pauses its proposal read on a bound link until the active workspace is verified', async () => {
+  it.each(['/memory/queue', '/memory/queue/', '/memory-alias/queue'])(
+    'pauses its bound proposal read on %s until the active workspace is verified', async path => {
     const projects = useProjectStore()
     projects.bootstrapped = true
-    const wrapper = await mountSidebar('memory', {}, '/memory/queue?workspace=personal&proposal=Workspace/Proposals/a.md')
+    const wrapper = await mountSidebar('memory', {}, `${path}?workspace=personal&proposal=Workspace/Proposals/a.md`)
     const proposalReads = () => apiGet.mock.calls.map(([path]) => path).filter(path => String(path).startsWith('/api/memory/proposals'))
     expect(proposalReads()).toEqual([])
 

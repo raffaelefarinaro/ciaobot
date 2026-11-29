@@ -438,6 +438,25 @@ describe('MemorySkillsPanel', () => {
     expect(detailTitle(wrapper)).toBe('Suggestion a')
   })
 
+  it('cancels a bound rejection when the link changes during preflight in the same workspace', async () => {
+    const list = listOf([item('a'), item('b')])
+    serve(list)
+    const wrapper = await mountPanel('/memory/queue?workspace=work&proposal=Workspace/Proposals/a.md')
+    serveDeferredSkills()
+    await button(wrapper, 'Reject: Suggestion a').trigger('click')
+    const finish = resolveSkills!
+
+    const replacement = '/memory/queue?workspace=work&proposal=Workspace/Proposals/b.md#new'
+    await wrapper.router.replace(replacement)
+    serve(list)
+    finish(list)
+    await flushPromises()
+
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(wrapper.router.currentRoute.value.fullPath).toBe(replacement)
+    expect(detailTitle(wrapper)).toBe('Suggestion b')
+  })
+
   it('does not authorize an old rejection from a newly selected workspace', async () => {
     serve(listOf([item('a')]))
     const io = files({ [item('a').open_path]: 'draft' })

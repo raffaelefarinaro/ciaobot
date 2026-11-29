@@ -220,7 +220,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProposalDetail from './ProposalDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
-import { isProposalPath, isWorkspaceBoundProposal } from '../lib/careReport'
+import { isMemoryQueueRoute, isProposalPath, isWorkspaceBoundProposal, proposalScopeBlocked } from '../lib/careReport'
 import { api } from '../lib/api'
 import { approveProposal, decideQueueProposal, type QueueDecisionReceipt } from '../lib/proposalDecision'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
@@ -319,7 +319,8 @@ const wantedPath = computed(() => {
 const boundLink = computed(() => isWorkspaceBoundProposal(wantedPath.value, route.query.workspace))
 const scopePending = computed(() => boundLink.value && !store.workspaceScopeReady)
 const wrongWorkspace = computed(() => boundLink.value && route.query.workspace !== store.activeWorkspace)
-const scopeBlocked = computed(() => scopePending.value || wrongWorkspace.value)
+const scopeBlocked = computed(() =>
+  proposalScopeBlocked(wantedPath.value, route.query.workspace, store.activeWorkspace, store.workspaceScopeReady))
 watch(() => scopeBlocked.value ? '' : store.activeWorkspace, ws => skills.show(ws), { immediate: true })
 
 function retryWorkspaceLookup(): void {
@@ -377,7 +378,7 @@ function forgetProposalPath(): Promise<unknown> {
     const query = { ...route.query }
     delete query.proposal
     delete query.workspace
-    if (route.path === '/memory/queue') query.section = 'skills'
+    if (isMemoryQueueRoute(route)) query.section = 'skills'
     return router.replace({ query, hash: route.hash })
   }
   return Promise.resolve()
@@ -448,6 +449,13 @@ function focusCurrent(): void {
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
+function captureReviewAuthority() {
+  const location = boundLink.value ? router.currentRoute.value : null
+  const authority = scopeEpoch
+  return (checkLocation = true) => !scopeBlocked.value && (!location ||
+    (authority === scopeEpoch && (!checkLocation || location === router.currentRoute.value)))
+}
+
 async function freshOpenProposal(item: SkillProposalItem, workspace: string, linked: boolean) {
   if (skills.list?.workspace !== workspace || skills.error) return undefined
   const fresh = skills.list.items.find(entry => entry.path === item.path)
@@ -469,9 +477,9 @@ async function approve(item: SkillProposalItem): Promise<void> {
   const workspace = store.activeWorkspace
   const epoch = workspaceEpoch
   const view = visibilityEpoch
-  const authority = boundLink.value ? scopeEpoch : null
+  const authorized = captureReviewAuthority()
   const stillCurrent = () => props.active && view === visibilityEpoch
-    && epoch === workspaceEpoch && !scopeBlocked.value && (authority === null || authority === scopeEpoch)
+    && epoch === workspaceEpoch && authorized()
   try {
     await skills.refresh({ force: true })
     if (!stillCurrent() || skills.workspace !== workspace || skills.error) return
@@ -511,9 +519,9 @@ async function reject(item: SkillProposalItem): Promise<void> {
   const place = Math.max(0, items.value.indexOf(item))
   const workspace = store.activeWorkspace
   const epoch = workspaceEpoch
-  const authority = boundLink.value ? scopeEpoch : null
-  const stillCurrent = () => mounted && epoch === workspaceEpoch
-    && !scopeBlocked.value && (authority === null || authority === scopeEpoch)
+  const authorized = captureReviewAuthority()
+  let clearingAfterWrite = false
+  const stillCurrent = () => mounted && epoch === workspaceEpoch && authorized(!clearingAfterWrite)
   missing.value = ''
   const linked = wantedPath.value === item.path
   const outsideList = linked && !listedItems.value.some(entry => entry.path === item.path)
@@ -533,7 +541,10 @@ async function reject(item: SkillProposalItem): Promise<void> {
     }
     const receipt = await decideQueueProposal({ workspace, path: item.path, kind: item.type, revision: item.revision, identity: item.identity, op: 'reject' })
     if (!stillCurrent()) return
-    if (keepLinkUntilDone && wantedPath.value === item.path) await forgetProposalPath()
+    if (keepLinkUntilDone && wantedPath.value === item.path) {
+      clearingAfterWrite = true
+      await forgetProposalPath()
+    }
     lastReject.value = { path: item.path, kind: item.type, workspace, receipt, title: skillTitle(item) }
     text = `Rejected “${skillTitle(item)}”.`
     undoable = true
@@ -675,10 +686,24 @@ watch(() => store.activeWorkspace, () => {
   notice.value = null
   lastReject.value = null
 })
+// A deliberate switch owns only the link that was open when it happened.
+let pendingSwitch: { workspace: string; location: typeof router.currentRoute.value } | undefined
 watch(() => store.lastWorkspaceSwitch, change => {
-  if (change && store.workspaceScopeReady && change.workspace === store.activeWorkspace
-      && route.query.workspace !== change.workspace) void forgetProposalPath()
-})
+  pendingSwitch = change && wantedPath.value && route.query.workspace !== change.workspace
+    ? { workspace: change.workspace, location: router.currentRoute.value } : undefined
+  settleWorkspaceSwitch()
+}, { flush: 'sync' })
+watch([() => store.workspaceScopeReady, () => store.activeWorkspace, router.currentRoute], settleWorkspaceSwitch)
+
+function settleWorkspaceSwitch(): void {
+  if (!pendingSwitch) return
+  if (pendingSwitch.location !== router.currentRoute.value || pendingSwitch.workspace !== store.activeWorkspace) {
+    pendingSwitch = undefined
+  } else if (store.workspaceScopeReady) {
+    pendingSwitch = undefined
+    void forgetProposalPath()
+  }
+}
 </script>
 
 <style scoped>
