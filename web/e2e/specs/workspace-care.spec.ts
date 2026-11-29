@@ -321,8 +321,13 @@ test.describe('Memory page chrome', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await answerCare(page, careReports.complete)
     await boot(page, '/memory/care', '.mc-summary-title')
+    // The loading skeleton uses the same card and title classes. Wait for the
+    // report and its rail before measuring the two elements.
+    await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
+    const rail = page.locator('section.care-rail')
+    await expect(rail.getByRole('heading', { name: 'Daily care' })).toBeVisible()
     const card = (await page.locator('.mc-card').boundingBox())!
-    const window = (await page.locator('section.care-rail').boundingBox())!
+    const window = (await rail.boundingBox())!
     expect(window.y).toBeGreaterThanOrEqual(card.y + card.height)
     const { overflow, culprits } = await horizontalOverflow(page)
     expect(overflow, JSON.stringify(culprits)).toBeLessThanOrEqual(0)

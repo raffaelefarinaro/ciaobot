@@ -28,6 +28,9 @@
  *   holding `docked-row-title` (two lines at most) over `docked-row-detail`;
  *   `docked-row--static` for a row that opens nothing; a `docked-list--end`
  *   wrapper drops the last row's rule where the list ends the window.
+ * - `docked-facts` / `docked-fact` for the same hairline grammar as definition
+ *   rows, with `docked-facts--end` when no link or note follows;
+ *   `docked-window-note` and `docked-window-empty` for quiet supporting copy.
  * Host classes land on the root.
  */
 import { useId } from 'vue'
@@ -149,6 +152,52 @@ const headingId = props.id || `docked-${useId()}`
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+/* Definition facts and supporting copy use the same hairlines and measure as link rows. */
+.docked-window .docked-facts {
+  margin: 0;
+}
+.docked-window .docked-fact {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg2);
+  line-height: 1.4;
+}
+.docked-window .docked-fact > dt {
+  min-width: 0;
+  color: var(--fg2);
+  overflow-wrap: anywhere;
+}
+.docked-window .docked-fact > dd {
+  min-width: 0;
+  max-width: 62%;
+  margin: 0;
+  color: var(--fg);
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.docked-window .docked-facts--end > .docked-fact:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.docked-window .docked-window-note,
+.docked-window .docked-window-empty {
+  margin: 10px 0 0;
+  color: var(--fg3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.docked-window .docked-window-empty { color: var(--fg2); }
+.docked-window .docked-fact > .docked-attention,
+.docked-window .docked-window-note.docked-attention { color: var(--warning); }
 
 @media (prefers-reduced-motion: reduce) {
   .docked-window .docked-row-title {

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, waitFor } from 'storybook/test'
+import { expect, waitFor, within } from 'storybook/test'
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, type Component } from 'vue'
 import type { Pinia } from 'pinia'
 import NewScheduleForm from '../components/NewScheduleForm.vue'
@@ -55,6 +55,7 @@ const automationRoutes = (component: Component) => [
   { path: '/schedules/:scheduleId', component },
   { path: '/automations/loops', component },
   { path: '/automations/webhooks', component },
+  { path: '/chat/:chatId', component: defineComponent({ render: () => h('p', 'Synthetic result chat') }) },
 ]
 function routedPanel(seed: (pinia: Pinia) => void, path = '/', width?: number) {
   return defineComponent({
@@ -152,6 +153,39 @@ export const ScheduleOverviewAndDetail: Story = {
     expect(canvas.getByText('Summarise the project.')).toBeTruthy()
     await userEvent.click(canvas.getByRole('button', { name: 'Edit schedule' }))
     expect(canvas.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  },
+}
+const detailSchedule = { ...schedule, last_status: 'ok', last_dispatched_at: at(-120), last_run_chat_id: 'chat-brief' } as Schedule
+const pausedSchedule = { ...schedule, enabled: false, next_run: null }
+
+function detailStory(row: Schedule, width?: number): Pick<Story, 'parameters' | 'render'> {
+  return {
+    parameters: { fixture: { routes: [emptyHooks, schedules(() => json([row]))] } },
+    render: () => routedPanel(pinia => {
+      const tasks = useTaskStore(pinia)
+      tasks.schedules = [row]
+      tasks.schedulesLoaded = true
+      useProjectStore(pinia).chats = [{ chat_id: 'chat-brief', title: 'Morning briefing result' }] as never
+    }, `/schedules/${row.schedule_id}`, width),
+  }
+}
+
+export const ScheduleDetail: Story = {
+  ...detailStory(detailSchedule),
+  play: async ({ canvas }) => {
+    const status = within(await canvas.findByRole('region', { name: 'Status' }))
+    expect(status.getByText('Scheduled')).toBeVisible()
+    expect(status.getByRole('link', { name: /Open last result/ })).toHaveAttribute('href', '/chat/chat-brief')
+    expect(canvas.getByRole('button', { name: 'Run now' })).toBeEnabled()
+  },
+}
+export const ScheduleDetailNeverRun: Story = {
+  ...detailStory(pausedSchedule, 390),
+  play: async ({ canvas }) => {
+    const status = within(await canvas.findByRole('region', { name: 'Status' }))
+    expect(status.getByText('Never')).toBeVisible()
+    expect(status.getByText(/No runs yet/)).toBeVisible()
+    expect(status.queryByRole('link')).toBeNull()
   },
 }
 export const ScheduleStaleRows: Story = {

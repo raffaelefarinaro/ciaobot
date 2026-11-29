@@ -142,6 +142,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
+- Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
 - Account for safe areas, small viewports and soft keyboards. On a narrow pane, move an actual care signal into Home's Needs you instead of duplicating it or dropping it.
 
