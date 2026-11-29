@@ -420,7 +420,7 @@ describe('useChatComposer attachments', () => {
       return { postMessage, hostWindow: { location: { hostname: '127.0.0.1' }, webkit: { messageHandlers: { ciaobotNativeDrop: { postMessage } } } } }
     }
 
-    it('turns a drop on the in-place zone into path references, never an upload', async () => {
+    it('turns a drop on the in-place zone into path references, never an upload or a toast', async () => {
       const ref = `drop_${'e'.repeat(32)}`
       const { postMessage, hostWindow } = nativeHost({ grantId: GRANT, names: ['data/'] })
       const fetchImpl = vi.fn(async () => jsonResponse({
@@ -437,7 +437,8 @@ describe('useChatComposer attachments', () => {
       const [, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
       expect(JSON.parse(init.body as string)).toMatchObject({ grant_id: GRANT, chat_id: CHAT_ID, mode: 'in_place' })
       expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'data/', inPlace: true, outside: true, sensitive: false }])
-      expect(store.pushToast).toHaveBeenCalledWith(expect.objectContaining({ title: "data/ is outside this chat's folders" }))
+      // The chip already labels the path, so a successful attachment is quiet.
+      expect(store.pushToast).not.toHaveBeenCalled()
     })
 
     it('says nothing extra for a path inside the chat folders', async () => {

@@ -73,7 +73,7 @@ test('the Mac app offers both zones and a drop on use in place references the pa
   await expect(page.locator('.pending-attachments')).toContainText('Q3 data/')
   await expect(page.locator('.file-chip-tag')).toHaveText('in place')
   expect(bodies).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
-  await expect(page.locator('.toast').filter({ hasText: "outside this chat's folders" })).toBeVisible()
+  await expect(page.locator('.toast')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('drop-in-place-chip.png') })
 })
 

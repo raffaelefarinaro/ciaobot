@@ -381,14 +381,6 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
           body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
         })
       }
-      const outside = result.files.filter(f => f.outside && !f.sensitive).map(f => f.name)
-      if (outside.length) {
-        store.pushToast({
-          chat_id: '',
-          title: outside.length === 1 ? `${outside[0]} is outside this chat's folders` : `${outside.length} items are outside this chat's folders`,
-          body: "The agent gets the path, not a copy. Whether it may read there follows this chat's permission mode, so it may ask you first.",
-        })
-      }
     } catch (error) {
       store.pushErrorToast('Could not use the file in place', errorText(error))
     }
