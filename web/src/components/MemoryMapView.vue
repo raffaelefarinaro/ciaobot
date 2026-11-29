@@ -2351,7 +2351,8 @@ onBeforeUnmount(() => {
 }
 
 .mm-filter {
-  min-height: var(--mm-control-height);
+  /* Native WebKit selects need an explicit height; min-height alone is ignored. */
+  height: var(--mm-control-height);
   padding: 0 var(--space-5) 0 var(--space-2);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--bg-elev); color: var(--fg);

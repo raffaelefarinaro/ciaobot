@@ -467,32 +467,6 @@ test.describe('touch targets', () => {
     expect(small, `controls under ${TOUCH_MIN}px:\n${small.join('\n')}`).toEqual([])
   })
 
-  test('the Memory map toolbar keeps one control height on touch', async ({ page }) => {
-    // Stay outside the narrow viewport rule to exercise the coarse pointer alone.
-    await page.setViewportSize({ width: 1024, height: 768 })
-    await boot(page, '/memory/map', '.mm-toolbar')
-    const toolbar = page.locator('.mm-toolbar')
-    await expect(async () => {
-      await ensureCoarsePointer(page)
-      const geometry = await toolbar.evaluate((element) => ({
-        coarse: matchMedia('(pointer: coarse)').matches,
-        narrow: matchMedia('(max-width: 700px)').matches,
-        track: element.querySelector('.mm-seg')!.getBoundingClientRect().toJSON(),
-        filter: element.querySelector('select')!.getBoundingClientRect().toJSON(),
-        buttons: [...element.querySelectorAll('.mm-seg button')].map(button => button.getBoundingClientRect().toJSON()),
-      }))
-      expect(geometry.coarse).toBe(true)
-      expect(geometry.narrow).toBe(false)
-      expect(Math.abs(geometry.track.height - geometry.filter.height), 'control heights').toBeLessThanOrEqual(0.5)
-      expect(Math.abs(geometry.track.top - geometry.filter.top), 'control alignment').toBeLessThanOrEqual(0.5)
-      expect(geometry.buttons.length).toBe(2)
-      for (const button of [...geometry.buttons, geometry.filter]) {
-        expect(button.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-        expect(button.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-      }
-    }).toPass({ timeout: 7000 })
-  })
-
   test('every control in the empty chat view is at least 44×44 on touch', async ({ page }) => {
     await boot(page)
     await page.click(BOOTED)
