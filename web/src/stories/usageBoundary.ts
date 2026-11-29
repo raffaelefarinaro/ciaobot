@@ -1,5 +1,5 @@
 import { shallowReactive } from 'vue'
-import { STATS_RANGES } from '../lib/usageStats'
+import { STATS_RANGES } from '../lib/usageRanges'
 import type { StatsRange } from '../lib/usageStats'
 import { declaredUsagePath, syntheticUsageRaw, usageWorkspaces } from './usageFixtures'
 

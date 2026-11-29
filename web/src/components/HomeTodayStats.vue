@@ -13,7 +13,7 @@
         </dd>
       </div>
     </dl>
-    <p class="rail-note">Includes recorded automation chats and messages. Averages over the last 30 days.</p>
+    <p class="rail-note">Averages over the last 30 days.</p>
   </section>
 </template>
 

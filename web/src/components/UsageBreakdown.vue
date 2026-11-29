@@ -8,9 +8,9 @@ import {
   heatmapCells,
   heatmapMonths,
   modelShares,
-  periodText,
   topProjects,
 } from '../lib/usageStats'
+import { periodText } from '../lib/usageRanges'
 import type { StatsRange, UsageStats } from '../lib/usageStats'
 
 // Presentational only: UsageView owns the request and passes the normalized stats down.

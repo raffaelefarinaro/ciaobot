@@ -5,7 +5,6 @@ vi.mock('./api', () => ({ api: { get: vi.fn() } }))
 import { api } from './api'
 import { modelDisplayName } from './modelLabels'
 import {
-  STATS_RANGES,
   barPercent,
   busiestHour,
   fetchUsageStats,
@@ -20,12 +19,10 @@ import {
   heatmapMonths,
   modelShares,
   normalizeUsageStats,
-  periodLabel,
-  periodText,
-  rangeLabel,
   topProjects,
   weekdayIndex,
 } from './usageStats'
+import { STATS_RANGES, periodLabel, periodText, rangeLabel } from './usageRanges'
 import type { UsageDay, UsageModel, UsageProject } from './usageStats'
 
 function isoDay(end: string, daysBack: number): string {

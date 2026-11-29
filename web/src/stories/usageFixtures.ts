@@ -1,4 +1,5 @@
-import { STATS_RANGES, normalizeUsageStats } from '../lib/usageStats'
+import { normalizeUsageStats } from '../lib/usageStats'
+import { STATS_RANGES } from '../lib/usageRanges'
 import type { StatsRange } from '../lib/usageStats'
 
 export const usageWorkspaces = ['storybook-alpha', 'storybook-beta'] as const

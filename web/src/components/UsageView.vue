@@ -6,14 +6,12 @@ import SkeletonLoader from './SkeletonLoader.vue'
 import { errorMessage } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
 import {
-  STATS_RANGES,
   fetchUsageStats,
   formatCompact,
   formatCount,
   formatDelta,
-  periodLabel,
-  rangeLabel,
 } from '../lib/usageStats'
+import { STATS_RANGES, periodLabel, rangeLabel } from '../lib/usageRanges'
 import type { StatsRange, UsageCounts, UsageStats } from '../lib/usageStats'
 
 const emit = defineEmits<{ 'open-sidebar': [] }>()
