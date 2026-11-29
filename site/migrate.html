@@ -112,7 +112,7 @@
       <h2>What behaves differently</h2>
       <ul>
         <li>Restarts and updates no longer wait for background work, and work cut off by an update restart is not picked up again.</li>
-        <li>A schedule is judged on its turn's own reply; background agents that report later may arrive after the chat is archived.</li>
+        <li>Schedules wait up to 30 minutes for tracked background subagents and their follow-up turns before judging and potentially archiving the run. If the wait times out, the run is marked as an error and the chat is kept. A background shell alone does not trigger this wait.</li>
         <li>A turn stopped by a usage limit is retried automatically every hour, for up to a week.</li>
         <li>The Anthropic section of Settings is now called Claude, and has a card for trimming what Claude Code loads into every chat.</li>
         <li>Ciaobot is MIT-licensed from 2.0.</li>
