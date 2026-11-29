@@ -98,6 +98,9 @@ export function useWorkspaceAdmin(deps: {
   }
 
   const workspaceForms = ref<WorkspaceForm[]>([])
+  // An acknowledged PATCH remains tied to its submitted form until a
+  // successful, current registry read reconciles that exact draft.
+  const acknowledgedDrafts = new WeakMap<WorkspaceForm, { content: string; nameDraft: string }>()
   const newWorkspaceForm = ref<WorkspaceForm>(blankWorkspaceForm())
 
   // The baseline is the saved form, so Save appears only once something
@@ -147,7 +150,7 @@ export function useWorkspaceAdmin(deps: {
     return cleaned.split(',').map((s) => s.trim()).filter(Boolean)
   }
 
-  async function fetchWorkspacesList(savedDraft?: { form: WorkspaceForm; content: string; nameDraft: string }) {
+  async function fetchWorkspacesList() {
     const generation = ++workspaceRegistryGeneration
     if (workspacesLoaded.value) workspaceRegistryStale.value = true
     workspacesError.value = ''
@@ -156,7 +159,8 @@ export function useWorkspaceAdmin(deps: {
       if (generation !== workspaceRegistryGeneration) return
       primaryWorkspace.value = res?.primary ?? null
       const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
-      const sameSubmittedDraft = !!active && !!savedDraft && active === savedDraft.form
+      const savedDraft = active ? acknowledgedDrafts.get(active) : undefined
+      const sameSubmittedDraft = !!active && !!savedDraft
       const laterEdit = sameSubmittedDraft
         && (JSON.stringify(active) !== savedDraft.content || workspaceNameDraft.value !== savedDraft.nameDraft)
       const keepDraft = active && (laterEdit || (!sameSubmittedDraft && workspaceDirty(active)))
@@ -170,6 +174,7 @@ export function useWorkspaceAdmin(deps: {
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
       const freshActive = fresh.find(form => form.name === active?.name)
       workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== retainedBaseline)
+      if (active && savedDraft && freshActive) acknowledgedDrafts.delete(active)
     } catch (e) {
       if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
@@ -234,8 +239,9 @@ export function useWorkspaceAdmin(deps: {
           ? { claude_trim: form.claude_trim }
           : {}),
       })
+      acknowledgedDrafts.set(form, { content, nameDraft })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
-      await fetchWorkspacesList({ form, content, nameDraft })
+      await fetchWorkspacesList()
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be saved.')
       workspacesResult.value = `Error: ${detail}`

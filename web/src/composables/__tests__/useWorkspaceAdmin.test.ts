@@ -37,6 +37,69 @@ function setup(initial: WorkspaceInfo) {
 describe('useWorkspaceAdmin saveWorkspace provider_overrides', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it.each(['pink', 'violet'] as const)('retains acknowledged save through failed refresh and retry with later %s', async later => {
+    const { admin, update } = setup({ ...ws(), color: 'pink' })
+    await admin.fetchWorkspacesList()
+    let finish!: () => void
+    update.mockImplementation(() => new Promise(resolve => { finish = () => resolve({}) }))
+    const form = admin.workspaceForms.value[0]
+    form.color = 'emerald'
+    const save = admin.saveWorkspace('work')
+    form.color = later
+    useProjectStore().fetchWorkspaces = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(async () => { useProjectStore().workspaces = [{ ...ws(), color: 'emerald' }]; return {} }) as never
+    finish()
+    await save
+    expect(admin.workspaceRegistryStale.value).toBe(true)
+    await admin.fetchWorkspacesList()
+    expect(admin.workspaceForms.value[0].color).toBe(later)
+    expect(admin.workspaceDirty(admin.workspaceForms.value[0])).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(false)
+  })
+
+  it.each(['pink', 'violet'] as const)('retains acknowledgement through a superseded read with later %s', async later => {
+    const { admin, update } = setup({ ...ws(), color: 'pink' })
+    await admin.fetchWorkspacesList()
+    let finish!: () => void
+    update.mockImplementation(() => new Promise(resolve => { finish = () => resolve({}) }))
+    const form = admin.workspaceForms.value[0]
+    form.color = 'emerald'
+    const save = admin.saveWorkspace('work')
+    form.color = later
+    const releases: Array<(value: unknown) => void> = []
+    useProjectStore().fetchWorkspaces = vi.fn().mockImplementation(() => new Promise(resolve => { releases.push(resolve) })) as never
+    finish()
+    await Promise.resolve()
+    const newer = admin.fetchWorkspacesList()
+    useProjectStore().workspaces = [{ ...ws(), color: 'emerald' }]
+    releases[0]({})
+    await save
+    releases[1]({})
+    await newer
+    expect(admin.workspaceForms.value[0].color).toBe(later)
+    expect(admin.workspaceDirty(admin.workspaceForms.value[0])).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(false)
+  })
+
+  it('keeps a later edit fenced when a retry reveals an external conflict', async () => {
+    const { admin, update } = setup({ ...ws(), color: 'pink' })
+    await admin.fetchWorkspacesList()
+    let finish!: () => void
+    update.mockImplementation(() => new Promise(resolve => { finish = () => resolve({}) }))
+    const form = admin.workspaceForms.value[0]
+    form.color = 'emerald'
+    const save = admin.saveWorkspace('work')
+    form.color = 'violet'
+    useProjectStore().fetchWorkspaces = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(async () => { useProjectStore().workspaces = [{ ...ws(), color: 'cyan' }]; return {} }) as never
+    finish()
+    await save
+    await admin.fetchWorkspacesList()
+    expect(admin.workspaceForms.value[0].color).toBe('violet')
+    expect(admin.workspaceDirty(admin.workspaceForms.value[0])).toBe(true)
+    expect(admin.workspaceRegistryStale.value).toBe(true)
+  })
+
   it.each(['pink', 'violet'] as const)('keeps a later %s edit against the acknowledged emerald save', async later => {
     const { admin, update } = setup({ ...ws(), color: 'pink' })
     await admin.fetchWorkspacesList()
