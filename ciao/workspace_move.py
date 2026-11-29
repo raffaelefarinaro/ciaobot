@@ -763,14 +763,14 @@ def _rewrite_workspace_registry(runtime: Path, old: str, new: str, *, user: str 
             # The root Linux move job must take the claim and write receipts
             # and registry bytes as the service user, never as root.
             result = subprocess.run(
-                [sys.executable, "-I", "-c",
+                [sys.executable, "-I", "-B", "-c",
                  "import sys; from pathlib import Path; "
                  "from ciao.workspace_move import _rewrite_workspace_registry; "
                  "_rewrite_workspace_registry(Path(sys.argv[1]), sys.argv[2], sys.argv[3])",
                  str(runtime), old, new],
                 cwd="/", user=account.pw_uid, group=account.pw_gid,
                 extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
-                capture_output=True, text=True, check=False,
+                capture_output=True, encoding="utf-8", check=False,
             )
             if result.returncode:
                 raise MoveError(f"could not rewrite the workspace registry: {_completed_detail(result)}")
