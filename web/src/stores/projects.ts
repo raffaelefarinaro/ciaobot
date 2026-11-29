@@ -260,6 +260,10 @@ export const useProjectStore = defineStore('projects', () => {
   // The engine's Claude context-trim catalog (Settings > Overview card). Kept from the last response that carried it.
   const claudeTrimOptions = ref<ClaudeTrimOption[]>([])
   const activeWorkspace = ref<WorkspaceName>('personal')
+  const workspaceScopeReady = computed(() => workspaceRegistryStatus.value === 'ready'
+    && workspaces.value.some(workspace => workspace.name === activeWorkspace.value))
+  // Registry reconciliation and restoring saved state are not user navigation.
+  const lastWorkspaceSwitch = ref<{ workspace: WorkspaceName } | null>(null)
   let workspaceSelectionEpoch = 0
   watch(activeWorkspace, () => { workspaceSelectionEpoch++ }, { flush: 'sync' })
   const activeChatId = ref<string | null>(null)
@@ -4443,6 +4447,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (activeChatId.value) disconnectWs(activeChatId.value)
     if (besideChatId.value) { disconnectWs(besideChatId.value); besideChatId.value = null }
     activeWorkspace.value = ws
+    lastWorkspaceSwitch.value = { workspace: ws }
     // A workspace switch expresses scope, not a request to open an arbitrary
     // conversation. Selecting the first chat here also made the switch (and
     // cross-workspace "new chat") wait for that chat's complete transcript
@@ -7258,7 +7263,8 @@ export const useProjectStore = defineStore('projects', () => {
 
   return {
     // State
-    projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
+    projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceScopeReady, lastWorkspaceSwitch,
+    workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
     chatActions, pendingChatModeWrites,

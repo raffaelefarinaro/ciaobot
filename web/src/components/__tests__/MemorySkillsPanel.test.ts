@@ -121,8 +121,12 @@ function files(statuses: Record<string, string>, options: { changedOnSave?: bool
 }
 
 const mounted: { unmount: () => void }[] = []
-async function mountPanel(at = '/memory/skills', bootstrapped = true) {
-  useProjectStore().bootstrapped = bootstrapped
+async function mountPanel(at = '/memory/skills', scopeReady = true) {
+  const projects = useProjectStore()
+  if (scopeReady) {
+    projects.workspaces = ['work', 'other', 'next'].map(name => ({ name, vault_root: name, default_provider: 'claude' }))
+    projects.workspaceRegistryStatus = 'ready'
+  }
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:any(.*)*', component: { template: '<div />' } }] })
   await router.push(at)
   const wrapper = mount(MemorySkillsPanel, { attachTo: document.body, global: { plugins: [router] } })
@@ -314,17 +318,45 @@ describe('MemorySkillsPanel', () => {
     projects.activeWorkspace = 'personal'
     const wrapper = await mountPanel(link, false)
     const bound = wrapper.router.currentRoute.value.fullPath
-    expect(wrapper.get('[data-skills-missing]').text()).toContain('Switch to the workspace named in this link')
+    expect(wrapper.get('[data-skills-scope]').text()).toContain('Checking the workspace')
 
-    // The startup workspace and the ready flag can land in the same flush.
-    projects.activeWorkspace = 'work'
+    // A sibling startup request can fail before the workspace registry arrives.
     projects.bootstrapped = true
+    await flushPromises()
+    projects.activeWorkspace = 'work'
+    projects.workspaces = [{ name: 'work', vault_root: 'work', default_provider: 'claude' }]
+    projects.workspaceRegistryStatus = 'ready'
     await flushPromises()
 
     expect(wrapper.router.currentRoute.value.fullPath).toBe(bound)
     expect(wrapper.get('[data-skills-missing]').text()).toContain('Switch to the workspace named in this link')
     expect(titles(wrapper)).toEqual([])
     expect(apiGet.mock.calls.some(([url]) => String(url).startsWith('/api/memory/proposals'))).toBe(false)
+  })
+
+  it('keeps a bound proposal inert when its workspace only matches the startup default', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/care-report')) return carePayload('personal')
+      if (url === '/api/workspaces') return { active: 'personal', workspaces: [{ name: 'personal' }] }
+      return { ...listOf([item('a')]), workspace: 'personal' }
+    })
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'personal'
+    const wrapper = await mountPanel('/memory/queue?workspace=personal&proposal=Workspace/Proposals/a.md', false)
+    press('a')
+    press('d')
+    await flushPromises()
+    expect(titles(wrapper)).toEqual([])
+    expect(apiGet.mock.calls.some(([url]) => String(url).startsWith('/api/memory/proposals'))).toBe(false)
+    expect(startFileDiscussion).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+
+    projects.workspaceRegistryStatus = 'error'
+    await flushPromises()
+    await button(wrapper, 'Retry workspace lookup').trigger('click')
+    await flushPromises()
+    expect(detailTitle(wrapper)).toBe('Suggestion a')
+    expect(wrapper.router.currentRoute.value.query.workspace).toBe('personal')
   })
 
   it('keeps a bound proposal through the matching switch, then forgets it on an unrelated switch', async () => {
@@ -345,12 +377,12 @@ describe('MemorySkillsPanel', () => {
 
     const projects = useProjectStore()
     const bound = wrapper.router.currentRoute.value.fullPath
-    projects.activeWorkspace = 'other'
+    await projects.switchWorkspace('other', { transition: false })
     await flushPromises()
     expect(detailTitle(wrapper)).toBe('Proposal in other')
     expect(wrapper.router.currentRoute.value.fullPath).toBe(bound)
 
-    projects.activeWorkspace = 'next'
+    await projects.switchWorkspace('next', { transition: false })
     await flushPromises()
     expect(wrapper.router.currentRoute.value.query).toEqual({ section: 'skills', source: 'care' })
     expect(wrapper.router.currentRoute.value.hash).toBe('#top')
@@ -380,6 +412,30 @@ describe('MemorySkillsPanel', () => {
     resolveSkills!(listOf([item('a')]))
     await flushPromises()
     expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it('cancels a bound rejection if workspace authority is lost during its preflight', async () => {
+    serve(listOf([item('a')]))
+    const wrapper = await mountPanel('/memory/queue?workspace=work&proposal=Workspace/Proposals/a.md')
+    serveDeferredSkills()
+    await button(wrapper, 'Reject: Suggestion a').trigger('click')
+    const finish = resolveSkills!
+
+    const projects = useProjectStore()
+    projects.workspaceRegistryStatus = 'loading'
+    await flushPromises()
+    expect(wrapper.get('[data-skills-scope]').text()).toContain('Checking the workspace')
+    expect(titles(wrapper)).toEqual([])
+
+    serve(listOf([item('a')]))
+    projects.workspaceRegistryStatus = 'ready'
+    await flushPromises()
+    finish(listOf([item('a')]))
+    await flushPromises()
+
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(wrapper.router.currentRoute.value.query.workspace).toBe('work')
+    expect(detailTitle(wrapper)).toBe('Suggestion a')
   })
 
   it('does not authorize an old rejection from a newly selected workspace', async () => {
@@ -493,7 +549,7 @@ describe('MemorySkillsPanel', () => {
     const wrapper = await mountPanel('/memory/skills?proposal=Workspace/Proposals/gone.md')
     expect(wrapper.find('[data-skills-missing]').exists()).toBe(true)
     serve({ ...listOf([item('z')]), workspace: 'other' })
-    useProjectStore().activeWorkspace = 'other'
+    await useProjectStore().switchWorkspace('other', { transition: false })
     await flushPromises()
     expect(wrapper.find('[data-skills-missing]').exists()).toBe(false)
     expect(wrapper.router.currentRoute.value.query.proposal).toBeUndefined()

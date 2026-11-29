@@ -73,7 +73,12 @@ test.describe('Memory › Skills', () => {
     await isolate(page, `memory-skills-${testInfo.workerIndex}`)
   })
 
-  test('a workspace-bound proposal opens only after switching to its named workspace', async ({ page }) => {
+  test('a workspace-bound proposal opens only after switching to its named workspace',
+    ({ page }) => checkBoundProposalSwitch(page, false))
+  test('a workspace-bound proposal stays bound when projects startup fails before the registry',
+    ({ page }) => checkBoundProposalSwitch(page, true))
+
+  async function checkBoundProposalSwitch(page: Page, siblingFails: boolean) {
     const reads: string[] = []
     const writes: string[] = []
     // Let the bound pane mount before startup resolves the active workspace.
@@ -83,6 +88,9 @@ test.describe('Memory › Skills', () => {
       await heldWorkspaces
       await route.continue()
     })
+    if (siblingFails) {
+      await page.route('**/api/projects', route => route.fulfill({ status: 503, json: { error: 'Synthetic startup error' } }))
+    }
     await page.route('**/api/memory/proposals?*', async route => {
       const search = new URL(route.request().url()).searchParams
       const workspace = search.get('workspace')!
@@ -102,7 +110,16 @@ test.describe('Memory › Skills', () => {
     })
     const link = `/memory/queue?section=skills&workspace=beta&proposal=${encodeURIComponent(FIRST.path)}&source=care#top`
     try {
-      await boot(page, link, '[data-skills-missing]')
+      await boot(page, link, '[data-skills-scope], [data-skills-missing]')
+      if (siblingFails) {
+        // Wait for fetchAll's finally while the authoritative registry is still held.
+        await page.waitForFunction(() => {
+          const root = document.querySelector('#app') as (Element & {
+            __vue_app__?: { config: { globalProperties: { $pinia?: { state: { value: { projects?: { bootstrapped?: boolean } } } } } } }
+          }) | null
+          return root?.__vue_app__?.config.globalProperties.$pinia?.state.value.projects?.bootstrapped === true
+        })
+      }
       expect(reads).toEqual([])
     } finally {
       releaseWorkspaces()
@@ -134,6 +151,49 @@ test.describe('Memory › Skills', () => {
     await expect(page).toHaveURL(new URL('/memory/queue?section=skills&source=care#top', page.url()).href)
     expect(reads.slice(matchedReads)).toContain('alpha:list')
     expect(reads).not.toContain(`alpha:${FIRST.path}`)
+    expect(writes).toEqual([])
+  }
+
+  test('the startup default cannot authorize a personal-bound proposal before the registry', async ({ page }) => {
+    const reads: string[] = []
+    const writes: string[] = []
+    let releaseWorkspaces!: () => void
+    const heldWorkspaces = new Promise<void>(resolve => { releaseWorkspaces = resolve })
+    await page.route('**/api/workspaces', async route => {
+      await heldWorkspaces
+      await route.continue()
+    })
+    await page.route('**/api/memory/proposals?*', async route => {
+      const search = new URL(route.request().url()).searchParams
+      const workspace = search.get('workspace')
+      reads.push(`${workspace}:${search.get('path') ?? 'list'}`)
+      const item = { ...FIRST, title: 'Provisional personal proposal' }
+      await route.fulfill({ json: search.has('path') ? { workspace, item } : {
+        workspace, found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: true,
+      } })
+    })
+    page.on('request', request => {
+      if (request.method() === 'POST' &&
+          /\/api\/(?:memory\/proposal-decision|workspace-file|projects\/[^/]+\/chats)$/.test(new URL(request.url()).pathname)) {
+        writes.push(request.url())
+      }
+    })
+    const link = `/memory/queue?workspace=personal&proposal=${encodeURIComponent(FIRST.path)}#top`
+    try {
+      await boot(page, link, '[data-skills-scope], #msk-detail-title')
+      await page.keyboard.press('a')
+      await page.keyboard.press('d')
+      expect(reads).toEqual([])
+      await expect(detailTitle(page)).toHaveCount(0)
+      await expect(page.getByRole('button', { name: /Approve in a chat:|Reject:/ })).toHaveCount(0)
+      expect(writes).toEqual([])
+    } finally {
+      releaseWorkspaces()
+    }
+    await expect(activeWorkspaceButton(page)).toContainText('Alpha')
+    await expect(page.locator('[data-skills-missing]')).toBeVisible()
+    await expect(page).toHaveURL(new URL(link, page.url()).href)
+    expect(reads).toEqual([])
     expect(writes).toEqual([])
   })
 

@@ -33,14 +33,16 @@ vi.mock('../../lib/api', () => ({
 async function mountSidebar(
   mode: 'chat' | 'memory' = 'memory',
   extra: { collapsed?: boolean } = {},
+  path = '/',
 ) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' } },
+      { path: '/memory/:section?', component: { template: '<div />' } },
     ],
   })
-  await router.push('/')
+  await router.push(path)
   await router.isReady()
   return mount(ProjectSidebar, {
     attachTo: document.body,
@@ -394,6 +396,23 @@ describe('ProjectSidebar memory section', () => {
     expect(row.get('.memory-nav-count').text()).toBe('5')
     expect(row.attributes('aria-label')).toBe('Queue, 5 waiting')
     apiGet.mockResolvedValue({ rows: [] })
+  })
+
+  it('pauses its proposal read on a bound link until the active workspace is verified', async () => {
+    const projects = useProjectStore()
+    projects.bootstrapped = true
+    const wrapper = await mountSidebar('memory', {}, '/memory/queue?workspace=personal&proposal=Workspace/Proposals/a.md')
+    const proposalReads = () => apiGet.mock.calls.map(([path]) => path).filter(path => String(path).startsWith('/api/memory/proposals'))
+    expect(proposalReads()).toEqual([])
+
+    projects.workspaceRegistryStatus = 'error'
+    await nextTick()
+    expect(proposalReads()).toEqual([])
+
+    projects.workspaceRegistryStatus = 'ready'
+    await nextTick()
+    expect(proposalReads()).toEqual(['/api/memory/proposals?workspace=personal'])
+    wrapper.unmount()
   })
 
   it('does not present a partial or another workspace’s count as the queue total', async () => {

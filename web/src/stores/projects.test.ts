@@ -7643,6 +7643,32 @@ describe('deep-link chat navigation', () => {
     stop()
   })
 
+  test('workspace scope follows the successful registry and distinguishes an explicit switch', async () => {
+    const store = useProjectStore()
+    store.bootstrapped = true
+    expect(store.activeWorkspace).toBe('personal')
+    expect(store.workspaceScopeReady).toBe(false)
+
+    apiGet.mockRejectedValueOnce(new Error('registry unavailable'))
+    await expect(store.fetchWorkspaces()).rejects.toThrow('registry unavailable')
+    expect(store.workspaceScopeReady).toBe(false)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    const retry = deferred<unknown>()
+    apiGet.mockReturnValueOnce(retry.promise)
+    const loading = store.fetchWorkspaces()
+    expect(store.workspaceScopeReady).toBe(false)
+    retry.resolve({ workspaces: [{ name: 'work' }, { name: 'other' }], active: 'work' })
+    await loading
+    expect(store.activeWorkspace).toBe('work')
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    await store.switchWorkspace('other', { transition: false })
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toEqual({ workspace: 'other' })
+  })
+
   test.each([true, false])('event (rename=%s) fences a blocked read throughout the debounce', async rename => {
     const store = useProjectStore()
     apiGet.mockResolvedValueOnce({ workspaces: [{ name: 'personal' }] })
