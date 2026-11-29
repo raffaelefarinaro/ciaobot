@@ -29,7 +29,6 @@ import {
   shellTitle,
   type ShellCard,
 } from '../lib/shellCard'
-import { runningWorkFrom, type RunningWork, type WorkCard } from '../lib/runningWork'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -1174,36 +1173,6 @@ export const useProjectStore = defineStore('projects', () => {
   function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
   function deniedToolUseIdsFor(chatId: string): string[] { return deniedToolUseIds.value[chatId] || [] }
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
-
-  /**
-   * Named tool calls during a foreground turn, plus tracked background work.
-   * History alone cannot prove subagent liveness.
-   */
-  function runningWorkFor(chatId: string): RunningWork {
-    const live: WorkCard[] = []
-    for (const entry of streamingTimeline.value[chatId] || []) {
-      if (entry.kind === 'subagent') live.push({ kind: 'subagent', card: entry.card, started_at: entry.started_at })
-      else if (entry.kind === 'shell') live.push({ kind: 'shell', card: entry.card, started_at: entry.started_at })
-    }
-    const history: WorkCard[] = []
-    for (const message of messagesFor(chatId)) {
-      if (message.shell) history.push({ kind: 'shell', card: message.shell })
-    }
-    const work = runningWorkFrom(live, history)
-    const foreground = isChatStreaming(chatId) && !isChatWakeStreaming(chatId)
-    // Synthetic child nodes can coexist with a named call that later claims the same round.
-    work.agents = foreground ? work.agents.filter(row =>
-      !row.tool_use_id.startsWith('child:') && !row.tool_use_id.startsWith('child-round:'),
-    ) : []
-    const anonymous = chatRunningAgents(chatId) - work.agents.length
-    for (let index = 0; index < anonymous; index++) {
-      work.agents.push({ tool_use_id: `live-agent-${index}`, label: 'Subagent', detail: '' })
-    }
-    // A shell card can still read running after the engine lost the shell (a restart, a closed
-    // session): the engine's count decides whether any shell runs, the cards only name them.
-    if (work.shells.length && chatRunningShells(chatId) === 0) return { ...work, shells: [] }
-    return work
-  }
 
   /** The chat open beside the active one in ChatLayout's split, or null. Live viewing state only:
    *  ChatLayout owns when it is shown and where the choice is remembered (lib/chatSplit.ts). */
@@ -7297,7 +7266,7 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
     streamingTextFor, streamingThinkingFor, queuedFor, timelineFor,
-    deniedToolUseIdsFor, streamStartedAtFor, runningWorkFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
+    deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,

@@ -71,7 +71,7 @@ import { computed } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import type { WorkspaceAccent } from '../lib/workspaceColors'
-import { runningShellsLabel } from '../lib/runningWork'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import ActivityGlyph from './ActivityGlyph.vue'
 import ScheduleGlyph from './ScheduleGlyph.vue'
 

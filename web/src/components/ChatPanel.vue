@@ -1481,6 +1481,7 @@ import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
+import { composerRunningWork } from '../lib/composerRunningWork'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
@@ -2265,7 +2266,7 @@ function compactContext() {
 
 // What the chat is running now (its agents and background shells). Shown beside Send
 // whenever something runs, streaming or not, so a background shell keeps its place.
-const runningWork = computed(() => (props.chatId ? store.runningWorkFor(props.chatId) : NO_RUNNING_WORK))
+const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
 const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0)
 
 watch(
