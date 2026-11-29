@@ -430,12 +430,15 @@ async def test_stats_reads_origins_written_by_real_turn_admission(tmp_path: Path
     assert len(facts.person_sent_at) == (1 if origin in {"schedule", "loop", "webhook"} else 0)
 
 
-async def test_real_automation_dispatches_feed_workspace_stats(tmp_path: Path) -> None:
+async def test_real_automation_dispatches_feed_workspace_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from ciao.schedules import ScheduleEntry
     from ciao.webhook_dispatch import dispatch_receipt
     from ciao.webhooks import WebhookReceiver, WebhookStore, _RateWindow
     from tests.test_turn_origin import _result
 
+    monkeypatch.setattr("ciao.web.chat_service._now_iso", lambda: "2026-11-09T12:00:00Z")
     config, pcm = _engine(tmp_path, ("work", "home"))
     project = pcm.create_project("automation", workspace="work")
 
@@ -473,7 +476,7 @@ async def test_real_automation_dispatches_feed_workspace_stats(tmp_path: Path) -
     assert launched is not None and launched.status == "launched"
     assert replayed is not None and replayed.status == "launched"
 
-    now = datetime.now(UTC) + timedelta(seconds=1)
+    now = datetime(2026, 11, 9, 13, tzinfo=UTC)
     work = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "work"), "today", now=now, tz=UTC)
     home = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "home"), "today", now=now, tz=UTC)
     assert work["totals"]["chats_opened"] == 2
