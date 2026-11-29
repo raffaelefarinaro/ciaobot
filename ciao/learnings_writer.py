@@ -1,6 +1,7 @@
 """The one writer of `Workspace/Learnings.md`.
 
-Reusable lessons are recorded directly through :func:`append_learning` (`ciao memory learn`).
+Legacy Learnings file utilities. The application no longer calls
+:func:`append_learning`; the old CLI and MCP operation refuse writes.
 The record model, parser and renderer live in :mod:`ciao.learning_records`; this
 module decides which entry a sighting belongs to, validates the path, and writes
 the file atomically under the file lock.

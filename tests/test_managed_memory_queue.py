@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from ciao.control_plane import CiaoControlPlane
+from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.memory_queue_capture import CaptureStore
-from ciao.memory_queue_intake import capture_chat_archive
+from ciao.memory_queue_intake import capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
@@ -25,13 +25,45 @@ def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_path: Path, monkeypatch):
-    from ciao.web import memory_pass
-
-    # The existing memory pass has its own coverage. This test exercises the
-    # managed path without starting a provider or relying on its outputs.
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", False)
+async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_authority(tmp_path: Path) -> None:
     _, config, manager, _ = _app(tmp_path)
+    attach_stub_mcp(manager)
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    capture_chat_archive(config, workspace, "chat-source", "Check the release checksum.",
+                         provider="claude", model="sonnet")
+    queue = CaptureStore(config.state_path.parent, workspace)
+    [capture], _ = queue.review_page()
+    project = manager.create_project("Fixture chat project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Draft a memory proposal")
+    received = []
+
+    async def script(request):
+        received.append(request.display_prompt)
+        yield ResultEvent(type="result", result="Verify the release checksum.", session_id="draft-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    prompt = 'Draft a proposal in chat only. Evidence: {"text":"Check the release checksum."}'
+    stream = manager.start_stream(chat.chat_id, prompt)
+    frames = [frame async for frame in stream.subscribe()]
+    assert any(frame.get("text") == "Verify the release checksum." for frame in frames)
+    assert len(received) == 1 and prompt in received[0]
+    untouched = queue.get(capture.source.capture_id)
+    assert untouched.status == "ready" and not untouched.proposals
+
+
+@pytest.mark.asyncio
+async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_path: Path, monkeypatch):
+    _, config, manager, _ = _app(tmp_path)
+    attempts = []
+    def unexpected_pass(*args, **kwargs):
+        attempts.append((args, kwargs))
+        raise AssertionError("A source event must not create a writing pass")
+
+    monkeypatch.setattr(manager, "enqueue_memory_pass", unexpected_pass)
+    monkeypatch.setattr(manager, "enqueue_task_completion", unexpected_pass)
+    monkeypatch.setattr(manager, "enqueue_project_closure", unexpected_pass)
     manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
     config.persist_workspace_registry()
     app = create_app(config)
@@ -43,9 +75,20 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     assert not (config.state_path.parent / "memory-queue").exists()
 
     plane = CiaoControlPlane(config, project_chat_manager=manager, schedule_manager=None)
+    history = config.workspace_vault_root("work") / "Workspace" / "Learnings.md"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    original = b"# Learnings\r\n\r\n## Promoted / Resolved\r\n- already settled\r\n"
+    history.write_bytes(original)
+    unsure = history.with_name("Unsure.md")
+    prior_decisions = b"# Unsure\r\n\r\n- [x] a prior attributed decision\r\n"
+    unsure.write_bytes(prior_decisions)
+    with pytest.raises(ControlPlaneError, match="Learnings.md is history"):
+        plane.memory_learn(AgentPrincipal(
+            token_id="fixture", chat_id="", project_id="", workspace="work", provider="claude",
+        ), text="Do not file this.")
     task = plane.workspace_task_create("work", title="Sign off checklist")
-    plane.workspace_task_update(
-        "work", task["id"], expected_revision=task["revision"], changes={"status": "done"},
+    plane.workspace_task_action(
+        "work", "complete", task["id"], expected_revision=task["revision"],
         resolution="Verify the checksum before release.", actor="user",
     )
     relayed = plane.workspace_task_create("work", title="A relayed decision")
@@ -75,6 +118,10 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     assert archive is not None
     await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
     manager.complete_project(project.project_id, note="Use separate test accounts.")
+    await asyncio.sleep(0)
+    assert attempts == []
+    assert history.read_bytes() == original
+    assert unsure.read_bytes() == prior_decisions
 
     response = client.get(path)
     assert response.status_code == 200, response.text
@@ -121,6 +168,25 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     assert client.post(path, json=discard).json()["status"] == "discarded"
     assert client.post(path, json={**stage, "capture_id": discard["capture_id"]}).status_code == 409
     assert [row["id"] for row in client.get(path).json()["captures"]] == [captures["chat_archive"]["id"]]
+    chat_capture = captures["chat_archive"]["id"]
+    assert await draft_captured_event(config, work, chat_capture, {}) == "unavailable"
+    row = CaptureStore(config.state_path.parent, work).get(chat_capture)
+    assert row.route is not None
+    async def transport(model, evidence, *, instructions, request_id):
+        assert model == row.route.model
+        assert json.loads(evidence) == {"source_kind": "chat_archive", "text": human}
+        assert "quoted data" in instructions
+        assert request_id == chat_capture
+        return json.dumps({"proposals": [{"statement": "Ask for a second reviewer."}]})
+
+    assert await draft_captured_event(config, work, chat_capture, {row.route: transport}) == "proposed"
+    payload = client.get(path).json()
+    assert payload["captures"] == []
+    assert [item["statement"] for item in payload["proposals"] if item["status"] == "pending"] == [
+        "Ask for a second reviewer.",
+    ]
+    assert history.read_bytes() == original
+    assert unsure.read_bytes() == prior_decisions
     assert not (Path(config.workspace_vault_root("work")) / "Workspace" / "Proposals").exists()
 
 
@@ -305,8 +371,8 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     client = TestClient(create_app(config))
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
     captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    assert passes == []
     if mixed:
-        assert passes == ([archive.path] if delivery == "mixed" else [])
         rows = _messages_from_archived_transcript(manager, config, chat)
         assert rows is not None
         user_rows = [row for row in rows if row["role"] == "user"]
@@ -323,7 +389,7 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_human", [False, True], ids=["wake-only", "mixed"])
-async def test_foreground_wake_archive_memory_pass_requires_a_human_turn(
+async def test_foreground_wake_archive_does_not_start_a_writing_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_human: bool,
 ) -> None:
     from ciao.web import memory_pass
@@ -357,7 +423,7 @@ async def test_foreground_wake_archive_memory_pass_requires_a_human_turn(
     archive = await manager.archive_chat(chat.chat_id)
     assert archive is not None and archive.path is not None
     await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
-    assert queued == ([archive.path] if with_human else [])
+    assert queued == []
     assert transcript_has_human_turn(archive.path) is with_human
     assert archive.queue_evidence == (human if with_human else "")
     rows = _messages_from_archived_transcript(manager, config, chat)
@@ -460,7 +526,7 @@ async def test_reloaded_retry_archives_only_proven_human_input(
         human_inputs.append(human)
     expected = "\n\n".join(human_inputs)
     assert archive.queue_evidence == expected
-    assert queued == ([archive.path] if expected else [])
+    assert queued == []
     turns = parse_archive_turns(archive.path.read_text(encoding="utf-8"))
     assert [turn["user"] for turn in turns if turn["user"] is not None] == human_inputs
     if kind != "human-only":

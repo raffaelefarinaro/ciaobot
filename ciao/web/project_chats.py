@@ -2606,9 +2606,9 @@ class ProjectChatManager:
                 f"Your task is to onboard the user and adapt this existing folder into the current Ciaobot vault layout:\n"
                 f"1. **Inventory first**: Scan the vault and report its top-level files and folders, separating user notes from Ciaobot-managed files (`.env`, `.runtime/`, `.claude/`, `AGENTS.md`). Do not assume an unfamiliar folder is disposable. {known_state}\n"
                 f"2. **Current structure**: The required vault roots are `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. `Workspace/` is for cross-project learnings, the Unsure list and proposal files. Entity folders such as `People/`, `Ideas/`, `Resources/`, `Places/`, and `Documents/` are created only when useful. `Templates/` and `personal/`/`work/` are not required by the current layout. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
-                f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, people under `People/`, and reusable cross-project lessons under `Workspace/Learnings.md`. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
+                f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, and people under `People/`. Leave `Workspace/Learnings.md` and old review records intact as history. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
                 f"4. **Core-file hygiene**: Preserve an existing `MEMORY.md`; create it only if missing. Preserve the existing `AGENTS.md` and add any missing bounded regions without replacing user instructions: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
-                f"5. **Initial memory curation**: {memory_admission} {interview} Then run an initial curation in this chat: search for duplicates and put reusable lessons in `Workspace/Learnings.md`. Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory.\n"
+                f"5. **Initial memory curation**: {memory_admission} {interview} Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
                 f"6. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"7. **Starting knowledge**: {starting_knowledge}\n"
                 f"8. **Verify**: After the curation, run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available. Report what was created, moved, left untouched, and any unresolved findings.\n"
@@ -2635,7 +2635,7 @@ class ProjectChatManager:
                 f"1. **Current structure**: Use `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. Create `Workspace/`, `People/`, `Ideas/`, `Resources/`, `Places/`, or `Documents/` only when the user's confirmed knowledge needs them. Do not create `personal/`, `work/`, or `Templates/` as required directories. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
                 f"2. **Core files**: Setup has already seeded the workspace-level `AGENTS.md` and the vault-level `MEMORY.md`, `INDEX.md`, and General project. Preserve them and add only missing content. `AGENTS.md` must contain both bounded regions with their exact fenced markers: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
                 f"3. **Known state first**: {known_state}\n"
-                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Then route confirmed facts correctly: identity/style to the `ciao:profile` region, cross-project preferences/environment to `ciao:memory`, and reusable lessons to `Workspace/Learnings.md`.\n"
+                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Route confirmed identity/style to the `ciao:profile` region and cross-project preferences/environment to `ciao:memory`. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
                 f"5. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"6. **Starting knowledge**: {starting_knowledge}\n"
                 f"7. **Verify**: Run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available, then report the resulting structure.\n"
@@ -4046,16 +4046,14 @@ class ProjectChatManager:
         ``projects/completed/<stem>/``. Before the move, the canonical project
         document receives a closure section (outcome plus the optional note).
         After the move, ``status: active`` in that document's frontmatter is
-        rewritten to ``status: completed``. Chats are archived by the removal,
-        which queues their memory passes; this method then queues one
-        project-closure pass behind them.
+        rewritten to ``status: completed``. The removal archives the chats;
+        eligible human evidence and the closure note go to the Memory Queue.
 
         ``outcome`` is ``completed`` or ``stopped``. ``note`` may be empty.
         Open tasks are not completed.
 
         Returns a dict with ``ok``, ``vault_moved`` (bool), ``vault_folder``
-        (str | None), ``outcome``, and ``memory_pass`` (the pass chat id, or
-        None when there is no vault folder).
+        (str | None), ``outcome``, and the retired ``memory_pass`` field (null).
         """
         if project_id == _CC_CLI_PROJECT_ID:
             raise ValueError("The Claude Code CLI project cannot be completed.")
@@ -4076,7 +4074,6 @@ class ProjectChatManager:
         vault_folder = project.vault_folder or None
         workspace = project.workspace
         queue_workspace = self._config.workspace(workspace)
-        project_name = project.name
         recorded_at = datetime.now(UTC).isoformat()
 
         if vault_folder and self._is_known_workspace(project.workspace):
@@ -4126,8 +4123,7 @@ class ProjectChatManager:
                         break
                 vault_moved = True
 
-        # The closure pass runs on the model of the project's last-active
-        # chat, the same Automatic rule as every other memory pass.
+        # Snapshot the last active chat's model route before removing the chats.
         project_chats = [c for c in self._chats.values() if c.project_id == project_id]
         last_chat = max(
             project_chats,
@@ -4139,7 +4135,6 @@ class ProjectChatManager:
         # Use the internal remover: by this point the vault entry has been
         # moved (or was already absent), so the public delete_project guard
         # against vault-backed deletion would either misfire or block us.
-        # Archiving the chats queues their memory passes first.
         self._remove_project(project_id, capture_archives=not project.is_system)
         if not project.is_system:
             from ciao.memory_queue_intake import capture_event
@@ -4148,23 +4143,12 @@ class ProjectChatManager:
                 self._config, queue_workspace, "project_closure", project_id, recorded_at, note,
                 provider=last_chat.provider if last_chat else "", source_model=last_chat.model if last_chat else "",
             )
-        memory_pass_id: str | None = None
-        if vault_folder and self._is_known_workspace(workspace):
-            memory_pass_id = self.enqueue_project_closure(
-                workspace=workspace,
-                vault_folder=vault_folder,
-                project_name=project_name,
-                outcome=outcome,
-                note=note,
-                recorded_at=recorded_at,
-                source=last_chat,
-            )
         return {
             "ok": True,
             "vault_moved": vault_moved,
             "vault_folder": vault_folder,
             "outcome": outcome,
-            "memory_pass": memory_pass_id,
+            "memory_pass": None,
         }
 
     def list_completed_projects(self, workspace: str | None = None) -> list[dict]:
@@ -5693,8 +5677,7 @@ class ProjectChatManager:
 
     # ── Memory pass ──────────────────────────────────────────────────────
     #
-    # Thin seams over ``self._memory_pass`` so the archive pipeline and main.py
-    # talk to the manager, not to the collaborator directly.
+    # Thin seams over ``self._memory_pass`` for legacy chat state and history.
 
     def enqueue_memory_pass(
         self,
@@ -5916,39 +5899,10 @@ class ProjectChatManager:
         outcome: ArchiveOutcome,
         chat_meta: ChatInfo | None,
         project_meta: ProjectInfo | None,
-        focus: dict[str, str] | None = None,
     ) -> None:
         await self._archive_pipeline_for().run_archive_postprocess(
-            chat_id, outcome, chat_meta, project_meta, focus
+            chat_id, outcome, chat_meta, project_meta
         )
-
-    def capture_for_enqueue(
-        self,
-        chat_id: str,
-        path: Path,
-        turn_count: int,
-        workspace: str,
-        focus: dict[str, str] | None,
-    ) -> None:
-        """Write the capture for a pass enqueued on an already-archived chat (#3239-c3b).
-
-        The approved-task path enqueues directly for a chat archived earlier, so no
-        archive runs the capture for it. Reuses the archive's ``_capture_archive``
-        unchanged; best-effort, so it never fails the approval or the enqueue.
-        """
-        try:
-            vault_root = self._workspace_vault_root(workspace)
-        except Exception:  # noqa: BLE001 — the approval already succeeded
-            logger.exception("Failed to resolve the vault for the capture of %s", chat_id)
-            return
-        self._archive_pipeline_for()._capture_archive(
-            chat_id,
-            ArchiveOutcome(path=path, turn_count=turn_count),
-            workspace,
-            vault_root,
-            focus,
-        )
-
 
     def _make_archive_index_operation(
         self, outcome: ArchiveOutcome

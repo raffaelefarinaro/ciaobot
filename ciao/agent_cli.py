@@ -241,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--action", required=True, choices=["add", "replace", "remove"])
     update.add_argument("--entry", default="", help="New text for add/replace.")
     update.add_argument("--match", default="", help="Existing entry text for replace/remove.")
-    learn = memory.add_parser("learn", help="Record one reusable lesson in Workspace/Learnings.md.")
+    learn = memory.add_parser("learn", help="Retired. Draft reusable lessons in Memory → Queue.")
     learn.add_argument("--text-file", required=True, help="File holding the lesson, one line.")
     learn.add_argument("--source", default="", help="Chat or archive id the lesson came from.")
     learn.add_argument("--request", default="", help="User-request id, for a memory instruction with no archived turn.")

@@ -2,7 +2,7 @@
 
 ## Inputs
 - The workspace guide `AGENTS.md` (the file holding the `ciao:memory` region), body only, outside the fenced regions.
-- `<vault>/Workspace/Learnings.md` for x3-or-more entries; `unsure-and-proposals.md` in this folder for the proposal file format.
+- `unsure-and-proposals.md` in this folder for the proposal file format.
 
 ## Procedure
 Review the guide file's body (AGENTS.md), outside the fenced `ciao:memory` and `ciao:profile` regions, for the things `memory-audit` cannot judge on shape alone. The body is the workspace's standing contract with every session, so a wrong claim there is asserted before the operator has said a word.
@@ -14,7 +14,6 @@ Look for:
 - Misplacement. Apply three tests to any entry that reads like a fact or an instruction. Is it a thing or an instruction? An entity (a person, a system, an automation, a tool) belongs on a vault page, not in the guide body. Does a vault page already say it? Search before keeping it. Where would it fire? A gotcha that only matters inside one workflow belongs in that workflow's skill. Write a `guide-edit` proposal proposing the move, and keep only standing instructions that must load every turn.
 - State versus event. If a durable default or owner changed, propose the exact replacement and cite the source. A one-off event, delivery or status belongs in the work record; do not create a review item just to record it.
 - Duplicates of the core prompt or a tool's own docs. A guide section that only restates what the Ciaobot core prompt or an MCP/tool's own instructions already carry should be proposed for removal, since the guide is for the workspace-specific delta. Check that the other source actually carries it before proposing.
-- Standing instructions that were never promoted. A learning that recurs (x3+) is a routing priority. Write a `guide-edit` proposal naming `AGENTS.md` as the target. If the body already states it, file nothing.
 - Drift and bloat. Propose a verified correction or removal when a stale path or superseded rule would mislead a future turn. If a more specific file already covers the rule, cite it in the proposal.
 
 ## Done when

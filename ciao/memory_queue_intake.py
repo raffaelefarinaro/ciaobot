@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.insights import resolve_insights_model
-from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceKind, SourceRef
+from ciao.memory_queue_capture import (
+    CaptureStore,
+    ExtractionStatus,
+    ModelRoute,
+    SourceKind,
+    SourceRef,
+    VerifiedTransport,
+    run_extraction,
+)
 from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current
 
 logger = logging.getLogger(__name__)
@@ -59,6 +67,28 @@ def capture_chat_archive(
     if evidence:
         capture_event(config, workspace, "chat_archive", chat_id, chat_id, evidence,
                       chat_id=chat_id, provider=provider, source_model=model)
+
+
+async def draft_captured_event(
+    config: CiaoConfig,
+    workspace: WorkspaceConfig,
+    capture_id: str,
+    verified_transports: Mapping[ModelRoute, VerifiedTransport],
+) -> ExtractionStatus:
+    """Engine entry point for an exact captured event and code-verified routes.
+
+    Check current registration before opening the partition. Do not hold the
+    registry across a model call: the store binds the workspace lifetime and
+    handles concurrent claims, deletion and settlement for this capture.
+    """
+    import asyncio
+
+    def resolve_store() -> CaptureStore:
+        with registered_queue(config, workspace) as store:
+            return store
+
+    store = await asyncio.to_thread(resolve_store)
+    return await run_extraction(store, capture_id, verified_transports)
 
 
 def revoke_chat_capture(config: CiaoConfig, workspace: WorkspaceConfig, chat_id: str) -> None:

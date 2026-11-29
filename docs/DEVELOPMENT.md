@@ -801,7 +801,13 @@ yet. A busy registry or partition returns a retryable conflict before deleting
 the source. Redelivery, dispatch authorization and retry honor the tombstone. An
 already authorized transport request cannot be recalled, but its result cannot
 settle against the tombstone. Staged proposals and their decision/application
-audit are independent records. Existing attended memory passes still run.
+audit are independent records. The archive hook, task completion (including
+delegated-task approval), and project closure no longer enqueue the legacy
+writing pass. Old pass chats remain readable and cannot start new turns.
+`ciao memory learn` and its MCP equivalent return `learnings_retired`.
+`Workspace/Learnings.md` and legacy review records remain history. Packaged
+Care still honors existing Unsure decisions and maintains existing memory;
+it does not drain legacy queues or revisit old tasks or archives for admission.
 
 `run_extraction` requires an exact route in an engine-supplied transport
 registry. `unavailable` leaves the capture intact. A durable claim keeps the
@@ -824,7 +830,16 @@ endpoint accepted the exact model and sent no tools in a clean synthetic
 profile, but provider request-body configuration added tools to an otherwise
 identical call. No supported production profile has been verified to exclude
 those overlays and executable extensions while reusing installed authentication
-without sharing its database. Automatic extraction remains unavailable.
+without sharing its database. The engine-only `draft_captured_event` seam
+accepts a code-verified route registry for tests or a future integration.
+Production supplies no transport. Ordinary Care chats have general writing
+tools, so they are not given raw managed Queue evidence for automatic drafting.
+
+In Captured activity, **Draft in chat** opens a fresh, editable draft in the
+owning workspace's General project using its normal provider settings. Only
+the person sends it. The chat has ordinary permissions; its response neither
+stages nor applies a proposal. The person reviews the reply and uses **Draft
+proposal** to save the statement against the original evidence.
 
 Memory · Queue shows pending, dismissed, approved-unapplied and retained archived
 proposals grouped by source. The group ID identifies a workspace lifetime and
