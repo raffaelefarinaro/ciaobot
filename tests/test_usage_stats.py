@@ -360,6 +360,29 @@ def test_snapshot_sources_keeps_typed_turns_of_the_workspace(tmp_path: Path) -> 
     assert sources.project_names == {project.project_id: project.name}
 
 
+def test_automation_turns_contribute_to_workspace_usage(tmp_path: Path) -> None:
+    config, pcm = _engine(tmp_path, ("work", "home"))
+    project = pcm.create_project("work project", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="routine")
+    chat.created_at = "2026-11-09T08:00:00Z"
+    chat.schedule_id = "sched-123"
+    for index, origin in enumerate(("schedule", "loop", "webhook", "retry", "background_run")):
+        chat.user_turn_timings[str(index)] = {"sent_at": f"2026-11-09T{9 + index:02}:00:00Z"}
+        chat.user_turn_origin[str(index)] = origin
+        chat.user_turn_unattended[str(index)] = True
+    foreign = pcm.create_project("foreign", workspace="home")
+    pcm.create_chat(foreign.project_id, title="foreign")
+
+    sources = usage_stats.snapshot_sources(config, pcm, "work")
+    result = compute_usage_stats(sources, 7, now=NOW, tz=UTC)
+    assert result["totals"]["chats_opened"] == 1
+    assert result["totals"]["messages_sent"] == 3
+    assert result["today"]["projects_worked_on"] == 1
+    assert result["daily_messages"][-1]["count"] == 3
+    assert sum(result["hours"]) == 3
+    assert result["projects"] == [{"project_id": project.project_id, "name": project.name, "messages": 3}]
+
+
 def _client(config: CiaoConfig, pcm: ProjectChatManager):
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -489,7 +512,8 @@ def test_snapshot_sources_excludes_automation_helper_system_and_origin_turns(tmp
     others = []
     scheduled = pcm.create_chat(project.project_id, title="scheduled")
     scheduled.schedule_id = "s1"
-    others.append(scheduled)
+    scheduled.user_turn_timings["0"] = {"sent_at": sent}
+    scheduled.user_turn_origin["0"] = "schedule"
     for kind in ("memory_pass",):
         helper_chat = pcm.create_chat(project.project_id, title=kind)
         helper_chat.helper = {"kind": kind}
@@ -503,6 +527,8 @@ def test_snapshot_sources_excludes_automation_helper_system_and_origin_turns(tmp
     by_id = {c.chat_id: c for c in sources.chats}
     assert by_id[normal.chat_id].person is True
     assert len(by_id[normal.chat_id].person_sent_at) == 1
+    assert by_id[scheduled.chat_id].person is True
+    assert by_id[scheduled.chat_id].person_sent_at == (sent,)
     for chat in others:
         assert by_id[chat.chat_id].person is False
         assert by_id[chat.chat_id].person_sent_at == ()
