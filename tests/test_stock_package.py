@@ -4,6 +4,7 @@ import json
 import re
 import tomllib
 from fnmatch import fnmatchcase
+from hashlib import sha256
 from importlib import resources
 from pathlib import Path
 
@@ -486,6 +487,63 @@ def test_legacy_draft_prompt_contract(lifecycle_fields: dict, receipt: dict | No
     assert "leave both it and its pointer unchanged" in gate
     assert "delete an eligible pointer only once a matching, validated proposal exists" in drain
     assert "Re-check that the record is still eligible before removing its pointer" in drain
+
+
+@pytest.mark.parametrize(
+    ("case", "rule"),
+    [
+        ("ordinary decision", "ordinary `change:` receipt matches only that normalized change"),
+        ("partially settled by receipt", "match both `learning_id` and the normalized `finding`"),
+        ("partially settled in record", "Keep `applied` and `dismissed` findings out of review"),
+        ("separable pending evidence", "only the independently supported pending change and its own citations"),
+        ("unscoped receipt", "A same-skill receipt with missing or unresolved scope"),
+        ("unresolved legacy receipt", "`legacy:unresolved`"),
+        ("unreadable or inseparable evidence", "leave the original and pointer untouched; do not mark the record examined"),
+    ],
+)
+def test_legacy_skill_proposal_receipt_prompt_contract(case: str, rule: str) -> None:
+    # v1.10.0 stored one Markdown record per skill and JSONL receipts, written
+    # before the Markdown lifecycle changed. A proposal id alone cannot tell
+    # which of its findings the receipt decided.
+    proposal_id = sha256(b"work\0release-check").hexdigest()[:16]
+    linked = [
+        {"schema": 1, "workspace": "work", "learning_id": "11111111-1111-4111-8111-111111111111",
+         "finding": "Require a release manifest.", "state": "pending"},
+        {"schema": 1, "workspace": "work", "learning_id": "11111111-1111-4111-8111-111111111111",
+         "finding": "Verify the checksum separately.", "state": "pending"},
+    ]
+    change = "Require a manifest and verify the checksum."
+    receipt = {"text": "skill:release-check", "kind": "skill", "proposal_id": proposal_id,
+               "dismissed_at": "2026-10-01T10:00:00Z"}
+    if case == "ordinary decision":
+        linked.clear()
+        receipt["finding"] = "change:" + sha256(change.encode()).hexdigest()
+    elif case == "partially settled in record":
+        linked[0]["state"] = "dismissed"
+        receipt = None
+    elif case == "unresolved legacy receipt":
+        receipt["finding"] = "legacy:unresolved"
+    elif case != "unscoped receipt":
+        receipt.update({"learning_id": linked[0]["learning_id"], "finding": "REQUIRE a release manifest"})
+    origins = "\n".join(json.dumps(origin) for origin in linked)
+    evidence = "- `chat-12345678` turn 4: The checksum was skipped."
+    if case == "unreadable or inseparable evidence":
+        evidence = "- Both changes were discussed; no readable citation remains."
+    source = (
+        "---\nschema: 1\ntype: skill-proposal\nworkspace: work\nskill: release-check\n"
+        f"lifecycle: pending\n---\n\n## Proposed change\n\n{change}\n\n## Evidence\n\n{evidence}\n"
+    )
+    if linked:
+        source += f"\n## Origins\n\n```json\n{origins}\n```\n"
+    drain = _reference("drain-legacy-queues.md")
+    gate = drain.split("**Skill proposal receipts**", 1)[1].split("\n1. ", 1)[0]
+    assert rule in gate, (source, receipt)
+    assert "`skill:<name>`" in gate and "`proposal_id`" in gate and "`## Origins`" in gate
+    assert "Only findings explicitly `pending`" in gate
+    assert "A receipt that clearly names a different finding does not settle a pending sibling" in gate
+    assert "hold it out of `.care-drained-ids`" in gate
+    write_step = drain.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    assert "write a proposal file" in write_step and "Never approve or reject" in write_step
 
 
 @pytest.mark.parametrize(
