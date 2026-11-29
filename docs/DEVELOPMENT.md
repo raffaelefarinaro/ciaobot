@@ -619,6 +619,9 @@ exact revision matches. Linked evidence is unavailable to chat or provider
 dispatch. Staging rechecks the revision and clears the private locator. Discard
 or link revocation clears it, and retention clears expired locators after
 seven days. Opaque deduplication and human-authored decision receipts remain.
+A committed unlink or rename also prunes the revoked link’s private checkpoint
+paths, preserving other cursors and opaque receipts. A refused rename leaves
+the old registration and evidence intact. Maintenance retries interrupted cleanup.
 A linked finding does not authorize a write to either vault.
 
 ### Testing untrusted text guards

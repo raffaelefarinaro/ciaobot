@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 from collections.abc import Callable, Iterator
@@ -13,16 +14,23 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ciao.file_kernel import QueueLockError
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
-from ciao.memory_queue_capture import CaptureStore, ExternalCareSource, SourceRef, _atomic_replace, _open_private_file
+from ciao.memory_queue_capture import (
+    CaptureStore, ExternalCareSource, SourceRef, _atomic_replace, _discard_staging, _open_private_file,
+)
 from ciao.memory_queue_review import ReviewConflict
 from ciao.os_support.folder_io import fsync_directory, open_directory_nofollow, open_or_create_private_dir, read_all
 from ciao.shared_brain import MAX_BRAINS_PER_WORKSPACE
+from ciao.workspaces import active_registry_owner, registry_owner_scope
 
 if TYPE_CHECKING:
     from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
     from ciao.shared_brain_graph import Directory
     from ciao.shared_brain_review import EvidenceNote, ReviewPage, RootOpener
+    from ciao.workspaces import WorkspaceRegistryOwnership
+
+logger = logging.getLogger(__name__)
 
 
 def _revision(note: EvidenceNote) -> str:
@@ -32,11 +40,17 @@ def _revision(note: EvidenceNote) -> str:
 
 def _proof_key(runtime: Path, *, create: bool = False) -> bytes:
     """Private installation key, opened only under the workspace registry claim."""
+    if active_registry_owner(runtime) is None:
+        raise OSError("Linked Care proof access requires registry ownership.")
     with ExitStack() as files:
         parent = open_directory_nofollow(str(runtime.resolve()))
         files.callback(os.close, parent)
         directory, _ = open_or_create_private_dir(parent, "external-care", create=create)
         files.callback(os.close, directory)
+        if create:
+            # Only the registry owner may create a key. Its predecessor can
+            # leave this entry behind, but never an authoritative key there.
+            _discard_staging(directory)
         try:
             fd = _open_private_file(directory, "proof-key", os.O_RDONLY)
         except FileNotFoundError:
@@ -62,18 +76,45 @@ def _source_proof(
     return hmac.digest(key, json.dumps(payload).encode("ascii"), "sha256").hex()
 
 
-def revoke_removed_links(runtime: Path, previous: WorkspaceConfig, updated: WorkspaceConfig) -> None:
-    """Forget Queue locators before publishing an operator's link revocation."""
-    from ciao.shared_brain_review import enabled_links, rotation_key
+def _checkpoint(runtime: Path, workspace: WorkspaceConfig) -> Path:
+    scope = hashlib.sha256(workspace.lifetime_id.encode()).hexdigest()
+    return runtime / f"shared-brain-care-{scope}.json"
+
+
+def prune_care_checkpoint(config: CiaoConfig, workspace: WorkspaceConfig, keep: set[str]) -> None:
+    """Clear revoked checkpoint paths under the active registry claim."""
+    from ciao.shared_brain_review import ReviewRotation
+
+    runtime = Path(config.state_path).parent
+    path = _checkpoint(runtime, workspace)
+    if os.path.lexists(path):
+        registration = ConnectedRegistration.capture(runtime)
+        ReviewRotation(path, config=config, registration=registration).prune_links(keep)
+
+
+def revoke_removed_links(
+    config: CiaoConfig, owner: WorkspaceRegistryOwnership, previous: WorkspaceConfig, updated: WorkspaceConfig,
+) -> None:
+    """Scrub derived state after a committed link change or workspace rename."""
+    from ciao.shared_brain_review import enabled_links, registered_rotation_keys, rotation_key
 
     if not previous._lifetime_persisted:
         return
-    removed = (
-        {rotation_key(previous.name, link) for link in enabled_links(previous)}
-        - {rotation_key(updated.name, link) for link in enabled_links(updated)}
-    )
-    if removed:
-        CaptureStore(runtime, previous).revoke_external_links(removed)
+    keep = {rotation_key(updated.name, link) for link in enabled_links(updated)}
+    removed = registered_rotation_keys(previous) - keep
+    if not removed:
+        return
+    # The registry change already succeeded. Refuse reads against the old
+    # registration immediately; maintenance can retry an interrupted scrub.
+    with registry_owner_scope(owner):
+        try:
+            CaptureStore(Path(owner.key), previous).revoke_external_links(removed)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not clear revoked Queue locators (%s)", type(exc).__name__)
+        try:
+            prune_care_checkpoint(config, updated, keep)
+        except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError) as exc:
+            logger.warning("Could not clear revoked Care checkpoint paths (%s)", type(exc).__name__)
 
 
 @contextmanager
@@ -122,9 +163,8 @@ def capture_external_care(
     if not links or not still_current():
         return {}
     runtime = Path(config.state_path).parent
-    scope = hashlib.sha256(workspace.lifetime_id.encode()).hexdigest()
     registration = ConnectedRegistration.capture(runtime)
-    rotation = ReviewRotation(runtime / f"shared-brain-care-{scope}.json", config=config, registration=registration)
+    rotation = ReviewRotation(_checkpoint(runtime, workspace), config=config, registration=registration)
     keys = registered_rotation_keys(workspace)
     roots: dict[str, RootOpener] = {}
     pages: list[str] = []

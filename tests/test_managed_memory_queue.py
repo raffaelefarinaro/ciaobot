@@ -172,23 +172,122 @@ async def test_linked_care_revision_is_delivered_only_to_explicit_queue_review(
     assert not list(config.workspace_vault_root("work").glob("Memory - *.md"))
 
 
-def test_unlinking_revokes_linked_queue_locators_before_return(
-    tmp_path: Path,
+@pytest.mark.parametrize(("keep_other", "retry_cleanup"), [(False, False), (True, False), (False, True)])
+def test_unlinking_revokes_linked_queue_locators_and_pending_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_other: bool, retry_cleanup: bool,
+) -> None:
+    from ciao.file_kernel import QueueLockError
+    from ciao.memory_queue_maintenance import sweep_active_queues
+    from ciao.shared_brain_review import ReviewRotation, rotation_key
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    links = []
+    if keep_other:
+        other = brain.parent / "other"
+        other.mkdir()
+        (other / "other.md").write_text("Other link.", encoding="utf-8")
+        workspace.shared_brains.append(SharedBrainLink(
+            name="other", path=str(other), identity=f"folder:{other}", kind="folder",
+            directory_identity=approved_identity(other),
+        ))
+        config.persist_workspace_registry()
+        links.append({"name": "other", "path": str(other), "kind": "folder"})
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    row = next(row for row in store.review_page()[0]
+               if row.source.external is not None and row.source.external.path == "review.md")
+    (brain / "review.md").write_text("Changed note.", encoding="utf-8")
+
+    def refused_ack(*args, **kwargs):
+        raise OSError("synthetic ack failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ReviewRotation, "acknowledge", refused_ack)
+        assert _review_managed_queue(config, workspace, "pending", lambda: True)["external_care"] == "unavailable"
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    before = json.loads(checkpoint.read_bytes())
+    revoked = rotation_key(workspace.name, workspace.shared_brains[0])
+    assert "review.md" in before["links"][revoked]["pending"]["paths"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    settings = "/api/workspaces/work"
+    revision = client.get(settings + "/shared-brains").json()["revision"]
+    def temporarily_busy(*args, **kwargs):
+        raise QueueLockError("synthetic checkpoint lock contention")
+
+    with monkeypatch.context() as fault:
+        if retry_cleanup:
+            fault.setattr(ReviewRotation, "prune_links", temporarily_busy)
+        unlinked = client.patch(settings, json={"shared_brains": links, "shared_brains_if": revision})
+    assert unlinked.status_code == 200, unlinked.text
+    receipt = store.get(row.source.capture_id)
+    assert receipt.status == "discarded" and receipt.source.external is None
+    assert receipt.source.capture_id == row.source.capture_id
+    if retry_cleanup:
+        assert json.loads(checkpoint.read_bytes()) == before
+        sweep_active_queues(config)
+    after = json.loads(checkpoint.read_bytes())
+    assert after["links"] == {key: link for key, link in before["links"].items() if key != revoked}
+    assert after["receipts"] == before["receipts"]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_workspace_rename_only_scrubs_linked_evidence_after_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool,
 ) -> None:
     config, _, workspace, brain = _linked_care_world(tmp_path)
     (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
     assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
     store = CaptureStore(config.state_path.parent, workspace)
     [row], _ = store.review_page()
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    before = checkpoint.read_bytes()
+    registry = config.state_path.parent / "workspaces.json"
+    registry_before = registry.read_bytes()
+    if refused:
+        def refuse_after_registry(self, old, new):
+            assert config.workspace(new) is not None
+            assert registry.read_bytes() != registry_before
+            raise ValueError("synthetic schedule rename refusal")
+
+        monkeypatch.setattr(ScheduleStore, "rename_workspace", refuse_after_registry)
     client = TestClient(create_app(config))
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
-    settings = "/api/workspaces/work"
-    revision = client.get(settings + "/shared-brains").json()["revision"]
-    unlinked = client.patch(settings, json={"shared_brains": [], "shared_brains_if": revision})
-    assert unlinked.status_code == 200, unlinked.text
-    receipt = store.get(row.source.capture_id)
-    assert receipt.status == "discarded" and receipt.source.external is None
-    assert receipt.source.capture_id == row.source.capture_id
+    changed = client.patch("/api/workspaces/work", json={"name": "renamed"})
+    if refused:
+        assert changed.status_code == 400, changed.text
+        assert registry.read_bytes() == registry_before and checkpoint.read_bytes() == before
+        assert store.get(row.source.capture_id).source.external == row.source.external
+        review = client.post("/api/memory/managed-queue?workspace=work", json={
+            "action": "read_linked", "capture_id": row.source.capture_id,
+        })
+        assert review.json()["excerpt"] == "Sampled note."
+    else:
+        assert changed.status_code == 200, changed.text
+        assert store.get(row.source.capture_id).source.external is None
+        assert json.loads(checkpoint.read_bytes())["links"] == {}
+
+
+@pytest.mark.parametrize("symlink_staging", [False, True])
+def test_linked_care_recovers_abandoned_proof_key_staging_after_restart(
+    tmp_path: Path, symlink_staging: bool,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Sampled note.", encoding="utf-8")
+    proof_dir = config.state_path.parent / "external-care"
+    proof_dir.mkdir(mode=0o700)
+    staging = proof_dir / ".pending-write"
+    if symlink_staging:
+        staging.symlink_to(note)
+    else:
+        staging.write_bytes(b"incomplete initial key")
+        staging.chmod(0o600)
+    assert _review_managed_queue(config, workspace, "restart", lambda: True)["external_care"] == "completed"
+    assert not os.path.lexists(staging)
+    assert note.read_text() == "Sampled note."
+    assert len((proof_dir / "proof-key").read_bytes()) == 32
 
 
 @pytest.mark.parametrize("tampered", ["path", "revision"])

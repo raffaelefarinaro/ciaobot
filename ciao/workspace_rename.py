@@ -246,6 +246,9 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
     except Exception:
         _roll_back(config, projects, snapshot, move, owner)
         raise
+    from ciao.memory_queue_external_care import revoke_removed_links
+
+    revoke_removed_links(config, owner, existing, updated)
     if search_prefix is not None:
         # Derived state, pruned only once every reference write succeeded: a
         # pruning failure must not unwind a completed rename, and is logged

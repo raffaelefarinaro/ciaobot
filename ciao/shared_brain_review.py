@@ -550,6 +550,23 @@ class ReviewRotation:
             verify()
             return receipt
 
+    def prune_links(self, keep: set[str]) -> None:
+        """Forget revoked paths without changing other links or opaque receipts."""
+        with review_registry_guard(self._config, self._registration) as verify, self._lock, queue_lock(self._path):
+            state = self._load()
+            removed = state.links.keys() - keep
+            if not removed:
+                return
+            for key in removed:
+                del state.links[key]
+
+            @contextmanager
+            def publish() -> Iterator[None]:
+                verify()
+                yield
+
+            self._save(state, publish)
+
     def acknowledge(
         self, run: str, open_roots: dict[str, RootOpener], page_ids: list[str],
         *, publish_guard: Callable[[], AbstractContextManager[object]] | None = None,

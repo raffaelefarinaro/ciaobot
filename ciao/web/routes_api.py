@@ -454,13 +454,6 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     )
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
-                if existing is not None and (renaming or "shared_brains" in body):
-                    from ciao.memory_queue_external_care import revoke_removed_links
-
-                    try:
-                        await run_while_claimed(revoke_removed_links, Path(registry_owner.key), existing, workspace)
-                    except OSError:
-                        return JSONResponse({"error": "Could not clear linked Queue evidence. Try again."}, status_code=503)
                 created = not renaming and workspace.name not in previous_workspaces
                 candidate_workspaces = {**previous_workspaces, workspace.name: workspace}
                 with workspace_registry_lock(config):
@@ -490,6 +483,10 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     else:
                         _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
                         config.workspaces[workspace.name] = workspace
+                if not renaming and existing is not None and "shared_brains" in body:
+                    from ciao.memory_queue_external_care import revoke_removed_links
+
+                    await run_while_claimed(revoke_removed_links, config, registry_owner, existing, workspace)
                 _refresh_project_manager_workspaces(request)
                 if created:
                     bootstrapped = await _bootstrap_new_agent_root(config, workspace.name)
