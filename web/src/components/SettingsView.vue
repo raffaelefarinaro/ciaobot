@@ -794,7 +794,7 @@
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>
-          <template v-else-if="skillsInventory">
+          <template v-else>
             <!-- Custom Skills Section -->
             <div class="skill-section">
               <p class="subsection-title subsection-title--spaced">Custom skills</p>
@@ -1619,7 +1619,7 @@ const hasDeployError = computed(() => {
   return !successOrPending.some(str => val.includes(str))
 })
 
-const skillsInventory = ref<SkillInventory | null>(null)
+const skillsInventory = ref<SkillInventory['skills']>([])
 let skillsLoadSequence = 0
 let commandsLoadSequence = 0
 let agentAssetsLoadSequence = 0
@@ -2045,14 +2045,35 @@ const assetScope = computed(() => {
 // rather than implying the list covers the whole install.
 const assetWorkspaceLabel = computed(() => projectStore.activeWorkspace || 'selected')
 
+function readAssetList<T>(response: unknown, field: 'skills' | 'subagents' | 'commands'): T[] {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    throw new Error('Invalid asset inventory response.')
+  }
+  const inventory = response as Record<string, unknown>
+  if (typeof inventory.error === 'string' && inventory.error) throw new Error(inventory.error)
+
+  const list = inventory[field]
+  // An older or partial inventory can omit the list. A present, malformed
+  // list is a read error, so neither the body nor the rail asserts a zero.
+  if (list === undefined) return []
+  if (!Array.isArray(list) || list.some((row: unknown) => (
+    row === null || typeof row !== 'object' || !('name' in row) || typeof row.name !== 'string'
+  ))) {
+    throw new Error(`Invalid ${field} list.`)
+  }
+  return list as T[]
+}
+
 async function fetchSkills() {
   const sequence = ++skillsLoadSequence
   const scope = assetScope.value
   skillsLoaded.value = false
   skillsError.value = ''
   try {
-    const inventory = await api.get<SkillInventory>(`/api/admin/skills${scope}`)
-    if (sequence === skillsLoadSequence && scope === assetScope.value) skillsInventory.value = inventory
+    const inventory = await api.get<unknown>(`/api/admin/skills${scope}`)
+    if (sequence === skillsLoadSequence && scope === assetScope.value) {
+      skillsInventory.value = readAssetList(inventory, 'skills')
+    }
   } catch (e) {
     if (sequence === skillsLoadSequence && scope === assetScope.value) {
       skillsError.value = `Failed to load skills: ${errorMessage(e)}`
@@ -2088,7 +2109,13 @@ async function fetchAgentAssets() {
   agentAssetsError.value = ''
   try {
     const assets = await api.get<AgentAssetsResponse>(`/api/agent-assets${scope}`)
-    if (sequence === agentAssetsLoadSequence && scope === assetScope.value) agentAssets.value = assets
+    if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
+      agentAssets.value = {
+        ...assets,
+        subagents: readAssetList(assets, 'subagents'),
+        commands: readAssetList(assets, 'commands'),
+      }
+    }
   } catch (e) {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
       agentAssetsError.value = `Failed to load workspace assets: ${errorMessage(e)}`
@@ -2117,19 +2144,11 @@ async function fixWorkspaceHealth() {
   }
 }
 
-// `skills` is optional on the wire in practice: a partial or malformed
-// response ({} from a stub or an older engine) must render the empty state,
-// not throw in render and blank the whole Settings pane.
-const stockSkills = computed(() => {
-  return skillsInventory.value?.skills?.filter(s => s.label === 'stock') || []
-})
+const stockSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'stock'))
+const customSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'custom'))
 
-const customSkills = computed(() => {
-  return skillsInventory.value?.skills?.filter(s => s.label === 'custom') || []
-})
-
-const subagentAssets = computed(() => agentAssets.value?.subagents || [])
-const commandAssets = computed(() => agentAssets.value?.commands || [])
+const subagentAssets = computed(() => agentAssets.value?.subagents ?? [])
+const commandAssets = computed(() => agentAssets.value?.commands ?? [])
 
 type AssetRail = { custom: number; builtin: number; global: number; installed: number; other: number; folder: string }
 const assetRailTitle = computed(() => {
@@ -2159,14 +2178,15 @@ function originCounts(items: { editable?: boolean; scope?: string }[]): Pick<Ass
 
 // Rail content for the asset list tabs; null elsewhere or while loading.
 const assetRail = computed<AssetRail | null>(() => {
-  if (currentTab.value === 'skills' && skillsLoaded.value && !skillsError.value && Array.isArray(skillsInventory.value?.skills)) {
+  if (currentTab.value === 'skills') {
+    if (!skillsLoaded.value || skillsError.value) return null
     return { custom: customSkills.value.length, builtin: stockSkills.value.length, global: 0, installed: 0, other: 0, folder: 'skills/' }
   }
   if (!agentAssetsLoaded.value || agentAssetsError.value) return null
-  if (currentTab.value === 'subagents' && Array.isArray(agentAssets.value?.subagents)) {
+  if (currentTab.value === 'subagents') {
     return { ...originCounts(subagentAssets.value), folder: 'subagents/' }
   }
-  if (currentTab.value === 'commands' && Array.isArray(agentAssets.value?.commands)) {
+  if (currentTab.value === 'commands') {
     return { ...originCounts(commandAssets.value), folder: 'commands/' }
   }
   return null
