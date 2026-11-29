@@ -186,6 +186,7 @@ def advance_retention(proposal: Proposal, now: datetime) -> Proposal:
     if (
         proposal.status == "pending" and care is not None
         and care.revision == proposal.revision and care.result == "low_value"
+        and now >= care.finished_at
         and now >= proposal.last_evidence_at + ARCHIVE_AFTER
     ):
         return proposal.model_copy(update={

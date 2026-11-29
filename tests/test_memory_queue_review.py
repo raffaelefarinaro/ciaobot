@@ -35,7 +35,7 @@ async def proposals(
     store.capture(source, ROUTE, "synthetic evidence", private=False,
                   explicit=explicit, conflicting=conflicting)
 
-    async def fake(_model: str, _evidence: str, *, instructions: str) -> str:
+    async def fake(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
         return '{"proposals":[{"statement":"First statement."},{"statement":"Second statement."}]}'
 
     assert await run_extraction(store, source.capture_id, {ROUTE: fake}) == "proposed"

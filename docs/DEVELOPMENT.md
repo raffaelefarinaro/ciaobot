@@ -773,10 +773,15 @@ Explicitly private events keep a receipt without evidence. Other evidence is
 bounded and redacted on a best-effort basis; callers still own source selection.
 
 `run_extraction` requires an exact route in an engine-supplied transport
-registry. `unavailable` leaves the capture intact. A durable claim clears
-stored evidence before dispatch; if the process dies after claiming, the
-receipt remains `claimed` and is not replayed. Successful output stages plain
-proposed statements under the receipt. There is no application operation.
+registry. `unavailable` leaves the capture intact. A durable claim keeps the
+snapshot until settlement and a per-capture process lock prevents overlapping
+dispatch. After a process exit or ambiguous timeout, the next invocation may
+make one recovery attempt using the same snapshot, route, and request ID.
+Only the current attempt can settle and stage proposals. If the retry budget
+is exhausted, `interrupted` retains the evidence for reconciliation. Remote
+deduplication after uncertain delivery requires the registered transport to
+honor the request ID; it is not provided by the local lock. There is no
+application operation.
 
 Register an adapter only once it can exclude native tools, MCP, and executable
 hooks or extensions **before** evidence enters the session and confirm the

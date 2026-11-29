@@ -54,6 +54,7 @@ _REPLY_CHARS = 32_000
 _MAX_PROPOSALS = 8
 _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
+_EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
 _CAPTURE_ID = re.compile(r"[0-9a-f]{64}")
 _PROPOSAL_ID = re.compile(r"([0-9a-f]{64}):([0-7])")
 _EXTRACTION_INSTRUCTIONS = (
@@ -66,12 +67,13 @@ _EXTRACTION_INSTRUCTIONS = (
 _Identity = Annotated[str, Field(min_length=1, max_length=512)]
 SourceKind = Literal["chat_archive", "task_completion", "project_closure"]
 CaptureStatus = Literal[
-    "ready", "private", "empty", "claimed", "proposed", "invalid_output", "provider_error",
+    "ready", "private", "empty", "claimed", "proposed", "invalid_output", "provider_error", "interrupted",
 ]
 ExtractionStatus = Literal[
-    "private", "empty", "claimed", "proposed", "invalid_output", "provider_error", "unavailable",
+    "private", "empty", "claimed", "proposed", "invalid_output", "provider_error",
+    "interrupted", "unavailable", "retry_pending",
 ]
-_Settlement = Literal["empty", "proposed", "invalid_output", "provider_error"]
+_Settlement = Literal["empty", "proposed", "invalid_output", "provider_error", "interrupted"]
 
 
 class SourceRef(BaseModel):
@@ -106,12 +108,13 @@ class ModelRoute(BaseModel):
 class Capture(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal[3]
+    schema_version: Literal[4]
     source: SourceRef
     route: ModelRoute
     status: CaptureStatus
     evidence: str = Field(repr=False, max_length=_EVIDENCE_CHARS)
     evidence_observed_at: AwareDatetime | None
+    attempts: int = Field(default=0, ge=0, le=_EXTRACTION_ATTEMPTS)
     explicit: bool = False
     conflicting: bool = False
     proposals: tuple[Proposal, ...] = Field(
@@ -189,10 +192,13 @@ class CaptureStore:
             row = Capture.model_validate_json(data)
             if (
                 row.source.capture_id != capture_id
-                or bool(row.evidence) != (row.status == "ready")
+                or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
                 or bool(row.proposals) != (row.status == "proposed")
-                or (row.status in {"ready", "claimed", "proposed"} and row.evidence_observed_at is None)
+                or (row.status in {"ready", "claimed", "proposed", "interrupted"}
+                    and row.evidence_observed_at is None)
                 or (row.status == "private" and row.evidence_observed_at is not None)
+                or (row.status == "claimed" and row.attempts == 0)
+                or (row.status == "interrupted" and row.attempts != _EXTRACTION_ATTEMPTS)
                 or any(
                     proposal.id != f"{capture_id}:{index}"
                     or proposal.explicit != row.explicit
@@ -241,7 +247,7 @@ class CaptureStore:
                 text[:_EVIDENCE_CHARS].encode("utf-8", errors="replace").decode("utf-8"),
             )[:_EVIDENCE_CHARS].strip()
             row = Capture(
-                schema_version=3, source=source, route=route, evidence=evidence,
+                schema_version=4, source=source, route=route, evidence=evidence,
                 evidence_observed_at=utc_time(self._clock()) if evidence else None,
                 status="private" if private else "ready" if evidence else "empty",
                 explicit=explicit, conflicting=conflicting,
@@ -368,22 +374,38 @@ class CaptureStore:
                         purged += after.status == "purged"
         return RetentionChanges(awakened, archived, purged)
 
-    def _claim(self, capture_id: str) -> tuple[Capture, bool]:
+    def _claim(self, capture_id: str) -> tuple[Capture, int | None]:
+        """Lease the attempt across dispatch; only a dead or finished worker releases it."""
         with self._locked() as directory:
             row = self._read(directory, capture_id)
-            if row.status != "ready":
-                return row, False
-            # Once claimed, the worker is the only owner of the input. A crash
-            # leaves a receipt without evidence, and can never trigger replay.
-            claimed = row.model_copy(update={"status": "claimed", "evidence": ""})
-            self._write(directory, capture_id, claimed)
-            return row, True
+            if row.status not in {"ready", "claimed"}:
+                return row, None
+            lease = _open_private_file(directory, f".extract-{capture_id}", os.O_RDWR | os.O_CREAT)
+            transferred = False
+            try:
+                try:
+                    lock_exclusive(lease, blocking=False)
+                except BlockingIOError:
+                    return row, None
+                if row.attempts == _EXTRACTION_ATTEMPTS:
+                    interrupted = row.model_copy(update={"status": "interrupted"})
+                    self._write(directory, capture_id, interrupted)
+                    return interrupted, None
+                claimed = row.model_copy(update={"status": "claimed", "attempts": row.attempts + 1})
+                self._write(directory, capture_id, claimed)
+                transferred = True
+                return claimed, lease
+            finally:
+                if not transferred:
+                    os.close(lease)
 
-    def _settle(self, capture_id: str, status: _Settlement, statements: tuple[str, ...] = ()) -> None:
+    def _settle(
+        self, capture_id: str, attempt: int, status: _Settlement, statements: tuple[str, ...],
+    ) -> None:
         with self._locked() as directory:
             row = self._read(directory, capture_id)
-            if row.status != "claimed" or row.evidence_observed_at is None:
-                raise RuntimeError("Cannot settle an unclaimed Memory Queue capture.")
+            if row.status != "claimed" or row.attempts != attempt or row.evidence_observed_at is None:
+                raise RuntimeError("Cannot settle a superseded Memory Queue extraction attempt.")
             now = utc_time(self._clock())
             proposals = tuple(
                 Proposal(
@@ -394,14 +416,25 @@ class CaptureStore:
                 for index, statement in enumerate(statements)
             )
             self._write(directory, capture_id, row.model_copy(update={
-                "status": status, "proposals": proposals, "evidence": "",
+                "status": status, "proposals": proposals,
+                "evidence": row.evidence if status == "interrupted" else "",
             }))
+
+    def _settle_and_release(
+        self, lease: int, capture_id: str, attempt: int, status: _Settlement, statements: tuple[str, ...],
+    ) -> None:
+        try:
+            self._settle(capture_id, attempt, status, statements)
+        finally:
+            os.close(lease)
 
 
 class VerifiedTransport(Protocol):
     """A code-registered model-only transport; no paths, chat or tool handles cross it."""
 
-    async def __call__(self, model: str, evidence: str, /, *, instructions: str) -> str: ...
+    async def __call__(
+        self, model: str, evidence: str, /, *, instructions: str, request_id: str,
+    ) -> str: ...
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -444,29 +477,74 @@ async def run_extraction(
 ) -> ExtractionStatus:
     """Stage proposals once for a captured event; never start or resume an agent chat."""
     row = await asyncio.to_thread(store.get, capture_id)
-    if row.status != "ready":
+    if row.status != "ready" and row.status != "claimed":
         return row.status
     transport = verified_transports.get(row.route)
     if transport is None:
         return "unavailable"
-    row, acquired = await asyncio.to_thread(store._claim, capture_id)
-    if not acquired:
+    loop = asyncio.get_running_loop()
+    admission = loop.run_in_executor(None, store._claim, capture_id)
+    try:
+        row, lease = await asyncio.shield(admission)
+    except asyncio.CancelledError:
+        # The thread cannot be cancelled. Let it relinquish a lease it may have
+        # acquired after the coroutine was stopped, retaining the snapshot.
+        admission.add_done_callback(_release_abandoned_admission)
+        raise
+    if lease is None:
         assert row.status != "ready"
         return row.status
+    try:
+        try:
+            outcome, proposals = await _extract(transport, row, capture_id)
+        except TimeoutError:
+            if row.attempts < _EXTRACTION_ATTEMPTS:
+                return "retry_pending"
+            outcome, proposals = "interrupted", ()
+        settlement = loop.run_in_executor(
+            None, store._settle_and_release, lease, capture_id, row.attempts, outcome, proposals,
+        )
+        lease = None  # the settlement owns it until disk commit, even on cancellation
+        try:
+            await asyncio.shield(settlement)
+        except asyncio.CancelledError:
+            settlement.add_done_callback(_observe_settlement)
+            raise
+        return outcome
+    finally:
+        if lease is not None:
+            os.close(lease)
+
+
+def _release_abandoned_admission(future: asyncio.Future[tuple[Capture, int | None]]) -> None:
+    if not future.cancelled() and future.exception() is None:
+        _, lease = future.result()
+        if lease is not None:
+            os.close(lease)
+
+
+def _observe_settlement(future: asyncio.Future[None]) -> None:
+    if not future.cancelled():
+        future.exception()
+
+
+async def _extract(
+    transport: VerifiedTransport, row: Capture, capture_id: str,
+) -> tuple[_Settlement, tuple[str, ...]]:
     evidence = json.dumps({"source_kind": row.source.kind, "text": row.evidence}, ensure_ascii=False)
     try:
         reply = await asyncio.wait_for(
-            transport(row.route.model, evidence, instructions=_EXTRACTION_INSTRUCTIONS),
+            transport(
+                row.route.model, evidence, instructions=_EXTRACTION_INSTRUCTIONS, request_id=capture_id,
+            ),
             timeout=_EXTRACTION_TIMEOUT_SECONDS,
         )
+    except TimeoutError:
+        raise
     except Exception:  # Transport diagnostics may include evidence or credentials.
-        await asyncio.to_thread(store._settle, capture_id, "provider_error")
-        return "provider_error"
+        return "provider_error", ()
     try:
         proposals = _parse_proposals(reply)
     except (ValueError, RecursionError):
-        await asyncio.to_thread(store._settle, capture_id, "invalid_output")
-        return "invalid_output"
-    status: _Settlement = "proposed" if proposals else "empty"
-    await asyncio.to_thread(store._settle, capture_id, status, proposals)
-    return status
+        return "invalid_output", ()
+    return ("proposed" if proposals else "empty"), proposals
