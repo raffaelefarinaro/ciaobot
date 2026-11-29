@@ -543,9 +543,10 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # the turn never started and the client's optimistic bubble
                 # was wiped by the reconnecting history reload.
                 try:
+                    draft_intent = {"_memory_draft_intent": "foreground"} if getattr(target_chat, "memory_draft", None) else {}
                     pcm.start_stream(
                         chat_id, text, images=images or None, send_id=send_id,
-                        **origin_kwargs,
+                        **origin_kwargs, **draft_intent,
                     )
                 except RestartDrainingError as exc:
                     # Not a chat failure — the server is draining for

@@ -1314,57 +1314,6 @@ def test_memory_project_is_not_linked_by_vault_discovery_or_deletable(
 # ── Archive hook ──────────────────────────────────────────────────────────
 
 
-async def test_postprocess_enqueues_and_skips_one_shot_when_enabled(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    passes_enabled: None,
-    streams: _FakeStreams,
-) -> None:
-    manager = _make_manager(tmp_path)
-    source = _source(manager)
-    source.model = "sonnet"
-    project = manager.get_project(source.project_id)
-    archive = _archive_file(tmp_path)
-
-    await manager.run_archive_postprocess(
-        source.chat_id,
-        ArchiveOutcome(archive, 1),
-        source,
-        project,
-    )
-
-    memory_project = manager._memory_pass.ensure_project("work")
-    passes = [
-        c
-        for c in manager._chats.values()
-        if c.project_id == memory_project.project_id
-    ]
-    assert len(passes) == 1
-    memory_chat = passes[0]
-    assert memory_chat.mode == "bypass"
-    assert memory_chat.helper == {
-        "kind": "memory_pass",
-        "source_chat_id": source.chat_id,
-        "archive_path": str(archive),
-        "doc_path": "",
-        "source_title": "Pricing rework",
-        "source_project": "Src Pricing rework",
-        "state": "running",
-        "archive_policy": "when_clean",
-    }
-    # Resolved exactly the way the one-shot stage resolved it.
-    assert memory_chat.provider == source.provider
-    assert memory_chat.model == manager._insights_model_for(source, "work")
-    assert memory_chat.model == "sonnet"
-    assert memory_chat.title == "Memory pass · Pricing rework"
-    assert streams.chat_ids == [memory_chat.chat_id]
-
-    assert manager.get_chat(source.chat_id).postprocess["steps"]["memory_pass"] == {
-        "status": "running",
-        "extra": {"chat_id": memory_chat.chat_id},
-    }
-
-
 async def test_postprocess_unchanged_when_disabled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

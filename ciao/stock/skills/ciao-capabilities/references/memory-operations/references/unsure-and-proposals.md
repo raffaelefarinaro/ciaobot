@@ -1,6 +1,6 @@
 # The Unsure list and proposal files
 
-Memory is written directly, by the memory pass after a chat and by the care run alike. A fact you are confident of goes where it belongs now: a bounded region, a note, a project doc or `ciao memory learn`. A replaced or removed line goes to the undo log first (`../guide.md`), so a wrong write can be undone; nothing waits in a queue for approval. Two things are not written directly.
+New eligible archive, task and closure evidence goes to Memory → Queue for human review. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those or other explicit edits, a replaced or removed line goes to the undo log first (`../guide.md`).
 
 ## Admission gate
 

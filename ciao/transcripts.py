@@ -446,16 +446,16 @@ class TranscriptStore:
             transcript["session_id"] = session_id
         # Record where the human display text starts, without copying it. An
         # injected delimiter or file expansion must never become Queue evidence.
-        prompt = request.display_prompt or request.prompt
+        prompt = request.visible_prompt
         human_start: int | None = None
-        if not (origin or foreground_origin or request.unattended or request.compact):
+        if not (origin or foreground_origin or request.unattended or request.compact or request.exclude_queue_evidence):
             prefix = request.injected_context_prefix
             if prefix and request.display_prompt.startswith(prefix):
                 human_start = len(prefix)
             elif not prefix and not prompt.startswith("[CIAO_CONTEXT_BEGIN]"):
                 human_start = 0
         parts: PromptParts = ()
-        if foreground_origin == "excluded" and not (origin or request.unattended or request.compact):
+        if foreground_origin == "excluded" and not (origin or request.unattended or request.compact or request.exclude_queue_evidence):
             parts = verified_prompt_parts(
                 request.archive_prompt_parts, prompt.removeprefix(request.injected_context_prefix)
             )

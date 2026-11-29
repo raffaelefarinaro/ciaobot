@@ -4,14 +4,7 @@ Worked examples and the error catalogue for the `ciao-cli` skill. `SKILL.md` is 
 
 ## Worked examples
 
-Memory:
-```bash
-cat > lesson.txt <<'EOF'
-<the lesson, one line>
-EOF
-ciao memory learn --text-file lesson.txt --source chat_91ab
-```
-The text travels in a file, never as a shell argument. `memory update --entry` is only for text you wrote yourself, such as consolidating existing entries.
+Memory: use **Memory → Queue** to draft a reusable lesson from captured evidence. `memory update --entry` is only for text you wrote yourself, such as consolidating existing entries.
 
 Proposal file (an admin command: it prints plain text, not the JSON envelope):
 ```bash

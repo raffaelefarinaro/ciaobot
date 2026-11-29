@@ -1,6 +1,43 @@
 import { expect, test } from '@playwright/test'
 import { boot, isolate } from '../support/app'
 
+test('opens the captured evidence as an editable draft in a normal chat', async ({ page }, info) => {
+  await isolate(page, `managed-chat-${info.workerIndex}`)
+  const mutations: unknown[] = []
+  const creates: unknown[] = []
+  await page.route(/\/api\/projects$/, async route => {
+    const response = await route.fetch()
+    const projects = (await response.json()) as { name: string }[]
+    await route.fulfill({ response, json: projects.map(project => (
+      project.name === 'General' ? { ...project, is_auto: true } : project
+    )) })
+  })
+  await page.route('**/api/projects/alpha-general/chats', route => {
+    creates.push(route.request().postDataJSON())
+    return route.fulfill({ json: {
+      chat_id: 'managed-draft', project_id: 'alpha-general', title: 'Draft a memory proposal',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+      draft_prompt: 'Draft a proposal from the attached Queue evidence.',
+    } })
+  })
+  await page.route('**/api/memory/managed-queue?*', async route => {
+    const workspace = new URL(route.request().url()).searchParams.get('workspace')
+    if (route.request().method() === 'POST') mutations.push(route.request().postDataJSON())
+    await route.fulfill({ json: {
+      workspace, proposals: [], next_after: null, note_creation_on_host: false,
+      captures: [{ id: 'c'.repeat(64), kind: 'project_closure', evidence: 'Check each release checksum.' }],
+    } })
+  })
+  await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
+  await page.locator('.managed-queue-capture summary').click()
+  await page.getByRole('button', { name: 'Draft in chat' }).click()
+  await expect(page.locator('textarea.chat-input')).toHaveValue(/attached Queue evidence/)
+  await expect(page.locator('textarea.chat-input')).not.toHaveValue(/Check each release checksum/)
+  expect(creates).toEqual([{ title: 'Draft a memory proposal', memory_capture_id: 'c'.repeat(64) }])
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
+  expect(mutations).toEqual([])
+})
+
 test('requires explicit confirmation to create a note from an approved proposal', async ({ page }, info) => {
   await isolate(page, `managed-queue-${info.workerIndex}`)
   await page.setViewportSize({ width: 390, height: 844 })

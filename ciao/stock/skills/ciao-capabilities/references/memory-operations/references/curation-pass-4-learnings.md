@@ -1,5 +1,7 @@
 # Step learnings: route and prune learnings
 
+**Retired. Do not run this procedure.** If an older Care prompt calls this step, return `blocked: retired procedure` without any scan or write. The former procedure below is historical.
+
 ## Inputs
 - `<vault>/Workspace/Learnings.md`. Entries are structured: `- [key] [first-seen → last-seen] (xN) statement — sources: chat-a, chat-b`. The engine increments the count when the same statement recurs; your job is judgment. Dispatched when an entry is at x3 or more, or 10 or more sit under `## Active`.
 - `unsure-and-proposals.md` in this folder: the proposal file format. Check each file with `ciao proposal-check` until it prints `ok`.

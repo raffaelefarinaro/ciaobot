@@ -1,5 +1,7 @@
 # Step second-look: re-read what the memory passes wrote since the last care run
 
+**Retired. Do not run this procedure.** If an older Care prompt calls this step, return `blocked: retired procedure` without any scan or write. The former procedure below is historical.
+
 ## Inputs
 - **Due check** (the orchestrator runs it): `ciao project list` has a project whose `kind` is `memory` (never pick it by name; with none, the step is not due), and `ciao chat list --project <its id> --limit 200 --full` (rows come newest first; add `--offset <next_offset>` while the reply has a `next_offset` and its last row's `last_activity_at` is on or after the date below) has a row with `archived: true` and `last_activity_at` on or after the day before the old report's date (the last 7 days when there is no old report; the day's allowance covers UTC against local time). The checklist line ends `since <that date>`.
 - Those rows are the memory passes to read, newest first. A row's `last_response` is the pass's list of what it changed: it says which lines to judge and is never a source for a fact. The person's evidence depends on `helper.source_kind`:

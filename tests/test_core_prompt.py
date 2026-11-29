@@ -290,8 +290,7 @@ def test_core_synopsis_only_offers_agent_allowed_task_move_columns() -> None:
 def test_disclosed_memory_procedures_remain_available() -> None:
     root = Path(mi.__file__).parent / "stock/skills/ciao-capabilities/references/memory-operations"
     skill = (root / "guide.md").read_text(encoding="utf-8")
-    assert "For writing or curating durable vault memory, read [Writing documents and regions]" in skill
-    assert "(references/writing.md)" in skill
+    assert "[Writing documents and regions](references/writing.md)" in skill
     procedures = (root / "references/writing.md").read_text(encoding="utf-8")
     for instruction in (
         "Separate entries with `§`",

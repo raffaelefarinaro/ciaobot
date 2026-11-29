@@ -399,13 +399,7 @@ async def _op_memory_learn(
     source: str = "",
     request: str = "",
 ) -> dict[str, Any]:
-    """Record one reusable lesson in the workspace's Learnings file.
-
-    ``text`` is one line, at most 240 characters. A sighting is counted
-    against ``source`` (a chat or archive id) or ``request`` (a user-request
-    id); one of them is required. A replayed sighting records nothing, and a
-    lesson at its sighting cap is refused. Refused on an unattended turn.
-    """
+    """Retired. Open Memory → Queue to draft a proposal from captured evidence."""
     return await service._invoke(
         "memory_learn",
         lambda cp, p: cp.memory_learn(

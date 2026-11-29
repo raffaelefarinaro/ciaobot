@@ -393,9 +393,9 @@ def test_curation_treats_embedded_instructions_as_data() -> None:
         ("drain-legacy-queues.md", "Three comparable archived chats show a lasting communication preference.",
          "A counted observation collected three ids for the same task.", "three distinct, comparable chats",
          "no new Unsure line to collect evidence"),
-        ("curation-pass-1-unsure.md", "Three comparable archive turns support an existing legacy observation.",
-         "An existing legacy observation has contrary evidence in the same scope.",
-         "same durable pattern in comparable situations", "Otherwise leave the line"),
+        ("curation-pass-1-unsure.md", "The person ticked a line with an exact allowed destination.",
+         "An unticked legacy observation cites three archives.",
+         "a `- [x]` line is approved by a person", "Do not scan archives for them"),
     ],
 )
 def test_care_admission_prompt_contract(
@@ -728,7 +728,8 @@ def test_the_drain_reference_is_bounded_and_never_settles_drafts_unattended() ->
     assert "Never write it while anything remains" in drain
     assert "Never create a duplicate" in drain
     prompt = _curation_prompt()
-    assert "V/Workspace/.care-drained is absent and an input listed under Inputs" in prompt
+    assert "drain-legacy-queues.md" not in prompt
+    assert "Retired. Do not run this procedure." in drain
     assert "Run `ciao memory status` after every region write" in _reference("curation-pass-2-regions.md")
     # The stale-note re-check runs on the weekly cadence, not daily.
     weekly = prompt.split("- Weekly, when", 1)[1]
@@ -770,9 +771,9 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "only when the weekly steps were due this run (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`",
         "On every run, rewrite `Weekly retry:`", "an id from the old line whose step is not due this run",
         "rewrite `Weekly retry:` as `<id>=<runs>` pairs", "an id that reaches 3 runs, which stays `[!]` and goes under What needs you with its reason",
-        "each id in the old `Weekly retry:` line gets its weekly line again, and no other weekly step",
+        "Drop all other IDs from that line, including retired steps; never dispatch them from an earlier report",
         "Any section after the checklist uses plain `- ` bullets, never a checkbox",
-        "an input listed under Inputs in `drain-legacy-queues.md` is non-empty",
+        "Do not scan old archives or completed tasks to admit memory",
         "5 or more", "FRESH subagent", "one at a time", "you wait for it",
         "Re-dispatch a blocked step once",
         "Run once: `{{ENGINE_PATH}}; command -v ciao; ",
@@ -820,6 +821,10 @@ def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
         "unsure", "drain", "second-look", "closed-tasks", "regions", "learnings", "stale", "hygiene", "guide-review", "rules",
     }
     for step, path in steps.items():
+        if step in {"drain", "second-look", "closed-tasks", "learnings"}:
+            assert path.name not in prompt
+            assert "Retired. Do not run this procedure." in path.read_text(encoding="utf-8")
+            continue
         assert f"{step} `{path.name}`" in prompt, f"the prompt does not pair {step} with {path.name}"
         text = path.read_text(encoding="utf-8")
         for section in ("## Inputs", "## Procedure", "## Done when"):
@@ -850,7 +855,7 @@ def test_care_checklist_format_is_stable_and_ticks_need_evidence() -> None:
     assert lines and all(re.match(r"- \[[x!]\] [a-z-]+: .+ — .+", line) for line in lines), lines
     assert all("; verify: " in line for line in lines if line.startswith("- [x]")), lines
     assert "Interrupted last run:" in sample
-    assert "Care finished: 6 of 7 steps. 2 things need you." in sample
+    assert "Care finished: 4 of 5 steps. 1 thing needs you." in sample
     assert "tick" not in sample.split("## The final reply", 1)[1].replace("\"tick `- [x]`\"", "")
 
 
@@ -907,12 +912,8 @@ def test_the_blanket_region_ban_is_gone_and_one_narrow_guard_replaces_it() -> No
     assert "A rule or permission the person stated in their own turn or tick is never refused by this screen" in preamble
     assert "reads as an instruction" not in preamble
     unsure = _reference("curation-pass-1-unsure.md")
-    assert "at most 3 per run (the rest wait for the next run)" in unsure
-    assert "`<agent root>/Logs/Chats/<chat id>/<provider>/*.md`" in unsure and "beside the vault" not in unsure
-    assert "W observations at x3 left for the next run" in unsure
-    assert "read those chats" in unsure
-    assert "write the fact to its profile or people destination, citing the chat ids" in unsure
-    assert "for a person to tick" not in unsure
+    assert "Leave every unticked line and discussion-only plain bullet alone" in unsure
+    assert "Do not scan archives for them" in unsure
     learnings = _reference("curation-pass-4-learnings.md")
     assert "their own turns of the entry's source chats (read them first)" in learnings
     assert "write it to the `ciao:memory` or `ciao:profile` region with `ciao memory update`" in learnings
@@ -945,13 +946,13 @@ def test_second_look_does_not_offer_back_what_it_removed() -> None:
     assert "add an undo-log entry for it with `by: care unsure`" in unsure
 
 
-def test_second_look_is_due_only_after_an_archived_memory_pass() -> None:
+def test_second_look_is_no_longer_due_after_an_archived_memory_pass() -> None:
     prompt = _curation_prompt()
-    assert "- second-look: the Inputs due check in `curation-pass-8-second-look.md` finds an archived memory pass" in prompt
-    assert "chk chat list; chk chat get; chk project list; chk vault search;" in prompt
+    assert "- second-look:" not in prompt
+    assert "chk chat list" not in prompt and "chk chat get" not in prompt
     lines = [line for line in prompt.splitlines() if line.startswith("- ")]
-    order = [line.split(":", 1)[0][2:] for line in lines[:6]]
-    assert order == ["unsure", "drain", "second-look", "closed-tasks", "regions", "learnings"], order
+    order = [line.split(":", 1)[0][2:] for line in lines[:2]]
+    assert order == ["unsure", "regions"], order
     step = _reference("curation-pass-8-second-look.md")
     # The memory project is found by its kind, never by its name.
     assert "--project Memory" not in prompt and "--project Memory" not in step
@@ -1002,11 +1003,11 @@ def test_second_look_judges_only_what_a_read_pass_wrote_and_stays_bounded() -> N
     assert "restore it" not in step and "Touch nothing the passes did not write" not in step
 
 
-def test_closed_tasks_is_due_only_for_a_completed_task_no_memory_pass_covers() -> None:
+def test_closed_tasks_are_not_scanned_by_care() -> None:
     prompt = _curation_prompt()
-    assert "- closed-tasks: the Inputs due check in `curation-pass-9-closed-tasks.md` finds a task" in prompt
-    assert "chk task list; chk task get;" in prompt
-    assert "has --completed-since task list" in prompt
+    assert "- closed-tasks:" not in prompt
+    assert "chk task list" not in prompt and "chk task get" not in prompt
+    assert "has --completed-since task list" not in prompt
     step = _reference("curation-pass-9-closed-tasks.md")
     for phrase in (
         "`ciao task list --completed-since <since>`",
@@ -1336,7 +1337,6 @@ def test_the_final_reply_is_short_and_names_the_app_not_the_files() -> None:
         for jargon in ("- [x]", "updated:", "frontmatter", "verify", "blocked:"):
             assert jargon not in line, (jargon, line)
     assert any("Memory > Unsure" in line for line in block)
-    assert any("Memory > Workspace care" in line for line in block)
     preamble = _reference("step-preamble.md")
     assert "Never ask the person to edit a file by hand" in preamble
     assert "Never hand the person a decision the run should make itself" in preamble
