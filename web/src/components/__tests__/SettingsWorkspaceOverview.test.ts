@@ -180,6 +180,25 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
+  it('does not archive the active workspace when its dirty draft is kept', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, store } = await mountOverview('work')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('[aria-label="Archive workspace work"]').trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.message).toBe('Discard unsaved changes to work?')
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(api.post).not.toHaveBeenCalledWith('/api/workspaces/work/archive')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('pane header reads "<Workspace> · Overview"', async () => {
     const { wrapper } = await mountOverview('work')
     try {

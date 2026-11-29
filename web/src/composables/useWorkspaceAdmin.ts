@@ -140,15 +140,19 @@ export function useWorkspaceAdmin(deps: {
     return cleaned.split(',').map((s) => s.trim()).filter(Boolean)
   }
 
-  async function fetchWorkspacesList() {
+  async function fetchWorkspacesList(acceptSavedDraft = false) {
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
       primaryWorkspace.value = res?.primary ?? null
-      workspaceForms.value = projectStore.workspaces.map(workspaceToForm)
-      workspaceBaseline.value = Object.fromEntries(
-        workspaceForms.value.map((form) => [form.name, JSON.stringify(form)]),
-      )
+      const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
+      const keepDraft = !acceptSavedDraft && active && workspaceDirty(active)
+      const baseline = workspaceBaseline.value
+      const fresh = projectStore.workspaces.map(workspaceToForm)
+      workspaceForms.value = fresh.map(form => keepDraft && form.name === active.name ? active : form)
+      workspaceBaseline.value = Object.fromEntries(fresh.map(form => [
+        form.name, keepDraft && form.name === active.name ? baseline[form.name] : JSON.stringify(form),
+      ]))
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
     } catch (e) {
       workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
@@ -211,7 +215,7 @@ export function useWorkspaceAdmin(deps: {
           : {}),
       })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
-      await fetchWorkspacesList()
+      await fetchWorkspacesList(true)
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be saved.')
       workspacesResult.value = `Error: ${detail}`
@@ -280,6 +284,7 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function archiveWorkspace(name: string) {
+    if (name === projectStore.activeWorkspace && !await confirmWorkspaceSwitch(name)) return
     if (!await askConfirm(archiveConfirmMessage(name), {
       title: 'Archive workspace',
       confirmLabel: 'Archive workspace',

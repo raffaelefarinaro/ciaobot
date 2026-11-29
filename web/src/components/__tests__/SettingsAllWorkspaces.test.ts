@@ -101,6 +101,109 @@ describe('Settings > All workspaces', () => {
     vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
   })
 
+  it('preserves a dirty active workspace while creating another and asks before switching', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, router, store } = await mountManage('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await router.push('/settings/workspaces')
+      await flushPromises()
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/api/workspaces') state.workspaces = registry(['personal', 'work', 'side'])
+        return Promise.resolve({})
+      })
+      await wrapper.findAll('button').find(b => b.text() === 'New workspace')!.trigger('click')
+      await wrapper.get('#new-workspace input').setValue('side')
+      await wrapper.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.message).toBe('Discard unsaved changes to personal?')
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('personal')
+      await router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a dirty active workspace when another workspace is archived', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, router } = await mountManage('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await router.push('/settings/workspaces')
+      await flushPromises()
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/api/workspaces/work/archive') {
+          state.workspaces = registry(['personal'])
+          return Promise.resolve({ ...state.workspaces as object, archived: { path: 'archived/work' } })
+        }
+        return Promise.resolve({})
+      })
+      const archive = (await openMenu(rowFor(wrapper, 'work'))).find(b => b.text() === 'Archive')!
+      await archive.trigger('click')
+      await nextTick()
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(1)
+      await router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows registry errors and retries the load', async () => {
+    const { api } = await import('../../lib/api')
+    let fail = true
+    const original = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/api/workspaces' && fail) {
+        fail = false
+        return Promise.reject(new Error('offline'))
+      }
+      return original(path)
+    })
+    const { wrapper } = await mountManage()
+    try {
+      expect(wrapper.get('[role="alert"]').text()).toContain('offline')
+      await wrapper.findAll('button').find(b => b.text() === 'Retry workspaces')!.trigger('click')
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.get).mockImplementation(original)
+    }
+  })
+
+  it('shows a loading status while the registry request is pending', async () => {
+    const { api } = await import('../../lib/api')
+    const original = vi.mocked(api.get).getMockImplementation()!
+    let release!: (value: unknown) => void
+    const held = new Promise(resolve => { release = resolve })
+    vi.mocked(api.get).mockImplementation((path: string) =>
+      path === '/api/workspaces' ? held : original(path))
+    const { wrapper } = await mountManage()
+    try {
+      expect(wrapper.get('[role="status"][aria-label="Loading workspaces"]').exists()).toBe(true)
+      expect(rows(wrapper)).toHaveLength(0)
+      release(state.workspaces)
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(2)
+    } finally {
+      release(state.workspaces)
+      wrapper.unmount()
+      vi.mocked(api.get).mockImplementation(original)
+    }
+  })
+
   it('each workspace is a boxed row with tile, name and summary', async () => {
     const { wrapper } = await mountManage()
     try {

@@ -1,5 +1,12 @@
 <template>
-  <div v-if="workspacesLoaded && !workspacesError" class="card">
+  <div v-if="!workspacesLoaded" class="card">
+    <SettingsListSkeleton label="Loading workspaces" variant="archived" :count="3" />
+  </div>
+  <div v-else-if="workspacesError" class="card">
+    <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
+    <button class="btn-small" type="button" @click="retryWorkspaces">Retry workspaces</button>
+  </div>
+  <div v-else class="card">
     <div class="sr-only" role="status" aria-live="polite">{{ announcement }}</div>
     <div class="settings-card-header settings-card-header--split">
       <div>
@@ -237,7 +244,7 @@ const {
   archivedLoadError,
   restoringArchiveId,
   showNewWorkspace,
-  workspaceForms,
+  workspaceToForm,
   newWorkspaceForm,
   workspaceProviderFieldLabel,
   workspaceProviderOptions,
@@ -250,19 +257,23 @@ const {
   createNewWorkspace,
   archiveWorkspace,
   fetchArchivedWorkspaces,
+  fetchWorkspacesList,
   formatArchivedAt,
   restoreWorkspace,
 } = admin
 
 const projectStore = useProjectStore()
 const activeWorkspaceName = computed(() => projectStore.activeWorkspace)
+function retryWorkspaces() {
+  workspacesLoaded.value = false
+  void fetchWorkspacesList()
+}
 
-// The rows follow the store's order (the persisted one); each row's draft form
-// stays the same object when it moves.
+// Registry rows show saved store values, independently of the active draft.
 const orderedForms = computed(() => {
   const position = new Map(projectStore.workspaceOptions.map((w, i) => [w.name, i]))
   const rank = (name: string) => position.get(name) ?? Number.MAX_SAFE_INTEGER
-  return workspaceForms.value
+  return projectStore.workspaces.map(workspaceToForm)
     .map((form, i) => ({ form, i }))
     .sort((a, b) => rank(a.form.name) - rank(b.form.name) || a.i - b.i)
     .map(({ form }) => form)

@@ -133,6 +133,40 @@ describe('Settings > Workspaces archive', () => {
     vi.mocked(api.del).mockClear()
   })
 
+  it('keeps the active dirty draft when restoring another workspace', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    state.workspaces = workspaces(['personal'])
+    state.archived = [archived()]
+    vi.mocked(api.post).mockImplementation((path: string) => {
+      if (path === '/api/workspaces/archived/restore') {
+        state.workspaces = workspaces(['personal', 'work'])
+        state.archived = []
+        return Promise.resolve({ ...state.workspaces as object, restored: { schedules_paused: 0 } })
+      }
+      return Promise.resolve({})
+    })
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.vm.$router.push('/settings/workspaces')
+      await flushPromises()
+      await wrapper.get('.archived-item button').trigger('click')
+      await nextTick()
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(wrapper.findAll('.workspace-row')).toHaveLength(2)
+      await wrapper.vm.$router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.post).mockReset()
+      vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
+    }
+  })
+
   it('offers Archive, not Delete, and never on the primary workspace', async () => {
     const wrapper = await mountWorkspacesTab()
     try {
