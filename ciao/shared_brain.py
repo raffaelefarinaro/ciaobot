@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Iterator, Literal, TypedDict
+from typing import Any, Callable, Iterator, Literal, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from ciao import job_runs
@@ -250,16 +250,20 @@ def validate_folder_path(config: Any, raw: str) -> str:
     return resolved
 
 
-def _read_config(parent: int, name: str) -> list[tuple[str, str]]:
+def _read_config(parent: int, name: str) -> bytes | None:
     info = folder_io.stat_entry(parent, name)
     if info is None:
-        return []
+        return None
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_size > MAX_CONFIG_BYTES or folder_io.is_dataless(info)):
         raise ValueError("Git configuration cannot be read safely")
     raw, opened = folder_io.read_regular(parent, name, MAX_CONFIG_BYTES + 1)
     if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or len(raw) > MAX_CONFIG_BYTES:
         raise ValueError("Git configuration changed while opening")
+    return raw
+
+
+def _parse_config(raw: bytes) -> list[tuple[str, str]]:
     # Let Git parse only the checked bytes, with includes off and no repository discovery.
     with tempfile.TemporaryFile() as snapshot:
         snapshot.write(raw)
@@ -278,6 +282,25 @@ def _read_config(parent: int, name: str) -> list[tuple[str, str]]:
     return entries
 
 
+def _config_entries(read: Callable[[str], bytes | None]) -> list[tuple[str, str]]:
+    """Interpret the same active, bounded config files for graph and update."""
+    main = read("config")
+    if main is None:
+        raise ValueError("Git configuration is missing")
+    entries = _parse_config(main)
+    worktree = next(
+        (value.strip().lower() for key, value in reversed(entries) if key == "extensions.worktreeconfig"),
+        "false",
+    )
+    if worktree not in ("false", "no", "off", "0"):
+        if worktree not in ("", "true", "yes", "on", "1"):
+            raise ValueError("Git worktree configuration cannot be read safely")
+        supplemental = read("config.worktree")
+        if supplemental is not None:
+            entries += _parse_config(supplemental)
+    return entries
+
+
 def _own_entries(folder: Path) -> list[tuple[str, str]]:
     """Read only the selected checkout's own configuration files."""
     _require_own_git_dir(str(folder))
@@ -286,15 +309,7 @@ def _own_entries(folder: Path) -> list[tuple[str, str]]:
     try:
         if folder_io.stat_entry(fd, "commondir") is not None:
             raise ValueError("Automatic updates need a standalone Git checkout")
-        local = _read_config(fd, "config")
-        worktree = next(
-            (value.strip().lower() for key, value in reversed(local) if key == "extensions.worktreeconfig"),
-            "false",
-        )
-        if worktree not in ("false", "no", "off", "0"):
-            if worktree not in ("", "true", "yes", "on", "1"):
-                raise ValueError("Git worktree configuration cannot be read safely")
-            local += _read_config(fd, "config.worktree")
+        local = _config_entries(lambda name: _read_config(fd, name))
         folder_io.revalidate_chain("/", parts, chain)
         return local
     finally:
@@ -380,21 +395,14 @@ def _checkout_origin(path: str) -> str:
     return origin
 
 
-def git_origin_for_config(data: bytes) -> str:
-    """Verify the origin from already-vetted bytes, without opening a worktree."""
-    try:
-        result = subprocess.run(
-            ["git", *EXACT_BYTES, "-C", "/", "config", "--no-includes", "--file", "-",
-             "--null", "--get-all", "remote.origin.url"],
-            input=data, capture_output=True, env=_git_env(Path("/")), timeout=GIT_TIMEOUT_S,
-            check=False,
-        )
-        values = result.stdout.split(b"\0")
-        if result.returncode == 0 and len(values) == 2 and values[-1] == b"":
-            return _safe_identity(values[0].decode("utf-8"))
-    except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        pass
-    return ""
+def git_config_matches(
+    link: SharedBrainLink, read: Callable[[str], bytes | None],
+) -> bool:
+    """Check the exact approved origin from an already fenced metadata reader."""
+    if link.sync_approval is None:
+        return False
+    entries = _config_entries(read)
+    return _first_unsafe_key(entries) is None and _origin_matches(link, _origin_from_listing(entries))
 
 
 def _derived_name(identity: str, taken: set[str]) -> str:
@@ -879,6 +887,9 @@ def _same_registration(row: dict[str, Any], link: SharedBrainLink) -> bool:
         row.get("name") == link.name and row.get("identity") == link.identity
         and row.get("lifetime_id", link.lifetime_id) == link.lifetime_id
         and row.get("sync_approval") == link.sync_approval
+        and row.get("directory_identity") == (
+            list(link.directory_identity) if link.directory_identity is not None else None
+        )
     )
 
 

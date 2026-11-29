@@ -556,12 +556,12 @@ def restored_settings(config: Any, metadata: dict[str, Any]) -> dict[str, Any]:
     except ValueError:
         color = DEFAULT_WORKSPACE_COLOR
     # Restored links may be used in Settings/chat, but synced archive metadata
-    # is not evidence that this host's operator approved a filesystem identity.
+    # authorizes neither filesystem reads by the map nor network updates.
     from ciao.config import shared_brains_from_rows  # noqa: PLC0415
     from ciao.shared_brain import overlaps_protected  # noqa: PLC0415
 
     shared_brains = [
-        replace(link, directory_identity=None)
+        replace(link, directory_identity=None, sync_approval=None)
         for link in shared_brains_from_rows(entry.get("shared_brains"))
         if not overlaps_protected(config, link.path)
     ]
@@ -880,10 +880,9 @@ def register_restored(
             disallowed_tools=settings["disallowed_tools"],
             claude_trim=settings["claude_trim"],
             color=settings["color"],
-            # A restored link gets a fresh lifetime. The archive can be edited or
-            # synced outside Ciaobot, so restoring it never approves Git traffic.
+            # A restored link gets a fresh lifetime independent of its old one.
             shared_brains=[
-                replace(link, lifetime_id=secrets.token_urlsafe(24), sync_approval=None)
+                replace(link, lifetime_id=secrets.token_urlsafe(24))
                 for link in settings["shared_brains"]
             ],
         )

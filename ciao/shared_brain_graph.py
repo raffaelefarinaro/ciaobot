@@ -413,11 +413,22 @@ def _scan_directory(
     directory.verify()
 
 
-def _git_origin(root: Directory) -> bytes:
+def _git_config(root: Directory, link: SharedBrainLink) -> tuple[folder_io.DirectoryIdentity, list[bytes | None]]:
     metadata = root.child(".git", os.stat(".git", dir_fd=root.fd, follow_symlinks=False))
     try:
-        config = os.stat("config", dir_fd=metadata.fd, follow_symlinks=False)
-        return metadata.read("config", config, MAX_GIT_CONFIG_BYTES)
+        if folder_io.stat_entry(metadata.fd, "commondir") is not None:
+            raise ValueError("the Git directory is not standalone")
+        observed: list[bytes | None] = []
+
+        def read(name: str) -> bytes | None:
+            info = folder_io.stat_entry(metadata.fd, name)
+            data = metadata.read(name, info, MAX_GIT_CONFIG_BYTES) if info is not None else None
+            observed.append(data)
+            return data
+
+        if not shared_brain.git_config_matches(link, read):
+            raise ValueError("the registered origin changed or has no approval")
+        return metadata.chain[-1], observed
     finally:
         os.close(metadata.fd)
 
@@ -444,12 +455,10 @@ def _scan(
             if identity is None or identity != link.directory_identity:
                 raise ValueError("the registered folder was replaced or was never pinned")
             if link.kind == "git":
-                git_config = _git_origin(directory)
-                if shared_brain.git_origin_for_config(git_config) != link.identity:
-                    raise ValueError("the registered origin changed")
+                git_config = _git_config(directory, link)
         limit = MAX_OWN_NOTES if own_prefix else MAX_SHARED_NOTES
         _scan_directory(directory, Path("."), scan, limit, lifetime, own_prefix, _ignore_rules(directory))
-        if git_config is not None and git_config != _git_origin(directory):
+        if link is not None and git_config is not None and git_config != _git_config(directory, link):
             raise ValueError("the registered origin config changed during the read")
         directory.verify()
         if protected is not None:

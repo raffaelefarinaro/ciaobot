@@ -305,14 +305,15 @@ A subtree mount outside the ancestry of all placements of the backing
 filesystem does not affect the result.
 
 Released 1.10.x had workspace vaults and no shared-brain links to migrate.
-For links without local approval from a 2.0 preview or an archive restore,
-unlink the brain and add it again in Settings on a supported filesystem to
-populate the map. The endpoint never approves the folder now at a previous
-path, and filesystems without birth-time evidence remain unavailable.
-Git links must also have their own `.git` directory and an unchanged,
-unambiguous local `remote.origin.url` matching the registered origin. Git
-parses only the bounded `.git/config` bytes provided on stdin, with includes
-disabled. The endpoint does not run Git against the checkout or contact a remote.
+An archive restore does not approve a folder for map reads or approve Git
+updates. To populate the map again, unlink and add the folder in Settings on
+a supported filesystem. The endpoint never approves the folder now at a
+previous path, and filesystems without birth-time evidence remain unavailable.
+Git links must also have their own `.git` directory and an unambiguous
+`remote.origin.url` matching the exact approved destination. Git parses only
+bounded snapshots of `.git/config` and active `.git/config.worktree` from
+stdin, with includes disabled. The endpoint does not run Git against the
+checkout or contact a remote.
 
 `brains[].edges` are undirected relationships between returned notes of the
 same brain, from exact `related:`/`relatedTo:` paths (an omitted extension is

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from tests.session import signed_in
 
 
 URL = "/api/vault/shared-brain-graph"
+SYNTHETIC_GIT_ORIGIN = "https://example.invalid/org/team.git"
 
 
 def note(root: Path, relative: str, body: str) -> None:
@@ -115,6 +117,77 @@ def test_graph_auth_scope_notes_and_explicit_citations(setup):
     assert [node["title"] for node in switched["brains"][0]["nodes"]] == ["Other A"]
     assert switched["brains"][0]["nodes"][0]["id"] != a["id"]
     assert switched["citations"] == []
+
+
+def test_v110_registry_can_link_folder_and_git_through_picker_and_show_both_on_map(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    runtime = install / ".runtime"
+    runtime.mkdir(parents=True)
+    # v1.10.0 persist_workspace_registry wrote this list without shared links or lifetimes.
+    registry = runtime / "workspaces.json"
+    registry.write_text(json.dumps([{
+        "name": "personal", "vault_root": "personal", "default_provider": "claude",
+        "disallowed_tools": None, "claude_ai_connectors": True, "gws_profile": "", "color": "pink",
+    }]), encoding="utf-8")
+    config = CiaoConfig.from_env({
+        "PWA_AUTH_TOKEN": "test-token", "CIAO_WORKSPACE": str(install),
+        "CIAO_RUNTIME_ROOT": str(runtime),
+    })
+    plain = (tmp_path / "Reading Notes").resolve()
+    checkout = (tmp_path / "Team Checkout").resolve()
+    plain.mkdir()
+    approved_identity(plain)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "config", "extensions.worktreeConfig", "true"], check=True)
+    subprocess.run([
+        "git", "-C", str(checkout), "config", "--worktree", "remote.origin.url", SYNTHETIC_GIT_ORIGIN,
+    ], check=True)
+    note(plain, "Folder.md", "# Reading from a folder\n")
+    note(checkout, "Checkout.md", "# Reading from a Git checkout\n")
+    monkeypatch.setattr(graph.shared_brain, "schedule_update", lambda *_: None)
+    client = signed_in(TestClient(create_app(config)))
+    assert client.get(URL, params={"workspace": "personal"}).json()["brains"] == []
+
+    settings = "/api/workspaces/personal"
+    listing = client.get("/api/shared-brain-folders", params={"path": str(tmp_path)}).json()
+    assert {str(plain), str(checkout)} <= {row["path"] for row in listing["dirs"]}
+    revision = client.get(settings + "/shared-brains").json()["revision"]
+    rows = []
+    for path in (plain, checkout):
+        response = client.get(settings + "/shared-brains/preview", params={"path": str(path), "revision": revision})
+        assert response.status_code == 200, response.text
+        found = response.json()
+        row = {"name": found["name"], "path": found["path"], "kind": found["kind"]}
+        if path == checkout:
+            assert found["sync"]["origin"] == SYNTHETIC_GIT_ORIGIN
+            row["sync_approval"] = found["sync"]["approval"]
+        else:
+            assert found["sync"] is None
+        rows.append(row)
+    response = client.patch(settings, json={"shared_brains": rows, "shared_brains_if": revision})
+    assert response.status_code == 200, response.text
+    assert "directory_identity" not in response.text and "sync_approval" not in response.text
+    saved = json.loads(registry.read_text(encoding="utf-8"))[0]["shared_brains"]
+    assert all(row["directory_identity"] for row in saved)
+    assert "sync_approval" not in saved[0] and saved[1]["sync_approval"] == rows[1]["sync_approval"]
+
+    response = client.get(URL, params={"workspace": "personal"})
+    assert response.status_code == 200, response.text
+    assert str(tmp_path) not in response.text
+    assert [(brain["name"], brain["kind"], brain["status"], [node["title"] for node in brain["nodes"]])
+            for brain in response.json()["brains"]] == [
+        ("reading-notes", "folder", "available", ["Reading from a folder"]),
+        ("team-checkout", "git", "available", ["Reading from a Git checkout"]),
+    ]
+
+    subprocess.run([
+        "git", "-C", str(checkout), "config", "--worktree", "remote.origin.url",
+        "https://example.invalid/org/Team.git",
+    ], check=True)
+    brains = client.get(URL, params={"workspace": "personal"}).json()["brains"]
+    assert [(brain["status"], len(brain["nodes"])) for brain in brains] == [
+        ("available", 1), ("unavailable", 0),
+    ]
 
 
 def test_traversal_stays_under_the_linked_root(setup, monkeypatch):
@@ -305,6 +378,7 @@ def test_git_brain_verifies_origin_in_its_own_no_follow_config(setup, monkeypatc
     workspace = config.workspaces["personal"]
     workspace.shared_brains[0] = replace(
         workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
+        sync_approval=graph.shared_brain._sync_approval(str(team), SYNTHETIC_GIT_ORIGIN),
     )
     config.persist_workspace_registry()
     monkeypatch.setattr(graph.shared_brain, "_git", lambda *args: pytest.fail("the map inspected a repository via Git"))
@@ -326,7 +400,7 @@ def test_git_brain_verifies_origin_in_its_own_no_follow_config(setup, monkeypatc
     assert brain["nodes"] == []
 
 
-def test_legacy_link_is_not_silently_pinned_and_replaced_folder_is_refused(setup, monkeypatch):
+def test_unpinned_link_is_not_silently_approved_and_replaced_folder_is_refused(setup, monkeypatch):
     config, roots = setup
     team = roots["team"]
     renamed = team.with_name("original-team")
@@ -459,6 +533,7 @@ def test_git_config_includes_and_duplicate_origins_do_not_authorize_read(setup, 
     workspace = config.workspaces["personal"]
     workspace.shared_brains[0] = replace(
         workspace.shared_brains[0], kind="git", identity="example.invalid/org/team",
+        sync_approval=graph.shared_brain._sync_approval(str(team), SYNTHETIC_GIT_ORIGIN),
     )
     config.persist_workspace_registry()
     note(team, "A.md", "# Must not be read")
@@ -513,7 +588,10 @@ def test_git_origin_config_is_rechecked_after_note_reads(setup, monkeypatch):
     config, roots = setup
     team = roots["team"]
     personal = config.workspaces["personal"]
-    personal.shared_brains[0] = replace(personal.shared_brains[0], kind="git", identity="example.invalid/org/team")
+    personal.shared_brains[0] = replace(
+        personal.shared_brains[0], kind="git", identity="example.invalid/org/team",
+        sync_approval=graph.shared_brain._sync_approval(str(team), SYNTHETIC_GIT_ORIGIN),
+    )
     config.persist_workspace_registry()
     note(team, ".git/config", '[remote "origin"]\nurl = https://example.invalid/org/team.git')
     note(team, "A.md", "# Private after the origin changes")
