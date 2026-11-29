@@ -132,6 +132,7 @@ def review_proposal(
 
 def record_evidence(
     proposal: Proposal, source_capture_id: str, observed_at: datetime, expected_revision: int,
+    *, explicit: bool, conflicting: bool,
 ) -> Proposal:
     if source_capture_id in proposal.evidence_ids:
         return proposal
@@ -143,6 +144,8 @@ def record_evidence(
         "revision": proposal.revision + 1,
         "evidence_ids": (*proposal.evidence_ids, source_capture_id),
         "last_evidence_at": max(observed_at, proposal.last_evidence_at),
+        "explicit": proposal.explicit or explicit,
+        "conflicting": proposal.conflicting or conflicting,
         "care_review": None,
         "last_action": None,
     })

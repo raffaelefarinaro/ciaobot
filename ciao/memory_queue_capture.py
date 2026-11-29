@@ -201,8 +201,8 @@ class CaptureStore:
                 or (row.status == "interrupted" and row.attempts != _EXTRACTION_ATTEMPTS)
                 or any(
                     proposal.id != f"{capture_id}:{index}"
-                    or proposal.explicit != row.explicit
-                    or proposal.conflicting != row.conflicting
+                    or (row.explicit and not proposal.explicit)
+                    or (row.conflicting and not proposal.conflicting)
                     or (proposal.evidence_ids and proposal.evidence_ids[0] != capture_id)
                     for index, proposal in enumerate(row.proposals)
                 )
@@ -334,7 +334,10 @@ class CaptureStore:
             source = self._read(directory, source_capture_id)
             if source.source.workspace != workspace or source.evidence_observed_at is None:
                 raise ValueError("No qualifying Memory Queue evidence in the workspace.")
-            return record_evidence(current, source_capture_id, source.evidence_observed_at, expected_revision)
+            return record_evidence(
+                current, source_capture_id, source.evidence_observed_at, expected_revision,
+                explicit=source.explicit, conflicting=source.conflicting,
+            )
 
         return self._update_proposal(proposal_id, workspace, associate)
 

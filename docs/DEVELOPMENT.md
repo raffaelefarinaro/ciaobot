@@ -800,7 +800,8 @@ proposal-file or Unsure feeds.
 `CaptureStore.sweep(workspace)` archives only unresolved inferred proposals
 at least seven days after the latest qualifying evidence and only with a
 successful low-value care result for that exact revision. Adding a distinct,
-same-workspace evidence capture advances the revision and invalidates care.
+same-workspace evidence capture advances the revision, invalidates care, and
+preserves any explicit or conflicting protection from the linked source.
 Unavailable and failed care do not establish eligibility. Explicit,
 conflicting, snoozed and approved-unapplied proposals are exempt; a due snooze
 returns to pending and needs a fresh care review. Thirty days after actual

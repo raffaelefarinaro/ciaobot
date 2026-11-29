@@ -233,6 +233,25 @@ async def test_fresh_qualifying_evidence_resets_age_and_invalidates_prior_care(t
     assert store.sweep("work") == (0, 1, 0)
 
 
+@pytest.mark.parametrize("protection", ["explicit", "conflicting"])
+@pytest.mark.asyncio
+async def test_linked_evidence_preserves_protection_from_retention(tmp_path: Path, protection: str) -> None:
+    clock = Clock()
+    store = CaptureStore(tmp_path, clock=clock)
+    source = await proposals(store, "closure-1")
+    first = store.get(source.capture_id).proposals[0]
+    evidence = SourceRef(workspace="work", kind="chat_archive", source_id="chat", event_id="archive")
+    store.capture(evidence, ROUTE, "new evidence", private=False, **{protection: True})
+    updated = store.record_qualifying_evidence(first.id, workspace="work", expected_revision=1,
+                                               source_capture_id=evidence.capture_id)
+    assert getattr(updated, protection)
+    store.record_care_review(first.id, workspace="work", expected_revision=2,
+                             run_id="care", result="low_value", finished_at=clock.now)
+    clock.advance(days=100)
+    assert store.sweep("work") == (0, 0, 0)
+    assert store.get(source.capture_id).proposals[0].status == "pending"
+
+
 @pytest.mark.asyncio
 async def test_newer_successful_keep_and_reviewed_audit_detail_survive(tmp_path: Path) -> None:
     clock = Clock()
