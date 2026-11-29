@@ -47,6 +47,7 @@ from ciao.models import (
     SystemStatusEvent,
     ThinkingEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 from ciao.provider_service import ProviderService, capabilities_for
 from ciao.providers.connect_errors import annotate_reauth
@@ -1123,6 +1124,7 @@ class ChatStreaming:
                                     unattended=turn_unattended,
                                     require_mcp=False,
                                 )
+                                error_request.archive_prompt_parts = stream.archive_prompt_parts
                                 self._host._transcripts.record_turn(
                                     error_request,
                                     ctx=ChatContext.for_web(chat_id),
@@ -1256,6 +1258,7 @@ class ChatStreaming:
                         hidden_turn = True
                         current_origin = "reload"
                         stream.foreground_origin = current_origin
+                        stream.archive_prompt_parts = ()
                         continue
                 # Stop can arrive while provider reload is awaiting. The
                 # earlier snapshot was consumed before that await, so recheck
@@ -1363,6 +1366,7 @@ class ChatStreaming:
                 current_turn_index = turn_index2
                 current_origin = turn_origin or ("excluded" if excludes_queue_evidence(next_pending) else "")
                 stream.foreground_origin = current_origin
+                stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
                 compact = False
                 hidden_turn = False
         finally:
@@ -1910,16 +1914,28 @@ class ChatStreaming:
                     return
 
         outcome = StreamOutcome(effective_model=chat.model)
+        active = self._host._broker.get(chat_id)
+        if origin == "excluded" and active is not None:
+            request.archive_prompt_parts = active.archive_prompt_parts
         journal = self._host._transcripts.open_turn_journal(
             ChatContext.for_web(chat_id), chat.provider
         )
         # A compaction has no user turn for crash recovery to restore; an
         # unbegun journal records nothing.
         if not request.compact:
+            provenance = request.archive_prompt_parts
+            # Keep the crash journal's existing prompt bound. An over-limit
+            # coalesced input recovers as a notice, without guessed boundaries.
+            if provenance:
+                journal_prompt = "\n\n".join(text for _, text in provenance)
+            else:
+                journal_prompt = request.display_prompt or request.prompt
             journal.begin(
                 {
                     "provider": chat.provider,
-                    "prompt": (request.display_prompt or request.prompt)[:2000],
+                    "prompt": journal_prompt[:2000],
+                    "foreground_origin": origin,
+                    "prompt_parts": verified_prompt_parts(provenance, journal_prompt[:2000]),
                     "started_at": chat_service._now_iso(),
                 }
             )

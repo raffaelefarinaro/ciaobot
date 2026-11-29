@@ -11,12 +11,14 @@ import logging
 import re
 import time
 import unicodedata
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ciao.models import (
     AssistantTextDelta,
+    ChildRoundEvent,
     ModelChangedEvent,
     ResultEvent,
     SessionTitleEvent,
@@ -208,6 +210,7 @@ class _ChildRound:
     node_id: str
     title: str
     started_at: float
+    round_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     calls: dict[str, _ChildCall] = field(default_factory=dict)
     orphan_node: bool = False
     status: str = ""
@@ -281,6 +284,7 @@ class UpdateNormalizer:
         self._pending_agents: dict[str, _Call] = {}
         self._acknowledged_agents: dict[str, None] = {}
         self._finished_children: list[FinishedChild] = []
+        self._child_lifecycle: list[ChildRoundEvent] = []
         self._child_sequence = 0
         self._children_stopped = False
         self._children_limit_logged = False
@@ -320,6 +324,10 @@ class UpdateNormalizer:
         finished, self._finished_children = self._finished_children, []
         return finished
 
+    def take_child_lifecycle(self) -> list[ChildRoundEvent]:
+        events, self._child_lifecycle = self._child_lifecycle, []
+        return events
+
     def stop_children(self) -> None:
         self._children_stopped = True
         for child in self._children.values():
@@ -331,6 +339,7 @@ class UpdateNormalizer:
             if call.name == "subagent":
                 self._calls.pop(call_id)
         self._finished_children.clear()
+        self._child_lifecycle.clear()
         self._children_limit_logged = False
 
     def resume_children(self) -> None:
@@ -399,6 +408,7 @@ class UpdateNormalizer:
                 ))
             if not terminal:
                 self._children[child_id] = child
+                self._child_lifecycle.append(ChildRoundEvent("child_round", child.round_id, "started"))
 
         if terminal:
             assert isinstance(status, str)
@@ -410,6 +420,7 @@ class UpdateNormalizer:
     def _finish_child(self, child: _ChildRound, status: str) -> list[StreamEvent]:
         child.status = status
         if self._children.pop(child.child_id, None) is not None:
+            self._child_lifecycle.append(ChildRoundEvent("child_round", child.round_id, status))
             call = child.calls.get(child.anchor)
             description = call.description if call is not None else ""
             self._finished_children.append(FinishedChild(

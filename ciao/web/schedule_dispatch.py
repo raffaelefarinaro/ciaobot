@@ -126,6 +126,31 @@ _ATTENTION_SYSTEM_PROMPT = (
     )
 )
 
+
+@dataclasses.dataclass
+class _CareChildRounds:
+    """Correlate provider lifecycles across the dispatch's owned executions."""
+
+    seen: set[str] = dataclasses.field(default_factory=set)
+    pending: set[str] = dataclasses.field(default_factory=set)
+    required: bool = False
+    invalid: bool = False
+    terminal_eligible: bool = False
+
+    def observe(self, round_id: object, status: object) -> bool:
+        """True only for the first successful settlement of an owned round."""
+        if isinstance(round_id, str) and round_id:
+            if status == "started" and round_id not in self.seen:
+                self.seen.add(round_id)
+                self.pending.add(round_id)
+                return False
+            if status == "completed" and round_id in self.pending:
+                self.pending.remove(round_id)
+                return True
+        self.invalid = True
+        return False
+
+
 async def _consume_run_stream(
     stream: ChatStream,
     outcome: chat_service.ScheduleRunOutcome,
@@ -133,6 +158,7 @@ async def _consume_run_stream(
     stop_on_attention: bool = False,
     still_ours: Callable[[], bool] | None = None,
     execution: ExecutionIdentity | None = None,
+    child_rounds: _CareChildRounds | None = None,
 ) -> bool:
     """Fold one turn's stream into *outcome*; True when it sent a subagent to the background.
 
@@ -150,6 +176,9 @@ async def _consume_run_stream(
     the run is marked superseded.
     """
     launched = False
+    matched_round = False
+    if child_rounds is not None:
+        child_rounds.terminal_eligible = False
     agent_calls: set[str] = set()
     outcome.completed = False  # a follow-up must supply its own terminal
     async for raw_payload in stream.subscribe():
@@ -159,7 +188,11 @@ async def _consume_run_stream(
             continue
         payload = cast(dict[str, object], raw_payload)
         event_type = payload.get("type")
-        if event_type == "permission_request":
+        if event_type == "child_round" and child_rounds is not None:
+            status = payload.get("status")
+            matched_round = child_rounds.observe(payload.get("round_id"), status) or matched_round
+            launched = launched or status == "started"
+        elif event_type == "permission_request":
             outcome.permission_requested = True
         elif event_type == "status" and payload.get("denied_tool"):
             outcome.permission_denied = str(payload["denied_tool"])
@@ -174,6 +207,8 @@ async def _consume_run_stream(
             and payload.get("background")
         ):
             launched = True
+            if child_rounds is not None:
+                child_rounds.required = True
         elif (
             event_type == "tool_result"
             and payload.get("background")
@@ -194,6 +229,8 @@ async def _consume_run_stream(
                 outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
                 break
             outcome.completed = True
+            if child_rounds is not None:
+                child_rounds.terminal_eligible = matched_round and not child_rounds.pending
             outcome.is_error = bool(payload.get("is_error"))
             outcome.final_text = str(payload.get("text") or "")
             if payload.get("stopped"):
@@ -307,6 +344,7 @@ class ScheduleDispatcher:
         first: ChatStream,
         stops: int,
         watch: DispatchStreamWatch | None = None,
+        child_rounds: _CareChildRounds | None = None,
     ) -> ChatStream | None:
         """Read the follow-up turns of the background subagent a run launched.
 
@@ -383,7 +421,7 @@ class ScheduleDispatcher:
                         launched_subagent = await asyncio.wait_for(
                             _consume_run_stream(
                                 stream, outcome, stop_on_attention=True, still_ours=still_ours,
-                                execution=execution,
+                                execution=execution, child_rounds=child_rounds,
                             ),
                             max(deadline - time.monotonic(), 0.0),
                         )
@@ -399,8 +437,12 @@ class ScheduleDispatcher:
                     if watch is not None and stream.execution != execution:
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
                         return None
-                    still_launching = watch is not None and launched_subagent
-                    terminal_stream = stream if outcome.completed and not still_launching else None
+                    eligible = not (watch is not None and launched_subagent)
+                    if child_rounds is not None and (child_rounds.required or child_rounds.seen or child_rounds.invalid):
+                        eligible = (
+                            child_rounds.terminal_eligible and not child_rounds.pending and not child_rounds.invalid
+                        )
+                    terminal_stream = stream if outcome.completed and eligible else None
                     if watch is not None:
                         previous_turn = stream.admitted_turn
                     continue
@@ -996,6 +1038,10 @@ class ScheduleDispatcher:
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
                 care_token = object() if queue_workspace is not None else None
+                child_rounds = (
+                    _CareChildRounds(required=start_revision is not None and start_revision.provider == "opencode")
+                    if care_token is not None else None
+                )
                 if care_token is not None:
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
@@ -1017,7 +1063,7 @@ class ScheduleDispatcher:
                     owns_initial_turn = functools.partial(self._has_turn, target_id, start_revision, admitted_turn)
                     execution = ExecutionIdentity(FIRST_EXECUTION, admitted_turn)
                     launched_subagent = await _consume_run_stream(
-                        stream, outcome, still_ours=owns_initial_turn, execution=execution,
+                        stream, outcome, still_ours=owns_initial_turn, execution=execution, child_rounds=child_rounds,
                     )
                     if (
                         (not owns_initial_turn() or stream.execution != execution)
@@ -1025,16 +1071,18 @@ class ScheduleDispatcher:
                     ):
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
                 terminal_execution: ChatStream | None = stream
+                if child_rounds is not None and child_rounds.invalid and not outcome.follow_up_unfinished:
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_MISSING_TERMINAL
                 if launched_subagent and not loop_owned and (care_token is None or watch is not None):
                     # The first result may only say the subagent was launched: wait
                     # for the turns it gives the chat before grading the run. A
                     # loop's own chat is never archived by its run, so it does not wait.
                     terminal_execution = await self._await_follow_up_turns(
-                        target_id, outcome, first=stream, stops=stops, watch=watch,
+                        target_id, outcome, first=stream, stops=stops, watch=watch, child_rounds=child_rounds,
                     )
                     if (
                         care_token is not None and terminal_execution is None
-                        and chat_service._schedule_run_clean(outcome)
+                        and not outcome.follow_up_unfinished
                     ):
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_MISSING_TERMINAL
                 if stream.user_stopped or self._host._stop_count(target_id) != stops:

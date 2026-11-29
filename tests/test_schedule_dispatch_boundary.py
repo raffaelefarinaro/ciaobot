@@ -2181,20 +2181,40 @@ def _acp_child_feed(tmp_path: Path):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fast_poll")
-@pytest.mark.parametrize("terminal", ["clean", "stopped", "retry", "no-follow-up", "relaunch-no-terminal"])
+@pytest.mark.parametrize("terminal", [
+    "clean", "stopped", "retry", "no-follow-up", "relaunch-no-terminal", "uncorrelated", "duplicate",
+    "stale-round", "after-terminal", "two-rounds-clean", "two-rounds-missing-one", "missing-launch",
+])
 async def test_managed_care_waits_for_running_only_opencode_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str,
 ) -> None:
+    import json
+
     fixtures = Path(__file__).parent / "fixtures" / "acp"
     wire = (fixtures / "opencode_continuation_subagent.jsonl").read_text(encoding="utf-8").splitlines()
     session, feed = _acp_child_feed(tmp_path)
     running = next(line for line in wire if '"status":"running"' in line)
-    launch, = [event_to_json(event) for event in feed(running)]
+    launch_frames = [payload for event in feed(running) if (payload := event_to_json(event)) is not None]
+    launch, = [frame for frame in launch_frames if frame["type"] == "tool_use"]
     assert launch is not None and launch["tool_use_id"].startswith("child-round:")
+    if terminal.startswith("two-rounds-"):
+        second_start = json.loads(running)
+        second_start["params"]["childSessionId"] = "ses_second_child"
+        for event in feed(json.dumps(second_start)):
+            frame = event_to_json(event)
+            assert frame is not None
+            launch_frames.append(frame)
     assert session.background_shells_running
-    host = _ScheduleHost(tmp_path, [launch, {"type": "result", "text": "Parent complete."}])
+    initial_frames = [launch] if terminal == "missing-launch" else launch_frames
+    host = _ScheduleHost(tmp_path, [*initial_frames, {"type": "result", "text": "Parent complete."}])
     host._config = workspace_config(tmp_path)
     host._config.persist_workspace_registry()
+    drain = attach_stub_mcp(workspace_manager(tmp_path, host._config))
+    drain._chats = host._chats
+    drain._projects = host._projects
+    drain._broker = host._broker
+    chat = host._chats["chat-1"]
+    chat.provider = "opencode"
     workspace = host._config.workspace("personal")
     assert workspace is not None
     queue = CaptureStore(host._config.state_path.parent, workspace)
@@ -2204,10 +2224,11 @@ async def test_managed_care_waits_for_running_only_opencode_child(
     queue.stage_from_capture(source.capture_id, "Keep this.")
 
     waiting = asyncio.Event()
+    notice_pending = False
 
     def pending(chat_id: str) -> bool:
         waiting.set()
-        return session.background_shells_running
+        return notice_pending or session.background_shells_running
 
     monkeypatch.setattr(host, "_follow_up_pending", pending)
     records = _capture_run_records(monkeypatch)
@@ -2226,27 +2247,54 @@ async def test_managed_care_waits_for_running_only_opencode_child(
         elif terminal == "retry":
             host._chats["chat-1"].retry_status = "pending"
         else:
-            settled, = [event_to_json(event) for event in feed(wire[-1])]
-            assert settled is not None and settled["tool_use_id"] == launch["tool_use_id"]
-            assert settled["subagent_status"] == "completed" and not session.running_agents
+            notice_pending = True
+            ended = feed(wire[-1])
+            settlement = [payload for event in ended if (payload := event_to_json(event)) is not None]
+            settled, = [frame for frame in settlement if frame["type"] == "tool_result"]
+            lifecycle, = [frame for frame in settlement if frame["type"] == "child_round"]
+            started = next(frame for frame in launch_frames if frame["type"] == "child_round")
+            assert lifecycle["round_id"] == started["round_id"]
+            assert settled["tool_use_id"] == launch["tool_use_id"] and settled["subagent_status"] == "completed"
+            assert session.running_agents == int(terminal.startswith("two-rounds-"))
             await asyncio.gather(*session._end_tasks)
+            if terminal.startswith("two-rounds-"):
+                second_end = json.loads(wire[-1])
+                second_end["params"]["childSessionId"] = "ses_second_child"
+                second_settlement = feed(json.dumps(second_end))
+                await asyncio.gather(*session._end_tasks)
+                if terminal == "two-rounds-clean":
+                    ended += second_settlement
             assert not session.background_shells_running
-            if terminal in {"clean", "relaunch-no-terminal"}:
-                follow_up = _FiniteExecutionStream(background=True)
-                follow_up.admitted_turn = host._chats["chat-1"].turn_reference(0)
-                execution = follow_up.start_execution(follow_up.admitted_turn)
-                host._broker.register("chat-1", follow_up)
-                follow_up.publish(settled, execution=execution)
-                if terminal == "relaunch-no-terminal":
-                    relaunched, = [event_to_json(event) for event in feed(running)]
-                    assert relaunched is not None and relaunched["tool_use_id"] != launch["tool_use_id"]
-                    follow_up.publish(relaunched, execution=execution)
-                follow_up.publish(_FOLLOW_UP_RESULT, execution=execution)
-                follow_up.finish()
-                host._broker.clear("chat-1", follow_up)
-                if terminal == "relaunch-no-terminal":
-                    feed(wire[-1])
-                    await asyncio.gather(*session._end_tasks)
+            if terminal == "uncorrelated":
+                ended = []
+            elif terminal == "duplicate":
+                ended = ended * 2
+            elif terminal == "stale-round":
+                other_session, other_feed = _acp_child_feed(tmp_path)
+                other_feed(running)
+                ended = other_feed(wire[-1])
+                await asyncio.gather(*other_session._end_tasks)
+            elif terminal == "relaunch-no-terminal":
+                ended += feed(running)
+
+            async def drain_events():
+                result = ResultEvent(type="result", result="All 7 steps done.")
+                if terminal == "after-terminal":
+                    yield result
+                for event in ended:
+                    yield event
+                if terminal not in {"no-follow-up", "after-terminal"}:
+                    yield result
+
+            service = _RealPathProviderService(chat, None, asyncio.Event())
+            service.drain_events = drain_events
+            service.background_work_outstanding = False
+            drain._providers[chat.chat_id] = cast(ProviderService, service)
+            await drain._streaming.drain_between_turns(chat.chat_id, chat.project_id)
+            if terminal == "relaunch-no-terminal":
+                feed(wire[-1])
+                await asyncio.gather(*session._end_tasks)
+            notice_pending = False
         await asyncio.wait_for(task, 2)
     finally:
         first_poll.cancel()
@@ -2255,8 +2303,9 @@ async def test_managed_care_waits_for_running_only_opencode_child(
         await asyncio.gather(task, first_poll, return_exceptions=True)
 
     stamp = queue.get(source.capture_id).proposals[0].care_review
-    if terminal == "clean":
+    if terminal in {"clean", "two-rounds-clean"}:
         assert stamp is not None and stamp.run_id == "care-child"
+        assert records[0].extra["managed_queue_reviewed"] == 1
         assert host.classified_text == [_FOLLOW_UP_RESULT["text"]]
         assert records[0].status == "ok"
     else:

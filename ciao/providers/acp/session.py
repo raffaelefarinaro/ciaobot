@@ -35,6 +35,7 @@ from ciao.model_tiers import resolve_tier
 from ciao.models import (
     AssistantTextDelta,
     BridgeMode,
+    ChildRoundEvent,
     ContextCompactedEvent,
     PermissionRequestEvent,
     PermissionResolvedEvent,
@@ -57,7 +58,7 @@ from ciao.redact import redact_text
 
 logger = logging.getLogger(__name__)
 
-_LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle"})
+_LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle", "child_round"})
 # Background shell commands held between a launch and its acknowledgement; a session has few.
 _SHELL_COMMANDS_LIMIT = 64
 # Longest a shell's output tail may take to read; a slow read gives up rather than hold the notice.
@@ -412,12 +413,13 @@ class AcpSession:
         if self._replaying or not isinstance(payload, Mapping):
             return
         events = hook(self._normalizer, method, payload)
+        lifecycle = self._normalizer.take_child_lifecycle()
         # A native round can finish without a transcript result, e.g. after
         # its provisional Agent row was reassigned to another child.
         for child in self._normalizer.take_finished_children():
             self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
-        if events:
-            self._note_update(events, kind="ext")
+        if lifecycle or events:
+            self._note_update([*lifecycle, *events], kind="ext" if events else "child_round")
         else:
             # A child can start under an existing Agent row without a transcript event.
             self._report_shells()
@@ -673,7 +675,7 @@ class AcpSession:
         return event
 
     def _journal_event(self, event: StreamEvent) -> None:
-        if isinstance(event, PermissionResolvedEvent) or (
+        if isinstance(event, (ChildRoundEvent, PermissionResolvedEvent)) or (
             isinstance(event, PermissionRequestEvent) and event.shell_command
         ):
             return

@@ -1671,7 +1671,10 @@ def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
     base = chat.turn_index_base
     count = chat.user_turn_count
     steered = {int(key) for key in chat.user_turn_steered}
-    foreground_rows = [row for row in rows if row.pop("_foreground_wake", False) or row.get("role") == "user"]
+    foreground_rows = [
+        row for row in rows
+        if row.pop("_foreground_input", row.get("role") == "user")
+    ]
     if count > 0:
         idx = count - 1
         for row in reversed(foreground_rows):

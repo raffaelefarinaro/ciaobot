@@ -20,12 +20,14 @@ from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.models import (
     AssistantTextDelta,
+    ChildRoundEvent,
     ContextCompactedEvent,
     ModelCapabilityQuestionEvent,
     ShellFinishedEvent,
     WakeNoticeEvent,
     ModelChangedEvent,
     PermissionRequestEvent,
+    PromptParts,
     PromptCancelledEvent,
     ResultEvent,
     StreamEvent,
@@ -33,6 +35,7 @@ from ciao.models import (
     ThinkingEvent,
     TokenUsageEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,7 @@ def edit_pending_list(
             item["text"] = text
             item["images"] = list(images or [])
             item.pop("origin", None)
+            item.pop("prompt_parts", None)
             return True
     return False
 
@@ -117,6 +121,8 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["origin"] = str(entry["origin"])
     if isinstance(entry.get("evidence_excluded"), bool):
         flushed["evidence_excluded"] = entry["evidence_excluded"]
+    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"]).strip()):
+        flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
     if entry.get("send_ids"):
@@ -127,6 +133,19 @@ def _flushed_entry(entry: dict) -> dict:
 def excludes_queue_evidence(entry: dict) -> bool:
     """Only a current, explicitly human queue entry is eligible as evidence."""
     return bool(entry.get("origin")) or entry.get("evidence_excluded") is not False
+
+
+def queued_prompt_parts(entries: list[dict]) -> PromptParts:
+    """Preserve the exact parked send boundaries, including unknown legacy entries."""
+    parts: list[tuple[str, str]] = []
+    for entry in entries:
+        text = str(entry.get("text", "")).strip()
+        if not text:
+            continue
+        stored = verified_prompt_parts(entry.get("prompt_parts"), text)
+        origin = str(entry.get("origin") or ("excluded" if excludes_queue_evidence(entry) else ""))
+        parts.extend(stored or ((origin, text),))
+    return tuple(parts)
 
 
 def shared_origin(entries: list[dict]) -> str:
@@ -568,6 +587,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
         if event.phase:
             payload["phase"] = event.phase
         return payload
+    if isinstance(event, ChildRoundEvent):
+        return {"type": "child_round", "round_id": event.round_id, "status": event.status}
     if isinstance(event, ToolUseEvent):
         if event.type == "tool_result":
             # A call's completion is its own frame (#1416). OpenCode sends
@@ -745,6 +766,7 @@ class ChatStream:
         "user_stopped",
         "background",
         "foreground_origin",
+        "archive_prompt_parts",
         "care_dispatch_token",
         "admitted_turn",
         "execution",
@@ -809,6 +831,7 @@ class ChatStream:
         # The foreground driver carries this through persistence and parked
         # prompts, including mixed-origin sends whose public echo is untagged.
         self.foreground_origin = ""
+        self.archive_prompt_parts: PromptParts = ()
         # Set only on new admission. A reused broker stream cannot take credit
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None

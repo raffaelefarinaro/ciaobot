@@ -874,11 +874,13 @@ retention for current registered lifetimes.
 
 After a clean packaged Workspace Care dispatch, the engine requires the
 terminal of its own admitted execution (and an attributed follow-up terminal
-if it launched background work). A live, unclaimed OpenCode child carries the
-launch marker on its `Subagent` node, including rounds first seen as `running`.
-Care waits for the provider's pending work and grades the last owned terminal;
-a follow-up that launches another child cannot itself finish Care. The broker
-attaches execution identity to buffered frames without changing their browser
+if it launched background work). ACP emits an opaque execution-round identity
+for each tracked OpenCode child, including rounds first seen as `running` and
+children attached to an existing Agent card. Managed Care requires every
+tracked round to settle successfully exactly once. Its follow-up terminal must
+come from the owned stream that settled the last required round, after that
+settlement. Another native drain on the same registry turn cannot substitute.
+The broker attaches execution identity to buffered frames without changing their browser
 payloads. A hidden reload that reuses the stream and turn index starts a
 different execution. The dispatch
 owns a bounded watch opened before admission. It reads both native drains

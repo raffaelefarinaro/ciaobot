@@ -233,13 +233,14 @@ def _record(manager, chat) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("delivery", ["started", "queued", "error", "stopped", "mixed"])
+@pytest.mark.parametrize("delivery", ["started", "queued", "error", "stopped", "mixed", "mixed-legacy"])
 async def test_real_attended_wake_never_becomes_archived_human_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str,
 ) -> None:
     from ciao.web import memory_pass
 
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", False)
+    mixed = delivery in {"mixed", "mixed-legacy"}
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", mixed)
     _, config, manager, _ = _app(tmp_path)
     attach_stub_mcp(manager)
     config.persist_workspace_registry()
@@ -251,10 +252,13 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     entered = asyncio.Event()
     release = asyncio.Event()
     received: list[str] = []
+    passes = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: passes.append(args[2]))
+    co_selected = "A co-selected human message.\n\n### Notice\n\nThis heading is literal."
 
     async def script(request):
         received.append(request.display_prompt)
-        if delivery in {"queued", "mixed"} and human in request.display_prompt:
+        if (delivery == "queued" or mixed) and human in request.display_prompt:
             entered.set()
             await release.wait()
         if delivery == "error" and secret in request.display_prompt:
@@ -266,19 +270,19 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
         yield ResultEvent(type="result", result="Checked.", session_id="wake-fixture")
 
     manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, release)
-    if delivery in {"queued", "mixed"}:
-        if delivery == "mixed":
-            _record(manager, chat)
-        stream = manager.start_stream(chat.chat_id, human, origin="chat_action" if delivery == "mixed" else "")
+    if delivery == "queued" or mixed:
+        stream = manager.start_stream(chat.chat_id, human, origin="chat_action" if mixed else "")
         await asyncio.wait_for(entered.wait(), 2)
         assert manager._deliver_wake(chat, secret, count=1, origin="cli_task_wake") == "queued"
-        if delivery == "mixed":
-            assert manager.queue_message(chat.chat_id, "A co-selected human message.")
+        if mixed:
+            assert manager.queue_message(chat.chat_id, co_selected)
             assert await asyncio.wait_for(manager.stop_chat(chat.chat_id), 3)
             async for _ in stream.subscribe():
                 pass
             waiting = [entry["id"] for entry in chat.pending_queue]
             assert len(waiting) == 2
+            if delivery == "mixed-legacy":
+                chat.pending_queue[1].pop("evidence_excluded")
             assert await manager.send_queued_now(chat.chat_id, waiting)
             stream = manager.get_active_stream(chat.chat_id)
         else:
@@ -299,8 +303,21 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
     client = TestClient(create_app(config))
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
-    capture, = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
-    assert capture["evidence"] == (human if delivery == "queued" else "Human contribution.")
+    captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
+    if mixed:
+        assert passes == ([archive.path] if delivery == "mixed" else [])
+        rows = _messages_from_archived_transcript(manager, config, chat)
+        assert rows is not None
+        user_rows = [row for row in rows if row["role"] == "user"]
+        assert [row["content"] for row in user_rows] == ([co_selected] if delivery == "mixed" else [])
+        assert any(row["role"] == "system" and row["content"] == secret for row in rows)
+        assert all(secret not in row["content"] for row in user_rows)
+    if delivery == "mixed-legacy":
+        assert captures == []
+    else:
+        capture, = captures
+        expected = {"queued": human, "mixed": co_selected}
+        assert capture["evidence"] == expected.get(delivery, "Human contribution.")
 
 
 @pytest.mark.asyncio
@@ -413,5 +430,5 @@ async def test_reloaded_legacy_parked_message_sends_without_becoming_human_evide
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
     capture, = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
     assert capture["evidence"] == (
-        f"Start the current turn.\n\n{human}" if delivery == "drain" else "Human contribution."
+        f"Start the current turn.\n\n{human}" if delivery == "drain" else f"Human contribution.\n\n{human}"
     )

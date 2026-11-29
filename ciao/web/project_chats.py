@@ -304,6 +304,7 @@ from ciao.models import (
     PermissionRequestEvent,
     ShellFinishedEvent,
     StreamEvent,
+    PromptParts,
     ToolUseEvent,
 )
 from ciao.os_support.files import open_fd, publish_new_from_fd, write_all
@@ -361,6 +362,7 @@ from ciao.web.chat_broker import (
     TurnReference,
     edit_pending_list,
     excludes_queue_evidence,
+    queued_prompt_parts,
     remove_pending_list,
     take_pending_list,
     reorder_pending_list,
@@ -5068,30 +5070,23 @@ class ProjectChatManager:
         for turn in parse_archive_turns(text):
             timestamp = turn["timestamp"]
             usage = self._parse_transcript_usage(turn["trailer"])
-
-            if turn["notice"] is not None and turn["notice"].strip():
-                notice = turn["notice"]
-                foreground_origin = turn["foreground_origin"]
-                row = {
-                    "role": "system",
-                    "content": notice,
-                    "origin": foreground_origin or "background_run",
-                    "timestamp": timestamp,
-                }
+            foreground_origin = turn["foreground_origin"]
+            inputs = []
+            for role, content in turn["inputs"]:
+                if (role == "user" and foreground_origin != "excluded") or (role == "system" and foreground_origin):
+                    content = cli_envelopes.strip_injected_context(content)
+                if not content.strip() or (role == "user" and cli_envelopes.is_hidden_continuation(content)):
+                    continue
+                row = {"role": role, "content": content, "timestamp": timestamp}
+                if role == "system":
+                    row["origin"] = foreground_origin or "background_run"
                 if foreground_origin:
-                    row["content"] = cli_envelopes.strip_injected_context(notice)
-                    row["_foreground_wake"] = True
-                turns_data.append(row)
-
-            if turn["user"] is not None:
-                user_content = turn["user"]
-                user_content = re.sub(r'(?s)^\[CIAO_CONTEXT_BEGIN\].*?\[CIAO_CONTEXT_END\]\s*', '', user_content)
-                if user_content.strip() and not cli_envelopes.is_hidden_continuation(user_content):
-                    turns_data.append({
-                        "role": "user",
-                        "content": user_content,
-                        "timestamp": timestamp,
-                    })
+                    row["_foreground_input"] = False
+                inputs.append(row)
+            if foreground_origin and inputs:
+                # Several input rows still belong to one foreground registry turn.
+                inputs[-1]["_foreground_input"] = True
+            turns_data.extend(inputs)
 
             if turn["assistant"] is not None:
                 assistant_content = turn["assistant"]
@@ -7688,6 +7683,7 @@ class ProjectChatManager:
         try:
             stream = self.start_stream(
                 chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
+                _archive_prompt_parts=queued_prompt_parts(selected) if evidence_excluded and not origin else (),
             )
         except BaseException:
             # The turn did not start: the entries are still waiting.
@@ -7766,6 +7762,8 @@ class ProjectChatManager:
         }
         if cancelled_origin:
             entry["origin"] = cancelled_origin
+        if stream.archive_prompt_parts:
+            entry["prompt_parts"] = stream.archive_prompt_parts
         if cancelled_send_ids:
             entry["send_ids"] = cancelled_send_ids
         chat.pending_queue = [*chat.pending_queue, entry]
@@ -9058,6 +9056,7 @@ class ProjectChatManager:
         send_id: str = "",
         _memory_pass_dispatch: bool = False,
         _evidence_excluded: bool = False,
+        _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
@@ -9101,6 +9100,7 @@ class ProjectChatManager:
             raise ValueError("Only a queued memory pass may be dispatched")
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = origin or ("excluded" if _evidence_excluded or unattended else "")
+        stream.archive_prompt_parts = _archive_prompt_parts
         stream.care_dispatch_token = _care_dispatch_token
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
