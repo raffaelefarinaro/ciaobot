@@ -113,6 +113,8 @@ components:
 
 ## Overview
 
+Settings navigation separates the install-wide **Workspaces** page from the active workspace group. Workspaces lists active workspaces and provides create, reorder, archive and restore; selecting Settings on a row opens that workspace's Overview. The workspace's named heading visually owns the indented Overview, Skills, Subagents, Commands and MCP servers links. Overview contains only the selected workspace's settings. This supersedes older descriptions below that place All workspaces on Overview.
+
 A calm, private workbench: the precision of a developer console, with enough warmth for daily conversation. The work follows **request → run → output → durable knowledge**. Home is top-aligned and prompt-first; the workspace is named once and one **Needs you** area holds decisions. The transcript stays dominant; context, activity and output are available on demand.
 
 Production [CSS](web/src/styles/app.css) and components own values and behavior. The frontmatter is the portable token reference. Use [Storybook](web/README.md#dev-workflow) to see rendered states and [the frontend guide](web/README.md#conventions) and app tests for routes, ownership, recovery and real-device behavior. [PRODUCT.md](PRODUCT.md) records the product commitments.

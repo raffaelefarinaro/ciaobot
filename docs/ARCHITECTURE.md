@@ -1,5 +1,11 @@
 # Ciaobot Architecture
 
+Settings workspace management lives at `/settings/workspaces`, separate from the
+active workspace's `/settings/workspace` Overview. The old
+`/settings/workspace#new-workspace` deep link opens the new registry form. This
+supersedes the older Settings inventory below where it places All workspaces on
+Overview.
+
 Orientation doc for the codebase. Read this before making any change in `ciao/`, `web/`, `scripts/`, or `deploy/`. After a change that affects layout, capabilities, env vars, endpoints, or commands, update this file, `docs/DEVELOPMENT.md`, and `INTEGRATIONS.md` so they match the repo.
 
 ## A meta-harness for personal AI assistance
@@ -1009,4 +1015,3 @@ Workspaces are archived the same way rather than deleted (`ciao/workspace_archiv
 - `web/README.md`: PWA frontend dev workflow, iOS Safari gotchas, design system tokens.
 
 Chat search (`POST /api/chats/search`) is a bounded, workspace-scoped projection in `transcript_service.py`. It reads only registered non-system project chats, uses bounded no-follow reads for current and archived transcripts, and returns plain excerpts without retaining an index or snippets. The route owns request validation and off-loop execution; the usual archive/session transcript assembly is not used.
-

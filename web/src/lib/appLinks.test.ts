@@ -79,9 +79,9 @@ describe('isAppRouteHref', () => {
     }
   })
 
-  it('no longer treats /settings/workspaces as an app link', () => {
-    expect(isAppRouteHref('/settings/workspaces')).toBe(false)
-    expect(isAppRouteHref('/settings/workspaces#new-workspace')).toBe(false)
+  it('recognises workspace management and its new-workspace link', () => {
+    expect(isAppRouteHref('/settings/workspaces')).toBe(true)
+    expect(isAppRouteHref('/settings/workspaces#new-workspace')).toBe(true)
   })
 
   it('knows a task address by its full record id only', () => {

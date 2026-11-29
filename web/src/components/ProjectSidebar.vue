@@ -362,34 +362,44 @@
 
     <template v-if="!collapsed && mode === 'settings'">
       <nav class="settings-nav-list" aria-label="Settings sections">
-        <div
-          v-for="group in SETTINGS_NAV_GROUPS"
-          :key="group.id"
-          class="settings-nav-group"
-          role="group"
-          :aria-labelledby="`settings-nav-heading-${group.id}`"
-        >
-          <h2
-            :id="`settings-nav-heading-${group.id}`"
-            class="sidebar-list-label settings-nav-heading"
-            :data-workspace-color="group.label === null ? activeWorkspaceAccent(store.workspaces, store.activeWorkspace) : undefined"
-          >
-            <template v-if="group.label !== null">{{ group.label }}</template>
-            <template v-else>
-              <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace) }}</span>
-              <span class="settings-nav-heading-name">{{ workspaceLabel(store.activeWorkspace) || 'Workspace' }}</span>
-            </template>
-          </h2>
+        <template v-for="group in SETTINGS_NAV_GROUPS" :key="group.id">
           <SidebarRow
-            v-for="item in group.items"
-            :key="item.to"
-            :to="item.to"
-            class="settings-nav-item"
-            :text="item.label"
-            :active="route.path === item.to"
-            :aria-current="route.path === item.to ? 'page' : undefined"
+            v-if="group.id === 'workspace'"
+            :to="WORKSPACES_NAV.to"
+            class="settings-workspaces-link"
+            :text="WORKSPACES_NAV.label"
+            :active="route.path === WORKSPACES_NAV.to"
+            :aria-current="route.path === WORKSPACES_NAV.to ? 'page' : undefined"
           />
-        </div>
+          <div
+            class="settings-nav-group"
+            role="group"
+            :aria-labelledby="`settings-nav-heading-${group.id}`"
+          >
+            <h2
+              :id="`settings-nav-heading-${group.id}`"
+              class="sidebar-list-label settings-nav-heading"
+              :data-workspace-color="group.label === null ? activeWorkspaceAccent(store.workspaces, store.activeWorkspace) : undefined"
+            >
+              <template v-if="group.label !== null">{{ group.label }}</template>
+              <template v-else>
+                <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace) }}</span>
+                <span class="settings-nav-heading-name">{{ workspaceLabel(store.activeWorkspace) || 'Workspace' }}</span>
+              </template>
+            </h2>
+            <div :class="group.id === 'workspace' ? 'settings-nav-workspace-items' : 'settings-nav-engine-items'">
+              <SidebarRow
+                v-for="item in group.items"
+                :key="item.to"
+                :to="item.to"
+                class="settings-nav-item"
+                :text="item.label"
+                :active="route.path === item.to"
+                :aria-current="route.path === item.to ? 'page' : undefined"
+              />
+            </div>
+          </div>
+        </template>
       </nav>
     </template>
 
@@ -924,7 +934,7 @@
           <span class="workspace-scope-name">Workspace settings</span>
         </router-link>
         <router-link
-          to="/settings/workspace#new-workspace"
+          to="/settings/workspaces#new-workspace"
           role="menuitem"
           class="workspace-scope-option workspace-scope-new"
           @click="closeWorkspaceMenu(false)"
@@ -1029,7 +1039,7 @@ import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
-import { SETTINGS_NAV_GROUPS } from '../lib/settingsNav'
+import { SETTINGS_NAV_GROUPS, WORKSPACES_NAV } from '../lib/settingsNav'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
 import { askConfirm } from '../lib/confirm'
 import { projectDeleteMessage, projectDeleteToastBody } from '../lib/projectDelete'
@@ -3305,8 +3315,17 @@ async function confirmDeleteChat(chatId: string) {
   flex-direction: column;
   gap: 2px;
 }
-.settings-nav-group + .settings-nav-group {
+.settings-workspaces-link {
   margin-top: 12px;
+}
+.settings-nav-engine-items,
+.settings-nav-workspace-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-nav-workspace-items {
+  margin-left: var(--space-4);
 }
 .settings-nav-heading {
   display: flex;

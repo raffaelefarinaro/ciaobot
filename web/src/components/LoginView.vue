@@ -195,7 +195,7 @@
               >{{ name }}</li>
             </ul>
             <p class="hint hint--muted">
-              You can rename or add more in Settings → Overview → All workspaces after setup.
+              You can rename or add more in Settings → Workspaces after setup.
             </p>
           </div>
           <template v-else>
@@ -209,7 +209,7 @@
               :disabled="loading"
             />
             <span class="hint">Choose the logical name for this folder — for example personal, work,
-              journal, or a client. You can add more later in Settings → Overview → All workspaces.</span>
+              journal, or a client. You can add more later in Settings → Workspaces.</span>
           </template>
         </div>
 

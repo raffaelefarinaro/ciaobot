@@ -49,7 +49,7 @@
       <div class="settings-card-header">
         <p class="section-title">Archive this workspace</p>
         <p class="hint">
-          Archiving removes it from the sidebar; nothing is deleted and you can restore it from Archived workspaces further down this page.
+          Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspaces.
         </p>
       </div>
       <div class="action-row settings-actions">

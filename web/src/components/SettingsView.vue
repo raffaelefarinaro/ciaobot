@@ -340,7 +340,7 @@
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
               The folder Ciaobot runs from: routines, skills, scripts, runtime state and the <code>.env</code> file.
-              Chat workspaces (the sidebar switcher) are managed in Settings, Overview, under All workspaces.
+              Chat workspaces (the sidebar switcher) are managed in Settings, Workspaces.
             </p>
           </div>
           <code class="workspace-root-path">{{ routines.workspace_context.workspace_root }}</code>
@@ -712,9 +712,12 @@
         </div>
       </template>
 
-      <!-- WORKSPACE OVERVIEW TAB (the active workspace's cards, then every workspace; /settings/workspace) -->
+      <!-- The active workspace and the workspace registry are separate pages. -->
       <template v-if="currentTab === 'workspace'">
         <SettingsWorkspaceOverview />
+      </template>
+      <template v-if="currentTab === 'workspaces'">
+        <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
       </template>
 
@@ -2445,15 +2448,19 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
-// The sidebar's "New workspace" links to /settings/workspace#new-workspace:
-// open the form and bring it into view instead of landing on the list.
+// Keep the previously shared new-workspace address working after moving the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
   ([hash, tab, loaded]) => {
     if (hash !== '#new-workspace') return
+    if (tab === 'workspace') {
+      void router.replace({ path: '/settings/workspaces', query: route.query, hash })
+      return
+    }
+    if (tab !== 'workspaces') return
     showNewWorkspace.value = true
     // The form renders once the list has loaded, so wait for that to focus it.
-    if (tab !== 'workspace' || !loaded) return
+    if (!loaded) return
     void nextTick(() => {
       document.querySelector('.workspace-card--new')?.scrollIntoView?.({ block: 'start' })
       document.querySelector<HTMLInputElement>('.workspace-card--new input')?.focus()
@@ -2585,8 +2592,9 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels()]
       break
     case 'workspace':
-      // Not scoped: the list covers every workspace. Handover
-      // reloads itself when the active workspace changes.
+      reads = [ensureWorkspaceList()]
+      break
+    case 'workspaces':
       reads = [ensureWorkspaceList(), fetchArchivedWorkspaces()]
       break
     case 'skills':
@@ -2619,11 +2627,16 @@ onMounted(() => {
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
+watch(currentTab, tab => {
+  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
+})
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
   tabLoads.delete('workspace')
+  tabLoads.delete('workspaces')
   workspaceListLoad = null
   if (currentTab.value === 'workspace') void loadSettingsTab('workspace')
+  if (currentTab.value === 'workspaces') void loadSettingsTab('workspaces')
 })
 
 watch(() => projectStore.activeWorkspace, () => {

@@ -45,6 +45,7 @@ const SETTINGS_HREFS = [
   '/settings#install-app',
   '/settings/providers#chat-providers',
   '/settings/workspace#new-workspace',
+  '/settings/workspaces#new-workspace',
 ]
 
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])

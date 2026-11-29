@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > All workspaces (the last card of /settings/workspace): every
+// Settings > Workspaces: every
 // workspace as a boxed row, the short New workspace form and the Archived list.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,7 +53,7 @@ function registry(names: string[]): WorkspacesResponse {
   } as WorkspacesResponse
 }
 
-async function mountManage(path = '/settings/workspace') {
+async function mountManage(path = '/settings/workspaces') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -130,16 +130,14 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it("the active workspace's row shows Current and no Settings link", async () => {
+  it("the active workspace's row opens its settings", async () => {
     const { wrapper } = await mountManage()
     try {
       const active = rowFor(wrapper, 'personal')
+      expect(active.get('[aria-label="Settings for current workspace personal"]').text()).toBe('Settings')
       expect(active.get('.workspace-row-current').text()).toBe('Current')
-      expect(active.get('.workspace-row-current').attributes('aria-label')).toBe('Current workspace')
-      expect(active.find('[aria-label="Settings for workspace personal"]').exists()).toBe(false)
       const other = rowFor(wrapper, 'work')
-      expect(other.get('[aria-label="Settings for workspace work"]').text()).toBe('Settings \u2191')
-      expect(other.find('.workspace-row-current').exists()).toBe(false)
+      expect(other.get('[aria-label="Settings for workspace work"]').text()).toBe('Settings')
     } finally {
       wrapper.unmount()
     }
@@ -159,7 +157,7 @@ describe('Settings > All workspaces', () => {
   })
 
   it.each(['#new-workspace', '#workspace-name'])('Settings \u2191 scrolls to the top even when the page carries %s', async (hash) => {
-    const { wrapper } = await mountManage(`/settings/workspace${hash}`)
+    const { wrapper } = await mountManage(`/settings/workspaces${hash}`)
     try {
       const scrollTo = vi.fn()
       ;(wrapper.get('.pane-body').element as HTMLElement).scrollTo = scrollTo as never
@@ -171,11 +169,11 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it("renders the active workspace's cards above the list", async () => {
+  it("keeps active workspace cards out of the registry page", async () => {
     const { wrapper } = await mountManage()
     try {
       const titles = wrapper.findAll('.card .section-title').map(t => t.text())
-      expect(titles[0]).toBe('Workspace')
+      expect(titles).not.toContain('Workspace')
       expect(titles[titles.length - 1]).toBe('All workspaces')
     } finally {
       wrapper.unmount()
@@ -188,7 +186,7 @@ describe('Settings > All workspaces', () => {
       vi.spyOn(store, 'switchWorkspace').mockResolvedValue(false)
       await wrapper.get('[aria-label="Settings for workspace work"]').trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/settings/workspace')
+      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
       expect(store.activeWorkspace).toBe('personal')
     } finally {
       wrapper.unmount()
@@ -236,7 +234,7 @@ describe('Settings > All workspaces', () => {
       const panel = wrapper.get('#new-workspace')
       const labels = panel.findAll('.ws-label').map(l => l.text())
       expect(labels).toEqual(['Name', 'Accent color', 'Agent CLI/Runtime'])
-      expect(panel.text()).toContain('in the cards above, once the new workspace is open')
+      expect(panel.text()).toContain('Workspace settings can be edited after the new workspace is open')
       expect(panel.findAll('button').map(b => b.text())).toContain('Create and open')
     } finally {
       wrapper.unmount()
@@ -287,7 +285,7 @@ describe('Settings > All workspaces', () => {
       await panel.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
       await flushPromises()
 
-      expect(router.currentRoute.value.path).toBe('/settings/workspace')
+      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
       expect(wrapper.get('.workspace-link-status').text())
         .toBe('Created "side"; your unsaved changes to "personal" were kept.')
       expect(wrapper.find('.action-result--error').exists()).toBe(false)
@@ -309,7 +307,7 @@ describe('Settings > All workspaces', () => {
       await panel.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
       await flushPromises()
 
-      expect(router.currentRoute.value.path).toBe('/settings/workspace')
+      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
       expect(wrapper.get('.action-result--error').text()).toContain('name taken')
       expect(store.activeWorkspace).toBe(before)
     } finally {
@@ -343,21 +341,28 @@ describe('Settings > All workspaces', () => {
         expect(row.text()).not.toMatch(/Google/)
       }
 
-      // #3603's folder guidance deliberately names cloud services; keep that
-      // cloud-availability sentence rather than banning the word "Google".
-      expect(wrapper.text()).toContain('does not confirm that Google Drive, iCloud or another sync service has finished syncing')
     } finally {
       wrapper.unmount()
     }
   })
 
   it('#new-workspace opens and focuses the form', async () => {
-    const { wrapper } = await mountManage('/settings/workspace#new-workspace')
+    const { wrapper } = await mountManage('/settings/workspaces#new-workspace')
     try {
       await flushPromises()
       await nextTick()
       const form = wrapper.get('.workspace-card--new')
       expect(document.activeElement).toBe(form.get('input').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens an old new-workspace deep link on the registry page', async () => {
+    const { wrapper, router } = await mountManage('/settings/workspace#new-workspace')
+    try {
+      expect(router.currentRoute.value.fullPath).toBe('/settings/workspaces#new-workspace')
+      expect(document.activeElement).toBe(wrapper.get('.workspace-card--new input').element)
     } finally {
       wrapper.unmount()
     }
