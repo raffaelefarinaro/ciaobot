@@ -39,7 +39,7 @@ function renderState(state: 'graph-dense' | 'graph-selection') {
             },
           }, 'Fixture: show a note on the map')
           : null,
-        h('div', { ref: host, style: 'container: chat-pane / inline-size' }),
+        h('div', { ref: host, style: { container: 'chat-pane / inline-size', maxWidth: dense ? undefined : '1160px' } }),
         h('p', { role: 'status' }, `Fixture requests: ${fixture.value?.boundary.requests.length ?? 0}. Violations: ${fixture.value?.boundary.violations.length ?? 0}.`),
         error.value ? h('p', { role: 'alert' }, error.value) : null,
         ...(fixture.value?.boundary.violations ?? []).map((message) => h('p', { role: 'alert' }, message)),
@@ -93,7 +93,8 @@ export const Graph: Story = {
 }
 
 // A note named from outside the canvas: the fixture button walks the
-// production focus path, the camera flies in and the note's tile opens.
+// production focus path, the note's tile narrows the map, and its linked note
+// can take over the tile.
 export const Selection: Story = {
   parameters: {
     fixture: {
@@ -105,7 +106,18 @@ export const Selection: Story = {
     const drive = canvas.getByRole('button', { name: 'Fixture: show Storybook reference on the map' })
     await userEvent.click(drive)
     await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook reference' })).toBeTruthy())
-    expect(canvas.getAllByRole('button', { name: 'Show Storybook hub on the map' }).length).toBe(1)
+    const switcher = canvas.getByRole('group', { name: 'View' })
+    const track = switcher.getBoundingClientRect()
+    const counts = canvas.getByLabelText('Map counts').getBoundingClientRect()
+    const toolbar = switcher.parentElement!.getBoundingClientRect()
+    expect(counts.top).toBeGreaterThan(track.bottom)
+    expect(Math.abs(counts.left - track.left), 'counts retain the controls’ gutter beside the tile').toBeLessThanOrEqual(0.5)
+    expect(Math.abs((toolbar.right - counts.right) - (track.left - toolbar.left)), 'the split map retains both gutters').toBeLessThanOrEqual(0.5)
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Show Storybook hub on the map' }))
+    await canvas.findByRole('dialog', { name: 'Details for Storybook hub' })
+    expect(canvas.getByRole('button', { name: 'Close note' })).toBeTruthy()
+    expect(canvas.getByRole('heading', { name: /Linked notes/ })).toBeTruthy()
     await assertSettled(canvas)
   },
 }

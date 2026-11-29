@@ -66,7 +66,7 @@
     <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!selectedMapNote, 'mm-body--dragging-detail': isDraggingDetail }">
       <div class="mm-surface">
         <div v-if="!mm.loading && !mm.loadError" class="mm-toolbar">
-          <div class="mm-seg mm-seg--sm" role="group" aria-label="View">
+          <div class="mm-seg" role="group" aria-label="View">
             <button
               type="button"
               :class="{ active: mm.view === 'graph' }"
@@ -2263,18 +2263,10 @@ onBeforeUnmount(() => {
 .mm-delete-btn:hover:not(:disabled) { color: #f7768e; border-color: #f7768e; }
 .mm-delete-btn:disabled { opacity: 0.6; cursor: default; }
 
-/* Same segmented control as the header's Review/Map: a quiet track with the
-   current choice lifted, not a pink fill competing with the page's actions. */
-.mm-seg { display: flex; gap: 2px; padding: 2px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.mm-seg button {
-  background: transparent; border: none; border-radius: 5px; color: var(--fg2); padding: 0 12px; font-size: var(--text-sm); font-weight: 600; cursor: pointer; font-family: var(--font);
-}
-.mm-seg button:hover { color: var(--fg); }
-.mm-seg button.active { background: var(--bg3); color: var(--fg); }
-
 /* The map's own column: a toolbar across the top, whichever rendering is
    showing under it, taking the rest of the pane's height. */
 .mm-surface {
+  container: memory-map / inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -2285,10 +2277,28 @@ onBeforeUnmount(() => {
    vault's numbers drop to their own line, left-aligned under the controls. */
 .mm-toolbar {
   flex: none;
+  --mm-seg-padding: 2px;
+  --mm-seg-border: 1px;
+  --mm-seg-button-height: 28px;
+  /* The filter matches the switch including the track's padding and border. */
+  --mm-control-height: calc(var(--mm-seg-button-height) + 2 * (var(--mm-seg-padding) + var(--mm-seg-border)));
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
   padding: var(--space-3) var(--page-inset);
   border-bottom: 1px solid var(--border);
 }
+.mm-seg {
+  display: flex; gap: 2px; padding: var(--mm-seg-padding);
+  background: var(--bg2); border: var(--mm-seg-border) solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mm-seg button {
+  min-width: 48px; min-height: var(--mm-seg-button-height);
+  background: transparent; border: none; border-radius: var(--radius-xs);
+  color: var(--fg2); padding: 0 var(--space-3);
+  font-family: var(--font); font-size: var(--text-sm); font-weight: 600; cursor: pointer;
+}
+.mm-seg button:hover { color: var(--fg); }
+.mm-seg button.active { background: var(--bg3); color: var(--fg); }
 .mm-toolbar-stats {
   margin: 0 0 0 auto;
   min-width: 0;
@@ -2336,23 +2346,22 @@ onBeforeUnmount(() => {
 .mm-list-wrap { padding: 0 var(--page-inset) var(--space-5); }
 /* A mid-width pane cannot hold the controls and five figures on one line: the
    numbers take a line of their own and keep the controls' left edge. */
-@container chat-pane (max-width: 860px) {
+@container memory-map (max-width: 860px) {
   .mm-toolbar-stats { margin-left: 0; flex-basis: 100%; }
 }
 
 .mm-filter {
-  min-height: 34px; padding: 0 28px 0 10px;
-  border: 1px solid var(--border); border-radius: 8px;
+  /* Native WebKit selects need an explicit height; min-height alone is ignored. */
+  height: var(--mm-control-height);
+  padding: 0 var(--space-5) 0 var(--space-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--bg-elev); color: var(--fg);
   font: inherit; font-size: var(--text-sm); cursor: pointer;
 }
 .mm-filter:hover { border-color: var(--border-strong); }
 .mm-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mm-seg--sm button {
-  min-width: 48px;
-  min-height: 30px; }
 @media (pointer: coarse), (max-width: 700px) {
-  .mm-seg--sm button, .mm-filter { min-height: var(--touch); }
+  .mm-toolbar { --mm-seg-button-height: var(--touch); }
   .mm-stat-btn { min-height: var(--touch); padding-inline: var(--space-3); }
 }
 </style>
