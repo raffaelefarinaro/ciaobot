@@ -87,8 +87,12 @@ const store = useProjectStore()
 const taskStore = useTaskStore()
 
 const needsInput = computed(() => store.chatNeedsInput(props.chatId))
-const working = computed(() => store.isChatStreaming(props.chatId))
-const workingTitle = 'Working'
+const working = computed(() => store.isChatStreaming(props.chatId) || store.chatRunningAgents(props.chatId) > 0)
+const workingTitle = computed(() => {
+  if (store.isChatStreaming(props.chatId)) return 'Working'
+  const n = store.chatRunningAgents(props.chatId)
+  return `${n} subagent${n === 1 ? '' : 's'} running`
+})
 const retryPending = computed(() => store.chats.find(c => c.chat_id === props.chatId)?.retry?.status === 'pending')
 // An agent can schedule a retry from a turn that succeeded, so only say
 // "failed" when there is an error on the chat.

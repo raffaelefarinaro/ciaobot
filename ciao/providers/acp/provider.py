@@ -534,6 +534,13 @@ class AcpProvider(BaseProvider):
             return 0
         return session.running_shells
 
+    @property
+    def running_agents(self) -> int:
+        session = self._session
+        if session is None or not self.is_connected:
+            return 0
+        return session.running_agents
+
     async def abort_session(self, session_id: str) -> ResultEvent | None:
         """Cancel the live session's turn, late turns included (Stop on a background chat)."""
         session = self._session

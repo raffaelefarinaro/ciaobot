@@ -10889,6 +10889,25 @@ describe('running background shells from /ws/events', () => {
     type: 'snapshot', active_streams: [], chat_pins: {}, chat_actions: {}, ...(running_shells ? { running_shells } : {}),
   })
 
+  it('projects live subagents across reconnect and drops them only at completion', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    send(sock, { ...snapshot(), running_agents: { a: 2, other: 1 } })
+    expect(store.chatRunningAgents('a')).toBe(2)
+    expect(store.chatIsRunning('a')).toBe(true)
+    expect(store.chatIsWorking('a')).toBe(false)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 1 })
+    expect(store.chatRunningAgents('a')).toBe(1)
+    send(sock, { ...snapshot(), running_agents: { a: 1, other: 1 } })
+    expect(store.chatIsRunning('a')).toBe(true)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 0 })
+    expect(store.chatIsRunning('a')).toBe(false)
+    send(sock, { ...snapshot(), running_agents: {} })
+    expect(store.chatRunningAgents('other')).toBe(0)
+  })
+
   it('reads the snapshot map and chat_shells, and 0 clears a chat', () => {
     apiGet.mockResolvedValue([])
     const store = useProjectStore()

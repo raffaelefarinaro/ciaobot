@@ -59,7 +59,7 @@
             :class="{ 'nav-item--active': mode === 'chat' || mode === 'project' }"
             title="Home"
             :data-count="todayCount || undefined"
-            :aria-label="(todayCount > 0 ? `Home — ${todayCount} chat${todayCount === 1 ? '' : 's'} need${todayCount === 1 ? 's' : ''} attention` : 'Home') + (isAnyChatWorking ? ' (assistant is working)' : '')"
+            :aria-label="(todayCount > 0 ? `Home — ${todayCount} chat${todayCount === 1 ? '' : 's'} need${todayCount === 1 ? 's' : ''} attention` : 'Home') + (isAnyChatWorking ? ' (chat activity running)' : '')"
           >
             <span class="nav-item-icon" aria-hidden="true">
               <!-- Stacked message lines: sharper, more "log-window" than a speech bubble -->
@@ -600,7 +600,7 @@
                       :aria-label="projectAttentionLabel(project.project_id)"
                     />
                     <span
-                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatIsWorking(chat.chat_id))"
+                      v-else-if="store.projectChats(project.project_id).some(chat => store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0)"
                       class="project-working"
                       title="A chat in this project is working"
                       aria-label="A chat in this project is working"
@@ -1520,7 +1520,8 @@ const renamingChat = ref<string | null>(null)
 const renameValue = ref('')
 // Match Home's visible chats and selected workspace; the store owns working.
 const isAnyChatWorking = computed(() => store.activeChatsAll.some(
-  chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace && store.chatIsWorking(chat.chat_id),
+  chat => store.projectFor(chat.chat_id)?.workspace === store.activeWorkspace
+    && (store.chatIsWorking(chat.chat_id) || store.chatRunningAgents(chat.chat_id) > 0),
 ))
 
 const hasAutomationWarning = computed(() => {

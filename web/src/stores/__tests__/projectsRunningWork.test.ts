@@ -21,9 +21,10 @@ describe('projects store runningWorkFor (history rows)', () => {
       { role: 'system', content: 'ls', tool_name: '_shell', shell: { tool_use_id: 's2', command: 'ls', background: false, state: 'running', exit_code: null, output_tail: '' } },
     ] as ChatMessage[]
     store.runningShells = { c1: 1 }
+    store.runningAgents = { c1: 1 }
 
     const work = store.runningWorkFor('c1')
-    expect(work.agents.map(row => row.tool_use_id)).toEqual(['a1'])
+    expect(work.agents.map(row => row.tool_use_id)).toEqual(['live-agent-0'])
     expect(work.shells.map(row => row.tool_use_id)).toEqual(['s1'])
     expect(work.agents[0].started_at).toBeUndefined()
   })
@@ -39,7 +40,7 @@ describe('projects store runningWorkFor (history rows)', () => {
 
     const work = store.runningWorkFor('c1')
     expect(work.shells).toEqual([])
-    expect(work.agents.map(row => row.tool_use_id)).toEqual(['a1'])
+    expect(work.agents).toEqual([])
   })
 
   it('is empty for a chat with no rows', () => {

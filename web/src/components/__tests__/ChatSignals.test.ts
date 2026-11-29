@@ -56,6 +56,13 @@ describe('ChatSignals', () => {
     expect(working.find('.chat-signal--working').attributes('aria-label')).toBe('Working')
   })
 
+  it('marks an idle foreground chat whose native subagent remains active', () => {
+    const { store } = seed()
+    store.runningAgents = { 'chat-1': 2 }
+    const wrapper = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(wrapper.find('.chat-signal--working').attributes('aria-label')).toBe('2 subagents running')
+  })
+
   // Background shells outlive the turn that started them, so the row keeps a mark
   // for them from the engine's count: the run glyph, named with the count.
   it('marks running background shells with the run glyph and a counted label', () => {

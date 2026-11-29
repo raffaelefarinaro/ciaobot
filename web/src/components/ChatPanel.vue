@@ -750,6 +750,7 @@
       </button>
     </div>
 
+    <div v-if="!view.isStreaming && hasRunningWork" class="background-activity" role="status">Background work running</div>
     <!-- AskUserQuestion picker. The model paused mid-turn to ask the user
          a structured question; we render an interactive option list so the
          answer flows back as the next user message. The SDK's built-in CLI
@@ -5627,6 +5628,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.background-activity {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  padding: var(--space-2) var(--space-3);
+}
 .chat-panel {
   flex: 1;
   display: flex;

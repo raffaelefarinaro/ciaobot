@@ -57,6 +57,11 @@ class ShellLiveness:
         return sum(1 for shell in self._tracked.values() if not shell.subagent)
 
     @property
+    def agent_count(self) -> int:
+        """Subagents tracked until their provider reports completion."""
+        return sum(1 for shell in self._tracked.values() if shell.subagent)
+
+    @property
     def polling(self) -> bool:
         """True while a shell with a known pid is tracked: only those need the process table."""
         return any(shell.pid for shell in self._tracked.values())

@@ -552,6 +552,8 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   }
   // In Working only for its background shells: say so, with the count.
   if (tier === 'working' && !store.chatIsWorking(chat.chat_id)) {
+    const agents = store.chatRunningAgents(chat.chat_id)
+    if (agents > 0) return `${agents} subagent${agents === 1 ? '' : 's'} running`
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }

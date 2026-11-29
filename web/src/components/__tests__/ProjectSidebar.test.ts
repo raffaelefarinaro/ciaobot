@@ -148,6 +148,20 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
+  it('marks the owning row while its subagents run and clears on completion', async () => {
+    const store = useProjectStore()
+    store.runningAgents = { [chatId]: 2 }
+    const wrapper = await mountSidebar()
+    expect(wrapper.get('.chat-item .chat-signal--working').attributes('aria-label')).toBe('2 subagents running')
+    store.runningAgents = { [chatId]: 1 }
+    await nextTick()
+    expect(wrapper.get('.chat-item .chat-signal--working').attributes('aria-label')).toBe('1 subagent running')
+    store.runningAgents = {}
+    await nextTick()
+    expect(wrapper.find('.chat-signal--working').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows the workspace attention count on the Home item', async () => {
     const store = useProjectStore()
     store.chats[0].last_activity_at = '2026-08-12T10:00:00Z'
@@ -186,7 +200,7 @@ describe('ProjectSidebar chat actions', () => {
     store.projectStreaming[chatId] = true
     await nextTick()
     expect(home.find('.activity-glyph--working').exists()).toBe(true)
-    expect(home.attributes('aria-label')).toContain('working')
+    expect(home.attributes('aria-label')).toContain('chat activity running')
     store.chats[0].archived = true
     await nextTick()
     expect(home.find('.activity-glyph--working').exists()).toBe(false)
@@ -426,6 +440,20 @@ describe('ProjectSidebar chat actions', () => {
     await chevron().trigger('click')
     expect(group().find('.project-shells').exists()).toBe(false)
     expect(group().find('.chat-signal--shells').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps a collapsed project marked for a tracked child', async () => {
+    const store = useProjectStore()
+    store.runningAgents = { [chatId]: 1 }
+    const wrapper = await mountSidebar()
+    const group = () => wrapper.findAll('.project-group').find(g => g.find('.project-name').text().includes('General'))!
+    const chevron = () => group().get('.project-icon')
+    if (chevron().attributes('aria-expanded') === 'true') await chevron().trigger('click')
+    expect(group().find('.project-working').exists()).toBe(true)
+    store.runningAgents = {}
+    await nextTick()
+    expect(group().find('.project-working').exists()).toBe(false)
     wrapper.unmount()
   })
 

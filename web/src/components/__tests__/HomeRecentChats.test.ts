@@ -200,6 +200,25 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it('keeps native subagents in their owning workspace Working tier until completion', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    store.runningAgents = { quiet: 2 }
+    await nextTick()
+    expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('2 subagents running')
+    store.activeWorkspace = 'work'
+    await nextTick()
+    expect(wrapper.text()).not.toContain('A quiet chat')
+    store.activeWorkspace = 'personal'
+    store.runningAgents = { quiet: 1 }
+    await nextTick()
+    expect(wrapper.get('.home-tier--working .home-chat-status').text()).toBe('1 subagent running')
+    store.runningAgents = {}
+    await nextTick()
+    expect(wrapper.find('.home-tier--working').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('gives every row a project and status sub-line read from its tier', async () => {
     const wrapper = await mountHome()
     const needs = wrapper.find('.home-tier--needsYou .home-chat-item')

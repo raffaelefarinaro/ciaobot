@@ -36,6 +36,7 @@ def _session(spec: Any, monkeypatch: pytest.MonkeyPatch, table: dict[int, tuple[
     session = AcpSession.__new__(AcpSession)
     session.shells_hook = None
     session._shells_reported = 0
+    session._agents_reported = 0
     session.spec = spec
     session.session_id = ""  # the frames' session check is skipped
     session._normalizer = UpdateNormalizer(spec, "")

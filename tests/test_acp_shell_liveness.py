@@ -70,11 +70,25 @@ def test_tracking_is_capped_and_a_repeat_is_idempotent() -> None:
     assert shells.track("call-100", 100, table) is True
 
 
+def test_live_subagents_are_counted_until_each_provider_settle() -> None:
+    work = ShellLiveness()
+    work.track_unpolled("a", subagent=True)
+    work.track_unpolled("b", subagent=True)
+    work.track_unpolled("shell")
+    assert work.agent_count == 2
+    assert work.count == 1
+    work.release("a")
+    assert work.agent_count == 1
+    work.release("b")
+    assert work.agent_count == 0
+
+
 def _session_stub() -> AcpSession:
     # Only the state the shell watch touches; the rest of a session is not needed here.
     session = AcpSession.__new__(AcpSession)
     session.shells_hook = None
     session._shells_reported = 0
+    session._agents_reported = 0
     session._shells = ShellLiveness()
     session._shell_task = None
     session._shell_commands = {}
@@ -308,6 +322,8 @@ async def test_an_opencode_background_subagent_ends_with_a_subagent_notice(tmp_p
     normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
     session = _session_stub()
     ended: list[Any] = []
+    counts: list[int] = []
+    session.shells_hook = lambda: counts.append(session.running_agents)
     session._touch_late = lambda events, *, substantive: ended.extend(events)  # type: ignore[method-assign]
     for line in _SUBAGENT_RUN.read_text(encoding="utf-8").splitlines():
         message = json.loads(line)
@@ -319,6 +335,7 @@ async def test_an_opencode_background_subagent_ends_with_a_subagent_notice(tmp_p
             continue
         session._finish_shells(events)
         session._track_shells(events)
+        session._report_shells()
     await _settle_ends(session)
 
     (end,) = [event for event in ended if event.type == "shell_finished"]
@@ -329,6 +346,7 @@ async def test_an_opencode_background_subagent_ends_with_a_subagent_notice(tmp_p
     assert head.startswith("— subagent [general] Sleep 5 then reply done (ran ")
     assert "shell" not in head
     assert not session._subagent_calls and not session._shells.tracking
+    assert counts == [1, 0]
 
 
 def test_a_background_shell_keeps_its_command_label() -> None:
@@ -390,10 +408,12 @@ async def test_a_child_no_call_claims_is_background_work_until_it_ends(tmp_path:
     # B runs: its child session is the only sign, and it counts as background work.
     assert session.background_shells_running
     assert session.running_shells == 0  # a subagent, not a shell
+    assert session.running_agents == 1
 
     _feed(session, provider, normalizer, lines[-1])
     await _settle_ends(session)
     assert not session.background_shells_running
+    assert session.running_agents == 0
     ends = [event for event in ended if event.type == "shell_finished"]
     assert [(event.tool_use_id, event.subagent, event.command) for event in ends][-1] == (
         _CHILD_B, True, "Review recent memory",

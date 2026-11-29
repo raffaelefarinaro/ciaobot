@@ -226,6 +226,7 @@ class AcpSession:
         # changes, so the chat rows can show it. The count itself is read from ``running_shells``.
         self.shells_hook: Callable[[], None] | None = None
         self._shells_reported = 0
+        self._agents_reported = 0
         # The shell ends this session emitted and has not offered to a continuation, by call id.
         self._ended_shells: dict[str, ShellFinishedEvent] = {}
         self._late_speaking = False
@@ -1019,12 +1020,18 @@ class AcpSession:
         """How many background shells this session tracks as running now (end notices in flight excluded)."""
         return self._shells.count
 
+    @property
+    def running_agents(self) -> int:
+        return self._shells.agent_count
+
     def _report_shells(self) -> None:
         """Tell the host when the running-shell count changed. Never raises."""
         count = self._shells.count
-        if count == self._shells_reported:
+        agents = self._shells.agent_count
+        if count == self._shells_reported and agents == self._agents_reported:
             return
         self._shells_reported = count
+        self._agents_reported = agents
         hook = self.shells_hook
         if hook is None:
             return

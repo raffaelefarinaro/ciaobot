@@ -1830,6 +1830,7 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
     session = AcpSession.__new__(AcpSession)
     session.shells_hook = None
     session._shells_reported = 0
+    session._agents_reported = 0
     session._shells = ShellLiveness()
     session._shell_task = None
     session._shell_commands = {}
