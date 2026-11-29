@@ -16,6 +16,15 @@ The sidebar's **Search chats** dialog searches saved titles and visible transcri
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+The Memory Map keeps its personal Graph and List intact; **Connected brains**
+opens a separate read-only overview on demand. It draws personal and registered
+shared clusters, dashed Settings connections, dotted note links and solid accent
+citations only when both endpoints are shown. The text disclosure lists the
+same notes and relationships. Shared notes have no file actions. Disabled,
+unavailable and partial scans are named; the overview samples at most 192
+visible personal notes. Requests are scoped to the active workspace and a
+newer refresh or unmount invalidates older replies.
+
 The file viewer is Vue-first. Text, Markdown, CSV, PDF/PPTX (via a binary preview), and HTML artifacts all render through native Vue components (`HtmlArtifactViewer.vue`, `CsvViewer.vue`, plus text/iframe previews). Diagrams live inside HTML artifacts as inline SVG; `.excalidraw` is no longer a viewer type. History and Diff operate on the raw file snapshots.
 
 Chat-originated file opens resolve a canonical absolute path through
