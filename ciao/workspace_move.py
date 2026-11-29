@@ -42,7 +42,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -1007,6 +1007,17 @@ class LinuxServiceDefinition:
     def user(self) -> str | None:
         return self._setting("User")
 
+    def main_pid(self) -> int:
+        """Read the current PID from systemd, independent of the HTTP listener."""
+        try:
+            result = self._systemctl("show", "--property=MainPID", "--value", LINUX_UNIT)
+            pid = int(result.stdout)
+            if result.returncode or pid <= 0:
+                raise ValueError
+            return pid
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise MoveError("Cannot prove the running Linux service PID.") from exc
+
     def move_binding(self) -> _LinuxMoveBinding:
         """Read systemd's loaded binding, refusing settings we cannot repoint."""
         import pwd
@@ -1479,18 +1490,33 @@ def _runtime_lock_held(runtime: Path) -> bool:
         return False
 
 
+_LINUX_FLOCK = re.compile(
+    r"lock:\s+[0-9]+:\s+FLOCK\s+ADVISORY\s+WRITE\s+([0-9]+)\s+"
+    r"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9]+)\s+0\s+EOF"
+)
+
+
 def _linux_process_has_lock(pid: int, identity: os.stat_result) -> bool:
-    for descriptor in (_LINUX_PROC / str(pid) / "fd").iterdir():
+    process = _LINUX_PROC / str(pid)
+    expected = (pid, os.major(identity.st_dev), os.minor(identity.st_dev), identity.st_ino)
+    for descriptor in (process / "fd").iterdir():
         try:
-            if os.path.samestat(descriptor.stat(), identity):
-                return True
+            if not os.path.samestat(descriptor.stat(), identity):
+                continue
+            info = (process / "fdinfo" / descriptor.name).read_text(encoding="ascii")
+            for line in info.splitlines():
+                record = _LINUX_FLOCK.fullmatch(line)
+                if record is not None and (
+                    int(record[1]), int(record[2], 16), int(record[3], 16), int(record[4]),
+                ) == expected and os.path.samestat(descriptor.stat(), identity):
+                    return True
         except FileNotFoundError:
             continue  # The service may close another descriptor while we inspect it.
     return False
 
 
-def _verify_linux_running_runtime(binding: _LinuxMoveBinding) -> None:
-    """Make sure the running engine still uses the binding reported by systemd."""
+def _verify_linux_running_runtime(binding: _LinuxMoveBinding) -> str:
+    """Prove the systemd MainPID holds the runtime flock and return its startup ID."""
     from ciao.os_support.definition import DefinitionReadError, read_bounded_file
 
     lock = binding.runtime / "server.lock"
@@ -1507,9 +1533,12 @@ def _verify_linux_running_runtime(binding: _LinuxMoveBinding) -> None:
             or owner.get("runtime") != str(binding.runtime)
             or not _linux_process_has_lock(binding.pid, identity)
             or not os.path.samestat(lock.lstat(), identity)
-            or not _runtime_lock_held(binding.runtime)
         ):
             raise ValueError
+        startup_id = owner.get("startup_id")
+        if not isinstance(startup_id, str) or not startup_id:
+            raise ValueError
+        return startup_id
     except (OSError, ValueError, DefinitionReadError) as exc:
         raise MoveError("Cannot prove the Linux service runtime from the running engine's lock.") from exc
 
@@ -1644,12 +1673,24 @@ def run_move(
             sleep(_POLL_INTERVAL)
         return True
 
-    def wait_until_ready(*, monitor_startup_denial: bool = False) -> bool:
+    def wait_until_ready(
+        *, monitor_startup_denial: bool = False, expected_linux: _LinuxMoveBinding | None = None,
+    ) -> bool:
         deadline = clock() + _READY_TIMEOUT
         while True:
             body = get(f"{base}/api/startup-status") or {}
             if body.get("overall_ready") is True:
-                return True
+                if not isinstance(service, LinuxServiceDefinition):
+                    return True
+                if expected_linux is not None:
+                    try:
+                        pid = service.main_pid()
+                        if type(body.get("pid")) is int and body["pid"] == pid:
+                            startup_id = _verify_linux_running_runtime(replace(expected_linux, pid=pid))
+                            if body.get("startup_id") == startup_id and startup_id != original_linux_startup_id:
+                                return True
+                    except MoveError:
+                        pass  # A restart can briefly expose an incomplete binding.
             if monitor_startup_denial and (platform or sys.platform) == "darwin":
                 from ciao import macos_service, workspace_access
 
@@ -1681,11 +1722,12 @@ def run_move(
         from ciao.config import resolve_engine_runtime_root
 
         _probe_destination_access(target)
+        original_linux_startup_id: str | None = None
         linux_binding = service.move_binding() if isinstance(service, LinuxServiceDefinition) else None
         if linux_binding is not None:
             if linux_binding.workspace != source.resolve():
                 raise MoveError("The Linux service does not own the workspace named by the move.")
-            _verify_linux_running_runtime(linux_binding)
+            original_linux_startup_id = _verify_linux_running_runtime(linux_binding)
             source_runtime = linux_binding.runtime
             claude_home = linux_binding.home
         else:
@@ -1722,7 +1764,8 @@ def run_move(
         if linux_binding is not None and isinstance(service, LinuxServiceDefinition):
             if service.move_binding() != linux_binding:
                 raise MoveError("The Linux service runtime changed while draining.")
-            _verify_linux_running_runtime(linux_binding)
+            if _verify_linux_running_runtime(linux_binding) != original_linux_startup_id:
+                raise MoveError("The Linux service restarted while draining.")
         advance("stopping")
         if not host.stop_engine(wait=wait_until_unreachable):
             host.start_engine()
@@ -1771,6 +1814,7 @@ def run_move(
         # Restored on any failure from here on: a repoint can fail after it has already rewritten the definition.
         backed_up = True
         service.repoint(source, target)
+        moved_binding: _LinuxMoveBinding | None = None
         if isinstance(service, LinuxServiceDefinition):
             moved_binding = service.move_binding()
             if (moved_binding.workspace, moved_binding.runtime, moved_binding.user) != (
@@ -1787,10 +1831,11 @@ def run_move(
         if not bool(getattr(started, "ok", True)):
             raise MoveError(str(getattr(started, "message", "") or "the engine did not start"))
         advance("verifying")
-        if not wait_until_ready(monitor_startup_denial=True):
+        if not wait_until_ready(monitor_startup_denial=True, expected_linux=moved_binding):
             if op.denied:
                 raise MoveError(op.error)
-            raise MoveError(f"the engine did not become ready within {int(_READY_TIMEOUT)}s")
+            runtime_detail = " with its verified runtime" if moved_binding is not None else ""
+            raise MoveError(f"the engine did not become ready{runtime_detail} within {int(_READY_TIMEOUT)}s")
     except Exception as exc:  # noqa: BLE001 — every failure rolls back
         reason = str(exc) or exc.__class__.__name__
         if _is_privacy_denial(exc, platform):
@@ -1833,6 +1878,7 @@ def run_move(
                 except Exception as rollback_exc:  # noqa: BLE001
                     errors.append(f"rewriting the folder's paths back: {rollback_exc}")
         named: Path | None
+        restored: _LinuxMoveBinding | None = None
         try:
             if isinstance(service, LinuxServiceDefinition):
                 restored = service.move_binding()
@@ -1857,8 +1903,9 @@ def run_move(
                     errors.append(
                         f"starting the engine: {getattr(started, 'message', '') or 'the engine did not start'}"
                     )
-                elif not wait_until_ready():
-                    errors.append("the engine did not come back at the old folder")
+                elif not wait_until_ready(expected_linux=restored):
+                    runtime_detail = " with its verified runtime" if restored is not None else ""
+                    errors.append(f"the engine did not come back at the old folder{runtime_detail}")
             except Exception as rollback_exc:  # noqa: BLE001
                 errors.append(f"starting the engine: {rollback_exc}")
         if errors:

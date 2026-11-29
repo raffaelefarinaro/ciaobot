@@ -497,9 +497,39 @@ def test_run_move_moves_repoints_and_restarts(tmp_path: Path) -> None:
     assert workspace_move.read_operation(tmp_path / "state").phase == "done"
 
 
+def test_linux_flock_record_must_name_the_pid_and_exact_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = tmp_path / "server.lock"
+    lock.touch()
+    identity = lock.stat()
+    monkeypatch.setattr(workspace_move, "_LINUX_PROC", tmp_path / "proc")
+    pid = 4321
+    process = tmp_path / "proc" / str(pid)
+    (process / "fd").mkdir(parents=True)
+    (process / "fd" / "9").symlink_to(lock)
+    (process / "fdinfo").mkdir()
+    info = process / "fdinfo" / "9"
+    device = f"{os.major(identity.st_dev):02x}:{os.minor(identity.st_dev):02x}"
+    record = f"lock:\t1: FLOCK  ADVISORY  WRITE {pid} {device}:{identity.st_ino} 0 EOF\n"
+    info.write_text(record)
+    assert workspace_move._linux_process_has_lock(pid, identity)
+    for unrelated in (
+        record.replace(f" {pid} ", f" {pid + 1} "),
+        record.replace(f":{identity.st_ino} ", f":{identity.st_ino + 1} "),
+        record.replace(device, f"{os.major(identity.st_dev) + 1:x}:{os.minor(identity.st_dev):x}"),
+        record.replace("WRITE", "READ"),
+        record.replace("FLOCK", "POSIX"),
+        record.replace("1: ", "1: -> "),
+    ):
+        info.write_text(unrelated)
+        assert not workspace_move._linux_process_has_lock(pid, identity)
+
+
 @pytest.mark.parametrize("layout", ["default", "inside", "external", "stale_dotenv"])
 @pytest.mark.parametrize("outcome", [
     "done", "rolled_back", "corrupt", "unproven", "wrong_lock", "tampered", "repoint_mismatch",
+    "opener", "forward_opener", "forward_wrong_pid", "rollback_wrong_pid",
 ])
 def test_install_move_preserves_pending_queue_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, outcome: str,
@@ -531,14 +561,51 @@ def test_install_move_preserves_pending_queue_retirement(
     before: bytes
     capture_id: str
     lock = WorkspaceInstanceLock(runtime, workspace_root=source, port=8443)
+    pid = os.getpid()
     monkeypatch.setattr(linux_service, "TRUSTED_UNIT_UID", os.geteuid())
     proc = tmp_path / "proc"
     monkeypatch.setattr(workspace_move, "_LINUX_PROC", proc)
+
+    def acquire(*, opener: bool = False) -> None:
+        lock.acquire()
+        metadata = json.loads(lock.path.read_bytes())
+        lock.path.write_text(json.dumps({**metadata, "pid": pid}))
+        descriptors = proc / str(pid) / "fd"
+        descriptors.mkdir(parents=True)
+        (descriptors / "9").symlink_to(lock.path)
+        fdinfo = descriptors.with_name("fdinfo")
+        fdinfo.mkdir()
+        identity = lock.path.stat()
+        device = f"{os.major(identity.st_dev):02x}:{os.minor(identity.st_dev):02x}"
+        # Even in the opener case the file is contended, but the kernel
+        # exposes no flock record on MainPID's independent open description.
+        record = "" if opener else f"lock:\t1: FLOCK  ADVISORY  WRITE {pid} {device}:{identity.st_ino} 0 EOF\n"
+        (fdinfo / "9").write_text(f"pos:\t0\n{record}")
 
     class Host(_Host):
         def stop_engine(self, wait=None):
             lock.release()
             return super().stop_engine(wait)
+
+        def start_engine(self):
+            nonlocal lock, pid
+            result = super().start_engine()
+            if result.ok:
+                pid += 1
+                root = target if target.exists() else source
+                active_runtime = root / runtime.relative_to(source) if runtime.is_relative_to(source) else runtime
+                lock = WorkspaceInstanceLock(active_runtime, workspace_root=root, port=8443)
+                acquire(opener=outcome == "forward_opener" and root == target)
+            return result
+
+    def startup_status(_url: str) -> dict[str, Any] | None:
+        if not host.up:
+            return None
+        wrong_pid = (
+            outcome == "forward_wrong_pid" and target.exists()
+            or outcome == "rollback_wrong_pid" and "start" in host.calls and source.exists()
+        )
+        return {"overall_ready": True, "pid": pid + wrong_pid, "startup_id": lock.startup_id}
 
     def service(path: Path, root: Path) -> workspace_move.LinuxServiceDefinition:
         unit = f"[Service]\nWorkingDirectory={root}\n"
@@ -549,11 +616,13 @@ def test_install_move_preserves_pending_queue_retirement(
 
         def systemctl(*args):
             output = ""
-            if args[0] == "show":
+            if args[:3] == ("show", "--property=MainPID", "--value"):
+                output = str(pid)
+            elif args[0] == "show":
                 properties = {
                     "LoadState": "loaded", "FragmentPath": str(path), "NeedDaemonReload": "no",
                     "DynamicUser": "no", "WorkingDirectory": work_dir(),
-                    "User": pwd.getpwuid(os.geteuid()).pw_name, "MainPID": str(os.getpid()),
+                    "User": pwd.getpwuid(os.geteuid()).pw_name, "MainPID": str(pid),
                 }
                 if outcome == "unproven":
                     properties["EnvironmentFiles"] = "/etc/ciaobot.env (ignore_errors=no)"
@@ -604,16 +673,13 @@ def test_install_move_preserves_pending_queue_retirement(
         if outcome == "corrupt":
             intent, = (runtime / "memory-queue").glob(".retirement-intent-*")
             intent.write_text("unreadable")
-        lock.acquire()
-        descriptors = proc / str(os.getpid()) / "fd"
-        descriptors.mkdir(parents=True)
-        (descriptors / "9").symlink_to(runtime / "server.lock")
+        acquire(opener=outcome == "opener")
 
-    host = Host(start_ok=outcome != "rolled_back")
+    host = Host(start_ok=outcome not in ("rolled_back", "rollback_wrong_pid"))
     try:
         result, _, posts = _run(
             tmp_path, host, prepare=prepare,
-            service_type=service, platform="linux",
+            service_type=service, platform="linux", get_override=startup_status,
             recorded_runtime=str(stale_registry.parent) if outcome == "tampered" else "",
         )
     finally:
@@ -621,12 +687,16 @@ def test_install_move_preserves_pending_queue_retirement(
     if layout == "stale_dotenv":
         assert stale_registry.read_bytes() == stale_bytes
         assert not (stale_registry.parent / "locks").exists()
-    if outcome in ("unproven", "wrong_lock", "tampered"):
+    if outcome in ("unproven", "wrong_lock", "tampered", "opener"):
         assert result.phase == "failed" and "runtime" in result.error
         assert not host.calls and not posts and not target.exists()
         assert (runtime / "workspaces.json").read_bytes() == before
         return
-    expected_phase = "rolled_back" if outcome in ("corrupt", "repoint_mismatch") else outcome
+    expected_phase = {
+        "corrupt": "rolled_back", "repoint_mismatch": "rolled_back",
+        "forward_opener": "rolled_back", "forward_wrong_pid": "rolled_back",
+        "rollback_wrong_pid": "rollback_failed",
+    }.get(outcome, outcome)
     assert result.phase == expected_phase, result.error
     if outcome == "corrupt":
         assert (runtime / "workspaces.json").read_bytes() == before
@@ -635,6 +705,9 @@ def test_install_move_preserves_pending_queue_retirement(
     if outcome == "repoint_mismatch":
         assert "repointed Linux service" in result.error
         assert host.calls == ["stop", "stop", "start"]
+    if outcome in ("forward_opener", "forward_wrong_pid", "rollback_wrong_pid"):
+        assert "verified runtime" in result.error
+        assert source.is_dir() and not target.exists()
 
     final = target if outcome == "done" else source
     if final == target and layout != "external":
