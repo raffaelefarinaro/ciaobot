@@ -194,6 +194,34 @@ describe('MemoryMapView keyboard and touch access', () => {
     wrapper.unmount()
   })
 
+  it('does not reopen a same-ID local note after switching workspaces off the Map', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      const workspace = new URL(url, 'http://localhost').searchParams.get('workspace')
+      if (url.includes('shared-brain-graph')) {
+        return { workspace, brains: [], connections: [], citations: [], citations_truncated: false }
+      }
+      const graph = graphPayload()
+      return {
+        ...graph,
+        nodes: graph.nodes.map(note => ({ ...note, workspace, title: `${workspace}: ${note.title}` })),
+      }
+    })
+    const { wrapper, mm } = await mountList()
+    await wrapper.get('[data-mm-return="a"]').trigger('click')
+    expect(mm.selectedId).toBe('a')
+    wrapper.unmount()
+
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    expect(mm.nodesById.get('a')?.title).toBe('other: Note A')
+    expect(mm.selectedId).toBeNull()
+
+    const { wrapper: returned } = await mountList()
+    expect(returned.get('[data-mm-return="a"]').text()).toBe('other: Note A')
+    expect(returned.find('[role="dialog"]').exists()).toBe(false)
+    returned.unmount()
+  })
+
   function sharedPayload() {
     const brain = (id: string, name: string, note: string) => ({
       id, name, status: 'available', truncated: false, edges: [],

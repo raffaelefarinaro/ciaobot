@@ -633,10 +633,7 @@ const zoomedOut = computed(() => !labelsVisible(visibleMapNodes.value.length, zo
 // view (sidebar toggle, number-key shortcut, chat header) — the store
 // itself watches `store.activeWorkspace` and reloads, so a switch made
 // while this view isn't even mounted still lands correctly next time it is.
-watch(() => store.activeWorkspace, () => {
-  closeDetail()
-  resetCamera()
-})
+watch(() => store.activeWorkspace, () => resetCamera())
 
 // ---------- selection / note tile ----------
 // The tile's linked notes and every outside entry point go through

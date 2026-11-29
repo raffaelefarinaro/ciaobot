@@ -509,7 +509,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       const id = selectedId.value
       if (id && !incoming.some(n => n.id === id)
           && !sharedMapNodes.value.some(n => n.workspace === workspace && n.id === id)) {
-        selectedId.value = null
+        selectNode(null)
       }
       const signature = signatureOf(incoming, incomingEdges)
       const previous = graphCache.get(workspace)
@@ -567,7 +567,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   // requiring every consumer to remember to watch it, is what keeps the
   // graph from going stale/blank on a workspace switch.
   const projectStore = useProjectStore()
-  watch(() => projectStore.activeWorkspace, (ws) => { void ensureGraph(ws) })
+  watch(() => projectStore.activeWorkspace, (ws) => {
+    selectNode(null)
+    void ensureGraph(ws)
+  })
 
   function toggleHideOrphans() {
     orphanFilter.value = orphanFilter.value === 'hide' ? 'all' : 'hide'
