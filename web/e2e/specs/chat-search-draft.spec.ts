@@ -3,6 +3,10 @@ import { boot, COMPOSER, horizontalOverflow, isolate } from '../support/app'
 
 test('an empty chat search opens an editable unsent search draft', async ({ page }, info) => {
   await isolate(page, `chat-search-draft-${info.workerIndex}`)
+  const searchChunks: string[] = []
+  page.on('request', request => {
+    if (/\/assets\/ChatSearchDialog-[^/]+\.js/.test(new URL(request.url()).pathname)) searchChunks.push(request.url())
+  })
   await page.route('**/api/chats/search', route => route.fulfill({
     json: { items: [], next_cursor: null, skipped_large_transcripts: false },
   }))
@@ -20,8 +24,11 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
     } })
   })
   await boot(page)
+  expect(searchChunks).toHaveLength(0)
   await page.getByRole('button', { name: 'Search chats' }).click()
   const dialog = page.getByRole('dialog', { name: 'Search chats' })
+  await expect(dialog).toBeVisible()
+  expect(searchChunks).toHaveLength(1)
   await dialog.getByRole('combobox').fill('storybook launch')
   await expect(dialog.getByText('No matching chats.')).toBeVisible()
   await dialog.getByRole('button', { name: 'Ask Ciaobot to look' }).click()
@@ -30,6 +37,34 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
   await page.locator(COMPOSER).fill('Edited draft')
   await expect(page.locator(COMPOSER)).toHaveValue('Edited draft')
   expect(created).toBe(1)
+})
+
+test('saving without navigation restores focus and reopens a clean search', async ({ page }, info) => {
+  await isolate(page, `chat-search-stay-${info.workerIndex}`)
+  await page.route('**/api/chats/search', route => route.fulfill({
+    json: { items: [], next_cursor: null, skipped_large_transcripts: false },
+  }))
+  await page.route('**/api/projects', async route => {
+    const response = await route.fetch()
+    const projects = await response.json()
+    await route.fulfill({ json: projects.map((project: { name: string }) => project.name === 'General' ? { ...project, is_auto: true } : project) })
+  })
+  await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+    chat_id: 'search-draft', project_id: 'alpha-general', title: 'Find saved chats',
+    provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+  } }))
+  await boot(page)
+  await page.locator('#home-intake-prompt').fill('Keep my Home draft')
+  const opener = page.getByRole('button', { name: 'Search chats' })
+  await opener.click()
+  const dialog = page.getByRole('dialog', { name: 'Search chats' })
+  await dialog.getByRole('combobox').fill('old query')
+  await dialog.getByRole('button', { name: 'Ask Ciaobot to look' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  await expect(page.locator('#home-intake-prompt')).toHaveValue('Keep my Home draft')
+  await opener.click()
+  await expect(dialog.getByRole('combobox')).toHaveValue('')
 })
 
 for (const width of [390, 195]) {

@@ -68,7 +68,6 @@ let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const retryAction = ref<{ cursor: string | null; append: boolean } | null>(null)
 let invokingElement: HTMLElement | null = null
-let restoreFocusOnClose = true
 
 function reset() {
   generation += 1
@@ -106,9 +105,8 @@ function focusSearch(event: Event) {
   requestAnimationFrame(() => input.value?.focus())
 }
 function preventDialogRestore(event: Event) { event.preventDefault() }
-function close() { restoreFocusOnClose = true; reset(); emit('close') }
+function close() { reset(); emit('close') }
 function ask() {
-  restoreFocusOnClose = false
   emit('ask', shownQuery.value, props.workspace)
 }
 async function run(cursor: string | null = null, append = false) {
@@ -149,7 +147,7 @@ function searchMore() { if (nextCursor.value) void run(nextCursor.value, true) }
 function retry() {
   if (retryAction.value) void run(retryAction.value.cursor, retryAction.value.append)
 }
-function select(chatId: string) { restoreFocusOnClose = false; reset(); emit('select', chatId) }
+function select(chatId: string) { reset(); emit('select', chatId) }
 watch(() => [props.open, props.workspace, query.value] as const, ([open], previous) => {
   generation += 1
   clearTimeout(timer)
@@ -168,17 +166,21 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
   else { items.value = []; nextCursor.value = null; status.value = ''; activeIndex.value = -1 }
 })
 onBeforeUnmount(() => clearTimeout(timer))
-watch(() => props.askBusy, busy => { if (!busy && props.open) restoreFocusOnClose = true })
 watch(() => props.open, (open) => {
   if (open) {
-    restoreFocusOnClose = true
     const active = document.activeElement
     invokingElement = active instanceof HTMLElement && active !== document.body ? active : null
     return
   }
   const target = invokingElement
+  const focusedAtClose = document.activeElement
+  const focusWasInDialog = focusedAtClose instanceof Element && !!focusedAtClose.closest('.chat-search')
   invokingElement = null
-  if (restoreFocusOnClose && target) void nextTick(() => { if (target.isConnected) target.focus() })
+  reset()
+  if (target) void nextTick(() => {
+    const focused = document.activeElement
+    if (target.isConnected && (focused === document.body || (focusWasInDialog && focused === focusedAtClose))) target.focus()
+  })
 }, { flush: 'sync', immediate: true })
 </script>
 

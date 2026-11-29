@@ -1092,7 +1092,11 @@ async function askAboutSearch(query: string, workspace: string) {
       store.pushToast({ chat_id: '', title: 'Search draft saved', body: 'Open “Find saved chats” in its original workspace when you are ready.' })
     }
   } catch (error) {
-    if (current) chatSearchError.value = 'Could not open the search draft. Try again.'
+    if (current) {
+      chatSearchError.value = error instanceof Error && error.message.startsWith('The unfinished chat has changed')
+        ? 'The unfinished search chat has changed. Open it from the sidebar; its draft was not replaced.'
+        : 'Could not open the search draft. Try again.'
+    }
     else store.pushErrorToast('Could not open search draft', error instanceof Error ? error.message : String(error))
   } finally {
     stop()

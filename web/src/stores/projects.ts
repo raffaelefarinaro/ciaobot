@@ -515,6 +515,10 @@ export const useProjectStore = defineStore('projects', () => {
   // existence right as the panel switched to it. Keying the pending promise
   // by project makes a second call join the first instead of double-posting.
   const pendingChatCreations: Record<string, Promise<ChatInfo>> = {}
+  const isolatedChatCreations = new Set<string>()
+  // A chat created for an attended draft whose local write failed. Only this
+  // browser-created shell is eligible for retry; never overwrite another draft.
+  const unsavedAttendedChats = new Map<string, ChatInfo>()
   // Home's unsent prompt and staged files live in its mounted composer.
   const homeDraftGuards = new Set<() => boolean>()
   function registerHomeDraftGuard(guard: () => boolean): () => void {
@@ -2907,16 +2911,30 @@ export const useProjectStore = defineStore('projects', () => {
     const pending = pendingChatCreations[projectId]
     if (pending) {
       if (options?.requireNew) throw new Error('A chat is already opening in this project. Try again.')
+      if (isolatedChatCreations.has(projectId)) {
+        await pending.catch(() => undefined)
+        return createChat(projectId, title, seedDraft, runtime, options)
+      }
       return pending
     }
 
+    if (options?.requireNew) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
         // A runtime override (home's model picker) rides the create call; the
         // server otherwise starts the chat on the workspace default.
         const readStart = chatReadStart()
-        const c = await api.post<ChatInfo>(
+        const partial = options?.requireNew ? unsavedAttendedChats.get(projectId) : undefined
+        // Ensure the in-flight entry is installed before a synchronous retry
+        // validation failure reaches the finally block.
+        if (partial) await Promise.resolve()
+        if (partial && (
+          !chats.value.some(chat => chat.chat_id === partial.chat_id && chat.project_id === projectId && !chat.archived)
+          || readChatDraft(partial.chat_id)
+          || (messages.value[partial.chat_id]?.length ?? 0) > 0
+        )) throw new Error('The unfinished chat has changed; its draft was not replaced.')
+        const c = partial ?? await api.post<ChatInfo>(
           `/api/projects/${projectId}/chats`,
           runtime ? { title, model: runtime.model, provider: runtime.provider } : { title },
         )
@@ -2932,12 +2950,14 @@ export const useProjectStore = defineStore('projects', () => {
             ?? activeWorkspace.value
           writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
           if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
+            unsavedAttendedChats.set(projectId, c)
             throw new Error('Could not save the draft on this device. Try again.')
           }
+          if (partial) unsavedAttendedChats.delete(projectId)
         }
-        // We just created it, so there is no history to fetch.
+        // A retried shell may have changed elsewhere; reload its history.
         if (options?.shouldOpen) {
-          await switchChat(c.chat_id, { skipHistory: true, shouldOpen: options.shouldOpen })
+          await switchChat(c.chat_id, { skipHistory: !partial, shouldOpen: options.shouldOpen })
         } else {
           void switchChat(c.chat_id, { skipHistory: true })
         }
@@ -2945,6 +2965,7 @@ export const useProjectStore = defineStore('projects', () => {
       } finally {
         delete creatingChatProjectIds.value[projectId]
         delete pendingChatCreations[projectId]
+        isolatedChatCreations.delete(projectId)
       }
     })()
     pendingChatCreations[projectId] = promise
