@@ -739,7 +739,12 @@ function deliverPendingFocus() {
 // route that is already active and remounts nothing. `ctx` stands in for "the
 // canvas is attached", which is what `deliverPendingFocus` needs.
 watch(() => mm.pendingFocus, (path) => {
-  if (path && ctx) deliverPendingFocus()
+  if (!path) return
+  connectedMap.value = false
+  setMapView('graph')
+  // A mounted canvas can handle a same-route handoff immediately. Otherwise
+  // attachCanvas delivers it after the new graph has been placed.
+  if (ctx && canvasEl.value?.isConnected) deliverPendingFocus()
 })
 // A category/search filter change can bring previously-hidden nodes back
 // into the simulation; wake it so they settle instead of sitting inert at
@@ -766,7 +771,19 @@ watch([() => mm.orphanFilter, () => mm.staleFilter], async () => {
 })
 watch(canvasEl, (el) => {
   if (el) nextTick(() => attachCanvas())
-})
+  else {
+    ctx = null
+    ro?.disconnect()
+    ro = null
+    if (rafId) cancelAnimationFrame(rafId)
+    if (redrawRafId) cancelAnimationFrame(redrawRafId)
+    if (animRafId) cancelAnimationFrame(animRafId)
+    rafId = redrawRafId = animRafId = 0
+    camTween = null
+    pulse = null
+    gesture.cancel()
+  }
+}, { flush: 'sync' })
 
 // ---------- raw mirror for the physics loop ----------
 // The layout reads x/y/vx/vy of every node against every other node, so one

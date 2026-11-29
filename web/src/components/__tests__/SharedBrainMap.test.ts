@@ -31,8 +31,37 @@ it('shows real visible citations separately from settings connections and no sha
   expect(wrapper.text()).toContain('Disabled')
   expect(wrapper.findAll('[data-citation]')).toHaveLength(1)
   expect(wrapper.findAll('[data-connection]')).toHaveLength(1)
-  expect(wrapper.text()).toContain('Own note → Shared note')
+  expect(wrapper.text()).toContain('alpha: Own note → Team: Shared note')
   expect(wrapper.findAll('button').map(b => b.text())).not.toContain('Delete note')
+  wrapper.unmount()
+})
+
+it('routes a nonadjacent citation around every unrelated marker and qualifies names', async () => {
+  const makeNodes = (prefix: string) => Array.from({ length: 16 }, (_, i) =>
+    ({ id: `${prefix}${i}`, title: i ? `Note ${i}` : 'Same title', type: 'note', degree: 0 }))
+  const own = makeNodes('own')
+  const middle = makeNodes('middle')
+  const far = makeNodes('far')
+  get.mockResolvedValue({ ...payload, brains: [
+    { ...payload.brains[0], nodes: middle, name: 'Middle' },
+    { ...payload.brains[0], id: 'far-brain', nodes: far, name: 'Far' },
+  ], citations: [{ source: 'own0', target: 'far0' }, { source: 'far15', target: 'own8' }] })
+  const wrapper = mount(SharedBrainMap, { props: { workspace: 'alpha', nodes: own, edges: [] } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('alpha: Same title → Far: Same title')
+  const circles = wrapper.findAll('circle').map(c => [Number(c.attributes('cx')), Number(c.attributes('cy'))])
+  const distance = ([x, y]: number[], [ax, ay]: number[], [bx, by]: number[]) => {
+    const dx = bx - ax, dy = by - ay
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
+    return Math.hypot(x - ax - t * dx, y - ay - t * dy)
+  }
+  for (const citation of wrapper.findAll('[data-citation]')) {
+    const path = citation.attributes('points')!.trim().split(/\s+/).map(pair => pair.split(',').map(Number))
+    const endpoints = [path[0], path[path.length - 1]]
+    for (const circle of circles.filter(c => !endpoints.some(p => p[0] === c[0] && p[1] === c[1]))) {
+      for (let i = 1; i < path.length; i++) expect(distance(circle, path[i - 1], path[i])).toBeGreaterThan(6)
+    }
+  }
   wrapper.unmount()
 })
 

@@ -150,6 +150,33 @@ describe('MemoryMapView keyboard and touch access', () => {
     wrapper.unmount()
   })
 
+  it.each(['connected', 'list'])('restores an attached graph before consuming same-route file focus from %s', async (view) => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({})) as never
+    const wrapper = await mountView()
+    await flushPromises()
+    const mm = useMemoryMapStore()
+    mm.markGraphWarm()
+    const firstCanvas = wrapper.get('canvas').element
+    const button = view === 'connected' ? 'Connected brains' : 'List'
+    await wrapper.findAll('button').find(b => b.text() === button)!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('canvas').exists()).toBe(false)
+    const originalConsume = mm.consumePendingFocus.bind(mm)
+    const consume = vi.spyOn(mm, 'consumePendingFocus').mockImplementation(() => {
+      expect(wrapper.get('canvas').element.isConnected).toBe(true)
+      return originalConsume()
+    })
+    mm.requestFocusOnOpen('b')
+    // The file handoff must not be consumed while the graph is detached.
+    expect(consume).not.toHaveBeenCalled()
+    await flushPromises()
+    expect(wrapper.find('canvas').exists()).toBe(true)
+    expect(wrapper.get('canvas').element).not.toBe(firstCanvas)
+    expect(mm.selectedId).toBe('b')
+    expect(mm.pendingFocus).toBeNull()
+    wrapper.unmount()
+  })
+
   async function mountList() {
     const wrapper = await mountView()
     await flushPromises()

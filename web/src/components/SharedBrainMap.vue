@@ -28,8 +28,8 @@
               :d="`M ${line.x1} 16 V 8 H ${line.x2} V 16`" class="connection" />
             <line v-for="(line, i) in internalLines" :key="`e${i}`"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" class="internal" />
-            <line v-for="(line, i) in citationLines" :key="`c${i}`" data-citation
-              :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" class="citation" />
+            <polyline v-for="(line, i) in citationLines" :key="`c${i}`" data-citation
+              :points="line.points" class="citation" />
             <g v-for="point in points" :key="point.id">
               <circle :cx="point.x" :cy="point.y" r="5" :fill="categoryColorFor(point.type)" />
               <title>{{ point.title }}</title>
@@ -109,18 +109,31 @@ const clusters = computed(() => [
 ])
 const height = computed(() => Math.max(190, 104 + Math.max(0, ...clusters.value.map(c => Math.ceil(c.nodes.length / 8))) * 18))
 const points = computed(() => clusters.value.flatMap(c => c.nodes.map((node, i) => ({
-  ...node, x: c.x + 22 + (i % 8) * 24, y: 96 + Math.floor(i / 8) * 18,
+  ...node, clusterName: c.name, clusterX: c.x, x: c.x + 22 + (i % 8) * 24, y: 96 + Math.floor(i / 8) * 18,
 }))))
 const pointMap = computed(() => new Map(points.value.map(p => [p.id, p])))
 function visibleEdges(edges: Edge[]) {
   return edges.flatMap(edge => {
     const a = pointMap.value.get(edge.source), b = pointMap.value.get(edge.target)
-    return a && b ? [{ x1: a.x, y1: a.y, x2: b.x, y2: b.y, description: `${a.title} → ${b.title}` }] : []
+    return a && b ? [{ a, b, x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+      description: `${a.clusterName}: ${a.title} → ${b.clusterName}: ${b.title}` }] : []
   })
 }
 const internalLines = computed(() => visibleEdges(clusters.value.flatMap(c => c.edges)))
-const citationLines = computed(() => visibleEdges(graph.value?.citations ?? []))
-const internalDescriptions = computed(() => internalLines.value.map(e => e.description.replace(' → ', ' — ')))
+// Leave each marker through the gap between rows, then use the cluster's
+// marker-free side gutter and a lane beneath every cluster. Even a citation
+// spanning several clusters cannot pass through an unrelated marker.
+const citationLines = computed(() => visibleEdges(graph.value?.citations ?? []).map(line => {
+  const { a, b } = line
+  const ax = a.clusterX + (a.x < b.x ? clusterWidth - 18 : 10)
+  const bx = b.clusterX + (a.x < b.x ? 10 : clusterWidth - 18)
+  const bottom = height.value - 8
+  const vertices = [[a.x, a.y], [a.x, a.y + 9], [ax, a.y + 9], [ax, bottom],
+    [bx, bottom], [bx, b.y + 9], [b.x, b.y + 9], [b.x, b.y]]
+  return { ...line, points: vertices.map(p => p.join(',')).join(' ') }
+}))
+const internalDescriptions = computed(() => internalLines.value.map(({ a, b }) =>
+  `${a.clusterName}: ${a.title} — ${b.clusterName}: ${b.title}`))
 const citationDescriptions = computed(() => citationLines.value.map(e => e.description))
 const connectionLines = computed(() => (graph.value?.connections ?? []).flatMap(edge => {
   const target = clusters.value.find(c => c.id === edge.target)
@@ -151,7 +164,7 @@ svg { display: block; width: 100%; }
 .cluster-status { fill: var(--fg2); font: 12px var(--font); }
 .connection { fill: none; stroke: var(--fg2); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .internal { stroke: var(--fg2); stroke-opacity: .7; stroke-width: 1; stroke-dasharray: 1 3; }
-.citation { stroke: var(--accent); stroke-width: 2; }
+.citation { fill: none; stroke: var(--accent); stroke-width: 2; }
 .shared-map-list { margin-top: var(--space-3); }
 .shared-map-list h3 { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
 .shared-map-list small { color: var(--fg2); font-weight: 400; }

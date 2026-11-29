@@ -18,7 +18,10 @@ const graph = {
     { id: 'old', name: 'Storybook archive', kind: 'git', status: 'disabled', truncated: false, nodes: [], edges: [] },
   ],
   connections: [{ source: 'storybook-alpha', target: 'team' }, { source: 'storybook-alpha', target: 'research' }],
-  citations: [{ source: 'own-2', target: 'team-1' }, { source: 'team-2', target: 'research-1' }],
+  citations: [
+    { source: 'own-2', target: 'team-1' }, { source: 'team-2', target: 'research-1' },
+    { source: 'own-1', target: 'research-1' },
+  ],
   citations_truncated: false,
 }
 const meta = {
