@@ -958,7 +958,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, defineAsyncComponent, h } from 'vue'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -1012,7 +1012,26 @@ import { askPrompt } from '../lib/prompt'
 import { writeClipboard } from '../lib/codeCopy'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
-const SettingsSidebarNav = defineAsyncComponent(() => import('./SettingsSidebarNav.vue'))
+const SettingsSidebarNav = defineAsyncComponent({
+  loader: () => import('./SettingsSidebarNav.vue'),
+  delay: 0,
+  loadingComponent: { render: () => h('div', { class: 'settings-nav-list', role: 'status' }, 'Loading settings navigation…') },
+  errorComponent: {
+    render: () => h('div', { class: 'settings-nav-list', role: 'alert' }, [
+      'Settings navigation could not load.',
+      h('button', {
+        type: 'button',
+        class: 'btn-small',
+        onClick: async () => {
+          if (await askConfirm('Reload Ciaobot? Unsaved changes in this page will be lost.', {
+            title: 'Reload Ciaobot',
+            confirmLabel: 'Reload',
+          })) window.location.reload()
+        },
+      }, 'Reload Ciaobot'),
+    ]),
+  },
+})
 const props = defineProps<{
   collapsed: boolean
   mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'
