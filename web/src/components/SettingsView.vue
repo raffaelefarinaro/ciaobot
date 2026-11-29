@@ -710,6 +710,10 @@
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
           <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
         </div>
+        <div v-if="workspaceAdmin.workspacesError.value" class="card">
+          <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
+          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">Retry workspaces</button>
+        </div>
         <SettingsClaudeTrim />
       </template>
 
@@ -2556,6 +2560,10 @@ function ensureWorkspaceList(): Promise<void> {
   workspaceListLoad ??= fetchWorkspacesList()
   return workspaceListLoad
 }
+function retryWorkspaceList(): void {
+  workspaceListLoad = null
+  void ensureWorkspaceList()
+}
 function loadSettingsTab(tab: string): Promise<void> {
   const scoped = ['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(tab)
   const key = scoped ? `${tab}:${projectStore.activeWorkspace}` : tab
@@ -2624,9 +2632,25 @@ watch(currentTab, tab => { void loadSettingsTab(tab) })
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
   tabLoads.delete('workspace')
+  for (const key of tabLoads.keys()) {
+    if (key.startsWith('providers:')) tabLoads.delete(key)
+  }
   workspaceListLoad = null
-  if (currentTab.value === 'workspace') void loadSettingsTab('workspace')
+  const form = workspaceAdmin.activeWorkspaceForm.value
+  if (form && workspaceAdmin.workspaceDirty(form)) {
+    workspaceAdmin.workspaceRegistryStale.value = true
+  } else if (currentTab.value === 'workspace' || currentTab.value === 'providers') {
+    void loadSettingsTab(currentTab.value)
+  }
 })
+
+watch(
+  () => {
+    const form = workspaceAdmin.activeWorkspaceForm.value
+    return workspaceAdmin.workspaceRegistryStale.value && (!form || !workspaceAdmin.workspaceDirty(form))
+  },
+  ready => { if (ready) retryWorkspaceList() },
+)
 
 watch(() => projectStore.activeWorkspace, () => {
   workspaceTransition++

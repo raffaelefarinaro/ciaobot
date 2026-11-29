@@ -43,6 +43,7 @@ export function useWorkspaceAdmin(deps: {
 
   const workspacesLoaded = ref(false)
   const workspacesError = ref('')
+  const workspaceRegistryStale = ref(false)
   const workspacesSaving = ref<string | null>(null)
   const workspacesResult = ref('')
   const archivingWorkspace = ref<string | null>(null)
@@ -140,16 +141,22 @@ export function useWorkspaceAdmin(deps: {
     return cleaned.split(',').map((s) => s.trim()).filter(Boolean)
   }
 
-  async function fetchWorkspacesList() {
+  async function fetchWorkspacesList(acceptSavedDraft = false) {
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
+      const active = activeWorkspaceForm.value
+      if (active && workspaceDirty(active) && !acceptSavedDraft) {
+        workspaceRegistryStale.value = true
+        return
+      }
       primaryWorkspace.value = res?.primary ?? null
       workspaceForms.value = projectStore.workspaces.map(workspaceToForm)
       workspaceBaseline.value = Object.fromEntries(
         workspaceForms.value.map((form) => [form.name, JSON.stringify(form)]),
       )
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
+      workspaceRegistryStale.value = false
     } catch (e) {
       workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
@@ -169,6 +176,7 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function saveWorkspace(name: string) {
+    if (workspaceRegistryStale.value) return
     const form = workspaceForms.value.find((f) => f.name === name)
     if (!form) return
     const target = workspaceNameDraft.value.trim()
@@ -211,7 +219,7 @@ export function useWorkspaceAdmin(deps: {
           : {}),
       })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
-      await fetchWorkspacesList()
+      await fetchWorkspacesList(true)
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be saved.')
       workspacesResult.value = `Error: ${detail}`
@@ -379,6 +387,7 @@ export function useWorkspaceAdmin(deps: {
     workspaceProviderFieldLabel,
     workspacesLoaded,
     workspacesError,
+    workspaceRegistryStale,
     workspacesSaving,
     workspacesResult,
     archivingWorkspace,

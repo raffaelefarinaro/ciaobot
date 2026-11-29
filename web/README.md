@@ -812,7 +812,7 @@ heading bars and project indentation as the loaded sidebar.
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards, Providers trim card and the All workspaces card share one load. Overview
+  it, so the Overview cards, Providers trim card and the All workspaces card share one load. Registry changes refresh a clean draft; a dirty draft is kept and cannot be saved until discarded and refreshed. Providers reports workspace load failures with a retry action. Overview
   also renders `SettingsAllWorkspaces.vue`, the list of every workspace. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.

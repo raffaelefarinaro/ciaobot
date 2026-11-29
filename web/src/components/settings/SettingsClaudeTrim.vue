@@ -84,9 +84,10 @@
         <button type="button" class="btn-small trim-reset" :disabled="!hasOverrides || saving" @click="resetTrim">Reset to defaults</button>
       </div>
       <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ workspacesResult }}</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Discard the draft to load the latest workspace settings.</p>
       <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Overview.</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
-        <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? 'Saving...' : 'Save changes' }}</button>
+        <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? 'Saving...' : 'Save changes' }}</button>
         <button type="button" class="btn-small workspace-discard" :disabled="saving" @click="discardWorkspace(form.name)">Discard</button>
       </div>
     </div>
@@ -107,7 +108,7 @@ import type { ClaudeTrimOption } from '../../lib/types'
 
 const admin = inject(WORKSPACE_ADMIN_KEY)
 if (!admin) throw new Error('SettingsClaudeTrim needs the workspace admin SettingsView provides')
-const { activeWorkspaceForm: form, workspacesSaving, workspacesResult, archivingWorkspace, workspaceDirty, saveWorkspace, discardWorkspace } = admin
+const { activeWorkspaceForm: form, workspacesSaving, workspacesResult, workspaceRegistryStale, archivingWorkspace, workspaceDirty, saveWorkspace, discardWorkspace } = admin
 const projectStore = useProjectStore()
 
 const options = computed(() => projectStore.claudeTrimOptions)

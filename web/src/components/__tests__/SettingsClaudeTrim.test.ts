@@ -9,14 +9,16 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import type { ClaudeTrimKind, ClaudeTrimOption, WorkspacesResponse } from '../../lib/types'
+import { useProjectStore } from '../../stores/projects'
 
 const state = vi.hoisted(() => ({
   workspaces: null as unknown,
+  failWorkspaces: false,
 }))
 
 vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
-    if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
+    if (path === '/api/workspaces') return state.failWorkspaces ? Promise.reject(new Error('offline')) : Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
@@ -117,8 +119,81 @@ function trimSwitch(wrapper: Mounted, label: string) {
 describe('Settings > Providers Claude context trimming card', () => {
   beforeEach(async () => {
     setActivePinia(createPinia())
+    state.failWorkspaces = false
     const { api } = await import('../../lib/api')
     vi.mocked(api.patch).mockClear()
+  })
+
+  it('refreshes Providers on registry update and on re-entry', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      state.workspaces = workspaces({ claude_trim: { 'tool:NotebookEdit': false } })
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('true')
+      await wrapper.vm.$router.push('/settings/workspace')
+      state.workspaces = workspaces()
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      await wrapper.vm.$router.push('/settings/providers')
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves a dirty draft and requires discard before refreshing changed registry', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      state.workspaces = workspaces({ claude_trim: { 'tool:ReportFindings': true } })
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('true')
+      expect(wrapper.text()).toContain('workspace registry changed')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      await wrapper.get('.workspace-discard').trigger('click')
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
+      expect(trimSwitch(wrapper, 'Report findings').attributes('aria-checked')).toBe('false')
+    } finally { wrapper.unmount() }
+  })
+
+  it('reports a workspace load failure and retries on Providers', async () => {
+    state.workspaces = workspaces()
+    state.failWorkspaces = true
+    const wrapper = await mountWorkspacesTab()
+    try {
+      expect(wrapper.text()).toContain('Failed to load workspaces')
+      state.failWorkspaces = false
+      await wrapper.get('[data-testid="retry-provider-workspaces"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.trim-card').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('Failed to load workspaces')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the dirty draft available when refresh fails after leaving Providers', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      await wrapper.vm.$router.push('/settings/workspace')
+      state.failWorkspaces = true
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      await wrapper.vm.$router.push('/settings/providers')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Failed to load workspaces')
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('true')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      state.failWorkspaces = false
+      await wrapper.get('.workspace-discard').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Failed to load workspaces')
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
+    } finally { wrapper.unmount() }
   })
 
   it('renders the catalog grouped, with the scope note', async () => {
