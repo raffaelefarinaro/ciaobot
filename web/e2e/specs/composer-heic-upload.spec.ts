@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
 /**
  * An iPhone photo (HEIC) attaches from the composer. Some browsers send it with
@@ -43,7 +43,7 @@ test('a HEIC photo with an empty type uploads as an image', async ({ page }) => 
   await page.route('**/api/images/web_heic.jpg', route => route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }))
   await boot(page, CHAT_PATH, COMPOSER)
 
-  await page.locator('.image-btn input[type=file]').setInputFiles({ name: 'IMG_0001.HEIC', mimeType: '', buffer: HEIC })
+  await attachComposerFile(page, { name: 'IMG_0001.HEIC', mimeType: '', buffer: HEIC })
 
   await expect(page.locator('.image-preview')).toHaveCount(1)
   await expect(page.locator(COMPOSER)).toHaveValue('[Image 1] ')
@@ -62,7 +62,7 @@ test('a HEIC photo the engine cannot convert is attached as a file, with a notic
   }))
   await boot(page, CHAT_PATH, COMPOSER)
 
-  await page.locator('.image-btn input[type=file]').setInputFiles({ name: 'IMG_0002.HEIC', mimeType: 'image/heic', buffer: HEIC })
+  await attachComposerFile(page, { name: 'IMG_0002.HEIC', mimeType: 'image/heic', buffer: HEIC })
 
   await expect(page.locator('.image-preview')).toHaveCount(0)
   await expect(page.locator('.pending-attachments')).toContainText('IMG_0002.HEIC')

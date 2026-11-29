@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
 /**
  * A composer upload shows a labelled bar, and Send waits for it. The bar and
@@ -29,7 +29,7 @@ test('an image upload shows a loading bar and holds Send until it lands', async 
   }))
   await boot(page, CHAT_PATH, COMPOSER)
 
-  await page.locator('.image-btn input[type=file]').setInputFiles({
+  await attachComposerFile(page, {
     name: 'shot.png', mimeType: 'image/png', buffer: PNG_1X1,
   })
 

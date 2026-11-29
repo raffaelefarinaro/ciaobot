@@ -22,6 +22,15 @@ export const BOOTED = 'text=alpha first conversation'
 /** The chat composer; the readiness signal for a `/chat/...` route. */
 export const COMPOSER = 'textarea.chat-input'
 
+/** Select a copy through the browser composer's visible Attach files action. */
+export async function attachComposerFile(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Attach files', exact: true }).click(),
+  ])
+  await chooser.setFiles(file)
+}
+
 export interface BootOptions {
   /** Awaited before navigation, so a test can set up state for this load. */
   beforeNavigate?: () => Promise<void>
