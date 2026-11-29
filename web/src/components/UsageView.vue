@@ -65,7 +65,7 @@ const KPIS: Array<{ key: keyof UsageCounts; label: string; compact?: boolean }> 
   { key: 'chats_archived', label: 'Chats archived' },
   { key: 'tasks_completed', label: 'Tasks completed' },
   { key: 'projects_worked_on', label: 'Projects worked on' },
-  { key: 'automation_runs', label: 'Automation runs' },
+  { key: 'automation_runs', label: 'Scheduled runs' },
   { key: 'tokens', label: 'Tokens processed', compact: true },
 ]
 

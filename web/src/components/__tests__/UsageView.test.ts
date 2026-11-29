@@ -48,7 +48,7 @@ describe('UsageView', () => {
     expect(tiles).toHaveLength(7)
     expect(wrapper.findAll('.usage-kpi-label').map(l => l.text())).toEqual([
       'Chats opened', 'Messages sent', 'Chats archived',
-      'Tasks completed', 'Projects worked on', 'Automation runs', 'Tokens processed',
+      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed',
     ])
     expect(tiles[0].find('.usage-kpi-value').text()).toBe('248')
     expect(tiles[0].find('.usage-kpi-delta').text()).toBe('+18% vs previous 30 days')

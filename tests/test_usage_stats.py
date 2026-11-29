@@ -430,6 +430,57 @@ async def test_stats_reads_origins_written_by_real_turn_admission(tmp_path: Path
     assert len(facts.person_sent_at) == (1 if origin in {"schedule", "loop", "webhook"} else 0)
 
 
+async def test_real_automation_dispatches_feed_workspace_stats(tmp_path: Path) -> None:
+    from ciao.schedules import ScheduleEntry
+    from ciao.webhook_dispatch import dispatch_receipt
+    from ciao.webhooks import WebhookReceiver, WebhookStore, _RateWindow
+    from tests.test_turn_origin import _result
+
+    config, pcm = _engine(tmp_path, ("work", "home"))
+    project = pcm.create_project("automation", workspace="work")
+
+    async def provider(chat_id, prompt, images=None, **kwargs):
+        yield _result(pcm.get_chat(chat_id))
+
+    pcm.stream_chat = provider  # type: ignore[method-assign]
+    entry = ScheduleEntry(
+        schedule_id="sched-stats", daily_time_utc="08:00", prompt="brief",
+        chat_id=0, created_at=datetime.now(UTC).isoformat(), frequency="daily",
+        web_project_id=project.project_id, workspace="work", archive_policy="manual",
+    )
+    scheduled = await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    scheduled_id = scheduled["chat_id"]
+    assert scheduled["status"] == "ok"
+
+    loop = ScheduleEntry(
+        schedule_id="loop-stats", daily_time_utc="", prompt="continue",
+        chat_id=0, created_at=datetime.now(UTC).isoformat(), frequency="interval",
+        web_chat_id=scheduled_id, owner_chat_id=scheduled_id, workspace="work",
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(), max_runs=3,
+    )
+    loop_result = await pcm.dispatch_schedule(loop, loop.prompt, "opus", "auto", "claude")
+    assert loop_result["chat_id"] == scheduled_id
+
+    store = WebhookStore(tmp_path / "webhooks.json")
+    trigger, _ = store.create(name="event", workspace="work", project_id=project.project_id,
+                              instructions="Handle the event.")
+    store.update(trigger.trigger_id, expected_revision=trigger.revision, enabled=True)
+    trigger = store.get(trigger.trigger_id)
+    receiver = WebhookReceiver(store.path, window=_RateWindow(limit=100, window_seconds=60))
+    receipt = receiver.receive(trigger, idempotency_key="one", body=b'{"text":"event"}').id
+    launched = await dispatch_receipt(receiver, store, pcm, receipt)
+    replayed = await dispatch_receipt(receiver, store, pcm, receipt)
+    assert launched is not None and launched.status == "launched"
+    assert replayed is not None and replayed.status == "launched"
+
+    now = datetime.now(UTC) + timedelta(seconds=1)
+    work = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "work"), "today", now=now, tz=UTC)
+    home = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "home"), "today", now=now, tz=UTC)
+    assert work["totals"]["chats_opened"] == 2
+    assert work["totals"]["messages_sent"] == 3
+    assert home["totals"]["chats_opened"] == home["totals"]["messages_sent"] == 0
+
+
 def _client(config: CiaoConfig, pcm: ProjectChatManager):
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
