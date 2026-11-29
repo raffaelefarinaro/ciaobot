@@ -1534,18 +1534,19 @@ def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
     client, _config, _pcm = _client(tmp_path)
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
+    revision = client.get("/api/workspaces/personal/shared-brains").json()["revision"]
     preview = client.get(
-        "/api/workspaces/personal/shared-brains/preview", params={"path": str(acme)},
+        "/api/workspaces/personal/shared-brains/preview", params={"path": str(acme), "revision": revision},
     )
-    assert preview.status_code == 200 and preview.json()["sync"]["origin"] == "github.com/acme/notes"
+    assert preview.status_code == 200 and preview.json()["sync"]["origin"] == "https://github.com/acme/notes"
     assert scheduled == []
-    body = {"shared_brains": [{
+    body = {"shared_brains_if": revision, "shared_brains": [{
         "path": str(acme), "kind": "git", "sync_approval": preview.json()["sync"]["approval"],
     }]}
 
     assert client.patch("/api/workspaces/personal", json=body).status_code == 200
     assert scheduled == [str(acme.resolve())]
-    assert client.patch("/api/workspaces/personal", json=body).status_code == 200
+    assert client.patch("/api/workspaces/personal", json=body).status_code == 409
     assert scheduled == [str(acme.resolve())]
     assert client.patch("/api/workspaces/personal", json={"shared_brains": []}).status_code == 200
     assert scheduled == [str(acme.resolve())]
@@ -1563,14 +1564,73 @@ def test_shared_brain_picker_keeps_exact_path_and_a_stale_save_cannot_overwrite(
     listing = client.get("/api/shared-brain-folders", params={"path": str(checkout)})
     assert listing.status_code == 200 and listing.json()["path"] == str(checkout)
     endpoint = "/api/workspaces/personal"
+    revision = client.get(endpoint + "/shared-brains").json()["revision"]
     assert client.patch(endpoint, json={
-        "shared_brains_if": [], "shared_brains": [{"path": str(checkout)}],
+        "shared_brains_if": revision, "shared_brains": [{"path": str(checkout)}],
     }).status_code == 200
     assert client.patch(endpoint, json={
-        "shared_brains_if": [], "shared_brains": [{"path": str(other)}],
+        "shared_brains_if": revision, "shared_brains": [{"path": str(other)}],
     }).status_code == 409
     assert [(link.path, link.kind) for link in config.workspace("personal").shared_brains] == [(str(checkout), "folder")]
     assert scheduled == []
+
+
+def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp_path):
+    client, config, pcm = _client(tmp_path)
+    folder = _away(tmp_path) / "team"
+    folder.mkdir(parents=True)
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    endpoint = "/api/workspaces/team"
+    listing = endpoint + "/shared-brains"
+    rows = [{"path": str(folder), "kind": "folder"}]
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    first_list = client.get(listing).json()
+    assert client.patch(endpoint, json={"shared_brains": []}).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    second_list = client.get(listing).json()
+    assert second_list["shared_brains"] == first_list["shared_brains"]
+    assert second_list["revision"] != first_list["revision"]
+    assert client.patch(endpoint, json={
+        "shared_brains_if": first_list["revision"], "shared_brains": [],
+    }).status_code == 409
+    client.app.state.project_chat_manager = None
+    assert client.patch(endpoint, json={"name": "renamed"}).status_code == 200
+    stale = {"shared_brains_if": second_list["revision"], "shared_brains": rows}
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team") is None
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team").shared_brains == []
+    before_archive = client.get(listing).json()["revision"]
+    client.app.state.project_chat_manager = pcm
+    assert client.delete(endpoint).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
+    assert config.workspace("team") is None
+
+
+def test_shared_brain_picker_requires_auth_and_same_origin_for_saves(tmp_path):
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    client, config, _ = _client(tmp_path)
+    serializer = URLSafeTimedSerializer("test-secret")
+    endpoint = "/api/workspaces/personal"
+    paths = ("/api/shared-brain-folders", endpoint + "/shared-brains", endpoint + "/shared-brains/preview")
+    app = Starlette(routes=client.app.routes, middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    folder = _away(tmp_path) / ".private-notes"
+    folder.mkdir(parents=True)
+    with TestClient(app, base_url="https://ciao.example") as signed:
+        for path in paths:
+            assert signed.get(path, params={"path": str(folder)}).status_code == 401
+        signed.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+        revision = signed.get(paths[1]).json()["revision"]
+        for path in (paths[0], paths[2]):
+            assert signed.get(path, params={"path": str(folder), "revision": revision}).status_code == 200
+        body = {"shared_brains_if": revision, "shared_brains": [{"path": str(folder), "kind": "folder"}]}
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://other.example"}).status_code == 403
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://ciao.example"}).status_code == 200
 
 
 def test_workspace_save_retries_when_registry_changes_while_claims_wait(tmp_path, monkeypatch):
@@ -1633,7 +1693,7 @@ def test_workspace_shared_brains_route_lists_states_empty_and_404(tmp_path, monk
     monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
     client, _config, _pcm = _client(tmp_path)
     empty = client.get("/api/workspaces/personal/shared-brains")
-    assert empty.status_code == 200 and empty.json() == {"shared_brains": []}
+    assert empty.status_code == 200 and empty.json()["shared_brains"] == [] and empty.json()["revision"]
     assert client.get("/api/workspaces/nope/shared-brains").status_code == 404
 
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")

@@ -27,6 +27,7 @@ export interface SharedBrainStatus {
 const PROBLEM_TEXT: Record<string, SharedBrainStatus> = {
   missing: { text: 'Folder not found', tone: 'error', detail: '' },
   origin_changed: { text: "The folder's remote address changed", tone: 'warn', detail: '' },
+  approval_needed: { text: 'Git updates need approval', tone: 'warn', detail: 'Remove and link the folder again to approve automatic updates.' },
   moved: { text: 'The folder is a link that moved', tone: 'error', detail: '' },
   not_a_checkout: { text: 'The folder is not a git checkout', tone: 'error', detail: '' },
   outside_install: { text: 'The folder is outside the Ciaobot install', tone: 'error', detail: '' },

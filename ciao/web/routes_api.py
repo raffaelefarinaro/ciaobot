@@ -70,7 +70,7 @@ from ciao.web.auth import (
 from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
 from ciao.app_settings import DEFAULT_LOG_LEVEL, DEFAULT_PWA_HOST, LOG_LEVELS
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -320,17 +320,27 @@ async def _workspace_from_request_async(
     return _workspace_from_request(data, config=config, existing=existing)
 
 
+def _shared_brains_revision(workspace: WorkspaceConfig) -> str:
+    """Opaque precondition for the particular workspace and link lifetimes."""
+    state = [workspace.name, workspace.lifetime_id, [shared_brain_row(link) for link in workspace.shared_brains]]
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+_SHARED_BRAINS_CHANGED = "Shared brains changed. Review the refreshed list and try again."
+
+
 async def workspace_shared_brains(request: Request) -> JSONResponse:
     """Live state of each brain the workspace registers."""
     config = request.app.state.config
     workspace = config.workspace(str(request.path_params.get("name", "")))
     if workspace is None:
         return JSONResponse({"error": "unknown workspace"}, status_code=404)
+    revision = _shared_brains_revision(workspace)
     states = [
         await asyncio.to_thread(shared_brain.brain_state, link, config, workspace.name)
         for link in list(workspace.shared_brains)
     ]
-    return JSONResponse({"shared_brains": states})
+    return JSONResponse({"shared_brains": states, "revision": revision}, headers={"Cache-Control": "no-store"})
 
 
 async def workspace_shared_brain_folders(request: Request) -> JSONResponse:
@@ -344,8 +354,8 @@ async def workspace_shared_brain_preview(request: Request) -> JSONResponse:
     """Review a folder without adding it or fetching anything."""
     config = request.app.state.config
     workspace = config.workspace(str(request.path_params.get("name", "")))
-    if workspace is None:
-        return JSONResponse({"error": "unknown workspace"}, status_code=404)
+    if workspace is None or request.query_params.get("revision") != _shared_brains_revision(workspace):
+        return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
     try:
         result = await asyncio.to_thread(
             shared_brain.preview_link, config, request.query_params.get("path", ""), list(workspace.shared_brains),
@@ -381,6 +391,12 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         return JSONResponse({"error": "expected an object"}, status_code=400)
     route_name = request.path_params.get("name")
     requested = str(body.get("name") or "").strip() if route_name else ""
+    conditional = "shared_brains_if" in body
+    if conditional and (
+        request.method != "PATCH" or not route_name or "shared_brains" not in body
+        or not isinstance(body["shared_brains_if"], str)
+    ):
+        return JSONResponse({"error": "A shared brain revision requires a workspace PATCH with links"}, status_code=400)
     if route_name:
         body = {**body, "name": route_name}
     # Serialized with archive and restore; see ``_workspace_archive_lock``.
@@ -398,6 +414,8 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 requested_rows = requested_brain_rows(body["shared_brains"])
             except (ValueError, OSError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
+            if not conditional and any("sync_approval" in row for row in requested_rows):
+                return JSONResponse({"error": "A picker approval requires a shared brain revision"}, status_code=400)
             body = {**body, "shared_brains": requested_rows}
 
         while True:
@@ -405,6 +423,8 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 previous_workspaces = dict(config.workspaces)
                 registry_snapshot = _workspace_registry_snapshot(config)
                 existing = config.workspace(str(body.get("name", "")).strip())
+                if conditional and (existing is None or renaming):
+                    raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
             editing = existing
             if renaming:
                 if existing is None:
@@ -418,16 +438,11 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                 with workspace_registry_lock(config):
                     if _workspace_registry_snapshot(config) != registry_snapshot:
                         continue
-                    if "shared_brains_if" in body:
-                        actual = [
-                            {"path": link.path, "name": link.name, "identity": link.identity,
-                             "kind": link.kind, "enabled": link.enabled}
-                            for link in existing_links
-                        ]
-                        if body["shared_brains_if"] != actual:
-                            raise WorkspaceRegistryConflict(
-                                "Shared brains changed. Review the refreshed list and try again."
-                            )
+                    if conditional and (
+                        existing is None or body["shared_brains_if"] != _shared_brains_revision(existing)
+                        or registry_owner.current != getattr(config, "_workspace_registry_bytes", None)
+                    ):
+                        raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
                 try:
                     if requested_rows:
                         check_requested_brain_kinds(registry_owner, requested_rows, existing_links)
@@ -6883,6 +6898,8 @@ def _dir_listing_response(request: Request, *, exact: bool = False) -> JSONRespo
     raw = str(request.query_params.get("path") or "~")
     if not exact:
         raw = raw.strip() or "~"
+    elif not os.path.isabs(os.path.expanduser(raw)):
+        return JSONResponse({"error": "Enter an absolute folder path"}, status_code=400)
     target = _resolve_setup_dir(raw)
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)

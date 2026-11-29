@@ -98,10 +98,6 @@ async function selectFolder(view: VueWrapper) {
   await flushPromises()
 }
 
-function savedList(...states: SharedBrainState[]) {
-  return states.map(({ path, name, identity, kind, enabled }) => ({ path, name, identity, kind, enabled }))
-}
-
 let projectStore: ReturnType<typeof useProjectStore>
 let updateWorkspace: ReturnType<typeof vi.fn>
 
@@ -109,7 +105,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   projectStore = useProjectStore()
   projectStore.activeWorkspace = 'personal'
-  apiGet.mockReset().mockResolvedValue({ shared_brains: [] })
+  apiGet.mockReset().mockResolvedValue({ revision: 'rev-1', shared_brains: [] })
   apiPost.mockReset().mockResolvedValue({ shared_brain: state() })
   askConfirm.mockReset().mockResolvedValue(true)
   updateWorkspace = vi.fn().mockResolvedValue({ workspaces: [] })
@@ -132,13 +128,13 @@ describe('SettingsSharedBrains loading and failures', () => {
     const empty = await mountCard()
     expect(empty.text()).toContain(SHARED_BRAIN_PRIVACY)
     expect(SHARED_BRAIN_PRIVACY).not.toContain('pulls')
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const listed = await mountCard()
     expect(listed.text()).toContain(SHARED_BRAIN_PRIVACY)
   })
 
   it('shows the checked-out commit and dirty state separately from a skipped update', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [state({
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [state({
       dirty: true,
       last_update: { outcome: 'skipped', reason: 'local_changes', detail: '', at: '2026-11-22T10:00:00Z' },
     })] })
@@ -151,7 +147,7 @@ describe('SettingsSharedBrains loading and failures', () => {
   })
 
   it('shows an unknown commit without a branch and no leading separator when dirty', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [state({ branch: '', head: '', dirty: true })] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [state({ branch: '', head: '', dirty: true })] })
     const view = await mountCard()
     const metadata = view.find('.shared-brain-row p.hint--compact')
     expect(metadata.text()).toBe('Checked-out commit unknown · Local changes')
@@ -170,7 +166,7 @@ describe('SettingsSharedBrains loading and failures', () => {
     apiGet.mockRejectedValueOnce(apiError('boom'))
     const view = await mountCard()
     expect(view.find('[role="alert"]').text()).toContain('Could not read the shared brains')
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     await button(view, 'Try again')!.trigger('click')
     await flushPromises()
     expect(view.text()).toContain('team-notes')
@@ -188,14 +184,14 @@ describe('SettingsSharedBrains linking', () => {
   })
 
   it('keeps the existing list and adds the derived name without approval by default', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
     await view.find('form').trigger('submit')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
       shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
-      shared_brains_if: savedList(TEAM),
+      shared_brains_if: 'rev-1',
     })
     expect(apiGet).toHaveBeenCalledTimes(4)
   })
@@ -208,7 +204,7 @@ describe('SettingsSharedBrains linking', () => {
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
       shared_brains: [{ path: '/x/y', name: 'y', kind: 'git', sync_approval: 'reviewed' }],
-      shared_brains_if: [],
+      shared_brains_if: 'rev-1',
     })
   })
 
@@ -225,7 +221,7 @@ describe('SettingsSharedBrains linking', () => {
 
 describe('SettingsSharedBrains listed brains', () => {
   it('renders one row per brain, each with its own kind and status words', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, LOCAL] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, LOCAL] })
     const view = await mountCard()
     const rows = view.findAll('.shared-brain-row')
     expect(rows).toHaveLength(2)
@@ -241,7 +237,7 @@ describe('SettingsSharedBrains listed brains', () => {
 
   it('reports an unreadable folder as local unavailability, never as pending', async () => {
     apiGet.mockResolvedValueOnce({
-      shared_brains: [
+      revision: 'rev-1', shared_brains: [
         state({ problem: 'registry_unavailable', last_update: null }),
         state({
           ...LOCAL,
@@ -261,7 +257,7 @@ describe('SettingsSharedBrains listed brains', () => {
   })
 
   it('renders mixed Git and folder links with their own state and kind-aware guidance', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, LOCAL] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, LOCAL] })
     const view = await mountCard()
     const rows = view.findAll('.shared-brain-row')
     expect(rows[0].find('.shared-brain-status').text()).toBe('Up to date')
@@ -272,14 +268,14 @@ describe('SettingsSharedBrains listed brains', () => {
 
   it('hides the add form at the limit of five brains', async () => {
     const five = Array.from({ length: 5 }, (_, i) => state({ name: `brain-${i}`, path: `/p/${i}` }))
-    apiGet.mockResolvedValueOnce({ shared_brains: five })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: five })
     const view = await mountCard()
     expect(button(view, 'Choose folder')).toBeUndefined()
     expect(view.text()).toContain('You can connect up to 5 shared brains. Remove one to add another.')
   })
 
   it('removing asks first, names the brain, and sends the list without it', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, OTHER] })
     const view = await mountCard()
     askConfirm.mockResolvedValueOnce(false)
     await view.findAll('.shared-brain-row')[0].findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
@@ -288,22 +284,22 @@ describe('SettingsSharedBrains listed brains', () => {
     expect(updateWorkspace).not.toHaveBeenCalled()
 
     askConfirm.mockResolvedValueOnce(true)
-    apiGet.mockResolvedValueOnce({ shared_brains: [OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [OTHER] })
     await view.findAll('.shared-brain-row')[0].findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
     await flushPromises()
-    expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [{ path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true }], shared_brains_if: savedList(TEAM, OTHER) })
+    expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [{ path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true }], shared_brains_if: 'rev-1' })
   })
 
   it('turns one brain off and back on without touching the others, and says it is off', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, OTHER] })
     const view = await mountCard()
-    apiGet.mockResolvedValueOnce({ shared_brains: [{ ...TEAM, enabled: false }, OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...TEAM, enabled: false }, OTHER] })
     await view.findAll('.shared-brain-row')[0].findAll('button').find((b) => b.text() === 'Turn off')!.trigger('click')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', { shared_brains: [
       { path: TEAM.path, name: TEAM.name, kind: 'git', enabled: false },
       { path: OTHER.path, name: OTHER.name, kind: 'git', enabled: true },
-    ], shared_brains_if: savedList(TEAM, OTHER) })
+    ], shared_brains_if: 'rev-1' })
     const first = view.findAll('.shared-brain-row')[0]
     expect(first.find('.shared-brain-off').text()).toContain('Off')
     expect(first.find('button[aria-pressed="false"]').text()).toBe('Turn on')
@@ -316,10 +312,10 @@ describe('SettingsSharedBrains listed brains', () => {
     const view = mount(SettingsSharedBrains)
     mounted.push(view)
     await flushPromises()
-    apiGet.mockResolvedValueOnce({ shared_brains: [OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [OTHER] })
     projectStore.activeWorkspace = 'other'
     await flushPromises()
-    answerAlpha({ shared_brains: [TEAM] })
+    answerAlpha({ revision: 'rev-1', shared_brains: [TEAM] })
     await flushPromises()
     expect(view.text()).toContain('other-notes')
     expect(view.text()).not.toContain('team-notes')
@@ -327,10 +323,10 @@ describe('SettingsSharedBrains listed brains', () => {
 
   it('removing the middle of three sends the other two rows in order, by name', async () => {
     const third = state({ name: 'third-notes', identity: 'github.com/acme/third-notes', path: '/Users/me/third-notes' })
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, OTHER, third] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, OTHER, third] })
     const view = await mountCard()
     askConfirm.mockResolvedValueOnce(true)
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM, third] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM, third] })
     await view.findAll('.shared-brain-row')[1].findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledTimes(1)
@@ -339,7 +335,7 @@ describe('SettingsSharedBrains listed brains', () => {
         { path: TEAM.path, name: 'team-notes', kind: 'git', enabled: true },
         { path: third.path, name: 'third-notes', kind: 'git', enabled: true },
       ],
-      shared_brains_if: savedList(TEAM, OTHER, third),
+      shared_brains_if: 'rev-1',
     })
   })
 })
@@ -359,13 +355,13 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
   it('a save still pending when the workspace changes does not leave the new one disabled', async () => {
     let finishSave: (v: unknown) => void = () => {}
     updateWorkspace.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve }))
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
     void view.find('form').trigger('submit')
     await flushPromises()
 
-    apiGet.mockResolvedValueOnce({ shared_brains: [OTHER] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [OTHER] })
     projectStore.activeWorkspace = 'other'
     await flushPromises()
     finishSave({ workspaces: [] })
@@ -376,7 +372,7 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
   })
 
   it('after a save whose re-read fails, Remove and add stay off until a re-read succeeds', async () => {
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     const view = await mountCard()
     await selectFolder(view)
     apiGet.mockRejectedValueOnce(apiError('engine blip'))
@@ -384,14 +380,14 @@ describe('SettingsSharedBrains workspace switch and stale lists', () => {
     await flushPromises()
     expect(updateWorkspace).toHaveBeenCalledWith('personal', {
       shared_brains: [{ path: TEAM.path, name: TEAM.name, kind: 'git', enabled: true }, { path: '/x/y', name: 'y', kind: 'folder' }],
-      shared_brains_if: savedList(TEAM),
+      shared_brains_if: 'rev-1',
     })
 
     expect(view.find('.shared-brain-row button').attributes('disabled')).toBeDefined()
     expect(button(view, 'Choose folder')!.attributes('disabled')).toBeDefined()
 
     updateWorkspace.mockClear()
-    apiGet.mockResolvedValueOnce({ shared_brains: [TEAM] })
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [TEAM] })
     await button(view, 'Try again')!.trigger('click')
     await flushPromises()
     expect(view.find('.shared-brain-row button').attributes('disabled')).toBeUndefined()

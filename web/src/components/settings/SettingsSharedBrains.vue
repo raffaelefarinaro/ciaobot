@@ -76,7 +76,7 @@
       </ul>
       <p v-else class="hint">No shared brains are linked to this workspace yet.</p>
 
-      <p v-if="saveError" class="action-result action-result--error" role="alert">{{ saveError }}</p>
+      <p v-if="saveError" ref="saveAlert" class="action-result action-result--error" role="alert" tabindex="-1">{{ saveError }}</p>
 
       <div v-if="brains.length < MAX_SHARED_BRAINS" class="shared-brain-form">
         <form v-if="candidate" class="shared-brain-review" @submit.prevent="linkFolder">
@@ -111,6 +111,13 @@
         <template v-else-if="picking">
           <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">Choose a folder on the computer running Ciaobot.</p>
           <DirectoryNavigation :listing="folderListing" :loading="browsing" :disabled="inspecting" @navigate="browse" />
+          <form class="shared-brain-direct" @submit.prevent="browse(directPath, true)">
+            <label>
+              <span class="hint">Or enter an absolute folder path</span>
+              <input v-model="directPath" class="routine-input" type="text" autocomplete="off" spellcheck="false" />
+            </label>
+            <button type="submit" class="btn-secondary btn-small" :disabled="!directPath || browsing || inspecting">Open path</button>
+          </form>
           <p v-if="pickerError" class="action-result action-result--error" role="alert">{{ pickerError }}</p>
           <div class="action-row settings-actions">
             <button
@@ -127,7 +134,7 @@
           <button ref="choose" type="button" class="btn-small" :disabled="saving || listStale" @click="openPicker">Choose folder</button>
         </div>
       </div>
-      <p v-else class="hint hint--compact" role="status">
+      <p v-else ref="atLimit" class="hint hint--compact" role="status" tabindex="-1">
         You can connect up to {{ MAX_SHARED_BRAINS }} shared brains. Remove one to add another.
       </p>
     </template>
@@ -160,11 +167,16 @@ const saving = ref(false)
 // older than the workspace, so adding or removing from it would resend a stale list.
 const listStale = ref(false)
 const saveError = ref('')
+const revision = ref('')
 const choose = ref<HTMLButtonElement | null>(null)
+const saveAlert = ref<HTMLElement | null>(null)
+const atLimit = ref<HTMLElement | null>(null)
 const pickerHeading = ref<HTMLElement | null>(null)
 const review = ref<HTMLElement | null>(null)
 const folderListing = ref<DirectoryListing | null>(null)
+const directPath = ref('')
 const candidate = ref<SharedBrainPreview | null>(null)
+let reviewedRevision = ''
 const picking = ref(false)
 const browsing = ref(false)
 const inspecting = ref(false)
@@ -197,7 +209,9 @@ async function load(): Promise<void> {
   try {
     const res = await api.get<SharedBrainsResponse>(`/api/workspaces/${encodeURIComponent(ws)}/shared-brains`)
     if (mine !== ticket) return
-    brains.value = res?.shared_brains ?? []
+    if (!res?.revision) throw new Error('The engine did not provide a shared brain revision.')
+    brains.value = res.shared_brains
+    revision.value = res.revision
     loadError.value = ''
     listStale.value = false
   } catch (e) {
@@ -208,7 +222,17 @@ async function load(): Promise<void> {
   }
 }
 
-async function save(rows: SharedBrainRow[]): Promise<boolean> {
+async function refreshConflict(error: unknown, epoch: number): Promise<void> {
+  saveError.value = apiErrorMessage(error, 'Shared brains changed. Review the refreshed list and try again.')
+  listStale.value = true
+  resetPicker()
+  await load()
+  await nextTick()
+  if (epoch === workspaceEpoch) saveAlert.value?.focus()
+}
+
+async function save(rows: SharedBrainRow[], expected = revision.value): Promise<boolean> {
+  if (!expected) return false
   const ws = workspace.value
   const epoch = workspaceEpoch
   saving.value = true
@@ -216,7 +240,7 @@ async function save(rows: SharedBrainRow[]): Promise<boolean> {
   try {
     await projectStore.updateWorkspace(ws, {
       shared_brains: rows,
-      shared_brains_if: (brains.value ?? []).map(({ path, name, identity, kind, enabled }) => ({ path, name, identity, kind, enabled })),
+      shared_brains_if: expected,
     })
     if (epoch !== workspaceEpoch) return false
     listStale.value = true
@@ -225,9 +249,7 @@ async function save(rows: SharedBrainRow[]): Promise<boolean> {
     if (epoch === workspaceEpoch) {
       saveError.value = apiErrorMessage(e, 'The shared brains could not be saved.')
       if ((e as { status?: number } | null)?.status === 409) {
-        listStale.value = true
-        resetPicker()
-        await load()
+        await refreshConflict(e, epoch)
       }
     }
     return false
@@ -240,7 +262,9 @@ function resetPicker(): void {
   ++pickerTicket
   picking.value = false
   folderListing.value = null
+  directPath.value = ''
   candidate.value = null
+  reviewedRevision = ''
   browsing.value = false
   inspecting.value = false
   pickerError.value = ''
@@ -265,7 +289,7 @@ async function openPicker(): Promise<void> {
   pickerHeading.value?.focus()
 }
 
-async function browse(path: string): Promise<void> {
+async function browse(path: string, typed = false): Promise<void> {
   if (browsing.value || inspecting.value) return
   const mine = ++pickerTicket
   browsing.value = true
@@ -273,7 +297,13 @@ async function browse(path: string): Promise<void> {
   browseError.value = ''
   try {
     const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(path)}`)
-    if (mine === pickerTicket) folderListing.value = listing
+    if (mine === pickerTicket) {
+      folderListing.value = listing
+      if (typed && directPath.value === path) {
+        directPath.value = ''
+        pickerHeading.value?.focus()
+      }
+    }
   } catch (e) {
     if (mine === pickerTicket) {
       browseError.value = path
@@ -288,18 +318,25 @@ async function inspectFolder(): Promise<void> {
   const path = folderListing.value?.path
   if (!path || browsing.value || inspecting.value || listStale.value) return
   const mine = ++pickerTicket
+  const epoch = workspaceEpoch
+  const expected = revision.value
   inspecting.value = true
   pickerError.value = ''
   try {
     const result = await api.get<SharedBrainPreview>(
-      `/api/workspaces/${encodeURIComponent(workspace.value)}/shared-brains/preview?path=${encodeURIComponent(path)}`,
+      `/api/workspaces/${encodeURIComponent(workspace.value)}/shared-brains/preview`
+        + `?${new URLSearchParams({ path, revision: expected })}`,
     )
     if (mine !== pickerTicket) return
     candidate.value = result
+    reviewedRevision = expected
     await nextTick()
     review.value?.focus()
   } catch (e) {
-    if (mine === pickerTicket) pickerError.value = apiErrorMessage(e, 'Could not check this folder.')
+    if (mine === pickerTicket) {
+      if ((e as { status?: number } | null)?.status === 409) await refreshConflict(e, epoch)
+      else pickerError.value = apiErrorMessage(e, 'Could not check this folder.')
+    }
   } finally {
     if (mine === pickerTicket) inspecting.value = false
   }
@@ -307,17 +344,19 @@ async function inspectFolder(): Promise<void> {
 
 async function linkFolder(): Promise<void> {
   const selected = candidate.value
+  const epoch = workspaceEpoch
   if (!selected || saving.value || listStale.value) return
   const row: SharedBrainRow = { path: selected.path, name: selected.name, kind: 'folder' }
   if (automaticUpdates.value && selected.sync) {
     row.kind = 'git'
     row.sync_approval = selected.sync.approval
   }
-  const ok = await save([...currentRows(), row])
+  const ok = await save([...currentRows(), row], reviewedRevision)
   if (!ok) return
   resetPicker()
   await load()
-  choose.value?.focus()
+  await nextTick()
+  if (epoch === workspaceEpoch) (choose.value ?? atLimit.value)?.focus()
 }
 
 async function toggleBrain(brain: SharedBrainState): Promise<void> {
@@ -349,6 +388,7 @@ watch(workspace, () => {
   listStale.value = false
   saving.value = false
   saveError.value = ''
+  revision.value = ''
   void load()
 })
 </script>
@@ -382,10 +422,14 @@ watch(workspace, () => {
 .shared-brain-stale { margin: 0 0 var(--space-2); }
 .shared-brain-form, .shared-brain-review { display: grid; gap: var(--space-3); min-width: 0; }
 .shared-brain-form { margin-top: var(--space-3); }
+.shared-brain-direct { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
+.shared-brain-direct label { flex: 1 1 12rem; min-width: 0; }
+.shared-brain-direct input { display: block; width: 100%; }
 .shared-brain-sync { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); }
 .shared-brain-sync input { flex: none; accent-color: var(--accent); }
 .shared-brain-sync .hint { display: block; margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
+  .shared-brain-direct input { min-height: var(--touch); font-size: 16px; }
   .shared-brain-sync { min-height: var(--touch); min-width: var(--touch); }
   .shared-brain-head .set-link,
   .shared-brain-form .btn-small { min-height: var(--touch); min-width: var(--touch); }

@@ -139,7 +139,10 @@ ENVS: list = []
 
 def link_of(path: Path | str) -> SharedBrainLink:
     """A link to a pair fixture's clone; its hosted origin reads as github.com/x/notes."""
-    return SharedBrainLink(name="notes", path=str(Path(path)), identity="github.com/x/notes")
+    return SharedBrainLink(
+        name="notes", path=str(Path(path)), identity="github.com/x/notes",
+        sync_approval=sb._sync_approval(str(Path(path)), GITHUB_URL),
+    )
 
 
 @pytest.fixture
@@ -439,13 +442,13 @@ def test_validate_returns_resolved_sibling_and_empty(root: Path) -> None:
 
 def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Path) -> None:
     config = FakeConfig(root)
-    checkout = make_checkout(root / "Team Notes", "https://github.com/acme/not-the-folder-name")
+    checkout = make_checkout(root / "Team Notes", "https://git:opaque-password@github.com/Acme/Not-The-Folder-Name.git")
     nested = checkout / "Nested Notes"
     nested.mkdir()
     preview = sb.preview_link(config, str(checkout), [])
     assert preview["kind"] == "git" and preview["name"] == "team-notes"
     assert (sync := preview["sync"]) is not None
-    assert sync["origin"] == "github.com/acme/not-the-folder-name"
+    assert sync["origin"] == "https://github.com/Acme/Not-The-Folder-Name.git"
     assert sb.preview_link(config, str(nested), []) == {
         "path": str(nested), "kind": "folder", "name": "nested-notes", "sync": None,
         "sync_unavailable": "",
@@ -458,6 +461,46 @@ def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Pa
         sb.resolve_links(config, "work", [
             {"path": str(checkout), "kind": "git", "sync_approval": sync["approval"]},
         ], [])
+
+
+@pytest.mark.asyncio
+async def test_reviewed_update_refuses_origin_with_same_canonical_identity(pair, monkeypatch):
+    config = FakeConfig(pair.root)
+    (link,) = sb.resolve_links(config, "work", [{"path": str(pair.clone), "kind": "git"}], [])
+    from ciao.config import shared_brain_row, shared_brains_from_rows
+
+    (reloaded,) = shared_brains_from_rows([shared_brain_row(link)])
+    assert reloaded.sync_approval == link.sync_approval and reloaded.sync_approval is not None
+    changed = "https://github.com/x/Notes"
+    assert sb.canonical_identity(changed) == reloaded.identity
+    git(pair.clone, "remote", "set-url", "origin", changed)
+    calls = record_git(monkeypatch)
+    assert (await sb.update_brain(reloaded, config))["reason"] == "origin_changed"
+    assert not [args for args in calls if "fetch" in args]
+
+
+def test_preview_never_reads_git_for_a_registered_local_only_path(root, monkeypatch):
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "team", GITHUB_URL)
+    (link,) = sb.resolve_links(config, "local", [{"path": str(checkout), "kind": "folder"}], [])
+    config.workspaces["local"] = SimpleNamespace(shared_brains=[link])
+    monkeypatch.setattr(sb, "_checkout_origin", lambda *_: pytest.fail("local-only policy did not stop Git"))
+    candidate = sb.preview_link(config, str(checkout), [])
+    assert candidate["sync"] is None and "local access only" in candidate["sync_unavailable"]
+
+
+def test_preview_rejects_linked_or_overlong_git_config(root, monkeypatch):
+    config = FakeConfig(root)
+    checkout = make_checkout(root / "team", GITHUB_URL)
+    git_config = checkout / ".git" / "config"
+    outside = root / "unrelated"
+    git_config.rename(outside)
+    git_config.symlink_to(outside)
+    monkeypatch.setattr(sb, "run_git_sync_bounded", lambda *_a, **_kw: pytest.fail("unsafe config reached Git"))
+    assert sb.preview_link(config, str(checkout), [])["sync"] is None
+    git_config.unlink()
+    git_config.write_bytes(b"x" * (sb.MAX_CONFIG_BYTES + 1))
+    assert sb.preview_link(config, str(checkout), [])["sync"] is None
 
 
 def test_resolve_links_names_identity_and_limits(root: Path, monkeypatch) -> None:
@@ -1097,11 +1140,19 @@ async def test_fetch_and_merge_run_hardened(pair: SimpleNamespace, monkeypatch) 
     assert (await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root)))["outcome"] == "updated"
     fetch = next(c for c in calls if "fetch" in c[0])
     merge = next(c for c in calls if "merge" in c[0])
+    fetch_args, fetch_env = fetch
+    assert "ciao-reviewed" in fetch_args and GITHUB_URL not in fetch_args
+    assert fetch_env["GIT_CONFIG_VALUE_0"] == GITHUB_URL
+    assert fetch_env["GIT_CONFIG_GLOBAL"] == os.devnull and fetch_env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert (fetch_env["GIT_CONFIG_KEY_1"], fetch_env["GIT_CONFIG_VALUE_1"]) == ("http.followRedirects", "false")
     for argv, env in (fetch, merge):
         for pair_ in ("credential.helper=", "maintenance.auto=false", "gc.auto=0"):
             assert pair_ in argv
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes"
+        if "fetch" in argv:
+            assert env["GIT_SSH_COMMAND"] == f"ssh -F {os.devnull} -o BatchMode=yes"
+        else:
+            assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes"
         assert env["GIT_ASKPASS"] == ""
         assert "SSH_ASKPASS" not in env
         assert env["GIT_CEILING_DIRECTORIES"] == str(pair.clone.parent)
@@ -1418,22 +1469,29 @@ async def test_branch_remote_other_than_origin_is_refused(pair: SimpleNamespace,
 
 @pytest.mark.asyncio
 async def test_config_is_vetted_before_any_other_git_command(pair: SimpleNamespace, monkeypatch) -> None:
-    calls = record_git(monkeypatch)
+    events: list[str] = []
+    read_config = sb.run_git_sync_bounded
+    run = sb.run_git
+
+    def bounded(path, *args, **kwargs):
+        assert path == Path("/") and "--no-includes" in args and kwargs["stdin"] is not None
+        events.append("config")
+        return read_config(path, *args, **kwargs)
+
+    async def command(path, *args, **kwargs):
+        events.append("checkout")
+        return await run(path, *args, **kwargs)
+
+    monkeypatch.setattr(sb, "run_git_sync_bounded", bounded)
+    monkeypatch.setattr(sb, "run_git", command)
     await sb.update_brain(link_of(pair.clone), FakeConfig(pair.root))
-    assert calls and "--show-scope" in calls[0]
+    assert events[:2] == ["config", "checkout"]
 
 
 def test_brain_state_vets_config_before_other_git(pair: SimpleNamespace, monkeypatch) -> None:
-    seen: list[list[str]] = []
-    real = sb._git
-
-    def spy(path, *args):
-        seen.append(list(args))
-        return real(path, *args)
-
-    monkeypatch.setattr(sb, "_git", spy)
-    sb._brain_state_owned(link_of(pair.clone), FakeConfig(pair.root))
-    assert seen and "--show-scope" in seen[0]
+    git(pair.clone, "config", "core.sshCommand", "other")
+    monkeypatch.setattr(sb, "_git", lambda *_: pytest.fail("checkout command ran before config was vetted"))
+    assert sb._brain_state_owned(link_of(pair.clone), FakeConfig(pair.root))["problem"] == "unsafe_config"
 
 
 def test_hardening_pins_the_protocol_allowlist() -> None:

@@ -334,6 +334,7 @@ def run_git_sync_bounded(
     timeout: float,
     max_output: int,
     env: dict[str, str],
+    stdin: int | None = None,
 ) -> GitCapture:
     """Run a synchronous Git read with a pipe-timeout and a hard stdout cap."""
     result = bounded_output(
@@ -343,6 +344,7 @@ def run_git_sync_bounded(
         cwd=workspace,
         env=env,
         report_limit=True,
+        stdin=stdin,
     )
     if result is None:
         return GitCapture(-1, b"", b"git command timed out or exceeded its output limit", True)

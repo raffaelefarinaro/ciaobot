@@ -154,7 +154,7 @@ def _registry_entry(config: Any, workspace: WorkspaceConfig) -> dict[str, Any]:
         "claude_trim": workspace.claude_trim,
         "color": workspace.color,
         "shared_brains": [
-            shared_brain_row(link) for link in workspace.shared_brains
+            shared_brain_row(replace(link, sync_approval=None)) for link in workspace.shared_brains
         ],
     }
 
@@ -879,10 +879,10 @@ def register_restored(
             disallowed_tools=settings["disallowed_tools"],
             claude_trim=settings["claude_trim"],
             color=settings["color"],
-            # A restored link gets a fresh lifetime, so an index refresh queued
-            # before the archive cannot write into the restored workspace.
+            # A restored link gets a fresh lifetime. The archive can be edited or
+            # synced outside Ciaobot, so restoring it never approves Git traffic.
             shared_brains=[
-                replace(link, lifetime_id=secrets.token_urlsafe(24))
+                replace(link, lifetime_id=secrets.token_urlsafe(24), sync_approval=None)
                 for link in settings["shared_brains"]
             ],
         )

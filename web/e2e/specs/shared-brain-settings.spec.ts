@@ -103,6 +103,7 @@ test.describe('shared brains card', () => {
     for (const n of [1, 2, 3, 4, 5]) await link(panel, `brain-${n}`)
     await expect(panel.getByText('brain-5', { exact: true })).toBeVisible()
     await expect(panel.getByText(LIMIT_SENTENCE)).toBeVisible()
+    await expect(panel.getByText(LIMIT_SENTENCE)).toBeFocused()
     await expect(panel.getByRole('button', { name: 'Choose folder' })).toHaveCount(0)
 
     const rows = [1, 2, 3, 4, 5, 6].map((n) => ({ path: `/synthetic/brain-${n}` }))
@@ -116,6 +117,25 @@ test.describe('shared brains card', () => {
     await link(panel, 'unavailable-folder')
     await expect(panel.getByText('Folder is not available to read on this computer')).toBeVisible()
     await expect(panel.getByText('First update pending')).toHaveCount(0)
+  })
+
+  test('opens a hidden folder by absolute path and recovers focus after a list conflict', async ({ page }) => {
+    const panel = await openCard(page)
+    await panel.getByRole('button', { name: 'Choose folder' }).click()
+    await expect(panel.getByRole('button', { name: '.hidden-notes' })).toHaveCount(0)
+    await panel.getByRole('textbox', { name: 'Or enter an absolute folder path' }).fill('/synthetic/.hidden-notes')
+    await panel.getByRole('button', { name: 'Open path' }).click()
+    await panel.getByRole('button', { name: 'Use this folder' }).click()
+    await expect(panel.getByText('Name from folder: hidden-notes')).toBeVisible()
+    const response = await page.request.patch('/api/workspaces/alpha', {
+      data: { shared_brains: [{ path: '/synthetic/local-folder', kind: 'folder' }] },
+    })
+    expect(response.ok()).toBe(true)
+    await panel.getByRole('button', { name: 'Link folder' }).click()
+    await expect(panel.getByRole('alert')).toContainText('Shared brains changed')
+    await expect(panel.getByRole('alert')).toBeFocused()
+    await expect(panel.getByText('local-folder', { exact: true })).toBeVisible()
+    await expect(panel.getByText('hidden-notes', { exact: true })).toHaveCount(0)
   })
 
   test('a folder with local changes says so in words', async ({ page }) => {

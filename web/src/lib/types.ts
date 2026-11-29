@@ -91,7 +91,7 @@ export interface WorkspaceInfo {
 export interface SharedBrainRow {
   path: string
   name?: string
-  /** Omitted keeps a retained row's kind; new rows are local-only by default. */
+  /** Omitted keeps a retained row's kind; new rows default to local-only. */
   kind?: 'git' | 'folder'
   /** Omitted keeps a retained row's value; new rows start on. */
   enabled?: boolean
@@ -102,7 +102,7 @@ export interface SharedBrainRow {
 /** The payload of a workspace PATCH: a shared-brain save sends rows, not the read links. */
 export type WorkspacePatch = Omit<Partial<WorkspaceInfo>, 'shared_brains'> & {
   shared_brains?: SharedBrainRow[]
-  shared_brains_if?: Pick<SharedBrainState, 'path' | 'name' | 'identity' | 'kind' | 'enabled'>[]
+  shared_brains_if?: string
 }
 
 /** A Git checkout the engine pulls, or an ordinary folder read in place. */
@@ -157,6 +157,7 @@ export interface SharedBrainState {
 
 export interface SharedBrainsResponse {
   shared_brains: SharedBrainState[]
+  revision: string
 }
 
 

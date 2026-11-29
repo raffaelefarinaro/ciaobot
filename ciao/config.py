@@ -571,6 +571,8 @@ class SharedBrainLink:
     kind: str = "git"
     # Off keeps the registration but hides the brain from chats and the memory pass.
     enabled: bool = True
+    # Private proof of the exact destination approved at link time.
+    sync_approval: str | None = None
 
 
 @dataclass(slots=True)
@@ -630,6 +632,8 @@ def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
     }
     if not link.enabled:
         row["enabled"] = False
+    if link.sync_approval is not None:
+        row["sync_approval"] = link.sync_approval
     return row
 
 
@@ -653,6 +657,7 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
         name, path, identity = row.get("name"), row.get("path"), row.get("identity")
         kind = row.get("kind", "git")
         lifetime_id = row.get("lifetime_id")
+        approval = row.get("sync_approval")
         if not (isinstance(name, str) and isinstance(path, str) and isinstance(identity, str)):
             continue
         sound = (
@@ -662,6 +667,10 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             and not _has_control(identity)
             and bool(identity.strip())
             and kind in ("git", "folder")
+            and (
+                "sync_approval" not in row
+                or (kind == "git" and isinstance(approval, str) and re.fullmatch(r"[0-9a-f]{64}", approval))
+            )
         )
         clash = {f"name:{name}", f"path:{path}", f"id:{identity}"} & seen
         if not sound or clash:
@@ -678,6 +687,7 @@ def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
             lifetime_id=effective_lifetime,
             kind=kind,
             enabled=enabled if isinstance(enabled, bool) else True,
+            sync_approval=approval,
         ))
     return links
 
