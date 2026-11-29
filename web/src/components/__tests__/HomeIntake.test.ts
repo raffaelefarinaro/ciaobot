@@ -34,6 +34,21 @@ describe('HomeIntake', () => {
     window.history.replaceState({}, '', '/')
   })
 
+  it('protects the mounted Home prompt and staged files from search-draft navigation', async () => {
+    const store = useProjectStore()
+    const wrapper = mount(HomeIntake)
+    expect(store.hasHomeDraft()).toBe(false)
+    await wrapper.get('#home-intake-prompt').setValue('Keep this')
+    expect(store.hasHomeDraft()).toBe(true)
+    await wrapper.get('#home-intake-prompt').setValue('')
+    const input = wrapper.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['x'], 'notes.txt')] })
+    await input.trigger('change')
+    expect(store.hasHomeDraft()).toBe(true)
+    wrapper.unmount()
+    expect(store.hasHomeDraft()).toBe(false)
+  })
+
   it('stages an OS-shared file and text only after the user accepts, without sending', async () => {
     const store = useProjectStore()
     store.activeWorkspace = 'personal'

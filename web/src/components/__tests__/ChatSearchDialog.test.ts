@@ -28,6 +28,59 @@ describe('ChatSearchDialog', () => {
 
   afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks(); vi.useRealTimers() })
 
+  it('offers to draft a chat search when no matches are found', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    await searchFor('launch plans')
+    const button = [...document.querySelectorAll('button')].find(el => el.textContent?.includes('Ask Ciaobot'))
+    expect(button).toBeTruthy()
+    button!.click()
+    expect(wrapper.emitted('ask')).toEqual([['launch plans', 'work']])
+    wrapper.unmount()
+  })
+
+  it('distinguishes a partially scanned empty page from no matches', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: [], next_cursor: 'next', skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    await searchFor('launch')
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('more chats remain')
+    expect(document.body.textContent).not.toContain('No matching chats.')
+    expect(document.body.textContent).not.toContain('Search more')
+    wrapper.unmount()
+  })
+
+  it('does not offer an older query while a changed query is waiting to search', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    const input = await searchFor('old query')
+    input.value = 'new query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(document.querySelector('.chat-search-ask')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('keeps the query available after a draft-opening failure', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    const input = await searchFor('launch')
+    await wrapper.setProps({ askBusy: true })
+    expect(input.disabled).toBe(true)
+    await wrapper.setProps({ askBusy: false, askError: 'Try again.' })
+    expect(input.disabled).toBe(false)
+    expect(input.value).toBe('launch')
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Try again')
+    wrapper.unmount()
+  })
+
   it('posts scoped queries in the body and renders matches as literal text', async () => {
     vi.useFakeTimers()
     post.mockResolvedValue({ items: [{ chat_id: 'c1', title: '<img src=x>', project_title: 'Project', archived: false, snippet: '<script>match</script>' }], next_cursor: null, skipped_large_transcripts: false })
@@ -209,7 +262,7 @@ describe('ChatSearchDialog', () => {
     document.querySelector<HTMLButtonElement>('.chat-search-more')!.click()
     await nextTick()
     await nextTick()
-    expect(document.querySelector('[role="status"]')?.textContent).toContain('Search more failed')
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Loading more chats failed')
     document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
     await nextTick()
     await nextTick()
@@ -379,7 +432,7 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toEqual(['×', 'chat-search-input', 'Search more'])
+    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toEqual(['×', 'chat-search-input', 'Load more results'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })

@@ -13,7 +13,7 @@
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
             id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
-            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
             :aria-expanded="items.length > 0" :aria-controls="items.length ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
@@ -21,6 +21,7 @@
         </div>
         <div class="chat-search-body">
         <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ status }}</p>
+        <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
         <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">Try again</button>
         <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" aria-label="Matching chats">
           <li
@@ -36,7 +37,8 @@
             <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
           </li>
         </ul>
-        <button v-if="nextCursor && !retryAction" class="chat-search-more" type="button" :disabled="loading" @click="searchMore">Search more</button>
+        <button v-if="nextCursor && !retryAction" class="chat-search-more" type="button" :disabled="loading || askBusy" @click="searchMore">{{ items.length ? 'Load more results' : 'Check next batch' }}</button>
+        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? 'Opening draft…' : 'Ask Ciaobot to look' }}</button>
         <p v-if="skippedLarge" class="chat-search-help">Some large transcripts were skipped. A title match may still appear.</p>
         </div>
       </DialogContent>
@@ -51,8 +53,8 @@ import { api } from '../lib/api'
 import { highlightSegments, plainText } from '../lib/searchText'
 
 type SearchItem = { chat_id: string; title: string; project_title: string; archived: boolean; snippet: string }
-const props = defineProps<{ open: boolean; workspace: string }>()
-const emit = defineEmits<{ close: []; select: [chatId: string] }>()
+const props = defineProps<{ open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const emit = defineEmits<{ close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
 const input = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const items = ref<SearchItem[]>([])
@@ -104,7 +106,11 @@ function focusSearch(event: Event) {
   requestAnimationFrame(() => input.value?.focus())
 }
 function preventDialogRestore(event: Event) { event.preventDefault() }
-function close() { reset(); emit('close') }
+function close() { restoreFocusOnClose = true; reset(); emit('close') }
+function ask() {
+  restoreFocusOnClose = false
+  emit('ask', shownQuery.value, props.workspace)
+}
 async function run(cursor: string | null = null, append = false) {
   const q = query.value.trim()
   const token = ++generation
@@ -123,11 +129,11 @@ async function run(cursor: string | null = null, append = false) {
       ? skippedLarge.value || result.skipped_large_transcripts
       : result.skipped_large_transcripts
     retryAction.value = null
-    status.value = items.value.length ? `${items.value.length} results` : 'No matching chats.'
+    status.value = items.value.length ? `${items.value.length} results` : nextCursor.value ? 'No matches in this batch; more chats remain.' : 'No matching chats.'
   } catch {
     if (token === generation) {
       retryAction.value = { cursor, append }
-      status.value = append ? 'Search more failed. Try again.' : 'Search failed. Try again.'
+      status.value = append ? 'Loading more chats failed. Try again.' : 'Search failed. Try again.'
     }
   } finally {
     if (token === generation) loading.value = false
@@ -150,6 +156,7 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
   if (!open) return
   if (previous && (previous[1] !== props.workspace || previous[2] !== query.value)) {
     items.value = []
+    shownQuery.value = ''
     nextCursor.value = null
     skippedLarge.value = false
     loading.value = false
@@ -161,6 +168,7 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
   else { items.value = []; nextCursor.value = null; status.value = ''; activeIndex.value = -1 }
 })
 onBeforeUnmount(() => clearTimeout(timer))
+watch(() => props.askBusy, busy => { if (!busy && props.open) restoreFocusOnClose = true })
 watch(() => props.open, (open) => {
   if (open) {
     restoreFocusOnClose = true
@@ -196,6 +204,7 @@ watch(() => props.open, (open) => {
 .chat-search-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--fg2); font-size: var(--text-base); line-height: 1.45; }
 .chat-search-mark { padding: 0 1px; color: var(--fg); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
 .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
 </style>

@@ -515,6 +515,15 @@ export const useProjectStore = defineStore('projects', () => {
   // existence right as the panel switched to it. Keying the pending promise
   // by project makes a second call join the first instead of double-posting.
   const pendingChatCreations: Record<string, Promise<ChatInfo>> = {}
+  // Home's unsent prompt and staged files live in its mounted composer.
+  const homeDraftGuards = new Set<() => boolean>()
+  function registerHomeDraftGuard(guard: () => boolean): () => void {
+    homeDraftGuards.add(guard)
+    return () => { homeDraftGuards.delete(guard) }
+  }
+  function hasHomeDraft(): boolean {
+    return [...homeDraftGuards].some(guard => guard())
+  }
   const chatMutationQueues = new Map<string, Promise<unknown>>()
   const pendingChatModeWrites = ref<Record<string, number>>({})
 
@@ -2891,11 +2900,15 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
-    if (pending) return pending
+    if (pending) {
+      if (options?.requireNew) throw new Error('A chat is already opening in this project. Try again.')
+      return pending
+    }
 
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
@@ -2918,9 +2931,16 @@ export const useProjectStore = defineStore('projects', () => {
           const seedWorkspace = projects.value.find(p => p.project_id === projectId)?.workspace
             ?? activeWorkspace.value
           writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
+          if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
+            throw new Error('Could not save the draft on this device. Try again.')
+          }
         }
         // We just created it, so there is no history to fetch.
-        switchChat(c.chat_id, { skipHistory: true })
+        if (options?.shouldOpen) {
+          await switchChat(c.chat_id, { skipHistory: true, shouldOpen: options.shouldOpen })
+        } else {
+          void switchChat(c.chat_id, { skipHistory: true })
+        }
         return c
       } finally {
         delete creatingChatProjectIds.value[projectId]
@@ -4253,18 +4273,22 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function switchChat(
     chatId: string,
-    opts?: { skipHistory?: boolean },
+    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
   ) {
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     if (!(await ensureWorkspaceForChat(chatId))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Ask the same guards that veto a workspace switch before anything moves.
     // A guard belongs to a surface holding a draft it cannot save — the task
     // overlay is the first — and refusing here is what keeps that draft's view
     // intact: the URL stays, so the chat under it must stay too.
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Always sync URL, even if activeChatId already matches (we may have
     // landed here from /settings or /schedules where the chat route isn't
     // currently active).
     const { router } = await import('../router')
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     const currentRoute = router.currentRoute.value
     const currentRouteChatId = currentRoute.params.chatId
     if (currentRouteChatId !== chatId) {
@@ -7216,7 +7240,7 @@ export const useProjectStore = defineStore('projects', () => {
     generalProject,
     createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
-    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, openChatFromDeepLink, ensureWorkspaceForChat,
+    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
