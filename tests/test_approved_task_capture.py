@@ -63,6 +63,6 @@ async def test_legacy_memory_pass_cannot_resume_or_accept_a_turn(tmp_path: Path,
     monkeypatch.setattr(manager, "start_stream", unexpected)
     await manager.resume_memory_passes()
     manager._memory_pass.pump("work")
-    with pytest.raises(ValueError, match="Legacy memory passes are read-only"):
+    with pytest.raises(ValueError, match="retired memory session is read-only"):
         start(chat.chat_id, "Continue")
     assert chat.helper == original

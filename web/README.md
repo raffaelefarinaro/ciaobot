@@ -31,7 +31,9 @@ Memory Map returns from List to Graph and focuses its node.
 
 Memory · Queue (`/memory/queue?section=managed`, **Captured activity**) lists managed proposals
 and recent captured activity. **Draft in chat** opens an unsent draft in
-General in the evidence's workspace, using its existing provider. Review the
+General in the evidence's workspace, using its existing provider. The engine
+attaches the evidence when you send; the editable composer contains only the
+request. Review the
 reply and use **Draft proposal** to stage a statement linked to its evidence
 ID. Discard evidence removes the
 unstaged Queue copy. Proposals are grouped by source and retain their review

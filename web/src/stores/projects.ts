@@ -2903,7 +2903,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -2924,7 +2924,9 @@ export const useProjectStore = defineStore('projects', () => {
         // A runtime override (home's model picker) rides the create call; the
         // server otherwise starts the chat on the workspace default.
         const readStart = chatReadStart()
-        const partial = options?.requireNew ? unsavedAttendedChats.get(projectId) : undefined
+        const attendedDraftKey = options?.memoryCaptureId
+          ? JSON.stringify([projectId, options.memoryCaptureId]) : projectId
+        const partial = options?.requireNew ? unsavedAttendedChats.get(attendedDraftKey) : undefined
         if (partial) {
           // Check both server and current local state. Never seed a mounted
           // composer: it has already read its draft and may contain unsaved text.
@@ -2956,7 +2958,8 @@ export const useProjectStore = defineStore('projects', () => {
         }
         const c = partial ?? await api.post<ChatInfo>(
           `/api/projects/${projectId}/chats`,
-          runtime ? { title, model: runtime.model, provider: runtime.provider } : { title },
+          runtime ? { title, model: runtime.model, provider: runtime.provider }
+            : options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : { title },
         )
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
@@ -2972,10 +2975,10 @@ export const useProjectStore = defineStore('projects', () => {
             ?? activeWorkspace.value
           writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
           if (options?.requireNew && readChatDraft(c.chat_id) !== seedDraft) {
-            unsavedAttendedChats.set(projectId, { ...c })
+            unsavedAttendedChats.set(attendedDraftKey, { ...c })
             throw new Error('Could not save the draft on this device. Try again.')
           }
-          if (partial) unsavedAttendedChats.delete(projectId)
+          if (partial) unsavedAttendedChats.delete(attendedDraftKey)
         }
         // A retried shell may have changed elsewhere; reload its history.
         if (options?.shouldOpen) {

@@ -2122,6 +2122,29 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    draft = {}
+    if "memory_capture_id" in body:
+        from ciao.memory_queue_intake import read_draft_evidence
+        from ciao.workspaces import WorkspaceRegistryConflict
+
+        capture_id = body["memory_capture_id"]
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project is not None else None
+        if (
+            not isinstance(capture_id, str) or re.fullmatch(r"[0-9a-f]{64}", capture_id) is None
+            or workspace is None or not project.is_auto or project.name != "General"
+            or any(key in body for key in ("helper", "model", "mode", "provider"))
+        ):
+            return JSONResponse({"error": "Invalid Memory Queue chat draft."}, status_code=400)
+        try:
+            await asyncio.to_thread(read_draft_evidence, config, workspace, capture_id)
+        except (OSError, ValueError, WorkspaceRegistryConflict):
+            return JSONResponse({"error": "Captured evidence is no longer available."}, status_code=409)
+        current = config.workspace(project.workspace)
+        if pcm.get_project(project_id) is not project or current is None or current.lifetime_id != workspace.lifetime_id:
+            return JSONResponse({"error": "The draft's workspace changed."}, status_code=409)
+        draft["_memory_draft"] = (workspace.lifetime_id, capture_id)
     helper = body.get("helper")
     if isinstance(helper, dict) and helper.get("kind") == "memory_pass":
         # A pass helper marks the chat as the engine's own housekeeping, and
@@ -2140,6 +2163,7 @@ async def create_project_chat(request: Request) -> JSONResponse:
             mode=body.get("mode"),
             provider=body.get("provider"),
             helper=helper,
+            **draft,
         )
     except MemoryProjectRefused as exc:
         # The Memory project is app-owned: it holds the engine's own memory

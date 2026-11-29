@@ -1537,9 +1537,6 @@ const resolutionDraft = ref('')
 const resolutionReason = ref('')
 const resolutionError = ref('')
 const resolutionBusy = ref(false)
-/** The result of the last "Review resolution for learnings", said beside the detail. */
-const reviewNote = ref('')
-const reviewBusy = ref(false)
 
 const resolutionTask = computed(() => tasks.value.find((task) => task.id === resolutionTaskId.value) ?? null)
 const resolutionFocusActive = computed(() => resolutionOpen.value && !pendingConfirm.value)
@@ -1778,21 +1775,6 @@ async function saveEditedProgress() {
   }
   editingUpdateId.value = ''
   board.clearError()
-}
-
-/** Queue the agent's read of a done task's resolution for learnings. */
-async function reviewTaskResolution(task: Task) {
-  const revision = board.revisionOf(task.id)
-  if (!revision || reviewBusy.value) return
-  board.clearError()
-  reviewNote.value = ''
-  reviewBusy.value = true
-  const result = await board.reviewResolution(workspace.value, task.id, revision)
-  reviewBusy.value = false
-  if (!result) return
-  reviewNote.value = result.queued
-    ? 'Review queued.'
-    : result.reason || 'The review was not queued.'
 }
 
 const detailOpen = ref(false)
@@ -2108,7 +2090,6 @@ function openDetail(task: Task) {
   draftCopyStatus.value = ''
   detailCloseError.value = ''
   savedAt.value = 0
-  reviewNote.value = ''
   editingBody.value = false
   detailOpen.value = true
   if (!overlay.value) void syncTaskAddress(task.id)
@@ -4140,15 +4121,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   :disabled="detailSaving || board.saving"
                   @click="editResolution(detailTask!)"
                 >{{ resolutionEditLabel }}</button>
-                <button
-                  v-if="detailHeld?.resolution"
-                  type="button"
-                  class="btn-chip task-chip"
-                  :disabled="reviewBusy || board.saving"
-                  @click="reviewTaskResolution(detailTask!)"
-                >Review resolution for learnings</button>
               </div>
-              <p v-if="reviewNote" class="hint" role="status">{{ reviewNote }}</p>
               <div v-if="detailHeld && detailHeld.completions.length > 1" class="task-completions">
                 <p class="task-field-label">Earlier completions</p>
                 <ol aria-label="Earlier completions, newest first">

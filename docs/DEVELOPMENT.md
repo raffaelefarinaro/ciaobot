@@ -837,9 +837,20 @@ tools, so they are not given raw managed Queue evidence for automatic drafting.
 
 In Captured activity, **Draft in chat** opens a fresh, editable draft in the
 owning workspace's General project using its normal provider settings. Only
-the person sends it. The chat has ordinary permissions; its response neither
-stages nor applies a proposal. The person reviews the reply and uses **Draft
-proposal** to save the statement against the original evidence.
+the person sends it. The engine keeps the capture ID and workspace lifetime
+on the chat and rechecks that capture at an attended send or retry. It sends
+the evidence as a separate, fenced part of the provider request. The composer,
+transcript, journal, and saved retry prompt carry none of the attached text.
+The first successful attended turn with the attachment releases the reference;
+unattended turns receive no attachment. No prompt spelling can mark ordinary
+text as attached evidence. The chat has ordinary permissions; its reply neither
+stages nor applies a proposal. The person uses **Draft proposal** to save any
+suggested statement against the original evidence.
+
+New packaged Care runs stamp their fresh chat for current retry admission.
+Older Care and legacy-pass retries are stopped before scheduling or replay,
+including a saved retry already linked to an automation run. Their old chat
+history stays readable. Run Care again opens a current chat.
 
 Memory · Queue shows pending, dismissed, approved-unapplied and retained archived
 proposals grouped by source. The group ID identifies a workspace lifetime and

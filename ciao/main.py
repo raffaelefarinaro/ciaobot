@@ -956,15 +956,10 @@ async def _run_server_locked(
         state_store=state,
         transcript_store=transcripts,
         path=config.state_path.parent / "web_projects.json",
+        schedule_store=schedule_store,
     )
     # Each chat archives under its own workspace's agent root (config.chats_root).
     transcripts.set_archive_root_resolver(pcm.chat_archive_root)
-    # Dispatch failures stamp last_status on the stored schedule row so the
-    # Automations sidebar flags them for attention instead of leaving an
-    # endless string of invisible `stream error` job records (issue #407).
-    # The manager cannot hold a store reference in its constructor without
-    # reshuffling init order, so it is attached right after both exist.
-    pcm.schedule_store = schedule_store
 
     def _update_admission_closed() -> bool:
         """Whether a restart drain holds admission closed.

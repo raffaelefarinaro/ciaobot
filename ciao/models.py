@@ -184,6 +184,13 @@ class AgentRequest:
     # Resolved path of the project's linked git repository ("" = none). Both
     # providers load its skills; it is fixed when the provider process starts.
     linked_repo: str = ""
+    # An intentionally empty display prompt must not fall back to provider
+    # text when the engine supplied a private context attachment.
+    exact_display_prompt: bool = False
+
+    @property
+    def visible_prompt(self) -> str:
+        return self.display_prompt if self.exact_display_prompt else self.display_prompt or self.prompt
 
     @property
     def control_token(self) -> str:

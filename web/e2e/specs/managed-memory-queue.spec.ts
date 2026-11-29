@@ -4,6 +4,7 @@ import { boot, isolate } from '../support/app'
 test('opens the captured evidence as an editable draft in a normal chat', async ({ page }, info) => {
   await isolate(page, `managed-chat-${info.workerIndex}`)
   const mutations: unknown[] = []
+  const creates: unknown[] = []
   await page.route(/\/api\/projects$/, async route => {
     const response = await route.fetch()
     const projects = (await response.json()) as { name: string }[]
@@ -11,10 +12,13 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
       project.name === 'General' ? { ...project, is_auto: true } : project
     )) })
   })
-  await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
-    chat_id: 'managed-draft', project_id: 'alpha-general', title: 'Draft a memory proposal',
-    provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
-  } }))
+  await page.route('**/api/projects/alpha-general/chats', route => {
+    creates.push(route.request().postDataJSON())
+    return route.fulfill({ json: {
+      chat_id: 'managed-draft', project_id: 'alpha-general', title: 'Draft a memory proposal',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+    } })
+  })
   await page.route('**/api/memory/managed-queue?*', async route => {
     const workspace = new URL(route.request().url()).searchParams.get('workspace')
     if (route.request().method() === 'POST') mutations.push(route.request().postDataJSON())
@@ -26,7 +30,9 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
   await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
   await page.locator('.managed-queue-capture summary').click()
   await page.getByRole('button', { name: 'Draft in chat' }).click()
-  await expect(page.locator('textarea.chat-input')).toHaveValue(/Check each release checksum/)
+  await expect(page.locator('textarea.chat-input')).toHaveValue(/attached Queue evidence/)
+  await expect(page.locator('textarea.chat-input')).not.toHaveValue(/Check each release checksum/)
+  expect(creates).toEqual([{ title: 'Draft a memory proposal', memory_capture_id: 'c'.repeat(64) }])
   await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
   expect(mutations).toEqual([])
 })

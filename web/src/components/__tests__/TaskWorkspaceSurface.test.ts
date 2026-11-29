@@ -426,6 +426,24 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     wrapper.unmount()
   })
 
+  it('shows a saved legacy resolution without offering to queue it again', async () => {
+    const completed = task({ status: 'done', has_resolution: true })
+    answerWith([completed])
+    apiGet.mockImplementation((url: string) => Promise.resolve(
+      url.startsWith('/api/tasks?')
+        ? { workspace: 'personal', tasks: [completed] }
+        : { workspace: 'personal', task: { ...detailAnswer(completed).task, resolution: 'An older resolution.' } },
+    ))
+    const { wrapper } = mountOverlay()
+    await flushPromises()
+    expect(wrapper.get('.task-resolution').text()).toContain('An older resolution.')
+    const actions = wrapper.get('.task-resolution').findAll('button').map(button => button.text())
+    expect(actions).toContain('Edit resolution')
+    expect(actions).not.toContain('Review resolution for learnings')
+    expect(apiPost).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('keeps the surface mounted across the internal close before the delegation preview', async () => {
     answerWith(BOARD, 'Write the runbook.')
     const { wrapper } = mountOverlay()

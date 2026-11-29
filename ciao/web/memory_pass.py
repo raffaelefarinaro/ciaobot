@@ -760,6 +760,8 @@ class MemoryPassCoordinator:
 
     async def on_turn_finished(self, chat_id: str) -> bool:
         """Settle one memory pass whose turn ended. True when it archived."""
+        if not MEMORY_PASS_CHATS:
+            return False
         host = self._host
         chat = host._chats.get(chat_id)
         if chat is None or chat.archived:

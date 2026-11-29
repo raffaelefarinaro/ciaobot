@@ -1498,18 +1498,6 @@ export interface TaskAttemptsResponse {
   attempts: TaskAttempt[]
 }
 
-/**
- * What `POST /api/tasks/{id}/resolution-review` answers with.
- *
- * `queued: true` names the completion the review will read. `queued: false`
- * carries the server's reason (for example, a task with no resolution to review).
- */
-export interface TaskResolutionReviewResponse {
-  queued: boolean
-  completion_id?: string
-  reason?: string
-}
-
 /** What `POST /delegate` answers with. `created: false` means nothing was started. */
 export interface TaskDelegateResponse {
   workspace: string

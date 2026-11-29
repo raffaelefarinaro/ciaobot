@@ -446,7 +446,7 @@ class TranscriptStore:
             transcript["session_id"] = session_id
         # Record where the human display text starts, without copying it. An
         # injected delimiter or file expansion must never become Queue evidence.
-        prompt = request.display_prompt or request.prompt
+        prompt = request.visible_prompt
         human_start: int | None = None
         if not (origin or foreground_origin or request.unattended or request.compact):
             prefix = request.injected_context_prefix

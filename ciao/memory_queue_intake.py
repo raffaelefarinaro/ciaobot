@@ -69,6 +69,15 @@ def capture_chat_archive(
                       chat_id=chat_id, provider=provider, source_model=model)
 
 
+def read_draft_evidence(config: CiaoConfig, workspace: WorkspaceConfig, capture_id: str) -> str:
+    """Read only still-available, unstaged evidence for an attended chat draft."""
+    with registered_queue(config, workspace) as store:
+        capture = store.get(capture_id)
+        if capture.status != "ready":
+            raise FileNotFoundError("Captured evidence is no longer available.")
+        return capture.evidence
+
+
 async def draft_captured_event(
     config: CiaoConfig,
     workspace: WorkspaceConfig,
