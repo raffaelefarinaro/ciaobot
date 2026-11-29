@@ -6,6 +6,7 @@ import hashlib
 import os
 import stat
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -182,12 +183,16 @@ class Directory:
             raise folder_io.FolderChanged("directory moved out of its approved ancestry")
 
     def child(self, name: str, expected: os.stat_result) -> Directory:
+        if not stat.S_ISDIR(expected.st_mode) or folder_io.is_dataless(expected):
+            raise OSError("directory is not locally available")
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=self.fd)
         try:
-            identity = folder_io.DirectoryIdentity.from_stat(os.fstat(fd))
+            opened = os.fstat(fd)
+            identity = folder_io.DirectoryIdentity.from_stat(opened)
             if (
                 not identity.matches(expected) or identity.dev != self.chain[-1].dev
                 or folder_io.mount_identity(fd) != self.mount or identity in self.protected
+                or folder_io.is_dataless(opened)
             ):
                 raise folder_io.FolderChanged("directory changed or crosses a filesystem")
             child = Directory(fd, (*self.parts, name), (*self.chain, identity), self.mount, self.protected)
@@ -205,6 +210,9 @@ class Directory:
                 not identity.matches(opened) or opened.st_nlink != 1 or opened.st_size > limit
                 or opened.st_dev != self.chain[-1].dev or folder_io.mount_identity(fd) != self.mount
                 or folder_io.is_dataless(opened)
+                or opened.st_ctime_ns != expected.st_ctime_ns
+                or opened.st_mtime_ns != expected.st_mtime_ns
+                or opened.st_size != expected.st_size
             ):
                 raise OSError("file is not a single-link note within the approved directory")
             self.verify()
@@ -213,8 +221,9 @@ class Directory:
         self.verify()
         named = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
         if (
-            not identity.matches(named) or named.st_nlink != 1 or len(raw) > limit
-            or named.st_ctime_ns != expected.st_ctime_ns
+            not identity.matches(named) or named.st_nlink != 1 or len(raw) != expected.st_size
+            or named.st_size != expected.st_size or named.st_ctime_ns != expected.st_ctime_ns
+            or named.st_mtime_ns != expected.st_mtime_ns
         ):
             raise OSError("file changed while reading")
         return raw
@@ -331,13 +340,17 @@ def _parse_note(text: str, path: Path, node_id: str, own: bool, scan: Scan) -> N
     )
 
 
-def _ignore_rules(root: Directory) -> vault_index.VaultIgnore:
+def read_ignore_rules(root: Directory) -> vault_index.VaultIgnore:
+    """Read bounded ignore rules through a pinned directory."""
     try:
         name = vault_index.VAULT_IGNORE_FILE
         info = os.stat(name, dir_fd=root.fd, follow_symlinks=False)
     except FileNotFoundError:
         return vault_index.VaultIgnore()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES:
+    if (
+        not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES
+        or folder_io.is_dataless(info)
+    ):
         raise ValueError("invalid ignore file")
     raw = root.read(name, info, MAX_FILE_BYTES)
     rules: list[vault_index._IgnoreRule] = []
@@ -381,6 +394,8 @@ def _scan_directory(
                 continue
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISDIR(info.st_mode):
+                if ignore.matches(path, is_directory=True):
+                    continue
                 if len(path.parts) > MAX_DEPTH or scan.entries >= MAX_ENTRIES or scan.files >= limit * 2:
                     scan.truncated = True
                     continue
@@ -433,15 +448,16 @@ def _git_config(root: Directory, link: SharedBrainLink) -> tuple[folder_io.Direc
         os.close(metadata.fd)
 
 
-def _scan(
-    root: Path, *, lifetime: str = "", own_prefix: Path | None = None,
-    link: SharedBrainLink | None = None, protected: ProtectedRoots | None = None,
-) -> Scan:
+@contextmanager
+def _open_scan_root(
+    root: Path, *, link: SharedBrainLink | None = None, protected: ProtectedRoots | None = None,
+) -> Iterator[Directory]:
     # Starting at "/" makes O_NOFOLLOW apply to the absolute path's ancestors as well.
     parts = _absolute_parts(root)
     fd, chain = folder_io.open_chain("/", (*parts, "."))
-    scan = Scan()
     try:
+        if folder_io.is_dataless(os.fstat(fd)):
+            raise OSError("directory is not locally available")
         directory = Directory(
             fd, parts, tuple(chain), folder_io.mount_identity(fd),
             protected.roots if protected is not None else frozenset(),
@@ -456,8 +472,7 @@ def _scan(
                 raise ValueError("the registered folder was replaced or was never pinned")
             if link.kind == "git":
                 git_config = _git_config(directory, link)
-        limit = MAX_OWN_NOTES if own_prefix else MAX_SHARED_NOTES
-        _scan_directory(directory, Path("."), scan, limit, lifetime, own_prefix, _ignore_rules(directory))
+        yield directory
         if link is not None and git_config is not None and git_config != _git_config(directory, link):
             raise ValueError("the registered origin config changed during the read")
         directory.verify()
@@ -465,6 +480,16 @@ def _scan(
             protected.require_mount_disjoint(directory.fd, directory.mount)
     finally:
         os.close(fd)
+
+
+def _scan(
+    root: Path, *, lifetime: str = "", own_prefix: Path | None = None,
+    link: SharedBrainLink | None = None, protected: ProtectedRoots | None = None,
+) -> Scan:
+    scan = Scan()
+    with _open_scan_root(root, link=link, protected=protected) as directory:
+        limit = MAX_OWN_NOTES if own_prefix else MAX_SHARED_NOTES
+        _scan_directory(directory, Path("."), scan, limit, lifetime, own_prefix, read_ignore_rules(directory))
     return scan
 
 
@@ -557,6 +582,27 @@ def _registered_links(registration: ConnectedRegistration, workspace: WorkspaceC
     if disk != live or [link.lifetime_id for link in disk] != [link.lifetime_id for link in live]:
         raise ConnectedWorkspaceChanged("Shared brain registration changed")
     return disk
+
+
+@contextmanager
+def open_registered_brain(
+    config: CiaoConfig, workspace: WorkspaceConfig, registration: ConnectedRegistration,
+    link: SharedBrainLink,
+) -> Iterator[Directory]:
+    """Open one enabled registration through the shared graph read boundary."""
+    registered = next(
+        (entry for entry in _registered_links(registration, workspace)
+         if entry == link and entry.lifetime_id == link.lifetime_id),
+        None,
+    )
+    if registered is None or not registered.enabled or registered.directory_identity is None:
+        raise ValueError("The linked brain is disabled or not pinned.")
+    protected = _protected_roots(config, registration)
+    with _open_scan_root(Path(registered.path), link=registered, protected=protected) as directory:
+        yield directory
+    if protected != _protected_roots(config, registration):
+        raise ConnectedWorkspaceChanged("Protected roots changed during the read")
+    registration.verify()
 
 
 def build_graph(config: CiaoConfig, workspace: WorkspaceConfig, registration: ConnectedRegistration) -> Graph:

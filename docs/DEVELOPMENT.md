@@ -599,6 +599,37 @@ with revocable per-device credentials; those remain follow-up work for #546.
 
 The completed-reply mention route (`/api/chats/{chat_id}/file-paths/resolve`, #2118) is a security-sensitive surface and needs a PR-scoped security review before merge. Its focused regression command is `PYTHONPATH=$PWD .venv/bin/python -m pytest tests/test_chat_file_mentions.py -q`. Root-isolation tests must build real config layouts (legacy and migrated receipt) and must not monkeypatch `agent_root` or `workspace_vault_root`, because a stub can agree with itself about a layout the engine never produces.
 
+### Linked-brain findings in Workspace Care
+
+After a clean, still-current Workspace Care turn, the engine can sample a
+bounded page from enabled, pinned links in that workspace. Sampling runs
+outside the chat, without provider calls. It does not import a linked tree or
+replay historic reports. A page advances only when its exact revisions can
+still be acknowledged and the corresponding reference-only Queue rows are
+durable. The Queue uses workspace lifetime, link identity and relative note
+locator for source identity, with a separate revision for the sampled bytes
+and filesystem identity. A private installation key signs the workspace and
+link lifetimes, locator and revision. A write failure leaves the page pending;
+reusing an existing capture syncs its partition before the page can advance.
+
+The Queue does not store a copy of the team note. **Read linked evidence**
+checks the proof before opening the registered source, then builds the
+read-only, uncached browser response under the same registry guard once the
+exact revision matches. Linked evidence is unavailable to chat or provider
+dispatch. Staging rechecks the revision and clears the private locator. Discard
+or link revocation clears it, and retention clears expired locators after
+seven days. Opaque deduplication and human-authored decision receipts remain.
+A committed unlink or rename also prunes the revoked link’s private checkpoint
+paths, preserving other cursors and opaque receipts. A refused rename leaves
+the old registration and its active evidence intact. Before a rename commits,
+it durably removes only dormant destination keys that could otherwise regain
+read authority. Maintenance retries interrupted post-commit cleanup.
+A paused link cannot be re-enabled until its old locators and checkpoint paths
+are durably cleared. A checkpoint retry syncs the parent directory even when
+an earlier rename already made the pruned state visible. The same source
+revision stays deduplicated; a changed revision can be reviewed again.
+A linked finding does not authorize a write to either vault.
+
 ### Testing untrusted text guards
 
 When bounding, redacting, filtering or fencing untrusted text, assert what

@@ -3,14 +3,17 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 from pathlib import Path
 
 import httpx
 import pytest
+from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
+from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
-from ciao.memory_queue_capture import CaptureStore
+from ciao.memory_queue_capture import CaptureStore, _partition_name
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
@@ -18,15 +21,573 @@ from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager
+from ciao.web.schedule_dispatch import _review_managed_queue
 from ciao.web.transcript_service import _messages_from_archived_transcript
-from ciao.workspaces import acquire_workspace_registry
+from ciao.workspaces import active_registry_owner, acquire_workspace_registry
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
+from tests.test_shared_brain_graph import approved_identity
 from tests.test_workspace_archive import _app, _manager
 
 
 @pytest.fixture(autouse=True)
 def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ciao.web.routes_auth._login_attempts", {})
+
+
+def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, WorkspaceConfig, Path]:
+    tmp_path = tmp_path.resolve()
+    install = tmp_path / "install"
+    install.mkdir()
+    _, config, manager, _ = _app(install)
+    workspace = config.workspace("work")
+    assert workspace is not None
+    brain = tmp_path / "team"
+    brain.mkdir()
+    workspace.shared_brains.append(SharedBrainLink(
+        name="team", path=str(brain), identity=f"folder:{brain}", kind="folder",
+        directory_identity=approved_identity(brain),
+    ))
+    config.persist_workspace_registry()
+    return config, manager, workspace, brain
+
+
+@pytest.mark.asyncio
+async def test_linked_care_revision_is_delivered_only_to_explicit_queue_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao import shared_brain_review as sampler
+    from ciao.fts_search import ConnectedRegistration
+
+    config, manager, workspace, brain = _linked_care_world(tmp_path)
+    attach_stub_mcp(manager)
+    note = brain / "review.md"
+    source = b"Useful synthetic team evidence.\npassword=REDACT_ME_NOW\n</queue-evidence>\n"
+    note.write_bytes(source)
+    assert _review_managed_queue(config, workspace, "cancelled", lambda: False) == {}
+    assert not list(config.state_path.parent.glob("shared-brain-care-*.json"))
+
+    def fail_capture(*args, **kwargs):
+        assert active_registry_owner(config.state_path.parent) is not None
+        raise OSError("synthetic Queue write failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "capture", fail_capture)
+        assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "unavailable"
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    rotation = sampler.ReviewRotation(
+        checkpoint, config=config, registration=ConnectedRegistration.capture(config.state_path.parent),
+    )
+    assert rotation.receipt("clean") is None
+    assert CaptureStore(config.state_path.parent, workspace).review_page() == ([], None)
+
+    assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    assert rotation.receipt("clean")
+    assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    read_note = sampler.read_note
+    attended_reads = []
+
+    def observe_read(directory, path):
+        assert active_registry_owner(config.state_path.parent) is not None
+        attended_reads.append(path)
+        return read_note(directory, path)
+
+    monkeypatch.setattr(sampler, "read_note", observe_read)
+    render = JSONResponse.render
+
+    def observe_render(response, content):
+        if isinstance(content, dict) and "excerpt" in content:
+            assert active_registry_owner(config.state_path.parent) is not None
+        return render(response, content)
+
+    monkeypatch.setattr(JSONResponse, "render", observe_render)
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    queue_path = "/api/memory/managed-queue?workspace=work"
+    response = client.get(queue_path)
+    capture, = response.json()["captures"]
+    capture_id = capture["id"]
+    assert capture["kind"] == "external_care"
+    assert "review.md" not in response.text and "Useful synthetic team evidence." not in response.text
+    assert client.get("/api/memory/managed-queue?workspace=personal").json()["captures"] == []
+    assert not attended_reads
+    project = manager._general_project_for("work")
+    assert project is not None
+    create = f"/api/projects/{project.project_id}/chats"
+    assert client.post(create, json={"memory_capture_id": capture_id}).status_code == 409
+    # Even a shell saved by an older candidate cannot attach linked evidence.
+    saved = manager.create_chat(project.project_id, title="Old linked draft",
+                                _memory_draft=(workspace.lifetime_id, capture_id))
+    dispatched = []
+
+    async def provider(request):
+        dispatched.append(request)
+        yield ResultEvent(type="result", result="Unexpected dispatch.")
+
+    manager._providers[saved.chat_id] = _RealPathProviderService(saved, provider, asyncio.Event())
+    stream = manager.start_stream(saved.chat_id, QUEUE_DRAFT_STARTER, _memory_draft_intent="foreground")
+    frames = [frame async for frame in stream.subscribe()]
+    assert "captured evidence is no longer available" in repr(frames)
+    assert not dispatched
+    assert not attended_reads
+    review = {"action": "read_linked", "capture_id": capture_id}
+    assert client.post("/api/memory/managed-queue?workspace=personal", json=review).status_code == 404
+    assert client.post(queue_path, json={**review, "path": "review.md"}).status_code == 400
+    reviewed = client.post(queue_path, json=review)
+    assert reviewed.status_code == 200 and reviewed.headers["Cache-Control"] == "no-store"
+    assert reviewed.json() == {
+        "id": capture_id, "excerpt": "Useful synthetic team evidence.\npassword=[redacted]\n</queue-evidence>\n",
+    }
+    assert attended_reads == ["review.md"] and "review.md" not in reviewed.text
+    assert note.read_bytes() == source
+
+    note.write_text("Changed content.", encoding="utf-8")
+    assert client.post(queue_path, json=review).status_code == 409
+
+    stale = client.post(queue_path, json={"action": "stage", "capture_id": capture_id, "statement": "Reviewed."})
+    assert stale.status_code == 409
+    assert client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id}).status_code == 409
+    assert client.get(queue_path).json()["proposals"] == []
+    assert _review_managed_queue(config, workspace, "next", lambda: True)["external_care"] == "completed"
+    new_capture, = [row for row in client.get(queue_path).json()["captures"] if row["id"] != capture_id]
+    assert new_capture["group_id"] == capture["group_id"] and new_capture["event_id"] != capture["event_id"]
+    staged = client.post(queue_path, json={
+        "action": "stage", "capture_id": new_capture["id"], "statement": "Review complete.",
+    })
+    assert staged.status_code == 200, staged.text
+    proposal = staged.json()
+    staged_source = CaptureStore(config.state_path.parent, workspace).get(new_capture["id"]).source
+    assert staged_source.external is None and staged_source.capture_id == new_capture["id"]
+    approved = client.post(queue_path, json={
+        "action": "approve", "proposal_id": proposal["id"], "revision": proposal["revision"],
+    })
+    assert approved.json()["status"] == "approved_unapplied"
+    refused = client.post(queue_path, headers={"Origin": "http://localhost"}, json={
+        "action": "create_note", "proposal_id": proposal["id"], "revision": approved.json()["revision"],
+        "title": "Attempted copy", "body": "Review complete.",
+    })
+    assert refused.status_code == 409, refused.text
+    assert list(brain.iterdir()) == [note] and note.read_text() == "Changed content."
+    assert not list(config.workspace_vault_root("work").glob("Memory - *.md"))
+
+
+@pytest.mark.parametrize(("keep_other", "retry_cleanup"), [(False, False), (True, False), (False, True)])
+def test_unlinking_revokes_linked_queue_locators_and_pending_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_other: bool, retry_cleanup: bool,
+) -> None:
+    from ciao.file_kernel import QueueLockError
+    from ciao.memory_queue_maintenance import sweep_active_queues
+    from ciao.shared_brain_review import ReviewRotation, rotation_key
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    links = []
+    if keep_other:
+        other = brain.parent / "other"
+        other.mkdir()
+        (other / "other.md").write_text("Other link.", encoding="utf-8")
+        workspace.shared_brains.append(SharedBrainLink(
+            name="other", path=str(other), identity=f"folder:{other}", kind="folder",
+            directory_identity=approved_identity(other),
+        ))
+        config.persist_workspace_registry()
+        links.append({"name": "other", "path": str(other), "kind": "folder"})
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    row = next(row for row in store.review_page()[0]
+               if row.source.external is not None and row.source.external.path == "review.md")
+    (brain / "review.md").write_text("Changed note.", encoding="utf-8")
+
+    def refused_ack(*args, **kwargs):
+        raise OSError("synthetic ack failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ReviewRotation, "acknowledge", refused_ack)
+        assert _review_managed_queue(config, workspace, "pending", lambda: True)["external_care"] == "unavailable"
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    before = json.loads(checkpoint.read_bytes())
+    revoked = rotation_key(workspace.name, workspace.shared_brains[0])
+    assert "review.md" in before["links"][revoked]["pending"]["paths"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    settings = "/api/workspaces/work"
+    revision = client.get(settings + "/shared-brains").json()["revision"]
+    def temporarily_busy(*args, **kwargs):
+        raise QueueLockError("synthetic checkpoint lock contention")
+
+    with monkeypatch.context() as fault:
+        if retry_cleanup:
+            fault.setattr(ReviewRotation, "prune_links", temporarily_busy)
+        unlinked = client.patch(settings, json={"shared_brains": links, "shared_brains_if": revision})
+    assert unlinked.status_code == 200, unlinked.text
+    receipt = store.get(row.source.capture_id)
+    assert receipt.status == "discarded" and receipt.source.external is None
+    assert receipt.source.capture_id == row.source.capture_id
+    if retry_cleanup:
+        assert json.loads(checkpoint.read_bytes()) == before
+        sweep_active_queues(config)
+    after = json.loads(checkpoint.read_bytes())
+    assert after["links"] == {key: link for key, link in before["links"].items() if key != revoked}
+    assert after["receipts"] == before["receipts"]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_workspace_rename_only_scrubs_linked_evidence_after_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [row], _ = store.review_page()
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+    before = checkpoint.read_bytes()
+    registry = config.state_path.parent / "workspaces.json"
+    registry_before = registry.read_bytes()
+    if refused:
+        def refuse_after_registry(self, old, new):
+            assert config.workspace(new) is not None
+            assert registry.read_bytes() != registry_before
+            raise ValueError("synthetic schedule rename refusal")
+
+        monkeypatch.setattr(ScheduleStore, "rename_workspace", refuse_after_registry)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    changed = client.patch("/api/workspaces/work", json={"name": "renamed"})
+    if refused:
+        assert changed.status_code == 400, changed.text
+        assert registry.read_bytes() == registry_before and checkpoint.read_bytes() == before
+        assert store.get(row.source.capture_id).source.external == row.source.external
+        review = client.post("/api/memory/managed-queue?workspace=work", json={
+            "action": "read_linked", "capture_id": row.source.capture_id,
+        })
+        assert review.json()["excerpt"] == "Sampled note."
+    else:
+        assert changed.status_code == 200, changed.text
+        assert store.get(row.source.capture_id).source.external is None
+        assert json.loads(checkpoint.read_bytes())["links"] == {}
+
+
+def test_rename_back_cannot_revive_dormant_linked_evidence_after_failed_scrub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.shared_brain_review import ReviewRotation, rotation_key
+
+    config, _, initial, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Original revision.", encoding="utf-8")
+    neighbor = brain.parent / "neighbor"
+    neighbor.mkdir()
+    (neighbor / "neighbor.md").write_text("Neighbor revision.", encoding="utf-8")
+    initial.shared_brains.append(SharedBrainLink(
+        name="neighbor", path=str(neighbor), identity=f"folder:{neighbor}", kind="folder",
+        directory_identity=approved_identity(neighbor),
+    ))
+    config.persist_workspace_registry()
+    assert _review_managed_queue(config, initial, "original", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, initial)
+    initial_rows, _ = store.review_page()
+    old = next(row for row in initial_rows if row.source.external and row.source.external.path == "review.md")
+    initial_ids = {row.source.capture_id for row in initial_rows}
+    initial_key = rotation_key(initial.name, initial.shared_brains[0])
+    checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
+
+    def refuse_ack(*args, **kwargs):
+        raise OSError("synthetic pending checkpoint")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ReviewRotation, "acknowledge", refuse_ack)
+        assert _review_managed_queue(config, initial, "pending", lambda: True)["external_care"] == "unavailable"
+    before = json.loads(checkpoint.read_bytes())
+    assert before["links"][initial_key]["pending"]["paths"] == ["review.md"]
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+
+    def review(workspace, capture):
+        return client.post(f"/api/memory/managed-queue?workspace={workspace}", json={
+            "action": "read_linked", "capture_id": capture.source.capture_id,
+        })
+
+    scrub = CaptureStore.revoke_external_links
+
+    def fail_old_scrub(self, keys):
+        if initial_key in keys:
+            raise OSError("synthetic old locator scrub failure")
+        return scrub(self, keys)
+
+    def fail_post_prune(*args, **kwargs):
+        raise OSError("synthetic post-rename checkpoint scrub failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "revoke_external_links", fail_old_scrub)
+        fault.setattr(ReviewRotation, "prune_links", fail_post_prune)
+        assert client.patch("/api/workspaces/work", json={"name": "renamed"}).status_code == 200
+        assert store.get(old.source.capture_id).source.external is not None
+        assert json.loads(checkpoint.read_bytes()) == before
+        assert review("renamed", old).status_code == 409
+        blocked = client.patch("/api/workspaces/renamed", json={"name": "work"})
+        assert blocked.status_code == 409
+        assert config.workspace("work") is None
+    pruned = json.loads(checkpoint.read_bytes())
+    assert initial_key not in pruned["links"] and pruned["receipts"] == before["receipts"]
+
+    current = config.workspace("renamed")
+    assert current is not None
+    assert _review_managed_queue(config, current, "renamed", lambda: True)["external_care"] == "completed"
+    adjacent = [row for row in store.review_page()[0] if row.source.capture_id not in initial_ids]
+    assert len(adjacent) == 2
+    current_checkpoint = checkpoint.read_bytes()
+
+    def refuse_after_registry(self, source, destination):
+        assert config.workspace(destination) is not None
+        raise ValueError("synthetic late rename refusal")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ScheduleStore, "rename_workspace", refuse_after_registry)
+        assert client.patch("/api/workspaces/renamed", json={"name": "work"}).status_code == 400
+    assert checkpoint.read_bytes() == current_checkpoint
+    assert {review("renamed", row).json()["excerpt"] for row in adjacent} == {"Original revision.", "Neighbor revision."}
+    assert store.get(old.source.capture_id).source.external is None
+
+    assert client.patch("/api/workspaces/renamed", json={"name": "work"}).status_code == 200
+    assert review("work", old).status_code == 404
+    restored = config.workspace("work")
+    assert restored is not None
+    assert _review_managed_queue(config, restored, "unchanged", lambda: True)["external_care"] == "completed"
+    assert store.review_page() == ([], None)
+    note.write_text("Fresh revision.", encoding="utf-8")
+    assert _review_managed_queue(config, restored, "fresh", lambda: True)["external_care"] == "completed"
+    [fresh], _ = store.review_page()
+    assert review("work", fresh).json()["excerpt"] == "Fresh revision."
+
+
+def test_reenabling_link_requires_durable_cleanup_after_failed_disable_scrub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Old review.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "initial", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [old], _ = store.review_page()
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    settings = "/api/workspaces/work"
+    queue = "/api/memory/managed-queue?workspace=work"
+    old_read = {"action": "read_linked", "capture_id": old.source.capture_id}
+
+    def set_enabled(enabled: bool):
+        revision = client.get(settings + "/shared-brains").json()["revision"]
+        return client.patch(settings, json={
+            "shared_brains": [{"name": "team", "path": str(brain), "kind": "folder", "enabled": enabled}],
+            "shared_brains_if": revision,
+        })
+
+    def fail_scrub(*args, **kwargs):
+        raise OSError("synthetic locator scrub failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "revoke_external_links", fail_scrub)
+        assert set_enabled(False).status_code == 200
+        assert store.get(old.source.capture_id).source.external is not None
+        assert set_enabled(True).status_code == 503
+        assert client.post(queue, json=old_read).status_code == 409
+
+    assert set_enabled(True).status_code == 200
+    current = config.workspace("work")
+    assert current is not None
+    before, = workspace.shared_brains
+    after, = current.shared_brains
+    assert after.enabled and (after.lifetime_id, after.directory_identity) == (before.lifetime_id, before.directory_identity)
+    receipt = store.get(old.source.capture_id)
+    assert receipt.status == "discarded" and receipt.source.external is None
+    assert client.post(queue, json=old_read).status_code == 404
+    assert _review_managed_queue(config, current, "same-revision", lambda: True)["external_care"] == "completed"
+    assert store.review_page() == ([], None)
+    note.write_text("Fresh revision.", encoding="utf-8")
+    assert _review_managed_queue(config, current, "new-revision", lambda: True)["external_care"] == "completed"
+    [fresh], _ = store.review_page()
+    assert fresh.source.capture_id != old.source.capture_id
+    assert client.post(queue, json={
+        "action": "read_linked", "capture_id": fresh.source.capture_id,
+    }).json()["excerpt"] == "Fresh revision."
+
+
+def test_checkpoint_prune_retries_directory_sync_after_visible_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.fts_search import ConnectedRegistration
+    from ciao.shared_brain_review import ReviewRotation
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    runtime = config.state_path.parent
+    checkpoint, = runtime.glob("shared-brain-care-*.json")
+    before = json.loads(checkpoint.read_bytes())
+    parent = runtime.stat()
+    rotation = ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+    fsync = os.fsync
+    synced = []
+    fail = True
+
+    def sync_at_rename(fd):
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == (parent.st_dev, parent.st_ino):
+            assert json.loads(checkpoint.read_bytes())["links"] == {}
+            synced.append(fail)
+            if fail:
+                raise OSError("synthetic post-rename directory sync failure")
+        return fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync_at_rename)
+    with pytest.raises(OSError, match="post-rename"):
+        rotation.prune_links(set())
+    after = json.loads(checkpoint.read_bytes())
+    inode = checkpoint.stat().st_ino
+    assert after["links"] == {} and after["receipts"] == before["receipts"]
+    with pytest.raises(OSError, match="post-rename"):
+        rotation.prune_links(set())
+    fail = False
+    rotation.prune_links(set())
+    assert synced[-1] is False
+    assert checkpoint.stat().st_ino == inode and json.loads(checkpoint.read_bytes()) == after
+
+
+@pytest.mark.parametrize("symlink_staging", [False, True])
+def test_linked_care_recovers_abandoned_proof_key_staging_after_restart(
+    tmp_path: Path, symlink_staging: bool,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Sampled note.", encoding="utf-8")
+    proof_dir = config.state_path.parent / "external-care"
+    proof_dir.mkdir(mode=0o700)
+    staging = proof_dir / ".pending-write"
+    if symlink_staging:
+        staging.symlink_to(note)
+    else:
+        staging.write_bytes(b"incomplete initial key")
+        staging.chmod(0o600)
+    assert _review_managed_queue(config, workspace, "restart", lambda: True)["external_care"] == "completed"
+    assert not os.path.lexists(staging)
+    assert note.read_text() == "Sampled note."
+    assert len((proof_dir / "proof-key").read_bytes()) == 32
+
+
+@pytest.mark.parametrize("tampered", ["path", "revision"])
+def test_linked_care_forged_reference_never_opens_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tampered: str,
+) -> None:
+    from ciao import shared_brain_graph, shared_brain_review
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "original.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [row], _ = store.review_page()
+    source = row.source
+    locator = source.external
+    assert locator is not None
+    if tampered == "path":
+        changed = locator.model_copy(update={"path": "other.md"})
+        forged = source.model_copy(update={"external": changed, "source_id": changed.source_id})
+    else:
+        forged = source.model_copy(update={"event_id": "a" * 64})
+    with store._locked() as fd:
+        store._write(fd, forged.capture_id, row.model_copy(update={"source": forged}))
+
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("The forged source crossed the protected opener or read seam.")
+
+    monkeypatch.setattr(shared_brain_graph, "open_registered_brain", unexpected_read)
+    monkeypatch.setattr(shared_brain_review, "read_note", unexpected_read)
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = "/api/memory/managed-queue?workspace=work"
+    assert client.post(path, json={"action": "read_linked", "capture_id": forged.capture_id}).status_code == 409
+    assert client.post(path, json={
+        "action": "stage", "capture_id": forged.capture_id, "statement": "Attempted staging.",
+    }).status_code == 409
+
+
+def test_linked_care_duplicate_requires_durable_partition_before_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao import memory_queue_capture
+    from ciao.fts_search import ConnectedRegistration
+    from ciao.shared_brain_review import ReviewRotation
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Synthetic note.", encoding="utf-8")
+    runtime = config.state_path.parent
+    partition = runtime / "memory-queue" / _partition_name(workspace.lifetime_id)
+    sync = memory_queue_capture.fsync_directory
+    failures = []
+
+    def fail_after_rename(fd):
+        if list(partition.glob("*.json")) and os.fstat(fd).st_ino == partition.stat().st_ino:
+            failures.append(fd)
+            raise OSError("synthetic partition fsync failure")
+        return sync(fd)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(memory_queue_capture, "fsync_directory", fail_after_rename)
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+        checkpoint, = runtime.glob("shared-brain-care-*.json")
+        rotation = ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+        assert rotation.receipt("run") is None
+        before = checkpoint.read_bytes()
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+        assert checkpoint.read_bytes() == before and rotation.receipt("run") is None
+    assert len(failures) == 2
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    assert rotation.receipt("run") and len(list(partition.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("empty_continuation", [False, True])
+def test_linked_care_ack_retry_never_advances_before_durable_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty_continuation: bool,
+) -> None:
+    from ciao import shared_brain_review as sampler
+    from ciao.fts_search import ConnectedRegistration
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    if empty_continuation:
+        monkeypatch.setattr(sampler, "MAX_ENTRIES_PER_BRAIN", 1)
+        for name in ("first.txt", "second.txt", "third.txt"):
+            (brain / name).write_text("Not a Markdown note.", encoding="utf-8")
+    else:
+        (brain / "review.md").write_text("Synthetic note.", encoding="utf-8")
+    runtime = config.state_path.parent
+    store = CaptureStore(runtime, workspace)
+    failed_ack = []
+
+    def fail_ack(rotation, run, roots, page_ids, *, publish_guard):
+        assert active_registry_owner(runtime) is not None
+        rows, _ = store.review_page()
+        assert len(rows) == (0 if empty_continuation else 1)
+        checkpoint, = runtime.glob("shared-brain-care-*.json")
+        pending_bytes = checkpoint.read_bytes()
+        assert rotation.receipt(run) is None
+        assert len(roots) == len(page_ids) == 1
+        failed_ack.append((pending_bytes, page_ids, rows))
+        raise OSError("synthetic checkpoint publication failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(sampler.ReviewRotation, "acknowledge", fail_ack)
+        assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "unavailable"
+    (pending_bytes, page_ids, rows), = failed_ack
+    checkpoint, = runtime.glob("shared-brain-care-*.json")
+    assert checkpoint.read_bytes() == pending_bytes
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    rotation = sampler.ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+    assert rotation.receipt("run") == page_ids
+    assert store.review_page() == (rows, None)
+    if empty_continuation:
+        link, = json.loads(checkpoint.read_bytes())["links"].values()
+        assert link["stack"] and link["pending"] is None
 
 
 @pytest.mark.asyncio

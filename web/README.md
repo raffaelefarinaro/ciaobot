@@ -42,6 +42,11 @@ a separate confirmation creates one new note from the approved text. Changes and
 user-confirmed notes. Automatic model drafting is unavailable; the legacy
 direct-writing pass has been retired.
 
+For linked-note findings from Workspace Care, **Read linked evidence** opens
+a read-only excerpt in Queue. It requires the sampled revision to be available.
+The Queue stores a temporary reference rather than a copy of the note. Linked
+findings have no chat draft or note creation action.
+
 The file viewer is Vue-first. Text, Markdown, CSV, PDF/PPTX (via a binary preview), and HTML artifacts all render through native Vue components (`HtmlArtifactViewer.vue`, `CsvViewer.vue`, plus text/iframe previews). Diagrams live inside HTML artifacts as inline SVG; `.excalidraw` is no longer a viewer type. History and Diff operate on the raw file snapshots.
 
 Chat-originated file opens resolve a canonical absolute path through

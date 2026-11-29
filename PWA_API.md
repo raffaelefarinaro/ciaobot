@@ -1394,6 +1394,14 @@ themselves, and a pause taken *during* a setup is the one that counts.
 
 **Memory**
 
+For `kind:"external_care"`, the Managed Queue list's `evidence` is a review
+notice. An explicit signed-session `POST /api/memory/managed-queue` with
+`{action:"read_linked",capture_id}` returns `{id,excerpt}` with
+`Cache-Control: no-store` after verifying the private source proof and exact
+current revision. The URL and response never include the locator. Linked
+evidence cannot open a chat draft. Staging removes the private locator; the
+opaque proposal records review only and refuses `create_note`.
+
 Managed Queue creation (`POST /api/memory/managed-queue`, `action:"create_note"`)
 requires a signed session on the device running Ciaobot. Remote callers receive
 403; GET exposes `note_creation_on_host` for the PWA. An I/O interruption may

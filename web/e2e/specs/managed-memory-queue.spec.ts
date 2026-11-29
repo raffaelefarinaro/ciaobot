@@ -38,6 +38,36 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
   expect(mutations).toEqual([])
 })
 
+test('opens a linked excerpt only in Queue and treats it as plain text', async ({ page }, info) => {
+  await isolate(page, `managed-linked-${info.workerIndex}`)
+  const id = 'b'.repeat(64)
+  const excerpt = '<b>Literal linked evidence.</b>'
+  const changes: unknown[] = []
+  await page.route('**/api/memory/managed-queue?*', async route => {
+    const workspace = new URL(route.request().url()).searchParams.get('workspace')
+    if (route.request().method() === 'POST') {
+      changes.push(route.request().postDataJSON())
+      return route.fulfill({ json: { id, excerpt } })
+    }
+    return route.fulfill({ json: {
+      workspace, next_after: null, note_creation_on_host: true, proposals: [],
+      captures: [{ id, kind: 'external_care', evidence: 'Workspace Care sampled a linked note.' }],
+    } })
+  })
+  await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
+  const row = page.locator('.managed-queue-capture')
+  await row.locator('summary').click()
+  await expect(row.getByText(excerpt, { exact: true })).toHaveCount(0)
+  await expect(row.getByRole('button', { name: 'Draft in chat' })).toHaveCount(0)
+  expect(changes).toEqual([])
+  await row.getByRole('button', { name: 'Read linked evidence' }).click()
+  await expect(row.getByText(excerpt, { exact: true })).toBeVisible()
+  expect(changes).toEqual([{ action: 'read_linked', capture_id: id }])
+  await expect(page).toHaveURL(/\/memory\/queue/)
+  await row.getByRole('button', { name: 'Close excerpt' }).click()
+  await expect(row.getByText(excerpt, { exact: true })).toHaveCount(0)
+})
+
 test('requires explicit confirmation to create a note from an approved proposal', async ({ page }, info) => {
   await isolate(page, `managed-queue-${info.workerIndex}`)
   await page.setViewportSize({ width: 390, height: 844 })

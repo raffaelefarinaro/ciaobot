@@ -7,12 +7,15 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from ciao.config import WorkspaceConfig
-from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef, run_extraction
+from ciao.memory_queue_capture import CaptureStore, ExternalCareSource, ModelRoute, SourceRef, run_extraction
+from ciao.memory_queue_review import ReviewConflict
 
 
 ROUTE = ModelRoute(provider="opencode", model="vendor/selected")
@@ -27,6 +30,122 @@ def registered_store(runtime: Path, lifetime_id: str = "work") -> CaptureStore:
 
 def partition(runtime: Path, lifetime_id: str = "work") -> Path:
     return runtime / "memory-queue" / f"ws-{hashlib.sha256(lifetime_id.encode()).hexdigest()}"
+
+
+@pytest.mark.asyncio
+async def test_external_care_capture_only_resolves_at_attended_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = registered_store(tmp_path)
+    locator = ExternalCareSource(link_key="a" * 64, path="notes/synthetic.md", proof="c" * 64)
+    source = SourceRef(
+        workspace_lifetime_id="work", kind="external_care",
+        source_id=locator.source_id, event_id="b" * 64, external=locator,
+    )
+    with pytest.raises(ValueError, match="Invalid external Care source"):
+        SourceRef.model_validate({
+            **source.model_dump(), "external": {"link_key": locator.link_key, "path": "notes/different.md"},
+        })
+    with pytest.raises(ValueError, match="belongs to another workspace"):
+        registered_store(tmp_path, lifetime_id="other").capture(source, None, "", private=False)
+    changed = SourceRef.model_validate({**source.model_dump(), "event_id": "c" * 64})
+    assert source.group_id == changed.group_id and source.capture_id != changed.capture_id
+    with pytest.raises(ValueError, match="only a source reference"):
+        store.capture(source, ROUTE, "Do not retain the note body", private=False)
+    row = store.capture(source, None, "", private=False)
+    assert store.capture(source, None, "", private=False) == row
+    assert await run_extraction(store, source.capture_id, {}) == "unavailable"
+    assert store.get(source.capture_id).attempts == 0
+    with pytest.raises(ReviewConflict), row.attended_evidence():
+        pytest.fail("External Care must not deliver without authority.")
+    with pytest.raises(ReviewConflict):
+        store.stage_from_capture(source.capture_id, "My proposal")
+
+    def changed_source(expected: SourceRef) -> AbstractContextManager[str]:
+        assert expected == source
+        raise ReviewConflict("The linked note changed.")
+
+    with pytest.raises(ReviewConflict, match="changed"):
+        store.stage_from_capture(source.capture_id, "My proposal", read_external=changed_source)
+    assert store.get(source.capture_id) == row
+
+    checking = False
+    excerpt = "Only the checked excerpt may reach the attended review."
+
+    @contextmanager
+    def reviewed_source(expected: SourceRef):
+        nonlocal checking
+        assert expected == source
+        checking = True
+        try:
+            yield excerpt
+        finally:
+            checking = False
+
+    with row.attended_evidence(reviewed_source) as evidence:
+        assert evidence == excerpt and checking
+
+    write = CaptureStore._write
+
+    def guarded_write(*args):
+        assert checking
+        return write(*args)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(CaptureStore, "_write", staticmethod(guarded_write))
+        proposal = store.stage_from_capture(source.capture_id, "My proposal", read_external=reviewed_source)
+    assert proposal.evidence_ids == (source.capture_id,)
+    persisted = (partition(tmp_path) / f"{source.capture_id}.json").read_text()
+    assert excerpt not in persisted and "notes/synthetic.md" not in persisted and "proof" not in persisted
+    assert proposal.status == "pending"
+    approved = store.review(proposal.id, expected_revision=proposal.revision, action="approve")
+    assert approved.status == "approved_unapplied"
+    with pytest.raises(ReviewConflict, match="review-only"):
+        store.record_applied(approved.id, expected_revision=approved.revision)
+    with pytest.raises(ReviewConflict, match="review-only"), store.edit_note_application(approved.id):
+        pytest.fail("External Care must never reach personal note publication.")
+
+
+@pytest.mark.parametrize("operation", ["discard", "revoke", "expire", "unlink", "staged"])
+def test_linked_receipts_drop_private_locators_without_losing_dedup(
+    tmp_path: Path, operation: str,
+) -> None:
+    now = datetime(2026, 11, 1, tzinfo=UTC)
+    store = CaptureStore(tmp_path, WorkspaceConfig(
+        name="work", vault_root="", lifetime_id="work", _lifetime_persisted=True,
+    ), clock=lambda: now)
+    locator = ExternalCareSource(link_key="a" * 64, path="notes/private.md", proof="c" * 64)
+    source = SourceRef(workspace_lifetime_id="work", kind="external_care",
+                       source_id=locator.source_id, event_id="b" * 64, external=locator)
+    store.capture(source, None, "", private=False)
+    if operation == "discard":
+        store.discard_capture(source.capture_id)
+    elif operation == "revoke":
+        store.revoke_capture(source)
+    elif operation == "staged":
+        @contextmanager
+        def note(_source):
+            yield "Synthetic excerpt."
+
+        staged = store.stage_from_capture(source.capture_id, "My decision", read_external=note)
+        assert staged.statement == "My decision"
+        # A prior candidate's staged rows may still contain locators.
+        legacy = store.get(source.capture_id).model_copy(update={"source": source})
+        with store._locked() as fd:
+            store._write(fd, source.capture_id, legacy)
+        store.sweep()
+    else:
+        if operation == "expire":
+            now += timedelta(days=7)
+            assert store.review_page() == ([], None)
+        store.sweep(enabled_external_keys=set() if operation == "unlink" else {locator.link_key})
+    receipt = store.get(source.capture_id)
+    assert receipt.source.external is None
+    assert receipt.source.capture_id == source.capture_id and receipt.source.group_id == source.group_id
+    assert store.capture(source, None, "", private=False) == receipt
+    assert receipt.status == ("proposed" if operation == "staged" else "discarded")
+    if operation == "staged":
+        assert receipt.proposals == (staged,)
 
 
 def test_refuses_unpersisted_workspace_lifetime(tmp_path: Path) -> None:

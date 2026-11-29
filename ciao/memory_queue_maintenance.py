@@ -447,12 +447,26 @@ async def queue_maintenance(
 
 
 def sweep_active_queues(config: CiaoConfig) -> None:
+    from ciao.file_kernel import QueueLockError
+    from ciao.fts_search import ConnectedWorkspaceChanged
+    from ciao.memory_queue_external_care import prune_care_checkpoint
+    from ciao.shared_brain_review import enabled_links, rotation_key
+
     for workspace in tuple(config.workspaces.values()):
         if not workspace._lifetime_persisted:
             continue
         try:
             with registered_queue(config, workspace) as store:
-                store.sweep()
+                current = config.workspace(workspace.name)
+                assert current is not None
+                keep = {
+                    rotation_key(current.name, link) for link in enabled_links(current)
+                }
+                try:
+                    prune_care_checkpoint(config, current, keep)
+                except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError) as exc:
+                    logger.warning("Care checkpoint cleanup unavailable (%s)", type(exc).__name__)
+                store.sweep(enabled_external_keys=keep)
         except (OSError, ValueError, RecursionError, WorkspaceRegistryConflict) as exc:
             logger.warning("Active Memory Queue sweep unavailable (%s)", type(exc).__name__)
 

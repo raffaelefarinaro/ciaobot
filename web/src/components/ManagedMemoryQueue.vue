@@ -19,7 +19,9 @@
           <li v-for="proposal in proposals" :key="proposal.id">
             <p class="managed-queue-text">{{ proposal.statement }}</p>
             <p class="managed-queue-source">
-              {{ proposal.outcome === 'applied' ? 'Note created' : statusLabel[proposal.status] }}
+              {{ proposal.outcome === 'applied' ? 'Note created'
+                : proposal.kind === 'external_care' && proposal.status === 'approved_unapplied' ? 'Approved · review only'
+                : statusLabel[proposal.status] }}
               <span v-if="proposal.status === 'pending' && proposal.care_review === 'keep'"> · Kept by Care</span>
               <span v-for="id in proposal.evidence_ids" :key="id" :title="id"> · Evidence {{ id.slice(0, 8) }}</span>
             </p>
@@ -40,7 +42,8 @@
             </div>
             <div v-else-if="proposal.status !== 'reviewed' && proposal.status !== 'archived'" class="managed-queue-actions">
               <template v-if="proposal.status === 'approved_unapplied'">
-                <button v-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">Review note to create</button>
+                <p v-if="proposal.kind === 'external_care'" class="managed-queue-source">Review only · the source stays in the linked brain.</p>
+                <button v-else-if="page.note_creation_on_host" type="button" class="btn-small" :disabled="busy" @click="startNote(proposal)">Review note to create</button>
                 <p v-else class="managed-queue-source">Create this note on the device running Ciaobot.</p>
               </template>
               <button v-if="proposal.status === 'pending'" type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'approve')">
@@ -52,9 +55,16 @@
           </li>
         </ul>
       </div>
-      <details v-for="capture in page.captures" :key="capture.id" class="managed-queue-capture">
+      <details v-for="capture in page.captures" :key="capture.id" class="managed-queue-capture" @toggle="closeLinkedOnCollapse(capture, $event)">
         <summary>{{ sourceLabel[capture.kind] }} <span class="managed-queue-source">· Evidence {{ capture.id.slice(0, 8) }}</span></summary>
         <p class="managed-queue-text">{{ capture.evidence }}</p>
+        <div v-if="linkedExcerpt?.id === capture.id" class="managed-queue-form">
+          <p class="managed-queue-source">Linked evidence · read only</p>
+          <p class="managed-queue-text">{{ linkedExcerpt.excerpt }}</p>
+          <div class="managed-queue-actions">
+            <button type="button" class="btn-small" @click="linkedExcerpt = null">Close excerpt</button>
+          </div>
+        </div>
         <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="stage(capture)">
           <label :for="`managed-draft-${capture.id}`">Proposal statement</label>
           <textarea :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy" />
@@ -65,7 +75,8 @@
         </form>
         <div v-else class="managed-queue-actions">
           <button type="button" class="btn-small" :disabled="busy" @click="startDraft(capture)">Draft proposal</button>
-          <button type="button" class="btn-small" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
+          <button v-if="capture.kind === 'external_care'" type="button" class="btn-small" :disabled="busy" @click="readLinked(capture, $event)">Read linked evidence</button>
+          <button v-else type="button" class="btn-small" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
           <button type="button" class="btn-small" :disabled="busy" @click="discard(capture)">Discard evidence</button>
         </div>
       </details>
@@ -79,8 +90,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
 
-type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure'
+type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure' | 'external_care'
 type Capture = { id: string; kind: SourceKind; evidence: string }
+type LinkedExcerpt = { id: string; excerpt: string }
 type Status = 'pending' | 'approved_unapplied' | 'snoozed' | 'reviewed' | 'archived'
 type Proposal = {
   id: string; group_id: string; kind: SourceKind; statement: string; status: Status
@@ -98,6 +110,7 @@ const MAX_STATEMENT = 1500
 const MAX_TITLE = 100
 const sourceLabel: Record<SourceKind, string> = {
   chat_archive: 'Archived chat', task_completion: 'Completed task', project_closure: 'Closed project',
+  external_care: 'Linked note · Workspace Care',
 }
 const statusLabel: Record<Status, string> = {
   pending: 'Needs review', approved_unapplied: 'Approved · not applied', snoozed: 'Snoozed',
@@ -117,6 +130,7 @@ const proposalGroups = computed(() => {
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+const linkedExcerpt = ref<LinkedExcerpt | null>(null)
 const draftId = ref('')
 const draft = ref('')
 const noteId = ref('')
@@ -134,6 +148,7 @@ async function refresh(after?: string | null) {
   const current = generation
   const workspace = store.activeWorkspace
   busy.value = true
+  linkedExcerpt.value = null
   error.value = ''
   try {
     const next = await api.get<Page>(queuePath(workspace, after))
@@ -154,6 +169,7 @@ async function submit(change: Change, success: string) {
   if (busy.value || !page.value || page.value.workspace !== store.activeWorkspace) return
   const current = generation
   busy.value = true
+  linkedExcerpt.value = null
   error.value = ''
   notice.value = ''
   try {
@@ -175,11 +191,35 @@ async function submit(change: Change, success: string) {
 
 function startDraft(capture: Capture) {
   draftId.value = capture.id
-  draft.value = capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
+  draft.value = capture.kind !== 'external_care' && capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
+}
+
+function closeLinkedOnCollapse(capture: Capture, event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open && linkedExcerpt.value?.id === capture.id) {
+    linkedExcerpt.value = null
+  }
+}
+
+async function readLinked(capture: Capture, event: MouseEvent) {
+  const workspace = store.activeWorkspace
+  if (busy.value || page.value?.workspace !== workspace) return
+  const current = generation
+  const details = (event.currentTarget as HTMLButtonElement).closest('details')
+  busy.value = true
+  error.value = ''
+  linkedExcerpt.value = null
+  try {
+    const result = await api.post<LinkedExcerpt>(queuePath(workspace), { action: 'read_linked', capture_id: capture.id })
+    if (current === generation && details?.open && result.id === capture.id) linkedExcerpt.value = result
+  } catch (failure) {
+    if (current === generation) error.value = failure instanceof Error ? failure.message : 'Could not read linked evidence.'
+  } finally {
+    if (current === generation) busy.value = false
+  }
 }
 
 async function draftInChat(capture: Capture) {
-  if (busy.value || !store.workspaceScopeReady || page.value?.workspace !== store.activeWorkspace) return
+  if (capture.kind === 'external_care' || busy.value || !store.workspaceScopeReady || page.value?.workspace !== store.activeWorkspace) return
   const workspace = store.activeWorkspace
   const current = generation
   const project = store.generalProject(workspace)
@@ -236,6 +276,7 @@ watch(() => store.activeWorkspace, () => {
   busy.value = false
   error.value = ''
   notice.value = ''
+  linkedExcerpt.value = null
   draftId.value = ''
   draft.value = ''
   noteId.value = ''

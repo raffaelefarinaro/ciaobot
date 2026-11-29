@@ -20,7 +20,7 @@ from typing import cast
 import httpx
 import pytest
 
-from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.debug_report import (
     ERROR_LOG_OMISSION_NOTICE,
     SCOPED_ENGINE_LOG_OMISSION_NOTE,
@@ -42,7 +42,7 @@ from ciao.web.auth import SESSION_COOKIE
 from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub, event_to_json, frame_execution
 from ciao.web.project_chats import ArchiveOutcome, ChatInfo, ProjectChatManager, ProjectInfo
 from ciao.web.schedule_dispatch import ScheduleDispatchHost, ScheduleDispatcher
-from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
+from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry, active_registry_owner
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
 from tests.test_workspace_archive import _config as workspace_config
 from tests.test_workspace_archive import _manager as workspace_manager
@@ -1399,7 +1399,25 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
 ) -> None:
     records = _capture_run_records(monkeypatch)
     config = workspace_config(tmp_path)
+    personal = config.workspace("personal")
+    assert personal is not None
+    personal.shared_brains.append(SharedBrainLink(
+        name="test-team", path=str(tmp_path / "synthetic-team"), identity="fixture-team", kind="folder",
+    ))
     config.persist_workspace_registry()
+    external_checks = []
+
+    def check_external(config_arg, workspace, store, run_id, still_current):
+        assert config_arg is config and still_current()
+        assert (workspace.name, workspace.lifetime_id) == ("personal", personal.lifetime_id)
+        assert [link.lifetime_id for link in workspace.shared_brains] == [
+            link.lifetime_id for link in personal.shared_brains
+        ]
+        assert active_registry_owner(config.state_path.parent) is not None
+        external_checks.append(run_id)
+        return {"external_care": "completed"}
+
+    monkeypatch.setattr("ciao.web.schedule_dispatch.capture_external_care", check_external)
     queues = {}
     for name in ("personal", "work"):
         workspace = config.workspace(name)
@@ -1483,9 +1501,11 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         assert proposal.care_review is not None
         assert (proposal.care_review.run_id, proposal.care_review.revision) == ("care-1", 1)
         assert records[0].extra["managed_queue_reviewed"] == 1
+        assert external_checks == ["care-1"]
     else:
         assert proposal.care_review is None
         assert "managed_queue_review" not in records[0].extra
+        assert not external_checks
     other_store, other_source = queues["work"]
     assert other_store.get(other_source.capture_id).proposals[0].care_review is None
 

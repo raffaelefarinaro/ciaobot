@@ -18,7 +18,7 @@ from ciao.memory_queue_capture import (
     VerifiedTransport,
     run_extraction,
 )
-from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current
+from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ QUEUE_DRAFT_STARTER = (
 @contextmanager
 def registered_queue(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator[CaptureStore]:
     """Keep registry ownership ahead of the partition lock on reads and writes."""
-    with acquire_workspace_registry(config) as owner:
+    with acquire_workspace_registry(config) as owner, registry_owner_scope(owner):
         ensure_registry_current(config)
         current = config.workspace(workspace.name)
         if (
@@ -79,7 +79,7 @@ def read_draft_evidence(config: CiaoConfig, workspace: WorkspaceConfig, capture_
     """Read only still-available, unstaged evidence for an attended chat draft."""
     with registered_queue(config, workspace) as store:
         capture = store.get(capture_id)
-        if capture.status != "ready":
+        if capture.source.kind == "external_care" or capture.status != "ready":
             raise FileNotFoundError("Captured evidence is no longer available.")
         return capture.evidence
 
