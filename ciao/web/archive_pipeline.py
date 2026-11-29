@@ -246,8 +246,8 @@ class ArchivePipeline:
                     )
                 elif not focus and not transcript_has_human_turn(outcome.path):
                     logger.info(
-                        "Skipping the memory pass for %s: every user turn in the "
-                        "archive is unattended",
+                        "Skipping the memory pass for %s: the archive has only "
+                        "notices or unattended turns",
                         chat_id,
                     )
                 else:

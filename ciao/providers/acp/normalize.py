@@ -395,7 +395,7 @@ class UpdateNormalizer:
                 child.orphan_node = True
                 events.append(ToolUseEvent(
                     type="tool_use", tool_name="Subagent", tool_input=title, tool_use_id=node_id,
-                    parent_tool_use_id=parent_anchor,
+                    parent_tool_use_id=parent_anchor, background=not terminal,
                 ))
             if not terminal:
                 self._children[child_id] = child

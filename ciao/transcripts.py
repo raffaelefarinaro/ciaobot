@@ -921,6 +921,10 @@ class TranscriptStore:
             used = turn_skills(turn)
             if used:
                 meta.append(f"- Skills: {_SKILL_LIST_SEP.join(used)}")
+            foreground_origin = str(turn.get("foreground_origin") or "")
+            foreground_wake = foreground_origin in _FOREGROUND_WAKE_ORIGINS
+            if foreground_wake:
+                meta.append(f"{_ARCHIVE_FOREGROUND_ORIGIN}{foreground_origin}")
             lines.extend(
                 [
                     f"## Turn {index}",
@@ -930,7 +934,7 @@ class TranscriptStore:
                     # A turn the engine ran on its own (a background wake) holds
                     # a notice, not something the person typed: a distinct
                     # heading keeps it out of the user rows an archive reads back.
-                    "### Notice" if turn.get("origin") else "### User",
+                    "### Notice" if turn.get("origin") or foreground_wake else "### User",
                     "",
                     *_text_block(str(turn.get("prompt", ""))),
                     "",
@@ -1194,6 +1198,10 @@ _ARCHIVE_MESSAGE_HEADING_RE = re.compile(r"^### (?:User|Notice|Assistant)\s*$")
 _ARCHIVE_TURN_LINE_RE = re.compile(r"^## Turn \d+\s*$")
 _ARCHIVE_TIME_RE = re.compile(r"^- Time:\s*(.+)$")
 _ARCHIVE_EFFECTIVE_MODEL_RE = re.compile(r"^- Effective model:\s*(.*)$")
+_ARCHIVE_FOREGROUND_ORIGIN = "- Foreground origin: "
+# Origins used for engine-authored wakes. Retry/reload and the Queue-only
+# exclusion marker can also describe a turn containing human text.
+_FOREGROUND_WAKE_ORIGINS = frozenset({"background_run", "chat_action", "cli_task_wake", "loop_stop"})
 
 
 def _text_block(body: str) -> list[str]:
@@ -1322,8 +1330,9 @@ def _section_at_any(
 def parse_archive_turns(text: str) -> list[dict[str, Any]]:
     """The turns of an archived transcript, in order, read fence-aware.
 
-    Each turn is ``{"timestamp", "effective_model", "user", "assistant",
-    "trailer"}``: ``effective_model`` is the header's ``- Effective model:``
+    Each turn contains ``timestamp``, ``effective_model``, ``user``,
+    ``notice``, ``foreground_origin``, ``assistant`` and ``trailer``.
+    ``effective_model`` is the header's ``- Effective model:``
     value (``""`` when the line is missing, empty or ``-``), read from the
     header lines only, never from a user body; ``user``
     and ``assistant`` are the raw message bodies (``None`` when absent), and
@@ -1348,6 +1357,7 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
             user = None
         timestamp = ""
         effective_model = ""
+        foreground_origin = ""
         for row in lines[meta_start:index]:
             if row.rstrip() in ("### User", "### Notice") or _ARCHIVE_TURN_LINE_RE.match(row):
                 break
@@ -1359,6 +1369,10 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
             if match is not None and not effective_model:
                 value = match.group(1).strip()
                 effective_model = "" if value == "-" else value
+            if notice is not None and row.startswith(_ARCHIVE_FOREGROUND_ORIGIN):
+                value = row.removeprefix(_ARCHIVE_FOREGROUND_ORIGIN).strip()
+                if value in _FOREGROUND_WAKE_ORIGINS:
+                    foreground_origin = value
         assistant, index = _section_at(lines, index, "### Assistant")
         trailer_start = index
         while index < len(lines) and not _ARCHIVE_TURN_LINE_RE.match(lines[index]):
@@ -1368,6 +1382,7 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
             "effective_model": effective_model,
             "user": user,
             "notice": notice,
+            "foreground_origin": foreground_origin,
             "assistant": assistant,
             "trailer": "\n".join(lines[trailer_start:index]),
         })
@@ -1377,8 +1392,8 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
 def transcript_has_human_turn(path: Path | str) -> bool:
     """Whether an archived transcript holds a turn a person typed.
 
-    False only when the archive parses and every user turn carries the
-    unattended marker (:func:`ciao.memory_policy.is_unattended_turn`): an
+    False only when the archive parses and every turn is a notice or carries
+    the unattended marker (:func:`ciao.memory_policy.is_unattended_turn`): an
     all-automation transcript has nothing the memory pass may record. An
     archive that cannot be read, has no parseable turns, or has a turn whose
     user body cannot be read answers True. Unknown means do not skip.

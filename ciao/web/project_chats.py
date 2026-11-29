@@ -5070,12 +5070,18 @@ class ProjectChatManager:
             usage = self._parse_transcript_usage(turn["trailer"])
 
             if turn["notice"] is not None and turn["notice"].strip():
-                turns_data.append({
+                notice = turn["notice"]
+                foreground_origin = turn["foreground_origin"]
+                row = {
                     "role": "system",
-                    "content": turn["notice"],
-                    "origin": "background_run",
+                    "content": notice,
+                    "origin": foreground_origin or "background_run",
                     "timestamp": timestamp,
-                })
+                }
+                if foreground_origin:
+                    row["content"] = cli_envelopes.strip_injected_context(notice)
+                    row["_foreground_wake"] = True
+                turns_data.append(row)
 
             if turn["user"] is not None:
                 user_content = turn["user"]

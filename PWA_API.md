@@ -1397,9 +1397,12 @@ Managed Queue creation (`POST /api/memory/managed-queue`, `action:"create_note"`
 requires a signed session on the device running Ciaobot. Remote callers receive
 403; GET exposes `note_creation_on_host` for the PWA. An I/O interruption may
 return 503. Refresh the Queue and use **Check publication** to retry the saved
-operation without minting a replacement note.
+operation without minting a replacement note. An applied managed note is an
+ordinary vault note; the Queue has no Undo action.
 
-The agent writes memory directly and Git is the record and the undo. What it is unsure of goes on `Workspace/Unsure.md`; there is no proposal queue and no receipt API.
+For ordinary agent memory writes outside the Managed Queue, the agent writes
+directly and Git records the change and can undo it. Unresolved items from
+that flow go on `Workspace/Unsure.md`.
 
 ```bash
 # The vault's category list. `?workspace=` is required, and it resolves the AGENT

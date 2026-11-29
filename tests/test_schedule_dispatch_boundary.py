@@ -39,7 +39,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.app import create_app
 from ciao.web.auth import SESSION_COOKIE
-from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub, frame_execution
+from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub, event_to_json, frame_execution
 from ciao.web.project_chats import ArchiveOutcome, ChatInfo, ProjectChatManager, ProjectInfo
 from ciao.web.schedule_dispatch import ScheduleDispatchHost, ScheduleDispatcher
 from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
@@ -2138,16 +2138,7 @@ async def test_a_held_shell_notice_keeps_the_run_waiting_with_the_real_predicate
     assert result["status"] == "ok" and rows[0].status == "ok"
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("fast_poll")
-async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A real care run: turn 1 launches subagent A; A's end gives turn 2, in which OpenCode's own
-    # continuation launches subagent B (only B's child session reaches the client); B's end gives
-    # turn 3, the final answer. Pending work is read from a real ACP session fed the captured
-    # wire shapes, so only the tracking of B can keep the run waiting after turn 2.
+def _acp_child_feed(tmp_path: Path):
     import json
 
     from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
@@ -2155,7 +2146,6 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
     from ciao.providers.acp.session import AcpSession
     from ciao.providers.acp.shell_liveness import ShellLiveness
 
-    fixtures = Path(__file__).parent / "fixtures" / "acp"
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
     session = AcpSession.__new__(AcpSession)
@@ -2186,6 +2176,104 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
             session.on_ext("opencode/session/child_update", message["params"], provider.ext_update)
         return projected[start:]
 
+    return session, feed
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_poll")
+@pytest.mark.parametrize("terminal", ["clean", "stopped", "retry", "no-follow-up", "relaunch-no-terminal"])
+async def test_managed_care_waits_for_running_only_opencode_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str,
+) -> None:
+    fixtures = Path(__file__).parent / "fixtures" / "acp"
+    wire = (fixtures / "opencode_continuation_subagent.jsonl").read_text(encoding="utf-8").splitlines()
+    session, feed = _acp_child_feed(tmp_path)
+    running = next(line for line in wire if '"status":"running"' in line)
+    launch, = [event_to_json(event) for event in feed(running)]
+    assert launch is not None and launch["tool_use_id"].startswith("child-round:")
+    assert session.background_shells_running
+    host = _ScheduleHost(tmp_path, [launch, {"type": "result", "text": "Parent complete."}])
+    host._config = workspace_config(tmp_path)
+    host._config.persist_workspace_registry()
+    workspace = host._config.workspace("personal")
+    assert workspace is not None
+    queue = CaptureStore(host._config.state_path.parent, workspace)
+    source = SourceRef(workspace_lifetime_id=workspace.lifetime_id, kind="task_completion",
+                       source_id="test-task", event_id="done")
+    queue.capture(source, ModelRoute(provider="opencode", model="fixture/model"), "Evidence.", private=False)
+    queue.stage_from_capture(source.capture_id, "Keep this.")
+
+    waiting = asyncio.Event()
+
+    def pending(chat_id: str) -> bool:
+        waiting.set()
+        return session.background_shells_running
+
+    monkeypatch.setattr(host, "_follow_up_pending", pending)
+    records = _capture_run_records(monkeypatch)
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    entry = dataclasses.replace(_curation_entry(archive_policy="auto"), scope="system", last_dispatch_id="care-child")
+    task = asyncio.create_task(dispatcher.dispatch_schedule(entry, entry.prompt, "model", "auto", "opencode"))
+    first_poll = asyncio.create_task(waiting.wait())
+    try:
+        await asyncio.wait_for(asyncio.wait({task, first_poll},
+                                            return_when=asyncio.FIRST_COMPLETED), 2)
+        assert not task.done(), "the parent result must not finish Care"
+        assert not host.classified_text and not host.archives
+        assert queue.get(source.capture_id).proposals[0].care_review is None
+        if terminal == "stopped":
+            host.stops += 1
+        elif terminal == "retry":
+            host._chats["chat-1"].retry_status = "pending"
+        else:
+            settled, = [event_to_json(event) for event in feed(wire[-1])]
+            assert settled is not None and settled["tool_use_id"] == launch["tool_use_id"]
+            assert settled["subagent_status"] == "completed" and not session.running_agents
+            await asyncio.gather(*session._end_tasks)
+            assert not session.background_shells_running
+            if terminal in {"clean", "relaunch-no-terminal"}:
+                follow_up = _FiniteExecutionStream(background=True)
+                follow_up.admitted_turn = host._chats["chat-1"].turn_reference(0)
+                execution = follow_up.start_execution(follow_up.admitted_turn)
+                host._broker.register("chat-1", follow_up)
+                follow_up.publish(settled, execution=execution)
+                if terminal == "relaunch-no-terminal":
+                    relaunched, = [event_to_json(event) for event in feed(running)]
+                    assert relaunched is not None and relaunched["tool_use_id"] != launch["tool_use_id"]
+                    follow_up.publish(relaunched, execution=execution)
+                follow_up.publish(_FOLLOW_UP_RESULT, execution=execution)
+                follow_up.finish()
+                host._broker.clear("chat-1", follow_up)
+                if terminal == "relaunch-no-terminal":
+                    feed(wire[-1])
+                    await asyncio.gather(*session._end_tasks)
+        await asyncio.wait_for(task, 2)
+    finally:
+        first_poll.cancel()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, first_poll, return_exceptions=True)
+
+    stamp = queue.get(source.capture_id).proposals[0].care_review
+    if terminal == "clean":
+        assert stamp is not None and stamp.run_id == "care-child"
+        assert host.classified_text == [_FOLLOW_UP_RESULT["text"]]
+        assert records[0].status == "ok"
+    else:
+        assert stamp is None and not host.archives
+        assert not host.classified_text
+        assert records[0].status == "skipped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fast_poll")
+async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real ACP session tracks B launched during A's continuation.
+    fixtures = Path(__file__).parent / "fixtures" / "acp"
+    session, feed = _acp_child_feed(tmp_path)
     run = (fixtures / "opencode_subagent_run.jsonl").read_text(encoding="utf-8").splitlines()
     # The child's completion is the first child frame after the prompt's own result (id 3).
     a_end = next(i for i, line in enumerate(run) if '"stopReason"' in line)
@@ -2217,8 +2305,9 @@ async def test_a_follow_up_that_launches_another_subagent_keeps_the_run_waiting(
         for line in continuation[:-1]:
             for event in feed(line):
                 if getattr(event, "tool_name", "") == "Subagent":
-                    turn_2.append({"type": "tool_use", "tool_name": "Subagent",
-                                   "tool_use_id": getattr(event, "tool_use_id", "")})
+                    payload = event_to_json(event)
+                    assert payload is not None
+                    turn_2.append(payload)
         turn_2.append({"type": "result", "text": "The recent-memory review is now running.", "is_error": False})
         await drain_turn(turn_2)
         await asyncio.sleep(0.1)  # well past a poll: the run must still be waiting on B
@@ -2243,7 +2332,8 @@ async def test_a_first_turn_whose_only_launch_is_a_child_session_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host = _archiving_host(tmp_path, [
-        {"type": "tool_use", "tool_name": "Subagent", "tool_use_id": "child:ses_b", "tool_input": "Review"},
+        {"type": "tool_use", "tool_name": "Subagent", "tool_use_id": "child:ses_b",
+         "tool_input": "Review", "background": True},
         {"type": "result", "text": "Review is running.", "is_error": False},
     ])
     host.follow_up_pending = True

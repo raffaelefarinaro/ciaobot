@@ -10,7 +10,9 @@ from ciao.control_plane import CiaoControlPlane
 from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import capture_chat_archive
 from ciao.models import AgentRequest, ChatContext, ResultEvent
+from ciao.transcripts import transcript_has_human_turn
 from ciao.web.app import create_app
+from ciao.web.transcript_service import _messages_from_archived_transcript
 from ciao.workspaces import acquire_workspace_registry
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
 from tests.test_workspace_archive import _app, _manager
@@ -299,6 +301,57 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
     capture, = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
     assert capture["evidence"] == (human if delivery == "queued" else "Human contribution.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_human", [False, True], ids=["wake-only", "mixed"])
+async def test_foreground_wake_archive_memory_pass_requires_a_human_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_human: bool,
+) -> None:
+    from ciao.web import memory_pass
+
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
+    _, config, manager, _ = _app(tmp_path)
+    attach_stub_mcp(manager)
+    config.persist_workspace_registry()
+    manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
+    project = manager.create_project("Fixture project", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Fixture chat")
+    queued = []
+    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
+
+    async def script(_request):
+        yield ResultEvent(type="result", result="Checked.", session_id="wake-fixture")
+
+    manager._providers[chat.chat_id] = _RealPathProviderService(chat, script, asyncio.Event())
+    human = "Keep the user-authored release decision."
+    if with_human:
+        stream = manager.start_stream(chat.chat_id, human)
+        async for _ in stream.subscribe():
+            pass
+    wake = "The engine finished the task."
+    assert manager._deliver_wake(chat, wake, count=1, origin="cli_task_wake") == "started"
+    stream = manager.get_active_stream(chat.chat_id)
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+
+    archive = await manager.archive_chat(chat.chat_id)
+    assert archive is not None and archive.path is not None
+    await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
+    assert queued == ([archive.path] if with_human else [])
+    assert transcript_has_human_turn(archive.path) is with_human
+    assert archive.queue_evidence == (human if with_human else "")
+    rows = _messages_from_archived_transcript(manager, config, chat)
+    assert rows is not None
+    assert [(row["role"], row["content"]) for row in rows] == (
+        ([("user", human), ("assistant", "Checked.")] if with_human else [])
+        + [("system", wake), ("assistant", "Checked.")]
+    )
+    assert rows[-2]["origin"] == "cli_task_wake"
+    assert rows[-2]["turn_index"] == int(with_human)
+    if with_human:
+        assert rows[0]["turn_index"] == 0
 
 
 @pytest.mark.asyncio

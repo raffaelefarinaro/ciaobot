@@ -137,9 +137,9 @@ async def _consume_run_stream(
     """Fold one turn's stream into *outcome*; True when it sent a subagent to the background.
 
     A ``tool_result`` marked ``background`` for an ``Agent`` call acknowledges
-    a launch: the subagent goes on after the turn's result. So does a top-level
-    ``Subagent`` node (``child:<session>``): a child session no call claims,
-    which is all the client sees when OpenCode's own turn launches a subagent.
+    a launch: the subagent goes on after the turn's result. A top-level
+    ``Subagent`` node marked ``background`` is OpenCode's equivalent when no
+    call claims the live child. Its ID identifies the round, not its state.
     A background shell's acknowledgement does not count. A later result replaces the final text, so
     the last turn grades the run. With *stop_on_attention* (a follow-up turn,
     which is attended and raises cards) a permission request or a question ends
@@ -171,7 +171,7 @@ async def _consume_run_stream(
             event_type == "tool_use"
             and payload.get("tool_name") == "Subagent"
             and not payload.get("parent_tool_use_id")
-            and str(payload.get("tool_use_id") or "").startswith("child:")
+            and payload.get("background")
         ):
             launched = True
         elif (
@@ -380,7 +380,7 @@ class ScheduleDispatcher:
                     if watch is None:
                         read.append(stream)
                     try:
-                        await asyncio.wait_for(
+                        launched_subagent = await asyncio.wait_for(
                             _consume_run_stream(
                                 stream, outcome, stop_on_attention=True, still_ours=still_ours,
                                 execution=execution,
@@ -399,7 +399,8 @@ class ScheduleDispatcher:
                     if watch is not None and stream.execution != execution:
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
                         return None
-                    terminal_stream = stream if outcome.completed else None
+                    still_launching = watch is not None and launched_subagent
+                    terminal_stream = stream if outcome.completed and not still_launching else None
                     if watch is not None:
                         previous_turn = stream.admitted_turn
                     continue
@@ -1031,6 +1032,11 @@ class ScheduleDispatcher:
                     terminal_execution = await self._await_follow_up_turns(
                         target_id, outcome, first=stream, stops=stops, watch=watch,
                     )
+                    if (
+                        care_token is not None and terminal_execution is None
+                        and chat_service._schedule_run_clean(outcome)
+                    ):
+                        outcome.follow_up_unfinished = chat_service.FOLLOW_UP_MISSING_TERMINAL
                 if stream.user_stopped or self._host._stop_count(target_id) != stops:
                     outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
                 if (

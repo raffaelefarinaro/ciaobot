@@ -857,6 +857,7 @@ SCHEDULE_FOLLOW_UP_MAX_S = 30 * 60
 FOLLOW_UP_CUT_OFF = "cut_off"
 FOLLOW_UP_STOPPED = "stopped"
 FOLLOW_UP_SUPERSEDED = "superseded"
+FOLLOW_UP_MISSING_TERMINAL = "missing_terminal"
 
 
 @dataclass(slots=True)
@@ -872,8 +873,8 @@ class ScheduleRunOutcome:
     archived_to: str = ""
     # Why the dispatch stopped waiting for the follow-up turns of a background
     # subagent the run launched: "cut_off" (still running past
-    # ``SCHEDULE_FOLLOW_UP_MAX_S``), "stopped" (the owner pressed Stop) or
-    # "superseded" (another turn took the chat). Empty when it did not.
+    # ``SCHEDULE_FOLLOW_UP_MAX_S``), "stopped", "superseded", or
+    # "missing_terminal" (managed Care cannot attribute a follow-up result).
     follow_up_unfinished: str = ""
 
 
@@ -918,7 +919,7 @@ def _schedule_dispatch_status(
             f"{SCHEDULE_FOLLOW_UP_MAX_S / 60:g} min. The chat was kept."
         )
     if outcome.follow_up_unfinished:
-        # Stopped by the owner or taken over by another turn: not a run error.
+        # Stopped, superseded, or lacking an attributable follow-up terminal.
         return "skipped", None
     if outcome.permission_requested or outcome.question_requested:
         return "skipped", None

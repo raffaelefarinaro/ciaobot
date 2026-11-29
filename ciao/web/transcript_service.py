@@ -738,8 +738,8 @@ def _last_assistant_index_per_turn(entries: list[dict]) -> dict[int, int]:
     last_assistant_idx_in_turn: dict[int, int] = {}
     for i, entry in enumerate(entries):
         role = entry.get("role")
-        if role == "user":
-            ti = entry.get("turn_index")
+        ti = entry.get("turn_index")
+        if role == "user" or (role == "system" and isinstance(ti, int)):
             current_turn = ti if isinstance(ti, int) else None
         elif role == "assistant" and current_turn is not None:
             last_assistant_idx_in_turn[current_turn] = i
@@ -1660,7 +1660,7 @@ def _overlay_paired_metadata(
 
 
 def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
-    """Give archived user rows the ``turn_index`` the live transcript uses.
+    """Give archived foreground rows the ``turn_index`` the live transcript uses.
 
     Hidden continuation turns are already dropped from ``rows`` and carry no
     index. Steered indices bump ``user_turn_count`` without a user row, so they
@@ -1671,10 +1671,10 @@ def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
     base = chat.turn_index_base
     count = chat.user_turn_count
     steered = {int(key) for key in chat.user_turn_steered}
-    user_rows = [row for row in rows if row.get("role") == "user"]
+    foreground_rows = [row for row in rows if row.pop("_foreground_wake", False) or row.get("role") == "user"]
     if count > 0:
         idx = count - 1
-        for row in reversed(user_rows):
+        for row in reversed(foreground_rows):
             while idx in steered:
                 idx -= 1
             if idx < base:
@@ -1683,7 +1683,7 @@ def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
             idx -= 1
     else:
         idx = base
-        for row in user_rows:
+        for row in foreground_rows:
             while idx in steered:
                 idx += 1
             row["turn_index"] = idx

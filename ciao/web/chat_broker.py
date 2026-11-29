@@ -603,6 +603,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["session_id"] = event.session_id
             return payload
         payload = {"type": "tool_use", "tool_name": event.tool_name}
+        if event.background:
+            payload["background"] = True
         if event.tool_input:
             payload["tool_input"] = event.tool_input
         if event.tool_use_id:

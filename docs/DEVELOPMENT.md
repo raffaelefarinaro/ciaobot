@@ -874,9 +874,13 @@ retention for current registered lifetimes.
 
 After a clean packaged Workspace Care dispatch, the engine requires the
 terminal of its own admitted execution (and an attributed follow-up terminal
-if it launched background work). The broker attaches execution identity to
-buffered frames without changing their browser payloads. A hidden reload that
-reuses the stream and turn index starts a different execution. The dispatch
+if it launched background work). A live, unclaimed OpenCode child carries the
+launch marker on its `Subagent` node, including rounds first seen as `running`.
+Care waits for the provider's pending work and grades the last owned terminal;
+a follow-up that launches another child cannot itself finish Care. The broker
+attaches execution identity to buffered frames without changing their browser
+payloads. A hidden reload that reuses the stream and turn index starts a
+different execution. The dispatch
 owns a bounded watch opened before admission. It reads both native drains
 and foreground wakes in registration order, even when they finish before
 subscription. Each terminal carries the producing execution's turn reference
