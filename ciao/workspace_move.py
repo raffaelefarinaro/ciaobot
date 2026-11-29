@@ -1044,7 +1044,7 @@ class LinuxServiceDefinition:
         from ciao.config import resolve_engine_runtime_root
         from ciao.linux_service import TRUSTED_UNIT_UID
 
-        auxiliary = ("EnvironmentFiles", "PassEnvironment", "UnsetEnvironment", "PAMName", "RootImage")
+        auxiliary = ("PassEnvironment", "UnsetEnvironment", "PAMName", "RootImage")
         names = ("LoadState", "FragmentPath", "NeedDaemonReload", "WorkingDirectory",
                  "User", "MainPID", "DynamicUser", "RootDirectory", *auxiliary)
         try:
@@ -1065,11 +1065,18 @@ class LinuxServiceDefinition:
             result = self._systemctl("show-environment")
             if result.returncode or re.search(r"^(CIAO_RUNTIME_ROOT|CIAO_WORKSPACE)=", result.stdout, re.MULTILINE):
                 raise ValueError("the systemd manager environment does not prove the workspace binding")
-            result = self._busctl(
+            # The stock unit name is alphanumeric apart from the escaped dot.
+            service_property = (
                 "get-property", "org.freedesktop.systemd1",
-                "/org/freedesktop/systemd1/unit/ciaobot_2eservice",
-                "org.freedesktop.systemd1.Service", "Environment",
+                f"/org/freedesktop/systemd1/unit/{LINUX_UNIT.replace('.', '_2e')}",
+                "org.freedesktop.systemd1.Service",
             )
+            # systemctl show --all omits an empty EnvironmentFiles array on
+            # systemd 255. Prove it is empty using the loaded D-Bus property.
+            result = self._busctl(*service_property, "EnvironmentFiles")
+            if result.returncode or json.loads(result.stdout) != {"type": "a(sb)", "data": []}:
+                raise ValueError("cannot prove that the Linux service has no EnvironmentFiles")
+            result = self._busctl(*service_property, "Environment")
             env = json.loads(result.stdout)
             if (
                 result.returncode or not isinstance(env, dict) or env.get("type") != "as"

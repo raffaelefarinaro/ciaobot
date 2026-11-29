@@ -637,9 +637,7 @@ def test_install_move_preserves_pending_queue_retirement(
                     "MainPID": str(pid if host.up else 0),
                     "ActiveState": "active" if host.up else "inactive", "ControlPID": "0",
                 }
-                if outcome == "unproven":
-                    properties["EnvironmentFiles"] = "/etc/ciaobot.env (ignore_errors=no)"
-                elif outcome == "wrong_lock":
+                if outcome == "wrong_lock":
                     properties["MainPID"] = str(os.getpid() + 1)
                 output = "\n".join(
                     f"{key}={properties.get(key, '')}" for key in args[2].split("=", 1)[1].split(",")
@@ -651,6 +649,9 @@ def test_install_move_preserves_pending_queue_retirement(
                         if line.startswith("WorkingDirectory="))
 
         def busctl(*args):
+            if args[-1] == "EnvironmentFiles":
+                files = [["/etc/ciaobot.env", False]] if outcome == "unproven" else []
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"type": "a(sb)", "data": files}))
             assert args[-1] == "Environment"
             assignments = [
                 assignment
@@ -1462,6 +1463,64 @@ def test_linux_host_drives_systemctl_and_reads_the_port(tmp_path: Path) -> None:
     assert host.start_engine().ok is True
     assert host.stop_engine(wait=lambda: True) is True
     assert calls == [("start", "ciaobot.service"), ("stop", "ciaobot.service")]
+
+
+@pytest.mark.parametrize(
+    ("dbus_status", "environment_files", "missing_pid", "refusal"),
+    [
+        pytest.param(0, '{"type":"a(sb)","data":[]}', False, "", id="native-empty"),
+        pytest.param(0, '{"type":"a(sb)","data":[["/etc/fixture.env",true]]}', False,
+                     "EnvironmentFiles", id="nonempty-even-if-optional"),
+        pytest.param(0, '{"type":"as","data":[]}', False, "EnvironmentFiles", id="wrong-type"),
+        pytest.param(0, '{"type":"a(sb)","data":null}', False, "EnvironmentFiles", id="malformed-value"),
+        pytest.param(0, '{', False, "Cannot prove", id="malformed-json"),
+        pytest.param(1, '{"type":"a(sb)","data":[]}', False, "EnvironmentFiles", id="query-failed"),
+        pytest.param(0, '{"type":"a(sb)","data":[]}', True,
+                     "incomplete systemd service properties", id="missing-critical-property"),
+    ],
+)
+def test_linux_move_binding_verifies_environment_files_over_dbus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    dbus_status: int, environment_files: str, missing_pid: bool, refusal: str,
+) -> None:
+    import pwd
+
+    from ciao import linux_service
+
+    account = pwd.getpwuid(os.geteuid())
+    path = tmp_path / "ciaobot.service"
+    path.write_text("[Service]\n")
+    monkeypatch.setattr(linux_service, "TRUSTED_UNIT_UID", account.pw_uid)
+
+    def systemctl(*args):
+        if args == ("show-environment",):
+            return SimpleNamespace(returncode=0, stdout="")
+        # systemd 255 emits no EnvironmentFiles line for an empty array.
+        return SimpleNamespace(returncode=0, stdout="\n".join([
+            *([] if missing_pid else ["MainPID=4321"]),
+            "PassEnvironment=", "UnsetEnvironment=", f"WorkingDirectory={tmp_path}",
+            "RootDirectory=", "RootImage=", f"User={account.pw_name}",
+            "DynamicUser=no", "PAMName=", "LoadState=loaded",
+            f"FragmentPath={path}", "NeedDaemonReload=no",
+        ]))
+
+    def busctl(*args):
+        assert args[:-1] == (
+            "get-property", "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1/unit/ciaobot_2eservice", "org.freedesktop.systemd1.Service",
+        )
+        if args[-1] == "EnvironmentFiles":
+            return SimpleNamespace(returncode=dbus_status, stdout=environment_files)
+        assert args[-1] == "Environment"
+        return SimpleNamespace(returncode=0, stdout='{"type":"as","data":[]}')
+
+    service = workspace_move.LinuxServiceDefinition(path, systemctl=systemctl, busctl=busctl)
+    if refusal:
+        with pytest.raises(workspace_move.MoveError, match=refusal):
+            service.move_binding()
+    else:
+        binding = service.move_binding()
+        assert (binding.workspace, binding.runtime, binding.pid) == (tmp_path, tmp_path / ".runtime", 4321)
 
 
 def test_linux_unit_stop_requires_terminal_state_and_no_processes(tmp_path: Path) -> None:
