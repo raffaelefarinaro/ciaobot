@@ -43,6 +43,7 @@ const patchRoutine = (respond: () => Response | Promise<never>) =>
 
 const NO_ROUTINE = 'No Workspace care routine is installed for this workspace, so there is no schedule to change. Nothing was created.'
 const NO_CHANGE = 'No change to the schedule on record. Continue keeps it as it is.'
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 export const Loading: Story = {
   // The held schedule read: the stage says it is reading, not that no routine
@@ -180,8 +181,8 @@ export const Paused: Story = {
 }
 
 export const AvailabilityEdit: Story = {
-  // Choosing an availability proposes its local slot; the stored schedule is
-  // still shown above it, and nothing has been written.
+  // Choosing an availability proposes its local slot in the browser's IANA
+  // zone; the stored schedule is still shown above it, and nothing is written.
   parameters: { fixture: { routes: [schedules(() => json([careRoutine()]))] } },
   render: () => stagePanel({ label: 'care', component: OnboardingCareStage, props: props() }),
   play: async ({ canvasElement, userEvent }) => {
@@ -192,7 +193,8 @@ export const AvailabilityEdit: Story = {
     // The checked segment marks the answer and the slot follows the suggestion.
     expect(canvasElement.querySelector('.ob-choice[data-checked="true"]')!.querySelector('input')!.value).toBe('varies')
     await waitFor(() => expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00'))
-    await waitFor(() => expect(canvasElement.textContent).toContain('Proposed schedule: daily at 09:00 UTC'))
+    expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(browserZone)
+    await waitFor(() => expect(canvasElement.textContent).toContain(`Proposed schedule: daily at 09:00 ${browserZone} (your browser timezone)`))
     expect(canvasElement.textContent).toContain('Not saved yet')
     // The schedule on record is unchanged and still visible.
     expect(canvasElement.textContent).toContain('Current schedule')
@@ -228,7 +230,7 @@ export const SaveApplied: Story = {
     fixture: {
       routes: [
         schedules(() => json([careRoutine()])),
-        patchRoutine(() => json(careRoutine({ daily_time_utc: '09:00' }))),
+        patchRoutine(() => json(careRoutine({ daily_time_utc: '09:00', timezone_name: browserZone }))),
       ],
     },
   },
@@ -242,7 +244,7 @@ export const SaveApplied: Story = {
     expect(save.textContent?.trim()).toBe('Call stage save')
     await userEvent.click(save)
     // The write answers: the proposal is stored and the schedule on record moves.
-    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 09:00 UTC'))
+    await waitFor(() => expect(canvasElement.textContent).toContain(`Daily at 09:00 ${browserZone}`))
     expect(canvasElement.textContent).toContain(NO_CHANGE)
     expect(canvasElement.textContent).toContain('Fixture requests: 2.')
     expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":true,"error":null}.')
@@ -273,6 +275,54 @@ export const SaveRefused: Story = {
     expect(canvasElement.textContent).toContain('Not saved yet')
     expect(canvasElement.textContent).toContain('Fixture requests: 2.')
     expect(canvasElement.textContent).toContain('StageState: {"dirty":true,"pending":false,"canContinue":true,"error":"Synthetic refusal"}.')
+    expect(canvasElement.textContent).toMatch(/Violations: 0\./)
+  },
+}
+
+// The read counter the conflict story's route answers from. The render resets
+// it, so each mount starts with the first (stored) read and the conflict re-read
+// gets the newer row.
+let conflictReads = 0
+
+export const Conflict: Story = {
+  // A 409 on save: the current schedule refreshes to the engine's row and the
+  // unsaved draft stays. No second write happens until the person continues
+  // again, so the stale revision is never resubmitted silently.
+  parameters: {
+    fixture: {
+      routes: [
+        schedules(() => json([
+          ++conflictReads === 1
+            ? careRoutine({ revision: 'sb-care-1' })
+            : careRoutine({ revision: 'sb-care-2', daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }),
+        ])),
+        patchRoutine(() => json({ error: 'schedule changed since you read it; reload and retry', code: 'schedule_conflict' }, 409)),
+      ],
+    },
+  },
+  render: () => {
+    conflictReads = 0
+    return stagePanel({ label: 'care', component: OnboardingCareStage, props: props(), exposed: ['save'] })
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    await settled(canvasElement)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 06:00 UTC'))
+    await userEvent.click(canvasElement.querySelector<HTMLInputElement>('input[value="varies"]')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Not saved yet'))
+    const draftZone = canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 08:00 Europe/Zurich'))
+    expect(canvasElement.querySelector('[role="alert"]')?.textContent).toContain('The schedule changed elsewhere')
+    // The draft survives the refresh untouched.
+    expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(draftZone)
+    // GET, the refused PATCH, and the one conflict re-read: no automatic retry.
+    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+    const stateLine = [...canvasElement.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.startsWith('StageState:'))!
+    expect(stateLine).toContain('"dirty":true')
+    expect(stateLine).toContain('The schedule changed elsewhere')
     expect(canvasElement.textContent).toMatch(/Violations: 0\./)
   },
 }

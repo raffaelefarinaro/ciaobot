@@ -20,8 +20,12 @@ const availability = ref('')
 const saving = ref(false)
 const loaded = ref(false)
 const error = ref('')
-// A slot the person typed is not replaced by a later availability answer.
+// An availability answer proposes a wall clock in the browser's own IANA zone,
+// not the stored row's zone: 07:00 local is the point, and the zone carries DST.
+const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+// A field the person typed is not replaced by a later availability answer.
 const touchedTime = ref(false)
+const touchedZone = ref(false)
 // What the engine currently has, as read from its row. Never a built-in guess:
 // a row without a stored time or zone stays unknown until someone sets it.
 const saved = ref<{ time: string; zone: string } | null>(null)
@@ -30,6 +34,7 @@ const pendingWrite = computed(() =>
 )
 const currentTiming = computed(() => [saved.value?.time, saved.value?.zone].filter(Boolean).join(' ') || 'an unknown time')
 const proposalTiming = computed(() => [time.value, timezone.value].filter(Boolean).join(' '))
+const proposalUsesBrowserTimezone = computed(() => !!timezone.value && timezone.value === browserTimezone)
 const loading = computed(() => !loaded.value && !routine.value && !error.value)
 // Continue is never a dead end: the proposal on screen is committed by `save`
 // only when the person changed it, so only a pending save blocks it. A failed
@@ -47,7 +52,7 @@ async function load() {
   loaded.value = false
   try {
     await store.fetchSchedules()
-    routine.value = store.schedules.find(row => row.scope === 'system' && row.schedule_id === `system-memory-curation@${props.context.workspace}`) || null
+    routine.value = careRow()
     if (routine.value) {
       saved.value = { time: routine.value.daily_time_utc || '', zone: routine.value.timezone_name || '' }
       time.value = saved.value.time
@@ -59,23 +64,43 @@ async function load() {
     }
     availability.value = ''
     touchedTime.value = false
+    touchedZone.value = false
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not load care timing.' }
   finally { loaded.value = true }
 }
+function careRow(): Schedule | null {
+  return store.schedules.find(row => row.scope === 'system' && row.schedule_id === `system-memory-curation@${props.context.workspace}`) || null
+}
+// A 409 means another surface changed the row. Adopt what the engine now has
+// for the visible "Current schedule" (and the revision the next save presents),
+// without touching the person's unsaved draft. Returns whether the row moved.
+function adoptStoredRow(): boolean {
+  const row = careRow()
+  if (!row) return false
+  const previous = routine.value
+  const changed = !previous
+    || row.revision !== previous.revision
+    || row.daily_time_utc !== previous.daily_time_utc
+    || row.timezone_name !== previous.timezone_name
+  routine.value = row
+  saved.value = { time: row.daily_time_utc || '', zone: row.timezone_name || '' }
+  return changed
+}
 // Availability guides the proposal only; picking it writes nothing by itself.
-function suggestedTime(): string {
-  if (availability.value === 'daytime') return '13:00'
-  if (availability.value === 'varies') return '09:00'
-  return '07:00'
+// The proposal is a local wall clock in the browser's zone, so a stored UTC row
+// is not mistaken for a local morning.
+function suggestionFor(value: string): { time: string; zone: string } {
+  const time = value === 'daytime' ? '13:00' : value === 'varies' ? '09:00' : '07:00'
+  return { time, zone: browserTimezone }
 }
 function chooseAvailability(value: string): void {
   // Re-clicking the current answer is not an edit.
   if (value === availability.value) return
   availability.value = value
   error.value = ''
-  if (!touchedTime.value) time.value = suggestedTime()
-  // A time needs a zone; propose the browser's only when the row has none.
-  if (!timezone.value) timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const suggestion = suggestionFor(value)
+  if (!touchedTime.value) time.value = suggestion.time
+  if (!touchedZone.value) timezone.value = suggestion.zone
 }
 // Called by the shell on Continue. Only an explicitly changed schedule writes.
 async function save(): Promise<boolean> {
@@ -94,9 +119,23 @@ async function save(): Promise<boolean> {
     await store.updateSchedule(routine.value.schedule_id, { time: submitted.time, timezone: submitted.zone })
     saved.value = submitted
     touchedTime.value = false
+    touchedZone.value = false
     return true
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not save care timing.'
+    if ((cause as { status?: number } | null)?.status === 409) {
+      // The store re-read the rows on a conflict. Show that latest schedule and
+      // keep the draft; the retry is a separate, explicit Continue.
+      const adopted = adoptStoredRow()
+      if (!adopted) {
+        error.value = 'The schedule changed elsewhere. Could not read the latest schedule; reload before saving.'
+      } else if (pendingWrite.value) {
+        error.value = 'The schedule changed elsewhere. The current schedule below is the latest; your change is still here. Continue again to save it.'
+      } else {
+        error.value = 'The schedule changed elsewhere. The current schedule below is the latest; your change matches it, so nothing will be written.'
+      }
+    } else {
+      error.value = cause instanceof Error ? cause.message : 'Could not save care timing.'
+    }
     return false
   } finally { saving.value = false }
 }
@@ -120,7 +159,7 @@ defineExpose({ refresh: load, save })
       </section>
       <OnboardingChoiceGroup label="When is this computer usually on?" name="availability" layout="segmented" :model-value="availability" @update:model-value="chooseAvailability">
         <OnboardingChoice v-for="answer in ['always on', 'daytime', 'varies']" :key="answer" :value="answer" class="availability">{{ answer }}</OnboardingChoice>
-        <template #after><p class="hint">Optional. This only fills in a suggested time; nothing is saved until you continue.</p></template>
+        <template #after><p class="hint">Optional. Suggested times use your browser timezone, {{ browserTimezone }}; nothing is saved until you continue.</p></template>
       </OnboardingChoiceGroup>
       <div class="fields">
         <OnboardingField id="care-time" label="Time" help="In the timezone below.">
@@ -130,12 +169,12 @@ defineExpose({ refresh: load, save })
         </OnboardingField>
         <OnboardingField id="care-timezone" label="Timezone" help="An IANA name such as Europe/Zurich.">
           <template #default="{ describedby }">
-            <input id="care-timezone" v-model="timezone" name="timezone" autocomplete="off" required :aria-describedby="describedby" @input="error = ''">
+            <input id="care-timezone" v-model="timezone" name="timezone" autocomplete="off" required :aria-describedby="describedby" @input="touchedZone = true; error = ''">
           </template>
         </OnboardingField>
       </div>
       <p class="hint" role="status">
-        <template v-if="pendingWrite">Proposed schedule: daily at {{ proposalTiming }}. Not saved yet; Continue saves this change.</template>
+        <template v-if="pendingWrite">Proposed schedule: daily at {{ proposalTiming }}<template v-if="proposalUsesBrowserTimezone"> (your browser timezone)</template>. Not saved yet; Continue saves this change.</template>
         <template v-else>No change to the schedule on record. Continue keeps it as it is.</template>
       </p>
     </template>

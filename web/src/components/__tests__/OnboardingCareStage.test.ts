@@ -145,6 +145,46 @@ describe('OnboardingCareStage safety', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
+  it('adopts the latest stored schedule on a conflict and retries only on the next explicit save', async () => {
+    const initial = { ...routine, revision: 'care-1' }
+    const latest = { ...routine, revision: 'care-2', daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        return Promise.resolve([reads === 1 ? initial : latest]) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch)
+      .mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+      .mockResolvedValueOnce({ ...latest, revision: 'care-3', daily_time_utc: '09:00', timezone_name: 'UTC' } as never)
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    await wrapper.get('input[type="time"]').setValue('09:00')
+    expect(await save(wrapper)).toBe(false)
+    // The visible current schedule is the engine's latest; the draft is untouched.
+    expect(wrapper.text()).toContain('Daily at 08:00 Europe/Zurich')
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:00')
+    expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('UTC')
+    expect(wrapper.text()).toContain('The schedule changed elsewhere')
+    expect(wrapper.text()).toContain('your change is still here')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ dirty: true, canContinue: true })
+    // No automatic retry, and no write against the stale revision.
+    expect(api.patch).toHaveBeenCalledOnce()
+    expect(api.patch).toHaveBeenNthCalledWith(1, '/api/schedules/system-memory-curation@personal', {
+      time: '09:00', timezone: 'UTC', revision: 'care-1',
+    })
+
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenCalledTimes(2)
+    expect(api.patch).toHaveBeenNthCalledWith(2, '/api/schedules/system-memory-curation@personal', {
+      time: '09:00', timezone: 'UTC', revision: 'care-2',
+    })
+    expect(wrapper.text()).toContain('Daily at 09:00 UTC')
+  })
+
   it('refuses to write a time without a timezone', async () => {
     vi.mocked(api.get).mockResolvedValue([routine])
     const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
@@ -156,14 +196,15 @@ describe('OnboardingCareStage safety', () => {
     expect(api.patch).not.toHaveBeenCalled()
   })
 
-  it('uses the availability answer to propose a slot until the time is edited', async () => {
+  it('uses the availability answer to propose a local slot until the time is edited', async () => {
     vi.mocked(api.get).mockResolvedValue([routine])
     const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
     await loaded(wrapper)
 
     await wrapper.findAll('input[name="availability"]')[1].setValue()
     expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('13:00')
-    expect(wrapper.text()).toContain('Proposed schedule: daily at 13:00 UTC')
+    expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe(browserZone)
+    expect(wrapper.text()).toContain(`Proposed schedule: daily at 13:00 ${browserZone} (your browser timezone)`)
     expect(wrapper.text()).toContain('Daily at 06:00 UTC')
     expect(api.patch).not.toHaveBeenCalled()
 
@@ -172,7 +213,47 @@ describe('OnboardingCareStage safety', () => {
     expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('15:00')
   })
 
-  it('suggests the browser zone only when the stored row has none', async () => {
+  it('proposes the browser IANA zone, not the stored UTC wall clock', async () => {
+    const resolved = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'America/New_York' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      vi.mocked(api.get).mockResolvedValue([routine])
+      const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+      await loaded(wrapper)
+
+      await wrapper.findAll('input[name="availability"]')[0].setValue()
+      // 07:00 means a New York morning, not 07:00 in the stored UTC row.
+      expect(wrapper.text()).toContain('Suggested times use your browser timezone, America/New_York')
+      expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('07:00')
+      expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('America/New_York')
+      expect(wrapper.text()).toContain('Proposed schedule: daily at 07:00 America/New_York (your browser timezone)')
+      // The schedule on record is still the stored UTC row.
+      expect(wrapper.text()).toContain('Daily at 06:00 UTC')
+      expect(api.patch).not.toHaveBeenCalled()
+    } finally {
+      resolved.mockRestore()
+    }
+  })
+
+  it('proposes the browser IANA zone for a DST-observing zone, not a fixed offset', async () => {
+    const resolved = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Europe/Zurich' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      vi.mocked(api.get).mockResolvedValue([routine])
+      const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+      await loaded(wrapper)
+
+      await wrapper.findAll('input[name="availability"]')[2].setValue()
+      // The wall clock stays 09:00 and the IANA zone carries the DST change.
+      expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:00')
+      expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('Europe/Zurich')
+      expect(wrapper.text()).toContain('Proposed schedule: daily at 09:00 Europe/Zurich (your browser timezone)')
+    } finally {
+      resolved.mockRestore()
+    }
+  })
+
+  it('suggests the browser zone when the stored row has none', async () => {
     vi.mocked(api.get).mockResolvedValue([{ ...routine, daily_time_utc: '', timezone_name: '' }])
     const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
     await loaded(wrapper)
