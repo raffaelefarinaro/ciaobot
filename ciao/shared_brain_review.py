@@ -37,6 +37,9 @@ _MAX_RECEIPTS = 64
 _BOOKMARK_BYTES = 128 * 1024
 _START = "0" * 64
 _UNSAFE_TEXT_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# Normalize the non-LF line boundaries recognized by str.splitlines before
+# stripping controls, so redaction still sees each complete line.
+_NOTE_LINE_BREAKS = re.compile(r"\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 RootOpener = Callable[[], AbstractContextManager[Directory]]
 
@@ -143,7 +146,7 @@ def _read(
     ):
         raise ReviewUnavailable("The note is not a bounded local regular file.")
     raw = directory.read(path.rsplit("/", 1)[-1], info, MAX_NOTE_BYTES)
-    decoded = raw.decode("utf-8").replace("\r\n", "\n")
+    decoded = _NOTE_LINE_BREAKS.sub("\n", raw.decode("utf-8"))
     clean = "".join(char for char in decoded if char in "\t\n" or not _unsafe_text_char(char))
     text = redact_text(clean).encode()[:MAX_NOTE_BYTES].decode(errors="ignore")
     return EvidenceNote(
@@ -160,7 +163,14 @@ def read_note(directory: Directory, path: str) -> EvidenceNote:
 
 def _read_note(root: Directory, path: str, ignore: vault_index.VaultIgnore) -> EvidenceNote:
     parts = _parts(path)
-    if vault_index.is_generated_vault_file(parts[-1]) or _excluded(Path(*parts), ignore):
+    relative = Path(*parts)
+    # Some bookkeeping exclusions match only at a specific path depth. The
+    # scan never descends through those directories, so a direct read can't either.
+    if (
+        vault_index.is_generated_vault_file(parts[-1])
+        or _excluded(relative, ignore)
+        or any(vault_index.is_excluded(parent) for parent in relative.parents if parent.parts)
+    ):
         raise ValueError("The note is excluded from review.")
     directory = root
     with ExitStack() as resources:

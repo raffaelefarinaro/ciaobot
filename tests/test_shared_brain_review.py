@@ -308,18 +308,47 @@ def test_directory_only_ignore_prunes_fresh_and_resumed_branches(registered_brai
     for current_state in (state, runtime / "fresh.json"):
         page = _rotation(current_state, openers).sample("team", openers["team"], "after-ignore")
         assert not page.notes
+    with openers["team"]() as directory, pytest.raises(ValueError, match="excluded"):
+        review.read_note(directory, "Private/0.md")
 
 
-def test_delivered_evidence_strips_controls_before_credential_redaction(registered_brains):
+@pytest.mark.parametrize("separator", ["\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_delivered_evidence_strips_controls_before_credential_redaction(registered_brains, separator):
     roots, openers, runtime = registered_brains
+    secret = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"
     (roots["team"] / "Note.md").write_text(
-        "Safe\x00 note \u202eheading\x1b\napi_\x00key: sk-live-abcdef0123456789\r\nBody\ttext"
+        f"Safe\x00 note \u202eheading\x1b{separator}{secret}{separator}"
+        "api_\x00key: sk-live-abcdef0123456789\r\nBody\ttext\n"
     )
     pages = []
     _rotation(runtime / "cursors.json", openers).sample(
         "team", openers["team"], "first", deliver=pages.append,
     )
-    assert pages[0].notes[0].text == "Safe note heading\napi_key: [redacted]\nBody\ttext"
+    assert pages[0].notes[0].text == "Safe note heading\n[redacted]\napi_key: [redacted]\nBody\ttext\n"
+
+
+@pytest.mark.parametrize("parent", ["Workspace/Tasks", "workspace/tasks", "Workspace/Proposals"])
+def test_direct_reread_checks_builtin_ancestor_exclusions_before_child(registered_brains, monkeypatch, parent):
+    roots, openers, _ = registered_brains
+    root = roots["team"]
+    relative = f"{parent}/Internal/Note.md"
+    for path in (root / relative, root / "Other/Tasks/Note.md"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("An ordinary note")
+
+    original = Directory.child
+    opened = []
+
+    def child(directory, name, expected):
+        opened.append(name)
+        return original(directory, name, expected)
+
+    monkeypatch.setattr(Directory, "child", child)
+    with openers["team"]() as directory:
+        with pytest.raises(ValueError, match="excluded"):
+            review.read_note(directory, relative)
+        assert not opened
+        assert review.read_note(directory, "Other/Tasks/Note.md").text == "An ordinary note"
 
 
 @pytest.mark.parametrize("seam", ["publish", "deliver"])
