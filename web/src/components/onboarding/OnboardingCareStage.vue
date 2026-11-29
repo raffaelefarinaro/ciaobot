@@ -6,6 +6,7 @@ import OnboardingStack from './OnboardingStack.vue'
 import OnboardingField from './OnboardingField.vue'
 import OnboardingChoiceGroup from './OnboardingChoiceGroup.vue'
 import OnboardingChoice from './OnboardingChoice.vue'
+import OnboardingButton from './OnboardingButton.vue'
 import type { Schedule } from '../../lib/types'
 
 const props = defineProps<OnboardingStageProps>()
@@ -20,6 +21,9 @@ const availability = ref('')
 const saving = ref(false)
 const loaded = ref(false)
 const error = ref('')
+// A conflict whose fresh read failed leaves the schedule unverified. Writes are
+// blocked until an explicit reload succeeds; a changed cached row is not proof.
+const unverified = ref(false)
 // An availability answer proposes a wall clock in the browser's own IANA zone,
 // not the stored row's zone: 07:00 local is the point, and the zone carries DST.
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -42,7 +46,7 @@ const loading = computed(() => !loaded.value && !routine.value && !error.value)
 const state = computed<StageState>(() => ({
   dirty: pendingWrite.value,
   pending: saving.value,
-  canContinue: !saving.value,
+  canContinue: !saving.value && !(unverified.value && pendingWrite.value),
   error: error.value || null,
 }))
 watch([state, () => props.busy], () => emit('state', state.value), { immediate: true, deep: true })
@@ -65,6 +69,7 @@ async function load() {
     availability.value = ''
     touchedTime.value = false
     touchedZone.value = false
+    unverified.value = false
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not load care timing.' }
   finally { loaded.value = true }
 }
@@ -86,6 +91,28 @@ function adoptStoredRow(): boolean {
   saved.value = { time: row.daily_time_utc || '', zone: row.timezone_name || '' }
   return changed
 }
+// An explicit reload after a failed conflict read. Only the store's fresh-read
+// outcome proves the row current; the draft stays untouched throughout.
+async function reloadStored(): Promise<boolean> {
+  if (saving.value) return false
+  error.value = ''
+  const fresh = await store.refetchSchedules()
+  if (!fresh) {
+    unverified.value = true
+    error.value = 'Could not read the current schedule. Reload it before saving.'
+    return false
+  }
+  if (!careRow()) {
+    routine.value = null
+    saved.value = null
+    availability.value = ''
+    unverified.value = false
+    return true
+  }
+  adoptStoredRow()
+  unverified.value = false
+  return true
+}
 // Availability guides the proposal only; picking it writes nothing by itself.
 // The proposal is a local wall clock in the browser's zone, so a stored UTC row
 // is not mistaken for a local morning.
@@ -106,6 +133,10 @@ function chooseAvailability(value: string): void {
 async function save(): Promise<boolean> {
   if (saving.value) return false
   if (!routine.value || !pendingWrite.value) return true
+  if (unverified.value) {
+    error.value = 'The current schedule is unverified. Reload it before saving.'
+    return false
+  }
   if (!time.value || !timezone.value) {
     error.value = 'Enter both a time and a timezone, or leave the current schedule unchanged.'
     return false
@@ -120,18 +151,31 @@ async function save(): Promise<boolean> {
     saved.value = submitted
     touchedTime.value = false
     touchedZone.value = false
+    unverified.value = false
     return true
   } catch (cause) {
-    if ((cause as { status?: number } | null)?.status === 409) {
-      // The store re-read the rows on a conflict. Show that latest schedule and
-      // keep the draft; the retry is a separate, explicit Continue.
-      const adopted = adoptStoredRow()
-      if (!adopted) {
-        error.value = 'The schedule changed elsewhere. Could not read the latest schedule; reload before saving.'
-      } else if (pendingWrite.value) {
-        error.value = 'The schedule changed elsewhere. The current schedule below is the latest; your change is still here. Continue again to save it.'
+    const failure = cause as { status?: number; refetched?: boolean } | null
+    if (failure?.status === 409) {
+      // Success comes from the store's fresh read, never from a changed cached
+      // row. A failed read keeps the last verified row visible, marks it
+      // unverified and blocks writes until the explicit reload succeeds.
+      if (failure.refetched === true) {
+        if (!careRow()) {
+          routine.value = null
+          saved.value = null
+          availability.value = ''
+          unverified.value = false
+          error.value = 'This workspace no longer has a care schedule; nothing was saved.'
+        } else {
+          adoptStoredRow()
+          unverified.value = false
+          error.value = pendingWrite.value
+            ? 'The schedule changed elsewhere. The current schedule below is the latest; your change is still here. Continue again to save it.'
+            : 'The schedule changed elsewhere. The current schedule below is the latest; your change matches it, so nothing will be written.'
+        }
       } else {
-        error.value = 'The schedule changed elsewhere. The current schedule below is the latest; your change matches it, so nothing will be written.'
+        unverified.value = true
+        error.value = 'The schedule changed elsewhere. Could not verify the latest schedule; your change is still here. Reload it before saving.'
       }
     } else {
       error.value = cause instanceof Error ? cause.message : 'Could not save care timing.'
@@ -156,6 +200,10 @@ defineExpose({ refresh: load, save })
       <section class="current" aria-labelledby="care-current">
         <h3 id="care-current">Current schedule</h3>
         <p>{{ routine.enabled ? 'Daily at' : 'Paused. It is set for' }} {{ currentTiming }}<template v-if="routine.enabled"> (on)</template><template v-else>; nothing runs until you turn it on in Automations.</template></p>
+        <div v-if="unverified" class="unverified-block">
+          <p class="unverified" role="status">Unverified: the latest schedule could not be read. Reload it before saving.</p>
+          <OnboardingButton class="reload-schedule" :disabled="saving" @click="reloadStored">Reload schedule</OnboardingButton>
+        </div>
       </section>
       <OnboardingChoiceGroup label="When is this computer usually on?" name="availability" layout="segmented" :model-value="availability" @update:model-value="chooseAvailability">
         <OnboardingChoice v-for="answer in ['always on', 'daytime', 'varies']" :key="answer" :value="answer" class="availability">{{ answer }}</OnboardingChoice>
@@ -186,6 +234,8 @@ defineExpose({ refresh: load, save })
 .current { display: grid; gap: var(--space-2, 8px); }
 .current h3 { margin: 0; font: 600 15px/1.3 var(--font); }
 .current p { margin: 0; }
+.unverified-block { display: grid; justify-items: start; gap: var(--space-2, 8px); }
+.unverified { color: var(--warning); line-height: 1.5; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: var(--space-4, 16px); }
 .availability { text-transform: capitalize; }
 .error { margin: 0; color: var(--error-text); }

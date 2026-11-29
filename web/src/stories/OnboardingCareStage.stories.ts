@@ -327,6 +327,130 @@ export const Conflict: Story = {
   },
 }
 
+let unverifiedOnlyReads = 0
+let unverifiedOnlyWrites = 0
+
+export const ConflictUnverified: Story = {
+  // A 409 whose conflict re-read fails marks the schedule unverified and blocks
+  // writes. The last verified row and the draft stay visible; only the explicit
+  // Reload schedule control can move the stage forward.
+  parameters: {
+    fixture: {
+      routes: [
+        schedules(() => {
+          unverifiedOnlyReads += 1
+          if (unverifiedOnlyReads === 1) return json([careRoutine({ revision: 'sb-care-1' })])
+          return json({ error: 'Synthetic read failure' }, 503)
+        }),
+        patchRoutine(() => {
+          unverifiedOnlyWrites += 1
+          return json({ error: 'schedule changed since you read it; reload and retry', code: 'schedule_conflict' }, 409)
+        }),
+      ],
+    },
+  },
+  render: () => {
+    unverifiedOnlyReads = 0
+    unverifiedOnlyWrites = 0
+    return stagePanel({ label: 'care', component: OnboardingCareStage, props: props(), exposed: ['save'] })
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    await settled(canvasElement)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 06:00 UTC'))
+    await userEvent.click(canvasElement.querySelector<HTMLInputElement>('input[value="varies"]')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Not saved yet'))
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
+
+    await waitFor(() => expect(canvasElement.textContent).toContain('Unverified: the latest schedule could not be read'))
+    expect(canvasElement.textContent).toContain('Daily at 06:00 UTC (on)')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(browserZone)
+    expect(canvasElement.querySelector<HTMLButtonElement>('button.reload-schedule')).toBeTruthy()
+    const blockedState = [...canvasElement.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.startsWith('StageState:'))!
+    expect(blockedState).toContain('"dirty":true')
+    expect(blockedState).toContain('"canContinue":false')
+    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+    expect(canvasElement.textContent).toMatch(/Violations: 0\./)
+  },
+}
+
+// The read and write counters the recovery story answers from. The render resets
+// them, so each mount starts with the stored read, a refused first write, and a
+// failed conflict read, then one successful explicit reload.
+let unverifiedReads = 0
+let unverifiedWrites = 0
+
+export const ConflictRecovery: Story = {
+  // The same failed conflict read, then the explicit Reload schedule adopts a
+  // fresh row and re-enables saving; the draft survives both steps.
+  parameters: {
+    fixture: {
+      routes: [
+        schedules(() => {
+          unverifiedReads += 1
+          if (unverifiedReads === 1) return json([careRoutine({ revision: 'sb-care-1' })])
+          if (unverifiedReads === 2) return json({ error: 'Synthetic read failure' }, 503)
+          return json([careRoutine({ revision: 'sb-care-3', daily_time_utc: '07:30', timezone_name: 'Europe/Paris' })])
+        }),
+        patchRoutine(() => {
+          unverifiedWrites += 1
+          if (unverifiedWrites === 1) {
+            return json({ error: 'schedule changed since you read it; reload and retry', code: 'schedule_conflict' }, 409)
+          }
+          return json(careRoutine({ revision: 'sb-care-4', daily_time_utc: '09:00', timezone_name: browserZone }))
+        }),
+      ],
+    },
+  },
+  render: () => {
+    unverifiedReads = 0
+    unverifiedWrites = 0
+    return stagePanel({ label: 'care', component: OnboardingCareStage, props: props(), exposed: ['save'] })
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    await settled(canvasElement)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 06:00 UTC'))
+    await userEvent.click(canvasElement.querySelector<HTMLInputElement>('input[value="varies"]')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Not saved yet'))
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
+
+    // The failed conflict read is visible, the last verified row stays, and
+    // Continue is blocked until a fresh read succeeds.
+    await waitFor(() => expect(canvasElement.textContent).toContain('Unverified: the latest schedule could not be read'))
+    expect(canvasElement.textContent).toContain('Daily at 06:00 UTC (on)')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(browserZone)
+    expect(canvasElement.querySelector<HTMLButtonElement>('button.reload-schedule')).toBeTruthy()
+    const blockedState = [...canvasElement.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.startsWith('StageState:'))!
+    expect(blockedState).toContain('"dirty":true')
+    expect(blockedState).toContain('"canContinue":false')
+    expect(canvasElement.textContent).toContain('Fixture requests: 3.')
+
+    // The explicit reload succeeds, adopts the latest row and re-enables saving.
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.reload-schedule')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 07:30 Europe/Paris'))
+    expect(canvasElement.textContent).not.toContain('Unverified')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[type="time"]')!.value).toBe('09:00')
+    expect(canvasElement.querySelector<HTMLInputElement>('input[name="timezone"]')!.value).toBe(browserZone)
+    const readyState = [...canvasElement.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.startsWith('StageState:'))!
+    expect(readyState).toContain('"canContinue":true')
+    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
+
+    // Only the next explicit save writes, against the refreshed revision.
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain(`Daily at 09:00 ${browserZone}`))
+    expect(canvasElement.textContent).toContain('Fixture requests: 5.')
+    expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":true,"error":null}.')
+    expect(canvasElement.textContent).toMatch(/Violations: 0\./)
+  },
+}
+
 export const Narrow: Story = {
   // At 390px the time and timezone fields stack: the explanation, schedule and
   // proposal stay one column.

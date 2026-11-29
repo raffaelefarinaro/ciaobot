@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import OnboardingCareStage from '../onboarding/OnboardingCareStage.vue'
 import { api } from '../../lib/api'
+import { useTaskStore } from '../../stores/tasks'
 
 vi.mock('../../lib/api', () => ({ api: { get: vi.fn(), patch: vi.fn() } }))
 
@@ -183,6 +184,61 @@ describe('OnboardingCareStage safety', () => {
       time: '09:00', timezone: 'UTC', revision: 'care-2',
     })
     expect(wrapper.text()).toContain('Daily at 09:00 UTC')
+  })
+
+  it('does not trust a changed cached row when the conflict re-read fails, and recovers on an explicit reload', async () => {
+    const initial = { ...routine, revision: 'care-1' }
+    const cached = { ...routine, revision: 'care-2', daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }
+    const recovered = { ...routine, revision: 'care-3', daily_time_utc: '07:30', timezone_name: 'Europe/Paris' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        if (reads === 1) return Promise.resolve([initial]) as never
+        if (reads === 2) return Promise.reject(new Error('offline')) as never
+        return Promise.resolve([recovered]) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch)
+      .mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+      .mockResolvedValueOnce({ ...recovered, revision: 'care-4', daily_time_utc: '09:15', timezone_name: 'UTC' } as never)
+    const store = useTaskStore()
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    // Another surface changed the cached row, but the conflict re-read will fail.
+    store.schedules = [cached] as never
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(false)
+
+    // The changed cache is not adopted as a verified schedule, and writes stop.
+    expect(wrapper.text()).toContain('Unverified: the latest schedule could not be read')
+    expect(wrapper.text()).toContain('Daily at 06:00 UTC')
+    expect(wrapper.text()).not.toContain('Daily at 08:00 Europe/Zurich')
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:15')
+    expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('UTC')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ dirty: true, canContinue: false })
+    expect(api.patch).toHaveBeenCalledOnce()
+    // Continue cannot write against an unverified schedule.
+    expect(await save(wrapper)).toBe(false)
+    expect(api.patch).toHaveBeenCalledOnce()
+
+    // The explicit reload is a successful fresh read and restores writes.
+    await wrapper.get('button.reload-schedule').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Unverified')
+    expect(wrapper.text()).toContain('Daily at 07:30 Europe/Paris')
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:15')
+    expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('UTC')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ dirty: true, canContinue: true })
+
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenCalledTimes(2)
+    expect(api.patch).toHaveBeenNthCalledWith(2, '/api/schedules/system-memory-curation@personal', {
+      time: '09:15', timezone: 'UTC', revision: 'care-3',
+    })
+    expect(wrapper.text()).toContain('Daily at 09:15 UTC')
   })
 
   it('refuses to write a time without a timezone', async () => {

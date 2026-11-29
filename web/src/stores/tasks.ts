@@ -295,6 +295,27 @@ export const useTaskStore = defineStore('tasks', () => {
     )
   }
 
+  // A 409 on an update or delete means the row changed since it was read:
+  // load the current rows so the screen shows what to review, and let the
+  // caller surface the error. The returned outcome is what tells a caller
+  // whether that fresh read actually landed; a changed cached row is not
+  // proof that it did.
+  async function refetchSchedules(): Promise<boolean> {
+    try {
+      await fetchSchedules()
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function refetchOnScheduleConflict(error: unknown): Promise<boolean | null> {
+    if ((error as { status?: number } | null)?.status === 409) {
+      return await refetchSchedules()
+    }
+    return null
+  }
+
   async function updateSchedule(scheduleId: string, updates: ScheduleUpdate, reservation?: symbol) {
     const owner = reservation ?? reserveScheduleUpdate(scheduleId)
     if (!owner || scheduleUpdateOwners.get(scheduleId) !== owner) throw new Error('This automation is already being updated.')
@@ -305,7 +326,11 @@ export const useTaskStore = defineStore('tasks', () => {
       try {
         s = await api.patch<Schedule>(`/api/schedules/${scheduleId}`, body)
       } catch (error) {
-        await refetchOnScheduleConflict(error)
+        const refetched = await refetchOnScheduleConflict(error)
+        if (refetched !== null && error && typeof error === 'object') {
+          const timed = error as { refetched?: boolean }
+          timed.refetched = refetched
+        }
         throw error
       }
       scheduleUpdateVersion++
@@ -314,15 +339,6 @@ export const useTaskStore = defineStore('tasks', () => {
       return s
     } finally {
       if (!reservation) releaseScheduleUpdate(scheduleId, owner)
-    }
-  }
-
-  // A 409 on an update or delete means the row changed since it was read:
-  // load the current rows so the screen shows what to review, and let the
-  // caller surface the error.
-  async function refetchOnScheduleConflict(error: unknown) {
-    if ((error as { status?: number } | null)?.status === 409) {
-      await fetchSchedules().catch(() => undefined)
     }
   }
 
@@ -340,7 +356,7 @@ export const useTaskStore = defineStore('tasks', () => {
   return {
     schedules, schedulesByChat, status, models, loading, modelLoading, modelError, modelResult, modelStale, uncertainModelProviders, modelCatalogUncertain, modelEmpty, modelTransition, modelWorkspaceEligible, updatingSchedules,
     scheduleLoading, scheduleLoadError, schedulesLoaded,
-    fetchSchedules, fetchStatus, fetchModels, fetchAll,
+    fetchSchedules, refetchSchedules, fetchStatus, fetchModels, fetchAll,
     markModelCatalogUncertain, clearModelCatalogUncertainty,
     createSchedule, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,
   }
