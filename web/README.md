@@ -162,6 +162,10 @@ separate application suite.
 
 For loading stories and parity tests, follow [Loading placeholders](#loading-placeholders).
 
+The **Settings / Pages** stories mount all eleven production Settings routes.
+**Tasks and automations / Automations** includes the production Schedule detail
+with a result and the narrow, never-run state. Both use synthetic route data.
+
 **Connected fixtures.** A story that renders an owner which transports data declares
 what it may reach; nothing else is reachable.
 
@@ -304,9 +308,9 @@ web/
                            actions into it on a phone, with no media-query listener
     components/ListRow.vue  the page lists' one hairline row: Home's chats and the Automations pages;
                            lib/listRoaming.ts is the arrow-key roaming they (and the sidebar's Automations rows) share
-    components/DockedWindow.vue  a page rail's docked window (Home's At a glance, Automations' Recent runs):
+    components/DockedWindow.vue  a page rail's docked window (Home, Memory, Settings and Automations):
                            the Chat details window's surface, border, radius, shadow and 44px title bar
-                           over hairline `docked-row` rows
+                           over hairline `docked-row` links and `docked-fact` definition rows
     components/Automation*.vue  the Automations pages: AutomationSchedulesPage (system routines, your
                            routines, the Missed notice, Recent runs), AutomationLoopsPage, AutomationListRow
                            (one automation as a ListRow), AutomationsSwitcher (the phone / collapsed-sidebar
@@ -986,6 +990,7 @@ establish:
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace › Overview: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
+| `settings-rail.spec.ts` | Every Settings tab and Schedule detail use the shared grid at desktop and reflow at 200% zoom. Settings' section index underlines the current section, moves focus from the keyboard and hides when the pane narrows. The provider link hands focus to its card after the read settles. Workspace-tool and schedule-result links still work from stacked touch layouts. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
 | `managed-memory-queue.spec.ts` | At 390px, approval and cancel do not publish a note; a separate confirmation submits the displayed revision and body, and an uncertain publication can be checked with the same request. |

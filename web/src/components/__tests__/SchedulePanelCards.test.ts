@@ -645,18 +645,38 @@ describe('SchedulePanel property cards', () => {
     expect(store.deleteSchedule).not.toHaveBeenCalled()
   })
 
-  it('shows the automation\'s own state in the rail, and flags a failed run', async () => {
+  it('shows the automation\'s own state in a docked status window, and flags a failed run', async () => {
     const wrapper = await mountPanel(makeSchedule({
       last_status: 'error',
       last_dispatched_at: '2026-08-14T00:30:00Z',
       last_run_chat_id: 'chat-9',
     }))
-    const rail = wrapper.get('.page-rail')
-    expect(rail.text()).toContain('Status')
-    expect(rail.get('.rail-attention').text()).toBe('Last run failed')
-    expect(rail.find('a[href="/chat/chat-9"]').exists()).toBe(true)
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.get('.docked-window-head .rail-title').text()).toBe('Status')
+    expect(rail.get('.docked-attention').text()).toBe('Last run failed')
+    const result = rail.get('a[href="/chat/chat-9"]')
+    expect(result.classes()).toContain('docked-row')
+    expect(result.get('.docked-row-title').text()).toBe('Open last result')
+    expect(rail.findAll('.docked-fact')).toHaveLength(3)
     // No per-routine totals: the run log does not record routine runs.
     expect(rail.text()).not.toContain('Success rate')
+  })
+
+  it('marks paused and never-run states without an ambiguous dash or a result link', async () => {
+    const wrapper = await mountPanel(makeSchedule({
+      enabled: false,
+      next_run: null,
+      last_dispatched_at: undefined,
+      last_triggered_on: '',
+      last_run_chat_id: undefined,
+    }))
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.text()).toContain('Paused')
+    expect(rail.text()).toContain('Never')
+    expect(rail.text()).toContain('No runs yet')
+    expect(rail.text()).not.toContain('Next run')
+    expect(rail.text()).not.toContain('—')
+    expect(rail.find('.docked-row').exists()).toBe(false)
   })
 })
 

@@ -27,6 +27,9 @@ async function mountSettings(routines?: unknown, tab = '') {
   await router.isReady()
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url === '/api/settings/routines' && routines) return routines as never
+    if (url === '/api/package/status') {
+      return { current_version: '2.0.0', update_available: false } as never
+    }
     if (url === '/api/workspaces') {
       return {
         workspaces: ['personal', 'work'].map(name => ({
@@ -78,6 +81,25 @@ it('lists the rendered sections of the tab in the On this page rail', async () =
     for (const item of wrapper.findAll('.settings-toc-item')) {
       expect(item.attributes('type')).toBe('button')
     }
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('uses the shared docked-window and row grammar for General context and navigation', async () => {
+  const { wrapper } = await mountSettings()
+  try {
+    const rail = wrapper.get('.settings-rail')
+    expect(rail.findAll('.docked-window-head .rail-title').map(title => title.text())).toEqual([
+      'On this page',
+      'This install',
+    ])
+    expect(rail.find('.settings-toc').classes()).toContain('docked-list')
+    expect(rail.find('.settings-toc').classes()).toContain('docked-list--end')
+    expect(rail.findAll('.settings-toc-item').every(item => item.classes().includes('docked-row'))).toBe(true)
+    const facts = rail.get('.docked-window dl.docked-facts')
+    expect(facts.findAll('dd').map(value => value.text())).toEqual(['2.0.0', 'Up to date'])
+    expect(rail.find(':scope > .rail-section').exists()).toBe(false)
   } finally {
     wrapper.unmount()
   }

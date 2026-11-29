@@ -10,7 +10,7 @@ import { mapNoteIds, mapRoutes, mountMapFixture } from './memoryMapFixture'
  * its list rendering; rows open the production tile.
  */
 
-function renderState(state: 'list' | 'list-selection' | 'list-filter') {
+function renderState(state: 'list' | 'list-selection') {
   return defineComponent({
     setup() {
       const host = ref<HTMLElement>()
@@ -62,7 +62,8 @@ function listRows(canvas: Parameters<NonNullable<Story['play']>>[0]['canvas']): 
 
 // The list renders the sortable table; the checked-age header opens oldest
 // first (a descending aria-sort on the first click) and the undated note
-// carries the dash placeholder and the stale row its review flag.
+// carries the dash placeholder and the stale row its review flag. The notes
+// filter then narrows the sorted list to the unlinked note.
 export const List: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
   render: () => renderState('list'),
@@ -78,6 +79,14 @@ export const List: Story = {
     const nameHeader = canvas.getByRole('button', { name: /Name/ })
     expect(nameHeader.closest('th')?.getAttribute('aria-sort')).toBe('none')
     expect(listRows(canvas)[10].textContent).toContain('Storybook meeting notes')
+    const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
+    expect(filter.getAttribute('title')).toBe('Filter by links and citations in the loaded map')
+    await userEvent.selectOptions(filter, 'only')
+    await waitFor(() => expect(listRows(canvas).length).toBe(1))
+    expect(listRows(canvas)[0].textContent).toContain('Storybook orphan')
+    expect(canvas.queryByText('Storybook person')).toBeNull()
+    await userEvent.selectOptions(filter, 'all')
+    await waitFor(() => expect(listRows(canvas).length).toBe(11))
     await assertSettled(canvas)
   },
 }
@@ -95,22 +104,6 @@ export const Selection: Story = {
     expect(titleButton.closest('tr')?.className).toContain('current')
     expect(document.activeElement).toBe(titleButton)
     await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook reference' })).toBeTruthy())
-    await assertSettled(canvas)
-  },
-}
-
-// The orphans filter narrows the list to notes no other note links to.
-export const Filter: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
-  render: () => renderState('list-filter'),
-  play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('region', { name: 'Vault notes list' })).toBeTruthy())
-    const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
-    expect(filter.getAttribute('title')).toBe('Filter by links and citations in the loaded map')
-    await userEvent.selectOptions(filter, 'only')
-    await waitFor(() => expect(listRows(canvas).length).toBe(1))
-    expect(listRows(canvas)[0].textContent).toContain('Storybook orphan')
-    expect(canvas.queryByText('Storybook person')).toBeNull()
     await assertSettled(canvas)
   },
 }

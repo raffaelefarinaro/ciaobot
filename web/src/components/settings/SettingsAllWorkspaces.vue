@@ -15,9 +15,11 @@
           Each workspace keeps its own projects, chats, memory and model defaults. Add, reorder or archive them here.
         </p>
       </div>
-      <button class="btn-small" :aria-expanded="showNewWorkspace" @click="showNewWorkspace = !showNewWorkspace">
-        {{ showNewWorkspace ? 'Cancel' : 'New workspace' }}
-      </button>
+      <div class="settings-card-header-actions">
+        <button class="btn-small" :aria-expanded="showNewWorkspace" @click="showNewWorkspace = !showNewWorkspace">
+          {{ showNewWorkspace ? 'Cancel' : 'New workspace' }}
+        </button>
+      </div>
     </div>
 
     <div v-if="showNewWorkspace" id="new-workspace" class="workspace-card workspace-card--new settings-form-panel">
@@ -51,7 +53,7 @@
       </div>
       <div class="action-row settings-actions">
         <button class="set-link set-link--quiet" type="button" :disabled="workspacesSaving === 'new'" @click="showNewWorkspace = false">Cancel</button>
-        <button class="btn-primary" @click="createNewWorkspace" :disabled="workspacesSaving === 'new'">
+        <button class="btn-primary btn-small" @click="createNewWorkspace" :disabled="workspacesSaving === 'new'">
           {{ workspacesSaving === 'new' ? 'Creating...' : 'Create and open' }}
         </button>
       </div>
