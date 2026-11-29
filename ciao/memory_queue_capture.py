@@ -168,6 +168,23 @@ def _discard_staging(directory: int) -> None:
     fsync_directory(directory)
 
 
+def _partition_name(lifetime_id: str) -> str:
+    return f"ws-{hashlib.sha256(lifetime_id.encode()).hexdigest()}"
+
+
+def _atomic_replace(directory: int, name: str, data: bytes) -> None:
+    """Publish under the caller's directory lock, using its one staging name."""
+    fd = _open_private_file(directory, _STAGING, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    try:
+        write_all(fd, data)
+        os.fsync(fd)
+        os.replace(_STAGING, name, src_dir_fd=directory, dst_dir_fd=directory)
+        fsync_directory(directory)
+    finally:
+        os.close(fd)
+        _discard_staging(directory)
+
+
 class CaptureStore:
     """One private partition per registered workspace lifetime; one row per event."""
 
@@ -180,7 +197,7 @@ class CaptureStore:
         self._runtime = runtime
         self._clock = clock
         self._lifetime_id = workspace.lifetime_id
-        self._partition = f"ws-{hashlib.sha256(self._lifetime_id.encode()).hexdigest()}"
+        self._partition = _partition_name(self._lifetime_id)
 
     @contextmanager
     def _locked(self) -> Iterator[int]:
@@ -199,6 +216,10 @@ class CaptureStore:
             yield directory
 
     def _read(self, directory: int, capture_id: str) -> Capture:
+        return self._read_capture(directory, capture_id, self._lifetime_id)
+
+    @staticmethod
+    def _read_capture(directory: int, capture_id: str, lifetime_id: str) -> Capture:
         fd = _open_private_file(directory, f"{capture_id}.json", os.O_RDONLY)
         try:
             data = read_all(fd, _MAX_ROW_BYTES + 1)
@@ -209,7 +230,7 @@ class CaptureStore:
                 raise ValueError
             row = Capture.model_validate_json(data)
             if (
-                row.source.workspace_lifetime_id != self._lifetime_id
+                row.source.workspace_lifetime_id != lifetime_id
                 or row.source.capture_id != capture_id
                 or bool(row.evidence) != (row.status in {"ready", "claimed", "interrupted"})
                 or bool(row.proposals) != (row.status == "proposed")
@@ -236,15 +257,7 @@ class CaptureStore:
         data = row.model_dump_json().encode("utf-8")
         if len(data) > _MAX_ROW_BYTES:
             raise ValueError("Memory Queue capture exceeds the storage limit.")
-        fd = _open_private_file(directory, _STAGING, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-        try:
-            write_all(fd, data)
-            os.fsync(fd)
-            os.replace(_STAGING, f"{capture_id}.json", src_dir_fd=directory, dst_dir_fd=directory)
-            fsync_directory(directory)
-        finally:
-            os.close(fd)
-            _discard_staging(directory)
+        _atomic_replace(directory, f"{capture_id}.json", data)
 
     def capture(
         self, source: SourceRef, route: ModelRoute, text: str, *, private: bool,
@@ -278,12 +291,13 @@ class CaptureStore:
         with self._locked() as directory:
             return self._read(directory, capture_id)
 
-    def _proposal_rows(self, directory: int) -> Iterator[tuple[str, Capture]]:
+    @staticmethod
+    def _proposal_rows(directory: int, lifetime_id: str) -> Iterator[tuple[str, Capture]]:
         for name in sorted(os.listdir(directory)):
             capture_id = name.removesuffix(".json")
             if name == capture_id or _CAPTURE_ID.fullmatch(capture_id) is None:
                 continue
-            row = self._read(directory, capture_id)
+            row = CaptureStore._read_capture(directory, capture_id, lifetime_id)
             if row.proposals:
                 yield capture_id, row
 
@@ -291,7 +305,7 @@ class CaptureStore:
         """Workspace-scoped review projection, including archived rows and tombstones."""
         grouped: dict[str, list[QueueEntry]] = {}
         with self._locked() as directory:
-            for _, row in self._proposal_rows(directory):
+            for _, row in self._proposal_rows(directory, self._lifetime_id):
                 grouped.setdefault(row.source.group_id, []).extend(
                     QueueEntry(row.source, proposal) for proposal in row.proposals
                 )
@@ -377,19 +391,33 @@ class CaptureStore:
 
     def sweep(self) -> RetentionChanges:
         """Run retention only; each changed receipt is atomically replaced once."""
-        awakened = archived = purged = 0
         with self._locked() as directory:
-            now = utc_time(self._clock())
-            for capture_id, row in self._proposal_rows(directory):
-                updated = tuple(advance_retention(proposal, now) for proposal in row.proposals)
-                if updated == row.proposals:
-                    continue
-                self._write(directory, capture_id, row.model_copy(update={"proposals": updated}))
-                for before, after in zip(row.proposals, updated, strict=True):
-                    if before is not after:
-                        awakened += after.status == "pending"
-                        archived += after.status == "archived"
-                        purged += after.status == "purged"
+            return self._sweep_partition(directory, self._lifetime_id, utc_time(self._clock()))
+
+    @staticmethod
+    def _sweep_partition(
+        directory: int, lifetime_id: str, now: datetime, *, wake_snoozes: bool = True,
+    ) -> RetentionChanges:
+        awakened = archived = purged = 0
+        writes: list[tuple[str, Capture]] = []
+        for capture_id, row in CaptureStore._proposal_rows(directory, lifetime_id):
+            updated = tuple(
+                advance_retention(proposal, now) if wake_snoozes or proposal.status != "snoozed" else proposal
+                for proposal in row.proposals
+            )
+            if updated == row.proposals:
+                continue
+            writes.append((capture_id, row.model_copy(update={"proposals": updated})))
+            for before, after in zip(row.proposals, updated, strict=True):
+                if before is not after:
+                    awakened += after.status == "pending"
+                    archived += after.status == "archived"
+                    purged += after.status == "purged"
+        # Validate the whole partition before changing any row: one wrong
+        # owner or corrupt capture makes its identity untrustworthy.
+        _discard_staging(directory)
+        for capture_id, updated_row in writes:
+            CaptureStore._write(directory, capture_id, updated_row)
         return RetentionChanges(awakened, archived, purged)
 
     def _claim(self, capture_id: str) -> tuple[Capture, int | None]:

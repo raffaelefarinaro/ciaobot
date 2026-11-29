@@ -816,6 +816,19 @@ Dismissed and applied decision records and existing Changes/undo history are
 outside this retention path. There is no scheduled invocation yet, and no
 upgrade migration for the undeployed prototype format.
 
+Retired-lifetime maintenance is separate from active queue reads. Under the
+archive transaction's existing registry ownership, `prepare_queue_retirement`
+verifies the retiring persisted lifetime while active. Its `confirm()` hook is
+for after successful unregistration and after the last compensation point.
+The proof is owner-private runtime metadata; synced `archive.json` cannot
+authorize a sweep. `sweep_retired_queues` requires positive proof, a trustworthy
+current registry that excludes that lifetime, and consistent receipt identities
+throughout the partition before changing any row. It returns counts only and
+uses the same due dates, leaving snoozed states intact even after their wake time.
+If unregistration succeeds but confirmation is interrupted, the partition is
+left untouched rather than inferring retirement from absence. These hooks
+are not wired to the workspace archive handler or scheduled maintenance yet.
+
 ### Provider context and native memory
 
 Normal chats send one compact provider-neutral context capsule containing the
