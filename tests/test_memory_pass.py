@@ -937,6 +937,7 @@ def test_extraction_admission_prompt_contract(
     assert "Check the available sources yourself" in prompt
     assert "comparable situations" in prompt
     assert "contradictory context" in prompt
+    assert "minimum sensitive detail in every write" in prompt
     assert guidance in prompt, (candidate, route)
 
 

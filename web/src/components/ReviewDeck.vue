@@ -15,7 +15,7 @@
       @pointercancel="onCancel"
       @click.capture="onClickCapture"
     >
-      <span class="rvd-stamp rvd-stamp--approve" :style="{ opacity: Math.max(0, progress) }" aria-hidden="true">APPROVE</span>
+      <span class="rvd-stamp rvd-stamp--approve" :style="{ opacity: Math.max(0, progress) }" aria-hidden="true">{{ approveStamp }}</span>
       <span class="rvd-stamp rvd-stamp--dismiss" :style="{ opacity: Math.max(0, -progress) }" aria-hidden="true">{{ dismissStamp }}</span>
       <slot />
     </article>
@@ -45,9 +45,11 @@ const props = withDefaults(defineProps<{
   behind: number
   /** No swipe while a write is in flight or care runs. */
   disabled?: boolean
+  /** The stamp a rightward drag shows. */
+  approveStamp?: string
   /** The stamp a leftward drag shows. */
   dismissStamp?: string
-}>(), { disabled: false, dismissStamp: 'DISMISS' })
+}>(), { disabled: false, approveStamp: 'APPROVE', dismissStamp: 'DISMISS' })
 const emit = defineEmits<{ decide: [op: 'approve' | 'dismiss'] }>()
 
 const card = ref<HTMLElement | null>(null)

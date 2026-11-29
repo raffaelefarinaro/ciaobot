@@ -6,7 +6,7 @@ Memory is written directly, by the memory pass after a chat and by the care run 
 
 1. Before routing, name the future decision or recurring action this would change and why it will still matter then. Leave status snapshots, temporary facts, speculation and one-off choices in their source records.
 2. Check available sources yourself: read the owning note, original evidence and relevant contrary context. A single explicit durable instruction or confirmed correction can suffice. Infer a standing preference only from independent, comparable occurrences that support the same scope after checking contrary context; one-off inferences stay unfiled. Missing corroboration alone is not a conflict. Leave an unsupported claim unfiled and a merely unverified existing fact unchanged.
-3. Write confident durable facts directly. Surface only a specific durable change that needs the person's decision or a genuine unresolved conflict between credible durable sources in the same scope. Check the destination and Unsure for duplicates in meaning. Cite the relevant sources, omit sensitive details that the decision does not require, and never copy credential values. If you cannot show the exact change safely, leave it out of approval.
+3. Write confident durable facts directly where the entry point permits it; legacy review still requires its existing approval. Surface only a specific durable change that needs the person's decision or a genuine unresolved conflict between credible durable sources in the same scope. Check the destination and Unsure for duplicates in meaning. In every write (including notes, regions, Learnings, proposals, undo logs and reports), cite only the relevant sources, omit sensitive details the destination does not need, and never copy credential values. If you cannot show the exact change safely, leave it out of approval.
 
 ## The Unsure list
 
@@ -52,9 +52,8 @@ A worked example, one line of each shape:
 # Unsure
 
 - [ ] Should I remember that Mo is the escalation contact for Kite releases? "Use Mo as the escalation contact for Kite releases." — unsure because you confirmed the contact but asked to decide whether it should be remembered; to: Projects/Kite.md; source: chat-1a2b3c4d; 2026-11-26
-- Discuss: Which review rule should future Kite releases follow? chat-1a2b3c4d says one reviewer; chat-5e6f7a8b says two. Both are standing rules for the same releases in Projects/Kite.md, with no confirmed supersession.
+- Discuss: Which review rule should future Kite releases follow? One reviewer is required in chat-1a2b3c4d; two are required in chat-5e6f7a8b. Both are standing rules for the same releases in Projects/Kite.md, with no confirmed supersession.
 - [ ] drop memory: Remove the reminder about the staging password from what every chat loads? "Staging credentials rotate every Friday; ask before rotating" — unsure because the rotation may still be in place; source: care run; 2026-11-25
-- [ ] restore to profile: Put back that you work from Lisbon on Mondays? "Works from the Lisbon office on Mondays" — removed because no message of yours said it; source: chat-9c8d7e6f; 2026-11-24
 - [ ] category: Add a category for recipes? "recipe in Recipes/" — unsure because no existing category covers the recipes you reuse; source: chat-0f1e2d3c; 2026-11-24
 - [ ] repo ~/repos/app: Save the API test command in the repository guide? "Run the API tests with uv run pytest -n auto." — unsure because only you can approve changes to the repository guide; source: chat-4b5c6d7e; 2026-11-23
 - [ ] rule flip memory/stale-days: Re-check notes every 45 days instead of every 30? 30 -> 45 — unsure because the operator has not approved the change; source: care run; 2026-11-23

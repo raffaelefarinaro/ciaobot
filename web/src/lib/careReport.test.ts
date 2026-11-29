@@ -283,7 +283,7 @@ describe('the report page words', () => {
     const seed = careNeedSeed(careReports.needsYou, item)
     expect(seed).toContain('File: memory-vault/storybook-alpha/Workspace/Unsure.md')
     expect(seed).toContain('Report: memory-vault/storybook-alpha/Workspace/Care-Report.md')
-    expect(seed).toContain('````text\nTick them ``` Open Memory > Unsure and approve or reject them.\n````')
+    expect(seed).toContain('````text\nTick them ``` Open Memory > Unsure to review them.\n````')
     expect(seed).toMatch(/Help me work through it with you, and change nothing until I agree\.$/)
     expect(careNeedSeed(careReports.needsYou, careReports.needsYou.needs_you[1])).toContain('File: AGENTS.md')
   })

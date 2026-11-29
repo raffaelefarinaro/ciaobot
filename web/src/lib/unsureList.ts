@@ -70,6 +70,10 @@ export function appliesUnattended(item: Pick<UnsureItem, 'kind' | 'malformed'>):
   return item.kind !== 'category' && item.kind !== 'repo' && item.kind !== 'rule'
 }
 
+export function isDiscussionOnly(item: Pick<UnsureItem, 'raw' | 'malformed'>): boolean {
+  return item.malformed && /^- Discuss: \S/.test(item.raw)
+}
+
 /** Why an item that cannot be applied unattended needs a chat, in plain words. */
 export function needsChatReason(item: Pick<UnsureItem, 'kind' | 'malformed'>): string {
   if (item.malformed) return 'This line is not in the list\'s format, so care will not act on it.'
@@ -233,6 +237,9 @@ export function approveEffect(item: UnsureItem): ApproveEffect {
     }
   }
   if (item.malformed) {
+    if (isDiscussionOnly(item)) {
+      return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'Open a chat to resolve the conflict. Nothing is saved until you decide.' }
+    }
     return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'This line is not in the list\'s format, so care will not act on it. Approve opens a chat about it.' }
   }
   switch (item.kind) {

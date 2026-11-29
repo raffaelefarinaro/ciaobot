@@ -1,7 +1,7 @@
 <template>
   <div class="mud" :class="{ 'mud--compact': compact }">
     <p class="mud-meta">
-      <span class="mud-kind" :class="{ 'mud-kind--chat': effect.chat }" :title="kindTitle">{{ item.malformed ? 'line' : kindLabel(item.kind) }}</span>
+      <span class="mud-kind" :class="{ 'mud-kind--chat': effect.chat }" :title="kindTitle">{{ discussionOnly ? 'conflict' : item.malformed ? 'line' : kindLabel(item.kind) }}</span>
       <span v-if="metaLine" class="mud-meta-text">{{ metaLine }}</span>
       <span v-if="item.checked" class="mud-state">Approved</span>
     </p>
@@ -31,7 +31,7 @@
     </section>
 
     <section class="mud-section" :aria-labelledby="`${titleId}-approve`">
-      <h4 :id="`${titleId}-approve`" class="mud-label">{{ item.checked ? 'Now that you approved it' : 'If you approve' }}</h4>
+      <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? 'Discussion only' : item.checked ? 'Now that you approved it' : 'If you approve' }}</h4>
       <div class="mud-effect">
         <p v-if="effect.line" class="mud-effect-line">
           <span v-if="effect.lineRole !== 'write'" class="mud-effect-role">{{ effect.lineRole === 'remove' ? 'Removed:' : 'Put back:' }}</span>
@@ -67,7 +67,7 @@ import { computed } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import ReviewSources from './ReviewSources.vue'
 import {
-  approveEffect, foundDate, kindLabel, reasonParts, ruleChange, unsureChatCount, unsureMore, unsureSources,
+  approveEffect, foundDate, isDiscussionOnly, kindLabel, reasonParts, ruleChange, unsureChatCount, unsureMore, unsureSources,
   unsureVaultRoot, vaultFile, type UnsureItem,
 } from '../lib/unsureList'
 
@@ -90,6 +90,7 @@ const props = defineProps<{
 
 const fileViewer = useFileViewerStore()
 
+const discussionOnly = computed(() => isDiscussionOnly(props.item))
 const effect = computed(() => approveEffect(props.item))
 const rule = computed(() => ruleChange(props.item))
 const more = computed(() => unsureMore(props.item))
@@ -105,6 +106,7 @@ const whereLead = computed(() => {
   }
 })
 const kindTitle = computed(() => {
+  if (discussionOnly.value) return 'Unresolved conflict'
   if (props.item.malformed) return 'Not in the list\'s format'
   return props.item.qualifier ? `${kindLabel(props.item.kind)}: ${props.item.qualifier}` : kindLabel(props.item.kind)
 })

@@ -444,6 +444,17 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
+  it('labels a durable conflict Discuss and opens a draft without ticking it', async () => {
+    const title = 'Which release rule applies?'
+    answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
+    const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('Discussion only')
+    expect(wrapper.text()).not.toContain('If you approve')
+    await button(wrapper, `Discuss: ${title}`).trigger('click')
+    expect(startFileDiscussion).toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   describe('on a phone-narrow pane', () => {
     beforeEach(() => {
       // The pane measures 390px wide: the page draws the card deck.
@@ -496,6 +507,21 @@ describe('MemoryUnsurePanel', () => {
       expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'tick', id: a.id })
       expect(card(wrapper).text()).toContain('Item b?')
       expect(card(wrapper).attributes('style') ?? '').not.toContain('translateX')
+    })
+
+    it('a conflict card says Discuss and a right swipe starts a draft without a write', async () => {
+      vi.useFakeTimers()
+      const title = 'Which release rule applies?'
+      answer(listOf([item('m', { malformed: true, title, raw: `- Discuss: ${title}` })]))
+      const wrapper = await mountPanel()
+      expect(button(wrapper, `Discuss: ${title}`).exists()).toBe(true)
+      expect(wrapper.get('.rq-swipe-hint').text()).toContain('swipe right to discuss')
+      expect(card(wrapper).get('.rvd-stamp--approve').text()).toBe('DISCUSS')
+      await drag(wrapper, 160)
+      await vi.advanceTimersByTimeAsync(200)
+      await flushPromises()
+      expect(startFileDiscussion).toHaveBeenCalled()
+      expect(apiPost).not.toHaveBeenCalled()
     })
 
     it('a swipe left dismisses at once when motion is reduced, with no tilt while dragging', async () => {

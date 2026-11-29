@@ -221,6 +221,11 @@ def test_both_welcome_shapes_explain_memory_and_link_existing_categories(
         # an onboarding turn must not run the import the user has to consent to.
         assert "do not run an import for them" in prompt
         assert "Ask the user 2-3 important questions" in prompt
+        assert "future decision" in prompt
+        assert "minimum sensitive detail" in prompt
+        assert "discussion-only" in prompt
+        assert "one-off inferences stay unfiled" in prompt
+        assert "Discuss" in welcome
 
     # The existing-vault preservation and routing instructions are untouched.
     existing_prompt, _ = _seeded_welcome(existing, "Connect Existing Vault 👋")
@@ -334,11 +339,8 @@ def test_onboarding_starting_knowledge_is_confirmed_facts_only(
             "key people to `People/`, active projects to their own project docs, "
             "and at most a few top resources to `Resources/`" in prompt
         )
-        # Anything uncertain waits for the user instead of being filed.
-        assert (
-            "put anything you are not sure about in "
-            "`Workspace/Unsure.md` instead of filing it" in prompt
-        )
+        assert "Use `Workspace/Unsure.md` only for a supported change" in prompt
+        assert "Missing corroboration alone does not belong there" in prompt
         # No empty folders: a category/entity folder appears only where a
         # confirmed fact needs it.
         assert (

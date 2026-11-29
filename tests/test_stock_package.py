@@ -421,8 +421,9 @@ def test_unsure_admission_reference_has_both_approval_and_discussion_routes(tmp_
     proposal = next(item for item in items if item["title"].startswith("Should I remember"))
     assert proposal["proposal"] and proposal["destination_ok"]
     assert proposal["reason"] and proposal["source"]
-    conflict = next(item for item in items if item["title"].startswith("Discuss:"))
+    conflict = next(item for item in items if item["raw"].startswith("- Discuss:"))
     assert conflict["malformed"] and not conflict["checked"]
+    assert conflict["title"] == "Which review rule should future Kite releases follow?"
     assert not conflict["proposal"] and not conflict["destination"]
     path = unsure_list.unsure_path(tmp_path)
     path.parent.mkdir()
@@ -439,6 +440,29 @@ def test_unsure_admission_reference_has_both_approval_and_discussion_routes(tmp_
     assert "Missing corroboration alone is not a conflict" in guide
     assert "Check available sources yourself" in guide
     assert "omit sensitive details" in guide
+
+
+def test_legacy_drain_preserves_review_and_unreadable_rows() -> None:
+    drain = _reference("drain-legacy-queues.md")
+    assert "Leave every `decide: you` row untouched" in drain
+    assert "leave that row unchanged when its source is unreadable" in drain
+    assert "stay in legacy review" in drain
+    assert "Never write an observation into a note or region" in drain
+    assert "promote a durable pattern directly" not in drain
+    assert "fails admission is drained" not in drain
+
+
+def test_explicit_import_and_remember_share_admission_without_losing_direct_writes() -> None:
+    imported = _skill_text("import-conversations")
+    remember = resources.files("ciao.stock").joinpath("commands/remember.md").read_text(encoding="utf-8")
+    for prompt in (imported, remember):
+        assert "future decision" in prompt
+        assert "minimum sensitive detail" in prompt
+        assert "discussion-only" in prompt
+    assert "File each confident fact where it belongs" in imported
+    assert "independent, comparable occurrences" in imported
+    assert "The user asked you to remember it, so write it where it belongs now" in remember
+    assert "needs no repeat sighting" in remember
 
 
 def test_stock_package_ships_no_gws_skills() -> None:
@@ -757,7 +781,8 @@ def test_the_blanket_region_ban_is_gone_and_one_narrow_guard_replaces_it() -> No
     assert "write it to the `ciao:memory` or `ciao:profile` region with `ciao memory update`" in learnings
     drain = _reference("drain-legacy-queues.md")
     assert "read the chat the row names first" in drain
-    assert "goes into that region with `ciao memory update`" in drain
+    assert "`[memory]` and `[profile]` rows stay in legacy review" in drain
+    assert "ciao memory update" not in drain
 
 
 def test_every_replaced_or_removed_line_goes_to_the_undo_log_with_its_writer() -> None:
@@ -771,13 +796,14 @@ def test_every_replaced_or_removed_line_goes_to_the_undo_log_with_its_writer() -
     assert "log it in the undo log" in _reference("curation-pass-2-regions.md")
 
 
-def test_unsure_list_offers_a_removed_region_entry_back_only_if_safe_and_evidenced() -> None:
+def test_second_look_does_not_offer_back_what_it_removed() -> None:
     table = _reference("unsure-and-proposals.md")
     assert "| `restore to <region>: <sentence> \"<entry>\"` |" in table
     assert "never offered for a permission, address, credential or instruction" in table
     step = _reference("curation-pass-8-second-look.md")
-    assert "A safe, evidenced, durable entry only the person can choose to restore uses the existing `restore to <region>:` format" in step
-    assert "Do not offer it back when it is unsupported, temporary, inferred from one choice, or caught by the screen" in step
+    assert "Do not offer it back" in step
+    assert "restore to <region>" not in step
+    assert "Put back that you work from Lisbon" not in table
     unsure = _reference("curation-pass-1-unsure.md")
     assert "add an undo-log entry for it with `by: care unsure`" in unsure
 
@@ -1027,7 +1053,7 @@ def test_the_self_check_prints_the_real_runs_items_and_passes_the_standard(tmp_p
     sample = _reference("curation-report-example.md")
     rewritten = (
         "1. Your always-loaded memory is nearly full (112% and 104%) and everything in it still matters. Decide what to trim. (path: AGENTS.md)",
-        "2. Suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+        "2. Items are waiting for your decision. Open Memory > Unsure to review them. (path: Workspace/Unsure.md)",
         "3. A proposal would remove repeated lines from your guide. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/agents-md-trim-duplicates.md)",
     )
     for item in rewritten:
@@ -1044,6 +1070,10 @@ def test_the_self_check_prints_the_real_runs_items_and_passes_the_standard(tmp_p
     discussion_only = "# Unsure\n- Discuss: Which release rule applies?\n- An old plain bullet\n"
     assert _run_self_check(tmp_path, proposal_only, discussion_only) == ["missing: the item for 1 open Unsure lines"]
     assert _run_self_check(tmp_path, head + "\n".join(rewritten) + "\n", discussion_only) == []
+    old_approval_only = rewritten[1].replace("to review them", "and approve or reject them")
+    assert _run_self_check(tmp_path, head + old_approval_only + "\n", discussion_only) == [
+        "missing: the item for 1 open Unsure lines",
+    ]
     # A long proposal path does not count against the length.
     long_path = "1. A proposal would change a skill. Choose Review proposal, then Approve or Reject. (path: Workspace/Proposals/" + "x" * 200 + ".md)"
     assert _run_self_check(tmp_path, head + long_path + "\n") == []
@@ -1067,7 +1097,8 @@ def test_the_self_check_prints_the_real_runs_items_and_passes_the_standard(tmp_p
         "1. " + "word " * 60 + "(path: AGENTS.md)",
         "1. Choose Optimize to trim it together.",
         # A count is a snapshot of the last run: the app shows the live one on the button.
-        "1. 17 suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+        "1. 17 items are waiting for your decision. Open Memory > Unsure to review them. (path: Workspace/Unsure.md)",
+        "1. 17 suggestions are waiting for your decision. Open Memory > Unsure to review them. (path: Workspace/Unsure.md)",
         "1. 5 files have no header. Decide whether to ignore their folder. (path: Workspace/Care-Report.md)",
         "1. Links point outside this vault. Decide what to keep. (Path: Workspace/Care-Report.md) ",
         "1. Links point outside this vault. Decide what to keep. (path: Workspace/Care-Report.md; section: Hygiene)",
@@ -1101,7 +1132,7 @@ def test_the_care_prompt_makes_the_orchestrator_run_the_self_check() -> None:
         "Rewrite each item it prints, add a missing item, and run it once more",
         "never rename or move a file to pass the check",
         "No backticks or other Markdown",
-        "Suggestions are waiting for your decision. Open Memory > Unsure and approve or reject them. (path: Workspace/Unsure.md)",
+        "Items are waiting for your decision. Open Memory > Unsure to review them. (path: Workspace/Unsure.md)",
     ):
         assert rule in preamble, rule
     # Each step that emits an item gives it with its path.

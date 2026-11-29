@@ -174,6 +174,7 @@ _ITEM = re.compile(r"^(\s*[-*]\s*\[)([ xX])(\]\s+)(.*?)\s*$")
 # A plain bullet under the heading: not something a care run acts on, but it is
 # still on the list, so the page shows it rather than hiding it.
 _BULLET = re.compile(r"^\s*[-*]\s+(?!\[[ xX]\]\s)(\S.*?)\s*$")
+_DISCUSS_PREFIX = "- Discuss: "
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The kinds the stock guide allows (unsure-and-proposals.md), written in lower case.
@@ -325,6 +326,10 @@ def parse_item(line: str, item_id: str | None = None) -> dict[str, Any]:
     if match is None:
         bullet = _BULLET.match(raw)
         body = bullet.group(1) if bullet else raw.strip()
+        if raw.startswith(_DISCUSS_PREFIX) and raw[len(_DISCUSS_PREFIX):].strip():
+            body = raw[len(_DISCUSS_PREFIX):].strip()
+            item.update({"malformed": True, "title": _title(body), "text": body})
+            return item
         item.update({"malformed": True, "title": body, "text": body})
         return item
     item["checked"] = match.group(2) != " "
@@ -504,8 +509,7 @@ def restore_line(
     """
     match = _ITEM.match(line) if line[1:6] == " [ ] " else None
     is_unticked = match is not None and bool(match.group(4).strip())
-    discussion_prefix = "- Discuss: "
-    is_discussion = line.startswith(discussion_prefix) and bool(line[len(discussion_prefix):].strip())
+    is_discussion = line.startswith(_DISCUSS_PREFIX) and bool(line[len(_DISCUSS_PREFIX):].strip())
     if not _allowed_line(line) or not (is_unticked or is_discussion):
         raise UnsureError("only one unticked item or discussion can be added back", 400, "bad_request")
     if len(line) > MAX_RESTORE_CHARS or redact_text(line) != line:

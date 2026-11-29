@@ -184,7 +184,8 @@ MEMORY_PROCEDURE_PROMPT = (
     "check for contradictory context and leave a one-off inference unfiled, off Unsure. "
     "Write confident durable facts directly. For human review, follow the guide's Unsure "
     "format: give the exact proposed change, destination, source and reason for a decision "
-    "only the person can make, omitting private details not needed for the decision. "
+    "only the person can make. Use the minimum sensitive detail in every write, "
+    "including direct notes, regions, Learnings, undo logs and reports. "
     "Only a genuine unresolved durable conflict goes to discussion without an approvable change. "
     "Missing corroboration alone is not a conflict. A duplicate at the destination or on Unsure needs no new item.\n\n"
 )

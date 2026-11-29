@@ -2473,10 +2473,10 @@ class ProjectChatManager:
             "Adding, renaming or turning a category off is a change to how "
             "**future** notes are organized, not a request to remember "
             "everything: [See or customize memory categories](/memory/categories).\n\n"
-            "When you archive a chat, a memory pass reads it. What the pass is "
-            "confident about is written into your notes; what it is not goes on "
-            "the Unsure list (**Memory · Unsure**, the file Workspace/Unsure.md), "
-            "where you tick a line to say yes or delete it to say no. Every "
+            "When you archive a chat, a memory pass keeps confirmed facts that "
+            "will matter later. **Memory · Unsure** (Workspace/Unsure.md) shows "
+            "durable changes that need your decision. Approve or dismiss a "
+            "proposal, or choose Discuss to resolve a lasting conflict. Every "
             "change is in the workspace's Git history, so it can be reverted."
         )
         # One block, both shapes, for the same reason as `memory_intro` (#987):
@@ -2525,9 +2525,19 @@ class ProjectChatManager:
             "short questions, skippable, no invented answers), then file: key "
             "people to `People/`, active projects to their own project docs, and "
             "at most a few top resources to `Resources/`. Create an entity "
-            "folder only when a confirmed fact needs it, never an empty one, "
-            "and put anything you are not sure about in "
-            "`Workspace/Unsure.md` instead of filing it."
+            "folder only when a confirmed fact needs it, never an empty one."
+        )
+        memory_admission = (
+            "Before filing, identify the future decision this will support and "
+            "check the owning note and the user's own answers. One explicit "
+            "durable instruction or confirmed correction can suffice. Leave task "
+            "status, temporary details and speculation in the source; one-off "
+            "inferences stay unfiled. Store only the minimum sensitive detail "
+            "needed in every note, region, proposal or report; never copy credential "
+            "values. Use `Workspace/Unsure.md` only for a supported change that "
+            "needs the person's decision (exact change, destination, source and "
+            "reason), or for a discussion-only unresolved durable conflict. "
+            "Missing corroboration alone does not belong there."
         )
 
         # One block, both shapes, like `memory_intro` and `known_state`: the
@@ -2542,8 +2552,8 @@ class ProjectChatManager:
             "about you in this workspace, ask me to **import my past "
             "conversations**: I use the `import-conversations` skill, read a bounded "
             "batch you have named, skip Ciaobot's own chats, file what is durable "
-            "into memory, put anything I doubt on the Unsure list "
-            "(**Memory · Unsure**), and keep a checklist in "
+            "into memory, bring durable decisions that need you to "
+            "**Memory · Unsure**, and keep a checklist in "
             "`Workspace/Import-Report.md`. Nothing is read until you ask."
         )
         # The matching agent instruction. It names the skill and stops: an
@@ -2568,7 +2578,7 @@ class ProjectChatManager:
                 f"2. **Current structure**: The required vault roots are `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. `Workspace/` is for cross-project learnings, the Unsure list and proposal files. Entity folders such as `People/`, `Ideas/`, `Resources/`, `Places/`, and `Documents/` are created only when useful. `Templates/` and `personal/`/`work/` are not required by the current layout. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
                 f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, people under `People/`, and reusable cross-project lessons under `Workspace/Learnings.md`. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
                 f"4. **Core-file hygiene**: Preserve an existing `MEMORY.md`; create it only if missing. Preserve the existing `AGENTS.md` and add any missing bounded regions without replacing user instructions: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
-                f"5. **Initial memory curation**: {interview} Then run an initial curation in this chat: search for duplicates, put reusable lessons in `Workspace/Learnings.md`, and put uncertain cross-project facts in `Workspace/Unsure.md`. Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory.\n"
+                f"5. **Initial memory curation**: {memory_admission} {interview} Then run an initial curation in this chat: search for duplicates and put reusable lessons in `Workspace/Learnings.md`. Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory.\n"
                 f"6. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"7. **Starting knowledge**: {starting_knowledge}\n"
                 f"8. **Verify**: After the curation, run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available. Report what was created, moved, left untouched, and any unresolved findings.\n"
@@ -2595,7 +2605,7 @@ class ProjectChatManager:
                 f"1. **Current structure**: Use `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. Create `Workspace/`, `People/`, `Ideas/`, `Resources/`, `Places/`, or `Documents/` only when the user's confirmed knowledge needs them. Do not create `personal/`, `work/`, or `Templates/` as required directories. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
                 f"2. **Core files**: Setup has already seeded the workspace-level `AGENTS.md` and the vault-level `MEMORY.md`, `INDEX.md`, and General project. Preserve them and add only missing content. `AGENTS.md` must contain both bounded regions with their exact fenced markers: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
                 f"3. **Known state first**: {known_state}\n"
-                f"4. **Onboarding interview and curation**: {interview} Then route confirmed facts correctly: identity/style to the `ciao:profile` region, cross-project preferences/environment to `ciao:memory`, and reusable lessons to `Workspace/Learnings.md`. Put uncertain durable facts on `Workspace/Unsure.md`.\n"
+                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Then route confirmed facts correctly: identity/style to the `ciao:profile` region, cross-project preferences/environment to `ciao:memory`, and reusable lessons to `Workspace/Learnings.md`.\n"
                 f"5. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"6. **Starting knowledge**: {starting_knowledge}\n"
                 f"7. **Verify**: Run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available, then report the resulting structure.\n"
