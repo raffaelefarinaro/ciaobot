@@ -436,10 +436,10 @@
           <div class="card"><p class="hint hint--warn">{{ providerKeysError }}</p><button type="button" class="set-link" @click="fetchProviderKeys">Retry</button></div>
         </template>
         <template v-else-if="providerKeys">
-          <div id="chat-providers" class="card">
+          <div id="chat-providers" ref="chatProvidersCard" class="card" role="region" aria-labelledby="chat-providers-title" tabindex="-1">
             <div class="settings-card-header">
               <div>
-                <p class="section-title">Chat providers</p>
+                <p id="chat-providers-title" class="section-title">Chat providers</p>
                 <p class="hint">
                   Each provider CLI manages its own login and credentials.
                   The defaults below apply to new chats; any chat can override them from the picker.
@@ -1189,6 +1189,7 @@
               </div>
             </dl>
           </SkeletonLoader>
+          <p v-else-if="providerKeysError" class="docked-window-empty">{{ providerKeysError }}</p>
           <dl v-else-if="providerKeys?.connections && Object.keys(providerKeys.connections).length" class="docked-facts">
             <div v-for="(conn, connKey) in providerKeys.connections" :key="connKey" class="docked-fact">
               <dt>{{ conn.label || connKey }}</dt>
@@ -1196,7 +1197,7 @@
             </div>
           </dl>
           <p v-else class="docked-window-empty">{{ providerKeys?.connections ? 'No provider status reported.' : 'Provider status unavailable.' }}</p>
-          <p class="docked-window-note">Verify re-reads CLI status and models. It does not test upstream credentials.</p>
+          <p v-if="providerKeysLoaded && providerKeys && !providerKeysError" class="docked-window-note">Verify re-reads CLI status and models. It does not test upstream credentials.</p>
         </DockedWindow>
 
         <DockedWindow v-if="currentTab === 'advanced'" id="settings-system-status-title" title="System status">
@@ -1245,7 +1246,10 @@
           </dl>
           <p v-else class="docked-window-empty">Could not read {{ assetRailTitle.toLowerCase() }}.</p>
           <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/providers#chat-providers"><span class="docked-row-title">Review provider status</span><span class="docked-row-detail">CLI-provided assets and sign-in</span></RouterLink>
+            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+              <span class="docked-row-title">Review provider status</span>
+              <span class="docked-row-detail">CLI-provided assets and sign-in</span>
+            </RouterLink>
           </div>
           <p v-if="assetRail" class="docked-window-note">Custom assets are saved in <code>{{ assetRail.folder }}</code> for {{ assetWorkspaceLabel }}. Provider-installed assets remain separate.</p>
         </DockedWindow>
@@ -1257,7 +1261,10 @@
             <div class="docked-fact"><dt>New chats</dt><dd>Use saved changes</dd></div>
           </dl>
           <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/providers#chat-providers"><span class="docked-row-title">Review provider status</span><span class="docked-row-detail">Connection and CLI inventory</span></RouterLink>
+            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+              <span class="docked-row-title">Review provider status</span>
+              <span class="docked-row-detail">Connection and CLI inventory</span>
+            </RouterLink>
           </div>
           <p class="docked-window-note">Ciaobot opens the provider’s own MCP command. It does not infer server health or credentials.</p>
         </DockedWindow>
@@ -1854,20 +1861,41 @@ async function fetchProviderKeys(): Promise<void> {
 // view stays mounted across tabs). Scroll on the first load and on each
 // navigation to the anchor — not after every refetch, or Verify/Connect would
 // yank the page back to the top of the card.
+const chatProvidersCard = ref<HTMLElement | null>(null)
+let providerLinkFocusOrigin: HTMLElement | null = null
+let providerAnchorFocusOrigin: HTMLElement | null = null
 let providerAnchorNavigation = 0
 let providerAnchorScrolled = -1
+function rememberProviderLinkFocus(event: MouseEvent): void {
+  if (event.defaultPrevented || event.detail !== 0 || event.button !== 0
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.currentTarget instanceof HTMLElement) providerLinkFocusOrigin = event.currentTarget
+}
 function scrollToChatProvidersIfLinked(): void {
-  if (route.hash !== '#chat-providers') return
+  if (currentTab.value !== 'providers' || route.hash !== '#chat-providers') return
   const navigation = providerAnchorNavigation
   void nextTick(() => {
     if (navigation !== providerAnchorNavigation || providerAnchorScrolled === navigation) return
-    const card = document.getElementById('chat-providers')
+    const card = chatProvidersCard.value
     if (!card) return
     providerAnchorScrolled = navigation
     card.scrollIntoView?.({ block: 'start' })
+    // The link normally unmounts during this navigation. If the person
+    // focused another control while loading, leave their focus there.
+    const active = document.activeElement
+    if (providerAnchorFocusOrigin && (active === document.body || active === providerAnchorFocusOrigin)) {
+      card.focus({ preventScroll: true })
+    }
+    providerAnchorFocusOrigin = null
   })
 }
-watch(() => route.fullPath, () => { providerAnchorNavigation++; scrollToChatProvidersIfLinked() }, { flush: 'sync' })
+watch(() => route.fullPath, () => {
+  providerAnchorNavigation++
+  providerAnchorFocusOrigin = providerLinkFocusOrigin
+  providerLinkFocusOrigin = null
+  scrollToChatProvidersIfLinked()
+}, { flush: 'sync' })
+watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 
 // Home links land on these cards (#install-app on General from the setup
 // card's "How to install", #other-devices on Access & devices from "Phone
@@ -2675,6 +2703,8 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
 // in-flight load is reused while this view stays mounted; workspace-scoped
 // tabs get a separate load after switching roots.
 const tabLoads = new Map<string, Promise<void>>()
+const WORKSPACE_SCOPED_TABS = ['providers', 'skills', 'subagents', 'commands', 'mcp', 'advanced']
+let advancedHostLoad: Promise<unknown[]> | undefined
 // The workspace list feeds both workspace pages. It loads once per registry
 // revision, not once per page: a second load would rebuild the forms and drop
 // the unsaved edits a user left on Overview when they open Workspaces.
@@ -2688,7 +2718,7 @@ function retryWorkspaceList(): void {
   void ensureWorkspaceList()
 }
 function loadSettingsTab(tab: string): Promise<void> {
-  const scoped = ['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(tab)
+  const scoped = WORKSPACE_SCOPED_TABS.includes(tab)
   const key = scoped ? `${tab}:${projectStore.activeWorkspace}` : tab
   const prior = tabLoads.get(key)
   if (prior) return prior
@@ -2707,13 +2737,11 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchAuthSettings(), fetchRoutines()]
       break
     case 'advanced':
-      // The health card waits on the agent assets, so this tab has to read
-      // them: without this it stays on its loader until another tab happens
-      // to fetch the same data.
-      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), fetchAgentAssets()]
+      advancedHostLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
+      reads = [advancedHostLoad, fetchAgentAssets()]
       break
     case 'providers':
-      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels(), ensureWorkspaceList()]
+      reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
       reads = [ensureWorkspaceList()]
@@ -2793,18 +2821,17 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
+  agentAssetsLoadSequence++
+  agentAssets.value = null
+  agentAssetsLoaded.value = false
+  agentAssetsError.value = ''
   // Asset refs hold one workspace's data, so invalidate cached scope keys:
   // returning to an earlier root must never show a different root's rows.
   for (const key of tabLoads.keys()) {
     if (key.includes(':')) tabLoads.delete(key)
   }
-  if (['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(currentTab.value)) {
+  if (WORKSPACE_SCOPED_TABS.includes(currentTab.value)) {
     void loadSettingsTab(currentTab.value)
-  } else if (currentTab.value === 'advanced') {
-    // The advanced tab's health card reads the same workspace-scoped agent
-    // assets, so a switch has to refresh them too. The advanced tab itself stays
-    // unscoped: its other reads do not belong to a workspace.
-    void fetchAgentAssets()
   }
 }, { flush: 'sync' })
 
@@ -3256,6 +3283,8 @@ const updatesCompact = computed(() => {
 
 .settings-toc-item[aria-current="location"] .docked-row-title {
   color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .settings-guide-link {

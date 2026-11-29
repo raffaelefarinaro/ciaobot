@@ -61,6 +61,9 @@ test('the table of contents is keyboard operable and follows pane width', async 
   await expect(nav).toBeVisible()
   const first = nav.getByRole('button').first()
   const second = nav.getByRole('button').nth(1)
+  await expect(first).toHaveAttribute('aria-current', 'location')
+  await expect(first.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'underline')
+  await expect(second.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'none')
   await first.focus()
   await page.keyboard.press('Tab')
   await expect(second).toBeFocused()
@@ -73,6 +76,26 @@ test('the table of contents is keyboard operable and follows pane width', async 
   await expectReflow(grid, 'stacked')
   await expect(nav).toBeHidden()
   await expect(grid.getByRole('region', { name: 'This install' })).toBeVisible()
+})
+
+test('a keyboard-activated provider link focuses the card after it loads', async ({ page }) => {
+  let allowRead!: () => void
+  const held = new Promise<void>(resolve => { allowRead = resolve })
+  await page.route('**/api/settings/providers', async route => {
+    await held
+    await route.continue()
+  })
+  await boot(page, '/settings/skills', '.settings-rail-assets')
+  const link = page.getByRole('link', { name: /Review provider status/ })
+  await link.focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/settings\/providers#chat-providers$/)
+  const card = page.locator('#chat-providers')
+  await expect(card).toHaveCount(0)
+  allowRead()
+  await expect(card).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(card.getByRole('link', { name: /How models and providers work/ })).toBeFocused()
 })
 
 test.describe('touch layout', () => {

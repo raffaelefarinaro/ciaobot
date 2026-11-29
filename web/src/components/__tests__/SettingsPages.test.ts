@@ -5,6 +5,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { invalidateProviderReads } from '../../lib/providerOperations'
+import { useProjectStore } from '../../stores/projects'
 import SettingsView from '../SettingsView.vue'
 
 afterEach(() => {
@@ -222,9 +224,86 @@ describe('Settings pages', () => {
     }
   })
 
+  it('reports the failed provider refresh in both the page and rail', async () => {
+    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    try {
+      let unavailable = false
+      get.mockImplementation(async (url: string) => {
+        if (url === '/api/settings/routines') return { model_options: { anthropic: [] } } as never
+        if (url === '/api/settings/providers') {
+          if (unavailable) throw new Error('Provider read failed')
+          return { connections: {
+            claude: { name: 'claude', label: 'Claude Code', ok: true, state: 'ready', command: 'claude' },
+          } } as never
+        }
+        return {} as never
+      })
+      await router.push('/settings/providers')
+      await flushPromises()
+      const rail = wrapper.get('.settings-rail-status')
+      expect(rail.text()).toContain('Connected')
+
+      unavailable = true
+      invalidateProviderReads()
+      await flushPromises()
+      expect(wrapper.get('.settings-main').text()).toContain('Could not load provider status.')
+      expect(rail.text()).toContain('Could not load provider status.')
+      expect(rail.text()).not.toContain('Connected')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reads the new workspace health when returning to Advanced and keeps its host reads cached', async () => {
+    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    try {
+      get.mockImplementation(async (url: string) => {
+        if (url === '/api/agent-assets?workspace=alpha') {
+          return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
+        }
+        if (url === '/api/agent-assets?workspace=beta') {
+          return { subagents: [], commands: [], health: { status: 'error', checks: [] } } as never
+        }
+        return {} as never
+      })
+      const projects = useProjectStore()
+      const health = () => wrapper.get('.settings-rail').findAll('dd').at(-1)?.text()
+      projects.activeWorkspace = 'alpha'
+      await router.push('/settings/advanced')
+      await flushPromises()
+      expect(health()).toBe('Healthy')
+
+      await router.push('/settings/appearance')
+      projects.activeWorkspace = 'beta'
+      expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
+      await router.push('/settings/advanced')
+      await flushPromises()
+      expect(health()).toBe('Issues found')
+      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=alpha')
+      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
+      for (const path of ['/api/local/status', '/api/settings/routines', '/api/workspace-move']) {
+        expect(calledUrls(get).filter(url => url === path), path).toHaveLength(1)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   describe('anchors', () => {
     beforeEach(() => {
       Element.prototype.scrollIntoView = vi.fn()
+    })
+
+    it('#chat-providers scrolls after mount without moving focus on a direct visit', async () => {
+      const { wrapper } = await mountSettings('/settings/providers#chat-providers')
+      try {
+        const card = wrapper.get('#chat-providers').element
+        const scroll = vi.mocked(Element.prototype.scrollIntoView)
+        expect(scroll.mock.contexts.filter(element => element === card)).toHaveLength(1)
+        expect(document.activeElement).not.toBe(card)
+      } finally {
+        wrapper.unmount()
+      }
     })
 
     it('#other-devices scrolls on the access page', async () => {
