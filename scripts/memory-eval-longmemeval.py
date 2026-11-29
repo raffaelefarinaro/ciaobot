@@ -1012,11 +1012,17 @@ class HeadlessEngine:
         from ciao.sessions import StateStore
         from ciao.sync_skills import sync_workspace_skills
         from ciao.transcripts import TranscriptStore
+        from ciao.web.memory_pass import MemoryPassCoordinator
         from ciao.web.project_chats import ProjectChatManager
         from ciao.web.routes_agent import agent_dispatch_endpoint
         from ciao.workspace_guide import guide_path
 
         engine = self
+
+        class EvalMemoryPassCoordinator(MemoryPassCoordinator):
+            @property
+            def dispatch_enabled(self) -> bool:
+                return True
 
         class HeadlessChatManager(ProjectChatManager):
             def _get_provider(self, chat_id: str) -> Any:  # type: ignore[override]
@@ -1062,6 +1068,7 @@ class HeadlessEngine:
             transcript_store=transcripts,
             path=runtime / "web_projects.json",
         )
+        pcm._memory_pass = EvalMemoryPassCoordinator(pcm)
         transcripts.set_archive_root_resolver(pcm.chat_archive_root)
         service = CiaoMcpService(config)
         service.bind(CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None))
@@ -1108,9 +1115,9 @@ class HeadlessEngine:
     async def ingest_session(
         self, title: str, turns: list[dict[str, Any]], when: Any
     ) -> dict[str, Any]:
-        """Archive one conversation the way the PWA's archive route does, and
-        wait for the memory pass it queues to settle."""
+        """Archive one synthetic conversation and run the benchmark's legacy pass."""
         from ciao.models import AgentRequest, ChatContext
+        from ciao.transcripts import transcript_has_human_turn
 
         pcm = self.pcm
         record: dict[str, Any] = {"status": "", "latency_ms": 0.0}
@@ -1130,27 +1137,22 @@ class HeadlessEngine:
                     context_label=title,
                     provider=chat.provider,
                 )
-            chat_meta = pcm.get_chat(chat.chat_id)
-            project_meta = pcm.get_project(chat.project_id)
             outcome = await pcm.archive_chat(chat.chat_id)
             if outcome is None:
                 record["status"] = "empty"
                 return record
-            before = len(self.providers)
-            started = time.perf_counter()
-            await pcm.run_archive_postprocess(chat.chat_id, outcome, chat_meta, project_meta)
-            pass_chat = next(
-                (
-                    other
-                    for other in pcm._chats.values()
-                    if (other.helper or {}).get("kind") == "memory_pass"
-                    and (other.helper or {}).get("source_chat_id") == chat.chat_id
-                ),
-                None,
-            )
-            if pass_chat is None:
+            await pcm.run_archive_postprocess(chat.chat_id, outcome, chat, self.project)
+            if outcome.turn_count == 0 or not transcript_has_human_turn(outcome.path):
                 await self._settle()
                 record["status"] = "skipped"
+                return record
+            before = len(self.providers)
+            started = time.perf_counter()
+            pass_id = pcm.enqueue_memory_pass(chat, self.project, outcome.path, "")
+            pass_chat = pcm.get_chat(pass_id) if pass_id else None
+            if pass_chat is None:
+                await self._settle()
+                record.update(status="failed", error="the benchmark memory pass was not admitted")
                 return record
             while True:
                 turn = pcm._streaming.drive_task(pass_chat.chat_id)

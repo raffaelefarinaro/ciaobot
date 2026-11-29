@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 if TYPE_CHECKING:
     from ciao.mcp_server import CiaoMcpService
@@ -1107,6 +1107,11 @@ class ChatInfo:
     retry_status: str = ""
     retry_prompt: str = ""
     retry_prompt_parts: PromptParts = ()
+    # Engine-only reference to a captured draft, scoped to its workspace
+    # lifetime. Never store another copy of the evidence in the chat registry.
+    memory_draft: tuple[str, str] | None = None
+    # Only a freshly prepared packaged Care chat can replay current Care work.
+    queue_care: bool = False
     retry_image_refs: list[str] = field(default_factory=list)
     retry_next_at: str = ""
     retry_last_error: str = ""
@@ -1290,7 +1295,8 @@ class ChatInfo:
             "user_turn_count": self.user_turn_count,
             "retry": {
                 "status": self.retry_status,
-                "next_at": self.retry_next_at,
+                "next_at": "" if self.memory_draft else self.retry_next_at,
+                **({"manual_only": True} if self.memory_draft else {}),
                 "last_error": self.retry_last_error,
                 "attempts": self.retry_attempts,
                 "interval_seconds": self.retry_interval_seconds,
@@ -1374,11 +1380,7 @@ def chat_pin_payload(chat: ChatInfo) -> dict[str, Any]:
 
 @dataclass(slots=True, frozen=True)
 class ArchiveOutcome:
-    """Result of archiving a chat.
-
-    Carries enough for the caller to enqueue the post-archive memory pass
-    without re-loading the transcript.
-    """
+    """Result of archiving a chat, including the selected Queue evidence."""
 
     path: Path
     turn_count: int
@@ -1464,6 +1466,7 @@ class ProjectChatManager:
         state_store: StateStore,
         transcript_store: TranscriptStore,
         path: Path | None = None,
+        schedule_store: ScheduleStore | None = None,
     ) -> None:
         self._config = config
         self._state = state_store
@@ -1619,11 +1622,8 @@ class ProjectChatManager:
         # Result announce held for the chat's follow-up turn (see
         # `_park_result_announce`). chat_id -> (project_id, title, snippet).
         self._parked_result_announce: dict[str, tuple[str, str, str]] = {}
-        # Bound by main.py right after the manager and store exist. dispatch_schedule
-        # stamps a failed run's last_status on the stored row so the Automations
-        # sidebar flags it for attention (issue #407) — without a store there is
-        # nowhere durable to write, and tests build managers without one.
-        self.schedule_store: ScheduleStore | None = None
+        # Retry reconciliation on load must have the same store as dispatch.
+        self.schedule_store = schedule_store
         # A requested server restart drains existing chat work before uvicorn
         # shuts down. Once draining begins, ongoing streams (including their
         # already-queued follow-ups) may finish, but idle chats must not start
@@ -1756,6 +1756,11 @@ class ProjectChatManager:
                 retry_status=cd.get("retry_status", "") if cd.get("retry_status", "") in _RETRY_STATUSES else "",
                 retry_prompt=cd.get("retry_prompt", ""),
                 retry_prompt_parts=_stored_retry_prompt_parts(cd),
+                memory_draft=(draft[0], draft[1]) if (
+                    isinstance(draft := cd.get("memory_draft"), list) and len(draft) == 2
+                    and all(isinstance(part, str) for part in draft)
+                ) else None,
+                queue_care=cd.get("queue_care") is True,
                 retry_image_refs=list(cd.get("retry_image_refs", [])),
                 retry_next_at=_load_retry_timing(cd)[0],
                 retry_last_error=cd.get("retry_last_error", ""),
@@ -1900,6 +1905,8 @@ class ProjectChatManager:
                     "archive_path": c.archive_path,
                     "retry_status": c.retry_status,
                     "retry_prompt": c.retry_prompt,
+                    "memory_draft": list(c.memory_draft) if c.memory_draft else None,
+                    "queue_care": c.queue_care,
                     "retry_prompt_parts": ({
                         "schedule_id": c.retry_schedule_id,
                         "parts": [list(part) for part in c.retry_prompt_parts],
@@ -2606,9 +2613,9 @@ class ProjectChatManager:
                 f"Your task is to onboard the user and adapt this existing folder into the current Ciaobot vault layout:\n"
                 f"1. **Inventory first**: Scan the vault and report its top-level files and folders, separating user notes from Ciaobot-managed files (`.env`, `.runtime/`, `.claude/`, `AGENTS.md`). Do not assume an unfamiliar folder is disposable. {known_state}\n"
                 f"2. **Current structure**: The required vault roots are `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. `Workspace/` is for cross-project learnings, the Unsure list and proposal files. Entity folders such as `People/`, `Ideas/`, `Resources/`, `Places/`, and `Documents/` are created only when useful. `Templates/` and `personal/`/`work/` are not required by the current layout. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
-                f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, people under `People/`, and reusable cross-project lessons under `Workspace/Learnings.md`. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
+                f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, and people under `People/`. Leave `Workspace/Learnings.md` and old review records intact as history. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
                 f"4. **Core-file hygiene**: Preserve an existing `MEMORY.md`; create it only if missing. Preserve the existing `AGENTS.md` and add any missing bounded regions without replacing user instructions: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
-                f"5. **Initial memory curation**: {memory_admission} {interview} Then run an initial curation in this chat: search for duplicates and put reusable lessons in `Workspace/Learnings.md`. Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory.\n"
+                f"5. **Initial memory curation**: {memory_admission} {interview} Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
                 f"6. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"7. **Starting knowledge**: {starting_knowledge}\n"
                 f"8. **Verify**: After the curation, run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available. Report what was created, moved, left untouched, and any unresolved findings.\n"
@@ -2635,7 +2642,7 @@ class ProjectChatManager:
                 f"1. **Current structure**: Use `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. Create `Workspace/`, `People/`, `Ideas/`, `Resources/`, `Places/`, or `Documents/` only when the user's confirmed knowledge needs them. Do not create `personal/`, `work/`, or `Templates/` as required directories. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
                 f"2. **Core files**: Setup has already seeded the workspace-level `AGENTS.md` and the vault-level `MEMORY.md`, `INDEX.md`, and General project. Preserve them and add only missing content. `AGENTS.md` must contain both bounded regions with their exact fenced markers: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
                 f"3. **Known state first**: {known_state}\n"
-                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Then route confirmed facts correctly: identity/style to the `ciao:profile` region, cross-project preferences/environment to `ciao:memory`, and reusable lessons to `Workspace/Learnings.md`.\n"
+                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Route confirmed identity/style to the `ciao:profile` region and cross-project preferences/environment to `ciao:memory`. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
                 f"5. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
                 f"6. **Starting knowledge**: {starting_knowledge}\n"
                 f"7. **Verify**: Run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available, then report the resulting structure.\n"
@@ -4050,16 +4057,14 @@ class ProjectChatManager:
         ``projects/completed/<stem>/``. Before the move, the canonical project
         document receives a closure section (outcome plus the optional note).
         After the move, ``status: active`` in that document's frontmatter is
-        rewritten to ``status: completed``. Chats are archived by the removal,
-        which queues their memory passes; this method then queues one
-        project-closure pass behind them.
+        rewritten to ``status: completed``. The removal archives the chats;
+        eligible human evidence and the closure note go to the Memory Queue.
 
         ``outcome`` is ``completed`` or ``stopped``. ``note`` may be empty.
         Open tasks are not completed.
 
         Returns a dict with ``ok``, ``vault_moved`` (bool), ``vault_folder``
-        (str | None), ``outcome``, and ``memory_pass`` (the pass chat id, or
-        None when there is no vault folder).
+        (str | None), ``outcome``, and the retired ``memory_pass`` field (null).
         """
         if project_id == _CC_CLI_PROJECT_ID:
             raise ValueError("The Claude Code CLI project cannot be completed.")
@@ -4080,7 +4085,6 @@ class ProjectChatManager:
         vault_folder = project.vault_folder or None
         workspace = project.workspace
         queue_workspace = self._config.workspace(workspace)
-        project_name = project.name
         recorded_at = datetime.now(UTC).isoformat()
 
         if vault_folder and self._is_known_workspace(project.workspace):
@@ -4130,8 +4134,7 @@ class ProjectChatManager:
                         break
                 vault_moved = True
 
-        # The closure pass runs on the model of the project's last-active
-        # chat, the same Automatic rule as every other memory pass.
+        # Snapshot the last active chat's model route before removing the chats.
         project_chats = [c for c in self._chats.values() if c.project_id == project_id]
         last_chat = max(
             project_chats,
@@ -4143,7 +4146,6 @@ class ProjectChatManager:
         # Use the internal remover: by this point the vault entry has been
         # moved (or was already absent), so the public delete_project guard
         # against vault-backed deletion would either misfire or block us.
-        # Archiving the chats queues their memory passes first.
         self._remove_project(project_id, capture_archives=not project.is_system)
         if not project.is_system:
             from ciao.memory_queue_intake import capture_event
@@ -4152,23 +4154,12 @@ class ProjectChatManager:
                 self._config, queue_workspace, "project_closure", project_id, recorded_at, note,
                 provider=last_chat.provider if last_chat else "", source_model=last_chat.model if last_chat else "",
             )
-        memory_pass_id: str | None = None
-        if vault_folder and self._is_known_workspace(workspace):
-            memory_pass_id = self.enqueue_project_closure(
-                workspace=workspace,
-                vault_folder=vault_folder,
-                project_name=project_name,
-                outcome=outcome,
-                note=note,
-                recorded_at=recorded_at,
-                source=last_chat,
-            )
         return {
             "ok": True,
             "vault_moved": vault_moved,
             "vault_folder": vault_folder,
             "outcome": outcome,
-            "memory_pass": memory_pass_id,
+            "memory_pass": None,
         }
 
     def list_completed_projects(self, workspace: str | None = None) -> list[dict]:
@@ -4564,6 +4555,8 @@ class ProjectChatManager:
         mode: str | None = None,
         provider: str | None = None,
         helper: dict | None = None,
+        *,
+        _memory_draft: tuple[str, str] | None = None,
     ) -> ChatInfo:
         if project_id not in self._projects:
             raise ValueError(f"Project '{project_id}' not found")
@@ -4620,6 +4613,7 @@ class ProjectChatManager:
             thinking_level=default_thinking,
             created_at=chat_service._now_iso(),
             helper=chat_service._normalize_chat_helper(helper),
+            memory_draft=_memory_draft,
         )
         self._chats[cid] = chat
         self._save()
@@ -5697,8 +5691,7 @@ class ProjectChatManager:
 
     # ── Memory pass ──────────────────────────────────────────────────────
     #
-    # Thin seams over ``self._memory_pass`` so the archive pipeline and main.py
-    # talk to the manager, not to the collaborator directly.
+    # Thin seams over ``self._memory_pass`` for legacy chat state and history.
 
     def enqueue_memory_pass(
         self,
@@ -5920,39 +5913,10 @@ class ProjectChatManager:
         outcome: ArchiveOutcome,
         chat_meta: ChatInfo | None,
         project_meta: ProjectInfo | None,
-        focus: dict[str, str] | None = None,
     ) -> None:
         await self._archive_pipeline_for().run_archive_postprocess(
-            chat_id, outcome, chat_meta, project_meta, focus
+            chat_id, outcome, chat_meta, project_meta
         )
-
-    def capture_for_enqueue(
-        self,
-        chat_id: str,
-        path: Path,
-        turn_count: int,
-        workspace: str,
-        focus: dict[str, str] | None,
-    ) -> None:
-        """Write the capture for a pass enqueued on an already-archived chat (#3239-c3b).
-
-        The approved-task path enqueues directly for a chat archived earlier, so no
-        archive runs the capture for it. Reuses the archive's ``_capture_archive``
-        unchanged; best-effort, so it never fails the approval or the enqueue.
-        """
-        try:
-            vault_root = self._workspace_vault_root(workspace)
-        except Exception:  # noqa: BLE001 — the approval already succeeded
-            logger.exception("Failed to resolve the vault for the capture of %s", chat_id)
-            return
-        self._archive_pipeline_for()._capture_archive(
-            chat_id,
-            ArchiveOutcome(path=path, turn_count=turn_count),
-            workspace,
-            vault_root,
-            focus,
-        )
-
 
     def _make_archive_index_operation(
         self, outcome: ArchiveOutcome
@@ -6010,6 +5974,7 @@ class ProjectChatManager:
         chat.context_session_id = ""
         chat.archived = False
         chat.archive_path = ""
+        chat.memory_draft = None
         chat.handover_messages = []
         chat.handover_context_pending = False
         # A fresh session abandons any question the old one paused on, along
@@ -7710,6 +7675,7 @@ class ProjectChatManager:
             stream = self.start_stream(
                 chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
                 _archive_prompt_parts=parts,
+                _memory_draft_intent="foreground" if chat.memory_draft is not None and not evidence_excluded else None,
             )
         except BaseException:
             # The turn did not start: the entries are still waiting.
@@ -8152,7 +8118,9 @@ class ProjectChatManager:
             return False
         stream.publish({
             "type": "chat_retry", "status": armed.retry_status,
-            "next_at": armed.retry_next_at, "last_error": armed.retry_last_error,
+            "next_at": "" if armed.memory_draft else armed.retry_next_at,
+            **({"manual_only": True} if armed.memory_draft else {}),
+            "last_error": armed.retry_last_error,
             "attempts": armed.retry_attempts,
             "interval_seconds": armed.retry_interval_seconds,
             "kind": armed.retry_kind,
@@ -8414,7 +8382,8 @@ class ProjectChatManager:
         """Opt in to an hourly session nudge, without replaying the failed turn."""
         self._reconcile_recovery_claim(chat_id)
         chat = self._chats.get(chat_id)
-        if (chat is None or chat.archived or not session_id or not last_error
+        if (chat is None or chat.archived or chat.memory_draft is not None
+                or self._retired_memory_session(chat) or not session_id or not last_error
                 or chat.session_id != session_id or chat.last_error != last_error
                 or chat.last_response_status != "error" or chat.user_turn_count != turn_count
                 or chat.failure_id != failure_id
@@ -8480,7 +8449,7 @@ class ProjectChatManager:
         if require_empty:
             self._reconcile_recovery_claim(chat_id)
         chat = self._chats.get(chat_id)
-        if chat is None or chat.archived:
+        if chat is None or chat.archived or self._retired_memory_session(chat):
             return None
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
@@ -8580,7 +8549,7 @@ class ProjectChatManager:
         flight (the scheduled prompt, on an automation run).
         """
         chat = self._chats.get(chat_id)
-        if chat is None or chat.archived:
+        if chat is None or chat.archived or self._retired_memory_session(chat):
             return "not_found"
         live = self._broker.get(chat_id)
         text = (prompt or "").strip()
@@ -8642,7 +8611,9 @@ class ProjectChatManager:
         if changed:
             publish_automations_changed(self)
 
-    def try_chat_retry_now(self, chat_id: str, *, schedule_id: str | None = None) -> ChatStream | None:
+    def try_chat_retry_now(
+        self, chat_id: str, *, schedule_id: str | None = None, _confirmed_draft: bool = False,
+    ) -> ChatStream | None:
         """Start the saved retry prompt immediately if the chat is idle.
 
         The resend is tagged `retry` so the PWA draws the compact Retry notice
@@ -8652,6 +8623,12 @@ class ProjectChatManager:
         self._reconcile_recovery_claim(chat_id)
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived or chat.retry_status != "pending":
+            return None
+        if self._retired_memory_session(chat):
+            self._retire_memory_retry(chat)
+            return None
+        draft = chat.memory_draft is not None
+        if draft and (not _confirmed_draft or not schedule_id or chat.retry_recovery != ""):
             return None
         if schedule_id is not None and (not schedule_id or chat.retry_schedule_id != schedule_id or chat.retry_recovery != ""):
             return None
@@ -8734,8 +8711,9 @@ class ProjectChatManager:
         try:
             return self.start_stream(
                 chat_id, retry_prompt, images=images or None, is_retry=True,
-                unattended=network or retry_unattended, origin="retry",
+                unattended=not draft and (network or retry_unattended), origin="retry",
                 _archive_prompt_parts=retry_parts,
+                _memory_draft_intent="retry_now" if draft else None,
             )
         except Exception:
             if firing_expected is not None:
@@ -8804,7 +8782,8 @@ class ProjectChatManager:
             "chat_id": chat.chat_id,
             "project_id": chat.project_id,
             "status": chat.retry_status,
-            "next_at": chat.retry_next_at,
+            "next_at": "" if chat.memory_draft else chat.retry_next_at,
+            **({"manual_only": True} if chat.memory_draft else {}),
             "last_error": chat.retry_last_error,
             "attempts": chat.retry_attempts,
             "interval_seconds": chat.retry_interval_seconds,
@@ -8881,6 +8860,9 @@ class ProjectChatManager:
     def _ensure_retry_tasks(self) -> None:
         for chat in self._chats.values():
             if chat.retry_status == "pending" and not chat.archived:
+                if self._retired_memory_session(chat):
+                    self._retire_memory_retry(chat)
+                    continue
                 marker = chat.retry_recovery
                 if isinstance(marker, dict) and marker.get("claim"):
                     if _recovery_claim_abandoned(marker):
@@ -8896,6 +8878,22 @@ class ProjectChatManager:
                     self._clear_chat_retry(chat, status="stopped")
                     continue
                 self._ensure_retry_task(chat.chat_id)
+
+    def _retired_memory_session(self, chat: ChatInfo) -> bool:
+        return (
+            is_care_schedule_id(chat.schedule_id) and not chat.queue_care
+            or not self._memory_pass.dispatch_enabled
+            and is_memory_pass_chat(chat, self._projects.get(chat.project_id))
+        )
+
+    def _retire_memory_retry(self, chat: ChatInfo) -> None:
+        try:
+            self._clear_chat_retry(chat, status="stopped")
+        except RecoveryLifecycleConflict:
+            # A foreign recovery claim still owns its disk record. This
+            # process refuses to adopt or dispatch it regardless.
+            return
+        self._settle_schedule_retry(chat.chat_id, succeeded=False)
 
     def _advance_retry_generation(self, chat_id: str) -> None:
         self._retry_generations[chat_id] = self._retry_generations.get(chat_id, 0) + 1
@@ -8915,6 +8913,9 @@ class ProjectChatManager:
     def _ensure_retry_task(self, chat_id: str, *, owner: ChatStream | None = None) -> None:
         if not _has_running_loop():
             return
+        chat = self._chats.get(chat_id)
+        if chat is None or self._retired_memory_session(chat):
+            return
         existing = self._retry_tasks.get(chat_id)
         if existing is not None and not existing.done():
             return
@@ -8931,7 +8932,7 @@ class ProjectChatManager:
                 if generation != self._retry_generations.get(chat_id, 0):
                     return
                 chat = self._chats.get(chat_id)
-                if chat is None or chat.archived or chat.retry_status != "pending":
+                if chat is None or chat.archived or chat.retry_status != "pending" or chat.memory_draft is not None:
                     return
                 if not self._valid_recovery_retry(chat):
                     logger.warning("chat %s has an invalid recovery retry; refusing to run", chat_id)
@@ -8945,7 +8946,7 @@ class ProjectChatManager:
                 if generation != self._retry_generations.get(chat_id, 0):
                     return
                 chat = self._chats.get(chat_id)
-                if chat is None or chat.archived or chat.retry_status != "pending":
+                if chat is None or chat.archived or chat.retry_status != "pending" or chat.memory_draft is not None:
                     return
                 due = chat_service._parse_iso(chat.retry_next_at)
                 if due is not None and due > datetime.now(UTC):
@@ -9102,6 +9103,7 @@ class ProjectChatManager:
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
+        _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9127,13 +9129,21 @@ class ProjectChatManager:
         """
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
+        chat_meta = self._chats.get(chat_id)
+        include_draft = chat_meta is not None and chat_meta.memory_draft is not None
+        if include_draft and (
+            unattended or compact or _evidence_excluded
+            or _memory_draft_intent != ("retry_now" if is_retry else "foreground")
+        ):
+            raise ValueError("A Queue draft needs an attended send or Retry now.")
         existing = self._broker.get(chat_id)
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
         if self._restart_draining:
             raise RestartDrainingError()
-        chat_meta = self._chats.get(chat_id)
+        if chat_meta is not None and self._retired_memory_session(chat_meta):
+            raise ValueError("This retired memory session is read-only. Open the Queue or run Care again.")
         network_retry_turn = (
             not compact
             and chat_meta is not None
@@ -9145,6 +9155,11 @@ class ProjectChatManager:
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         stream.archive_prompt_parts = _archive_prompt_parts
+        stream.include_memory_draft = include_draft
+        if include_draft:
+            from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER
+
+            stream.exclude_queue_starter = prompt == QUEUE_DRAFT_STARTER
         stream.care_dispatch_token = _care_dispatch_token
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
@@ -9935,6 +9950,8 @@ class ProjectChatManager:
         self._save()
         armed = 0
         for chat in interrupted:
+            if chat.memory_draft is not None or self._retired_memory_session(chat):
+                continue
             scope = self._restart_resume_scope(chat)
             if scope is None:
                 logger.info("Not resuming chat %s after restart: workspace unknown", chat.chat_id)
@@ -11435,6 +11452,8 @@ class ProjectChatManager:
                 chat, self._projects.get(chat.project_id)
             ):
                 return "a memory pass is not a target for a schedule"
+            if chat is not None and self._retired_memory_session(chat):
+                return "a retired Workspace Care chat is not a target for a schedule"
         fallback_id = getattr(entry, "fallback_project_id", "") or ""
         if fallback_id:
             project = self._projects.get(fallback_id)

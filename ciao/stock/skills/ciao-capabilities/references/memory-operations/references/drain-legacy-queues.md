@@ -1,5 +1,7 @@
 # Step drain: drain the legacy queues (temporary)
 
+**Retired. Do not run this procedure.** If an older Care prompt calls this step, return `blocked: retired procedure` without any scan or write. The former procedure below is historical.
+
 Older versions kept uncertain items in review queues and skill records. Apply the admission gate in `unsure-and-proposals.md` to new destinations; a legacy row is a lead, not corroboration.
 
 ## Inputs

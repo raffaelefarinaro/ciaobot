@@ -376,7 +376,7 @@ class AcpProvider(BaseProvider):
             try:
                 async with aclosing(session.prompt(
                     blocks,
-                    display=request.display_prompt or request.prompt,
+                    display=request.visible_prompt,
                     unattended=request.unattended,
                 )) as stream:
                     async for event in stream:

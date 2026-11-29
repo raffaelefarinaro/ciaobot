@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.memory_queue_intake import registered_queue
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.memory_pass import MemoryPassCoordinator
@@ -1153,26 +1154,33 @@ def test_restore_refuses_when_active_folder_exists(tmp_path: Path) -> None:
         pcm.restore_project("work", "dup")
 
 
-def test_complete_project_closure_pass_uses_last_active_chat(tmp_path: Path) -> None:
+def test_vault_backed_project_closure_captures_once_without_a_pass(tmp_path: Path) -> None:
     _make_work_project_folder(tmp_path, "2026-q2-foo")
     pcm = _make_manager(tmp_path)
+    pcm._config.persist_workspace_registry()
     pcm.list_projects()
     proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
     older = pcm.create_chat(proj.project_id, title="older", model="sonnet")
     newer = pcm.create_chat(proj.project_id, title="newer", model="opus")
     older.last_activity_at = "2026-10-01T10:00:00+00:00"
     newer.last_activity_at = "2026-10-02T10:00:00+00:00"
-    seen: list[object] = []
-    pcm.enqueue_project_closure = lambda **kw: seen.append(kw["source"]) or "pass"  # type: ignore[method-assign]
     def remove_chat(cid: str) -> None:
         pcm._chats.pop(cid)
 
     pcm._archive_and_remove_chat = remove_chat  # type: ignore[method-assign]
 
-    result = pcm.complete_project(proj.project_id)
+    result = pcm.complete_project(proj.project_id, note="Verify the closeout checklist.")
 
-    assert result["memory_pass"] == "pass"
-    assert seen == [newer]
+    assert result["vault_moved"] is True
+    assert result["memory_pass"] is None
+    assert not pcm._chats
+    workspace = pcm._config.workspace("work")
+    assert workspace is not None
+    with registered_queue(pcm._config, workspace) as queue:
+        [capture], _ = queue.review_page()
+    assert capture.evidence == "Verify the closeout checklist."
+    assert capture.route is not None
+    assert capture.route.model == "opus"
 
 
 # ── folder moves repoint the references into and out of the project ───────

@@ -90,6 +90,7 @@ _WORKSPACE_NAME_RE = WORKSPACE_NAME_RE
 from ciao.core_prompt import durable_memory_guide_path, unified_core
 from ciao.care_report import (
     GUIDE_PATH as CARE_GUIDE_PATH,
+    LEGACY_STEP_FILES as LEGACY_CARE_STEP_FILES,
     REPORT_RELATIVE_PATH as CARE_REPORT_PATH,
     STEP_FILES as CARE_STEP_FILES,
     UNSURE_RELATIVE_PATH as CARE_UNSURE_PATH,
@@ -2122,6 +2123,29 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    draft = {}
+    if "memory_capture_id" in body:
+        from ciao.memory_queue_intake import read_draft_evidence
+        from ciao.workspaces import WorkspaceRegistryConflict
+
+        capture_id = body["memory_capture_id"]
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project is not None else None
+        if (
+            not isinstance(capture_id, str) or re.fullmatch(r"[0-9a-f]{64}", capture_id) is None
+            or workspace is None or not project.is_auto or project.name != "General"
+            or any(key in body for key in ("helper", "model", "mode", "provider"))
+        ):
+            return JSONResponse({"error": "Invalid Memory Queue chat draft."}, status_code=400)
+        try:
+            await asyncio.to_thread(read_draft_evidence, config, workspace, capture_id)
+        except (OSError, ValueError, WorkspaceRegistryConflict):
+            return JSONResponse({"error": "Captured evidence is no longer available."}, status_code=409)
+        current = config.workspace(project.workspace)
+        if pcm.get_project(project_id) is not project or current is None or current.lifetime_id != workspace.lifetime_id:
+            return JSONResponse({"error": "The draft's workspace changed."}, status_code=409)
+        draft["_memory_draft"] = (workspace.lifetime_id, capture_id)
     helper = body.get("helper")
     if isinstance(helper, dict) and helper.get("kind") == "memory_pass":
         # A pass helper marks the chat as the engine's own housekeeping, and
@@ -2140,6 +2164,7 @@ async def create_project_chat(request: Request) -> JSONResponse:
             mode=body.get("mode"),
             provider=body.get("provider"),
             helper=helper,
+            **draft,
         )
     except MemoryProjectRefused as exc:
         # The Memory project is app-owned: it holds the engine's own memory
@@ -2148,7 +2173,12 @@ async def create_project_chat(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
-    return JSONResponse(chat.to_dict(local=True), status_code=201)
+    payload = chat.to_dict(local=True)
+    if draft:
+        from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER
+
+        payload["draft_prompt"] = QUEUE_DRAFT_STARTER
+    return JSONResponse(payload, status_code=201)
 
 
 # ── Chats ────────────────────────────────────────────────────────────────
@@ -2729,6 +2759,8 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
+        if getattr(chat, "memory_draft", None):
+            return JSONResponse({"error": "Use an attended send or Retry now for this Queue draft."}, status_code=409)
         if chat.failure_id != failure_id or not chat.session_id or not chat.last_error or chat.last_response_status != "error":
             return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if chat.retry_status == "pending":
@@ -2744,7 +2776,13 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
     elif action == "try_now":
-        stream = pcm.try_chat_retry_now(chat_id, **({"schedule_id": schedule_id} if schedule_id is not None else {}))
+        chat = pcm.get_chat(chat_id)
+        draft_intent = {"_confirmed_draft": True} if (
+            getattr(chat, "memory_draft", None) and body.get("action") == "try_now" and schedule_id is not None
+        ) else {}
+        stream = pcm.try_chat_retry_now(
+            chat_id, **({"schedule_id": schedule_id} if schedule_id is not None else {}), **draft_intent,
+        )
         chat = pcm.get_chat(chat_id)
         if chat is not None and stream is None and (schedule_id is not None or chat.retry_status == "pending"):
             return JSONResponse({"error": "retry not started"}, status_code=409)
@@ -2803,7 +2841,8 @@ async def chat_prompt(request: Request) -> JSONResponse:
             images.append(attachment)
 
     try:
-        pcm.start_stream(chat_id, prompt, images=images or None)
+        draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
+        pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
     except Exception as exc:
         logger.exception("Failed to start stream for %s", chat_id)
         return JSONResponse({"error": str(exc)}, status_code=500)
@@ -4622,7 +4661,7 @@ async def care_report(request: Request) -> JSONResponse:
     body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
     references = durable_memory_guide_path().parent / "references"
     for step in body["steps"]:
-        name = CARE_STEP_FILES.get(step["id"], "")
+        name = CARE_STEP_FILES.get(step["id"]) or LEGACY_CARE_STEP_FILES.get(step["id"], "")
         step["step_file"] = str(references / name) if name else ""
     # The item's own path is vault-relative (and confined by the parser); the
     # file viewer wants the workspace-relative one. The guide is found by the

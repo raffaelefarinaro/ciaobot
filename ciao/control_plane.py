@@ -112,7 +112,6 @@ from ciao.chat_actions import (
     check_agent_params,
     validate_params,
 )
-from ciao.web.chat_service import MEMORY_PASS_RESOLUTION_MAX
 from ciao.web.memory_pass import MemoryProjectRefused
 from ciao.web.transcript_service import _assemble_chat_messages
 from ciao.web.routes_webhooks import webhook_store
@@ -1231,160 +1230,11 @@ class CiaoControlPlane:
         source: str = "",
         request: str = "",
     ) -> dict[str, Any]:
-        """Record one reusable lesson directly in ``Workspace/Learnings.md``.
-
-        A person-typed turn or a trusted post-archive memory-pass turn only.
-        Other engine origins and helpers are refused even when their unattended
-        flag is absent. The text is flattened, redacted and bounded before
-        :func:`ciao.learnings_writer.append_learning` writes it. A sighting needs
-        a ``source`` or a ``request`` to count as evidence. A source-less first
-        filing keeps the append writer's behavior, but a no-op is reported as
-        such. At
-        :data:`ciao.learning_records.MAX_LEARNING_OBSERVATIONS` a new sighting is
-        refused (``evidence_full``) rather than folded in. A replayed sighting is
-        ``already_recorded``: nothing is written.
-
-        The check and the write run under the queue lock, so a held lock is a
-        retryable error and never an unlocked write.
-        """
-        from ciao import learning_records as lr
-        from ciao import learnings_writer
-        from ciao.file_kernel import QueueLockError, queue_lock
-        from ciao.redact import redact_text
-
-        if not self._memory_learning_turn(principal):
-            raise ControlPlaneError(
-                "unattended_forbidden",
-                "Recording a learning requires a person-typed turn or a post-archive memory pass.",
-            )
-        workspace = self._workspace(principal)
-        if source and (
-            len(source) > lr.MAX_LEARNING_SOURCE_CHARS
-            or not lr._IDENTIFIER_RE.fullmatch(source)
-        ):
-            raise ControlPlaneError("invalid_source", "source must be a plain identifier.")
-        if request and not lr.REQUEST_ID_RE.match(request):
-            raise ControlPlaneError("invalid_request", "request must be a plain request identifier.")
-        statement = redact_text(" ".join(text.split()))
-        if not statement:
-            raise ControlPlaneError("learning_text_empty", "The learning text is empty.")
-        if len(statement) > lr.MAX_LEARNING_CHARS:
-            raise ControlPlaneError(
-                "learning_too_long",
-                f"A learning is at most {lr.MAX_LEARNING_CHARS} characters; shorten it.",
-            )
-        refusal = lr.learning_text_refusal(statement)
-        if refusal:
-            raise ControlPlaneError(
-                "learning_text_refused", f"A learning cannot carry {refusal}."
-            )
-        vault_root = self._vault_root(principal)
-
-        observation = lr.LearningObservation(source=source, request=request)
-        wanted = lr.normalized_statement(statement)
-        try:
-            path = learnings_writer.validated_learnings_path(vault_root)
-            with queue_lock(path):
-                with learnings_writer._learning_workspace_fd(
-                    vault_root, create=True
-                ) as workspace_handle:
-                    assert workspace_handle is not None
-                    existing = learnings_writer.read_learning_file(
-                        vault_root,
-                        secure_destination=True,
-                        workspace_handle=workspace_handle,
-                    )
-                    document = lr.parse_learnings(existing, workspace=workspace)
-                    for entry in document.entries:
-                        record = entry.record
-                        if record is None or lr.normalized_statement(record.text) != wanted:
-                            continue
-                        if observation.identity is not None and any(
-                            seen.identity == observation.identity for seen in record.observations
-                        ):
-                            return _ok({"outcome": "none", "reason": "already_recorded"})
-                        if (
-                            observation.identity is not None
-                            and len(record.observations) >= lr.MAX_LEARNING_OBSERVATIONS
-                        ):
-                            return _ok({"outcome": "none", "reason": "evidence_full"})
-                    _, operation = learnings_writer.render_learning_append(
-                        existing,
-                        statement,
-                        workspace=workspace,
-                        source=source,
-                        request=request,
-                    )
-                    if operation == "none":
-                        reason = (
-                            "no_identity" if observation.identity is None else "already_recorded"
-                        )
-                        return _ok({"outcome": "none", "reason": reason})
-                    learnings_writer.append_learning(
-                        vault_root,
-                        statement,
-                        workspace=workspace,
-                        source=source,
-                        request=request,
-                        _secure_destination=True,
-                        _workspace_handle=workspace_handle,
-                    )
-        except learnings_writer.LearningPathError as exc:
-            message = (
-                "Learnings.md must stay inside the selected vault."
-                if exc.code == "learning_path_forbidden"
-                else (
-                    "Workspace changed while recording; retry the learning."
-                    if exc.code == "learning_path_changed"
-                    else (
-                        "The learning could not be published; retry."
-                        if exc.code == "learning_write_failed"
-                        else "Safe learning writes are unavailable on this platform."
-                    )
-                )
-            )
-            raise ControlPlaneError(
-                exc.code, message, retryable=exc.retryable
-            ) from exc
-        except QueueLockError as exc:
-            raise ControlPlaneError(
-                "learning_busy", f"learnings are busy; retry: {exc}", retryable=True
-            ) from exc
-        return _ok({"outcome": "recorded", "reason": ""})
-
-    def _memory_learning_turn(self, principal: AgentPrincipal) -> bool:
-        """Allow a person-typed turn or a validated archived-chat memory pass."""
-        if self._unattended_turn(principal):
-            return False
-        chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
-        if chat is None:
-            return True
-
-        current_turn = str(max(0, int(chat.user_turn_count) - 1))
-        origin = str(chat.user_turn_origin.get(current_turn) or "")
-        if origin not in self._PERSON_TURN_ORIGINS:
-            return False
-
-        from ciao.web.chat_service import _normalize_chat_helper
-
-        raw_helper = chat.helper if isinstance(chat.helper, dict) else {}
-        if not raw_helper:
-            return True
-        if raw_helper.get("kind") != "memory_pass":
-            return False
-        helper = _normalize_chat_helper(raw_helper)
-        if helper.get("kind") == "memory_pass":
-            if helper.get("source_kind") in {"task_completion", "project_closure"}:
-                # These are attended memory passes too, but their normalized,
-                # hashed task resolution or closure note is the source instead
-                # of an archived chat and transcript path.
-                return True
-            return bool(
-                helper.get("source_chat_id")
-                and helper.get("archive_path")
-                and helper.get("archive_policy") == "when_clean"
-            )
-        return False
+        """Refuse scripted calls to the retired Learnings writer."""
+        raise ControlPlaneError(
+            "learnings_retired",
+            "Learnings.md is history. Open Memory → Queue to draft a proposal from captured evidence.",
+        )
 
     # ---- related notes -------------------------------------------------
 
@@ -2939,8 +2789,8 @@ class CiaoControlPlane:
         ``complete`` is an ordinary status edit to ``done``, and the only route
         by which an agent caller reaches it: an agent must pass a non-empty
         ``reason`` (why the user says it is done), which is stored as the
-        completion's resolution, recorded as a ``complete`` decision and handed
-        to the learning pass. A ``move`` to ``done`` or a status edit by an agent
+        completion's resolution and recorded as a ``complete`` decision.
+        A ``move`` to ``done`` or a status edit by an agent
         is refused by the store (``completion_requires_user``). An agent is also
         refused a task linked to a live chat or attempt, including one ready for
         review: the user approves those on the board.
@@ -3028,10 +2878,6 @@ class CiaoControlPlane:
         if verb == "complete" and actor == "agent":
             self._record_task_decision(
                 workspace, kind="complete", task=task, actor=actor, reason=note
-            )
-        if verb == "complete" and (resolution or "").strip():
-            self._learn_from_task_completion(
-                workspace, task_id, relayed_by_agent=actor == "agent"
             )
         return task
 
@@ -3144,109 +2990,28 @@ class CiaoControlPlane:
             attempt_id=attempt.attempt_id,
             attempt_state=attempt.state,
         )
-        self._learn_from_approved(
-            workspace,
-            attempt,
-            document.record.title,
-            _latest_completion(done.body),
-            task_path=done.relative_path,
-        )
+        self._archive_approved_task_chat(attempt)
         return self._task_with_attempt(workspace, done, include_body=True)
 
-    def _learn_from_approved(
-        self,
-        workspace: str,
-        attempt: TaskAttempt,
-        title: str,
-        completion: Completion | None,
-        task_path: str = "",
-    ) -> None:
-        """Archive an approved task's chat and run a procedure-focused memory pass.
-
-        The user approving a delegated result says this conversation is how that
-        kind of work is done correctly (#1069). Archiving it runs the ordinary
-        memory pass with an ``approved_task`` focus: the pass extracts the
-        procedure and files skill-edit suggestions as proposal files, and facts as
-        usual — written directly when durable and supported, with admitted decisions
-        or conflicts on the Unsure list. Archiving is the natural
-        end of an approved task's chat, and the attempt is already released, so
-        the archive hook leaves the task alone.
-
-        Scheduled on the engine's loop, never awaited: an approval must not wait
-        on a transcript render, and nothing here may fail the approval. The
-        ``/complete`` route runs the approval in a worker thread
-        (``asyncio.to_thread``), where there is no running loop, so the work is
-        handed to the loop this plane was built on — the same one
-        ``tasks_changed`` is published on. Without one (a test calling the
-        service outside any loop) it does nothing.
-
-        ``completion`` is the task's latest completion record (#1154). Its
-        resolution rides in the focus as the user's own words, separate from the
-        agent's summary, and empty when the approval saved none.
-        """
-        resolution = completion.resolution if completion is not None else ""
-        if len(resolution) > MEMORY_PASS_RESOLUTION_MAX:
-            # Dropped, not sliced: a cut resolution would reach the pass as the
-            # user's words. The pass still runs on the transcript.
-            logger.warning(
-                "Resolution for task %r is %d characters, over the %d limit; "
-                "the approved-task pass runs without it",
-                title,
-                len(resolution),
-                MEMORY_PASS_RESOLUTION_MAX,
-            )
-            resolution = ""
-        focus = {
-            "focus": "approved_task",
-            "task_title": title,
-            "task_summary": attempt.summary,
-            "completion_id": completion.id if completion is not None else "",
-            "completed_at": (
-                completion.completed_at.isoformat() if completion is not None else ""
-            ),
-            "user_resolution": resolution,
-            "task_path": task_path,
-        }
-
+    def _archive_approved_task_chat(self, attempt: TaskAttempt) -> None:
+        """Archive a newly approved task's chat; never reread an existing archive."""
         async def _run() -> None:
             try:
                 chat = self.pcm.get_chat(attempt.chat_id)
-                if chat is None:
+                if chat is None or chat.archived:
                     return
-                project = self.pcm.get_project(str(getattr(chat, "project_id", "") or ""))
-                if getattr(chat, "archived", False):
-                    archive_path = str(getattr(chat, "archive_path", "") or "")
-                    if archive_path:
-                        path = Path(archive_path)
-                        if not path.is_absolute():
-                            path = Path(self.config.workspace_root) / path
-                        # The capture lands before the pass it describes, off the
-                        # loop (the vault may be a stalled mount), and is best-effort.
-                        await asyncio.to_thread(
-                            self.pcm.capture_for_enqueue,
-                            attempt.chat_id,
-                            path,
-                            int(getattr(chat, "user_turn_count", 0) or 0),
-                            workspace,
-                            focus,
-                        )
-                        self.pcm.enqueue_memory_pass(
-                            chat, project, path,
-                            project.vault_doc_path if project is not None and not project.is_auto else "",
-                            focus,
-                        )
-                    return
+                project = self.pcm.get_project(chat.project_id)
                 outcome = await self.pcm.archive_chat(attempt.chat_id)
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(
-                        attempt.chat_id, outcome, chat, project, focus
+                        attempt.chat_id, outcome, chat, project
                     )
             except Exception:  # noqa: BLE001 — the approval already succeeded
                 logger.exception(
-                    "tasks: could not learn from the approved task in chat %s", attempt.chat_id
+                    "tasks: could not archive the approved task's chat %s", attempt.chat_id
                 )
 
-        self._run_on_engine_loop(f"task-learn-{attempt.attempt_id[:8]}", _run)
+        self._run_on_engine_loop(f"task-archive-{attempt.attempt_id[:8]}", _run)
 
     def _run_on_engine_loop(
         self, name: str, run: Callable[[], Coroutine[Any, Any, None]]
@@ -3278,89 +3043,25 @@ class CiaoControlPlane:
         except RuntimeError:
             logger.warning("tasks: the loop closed before %s could run", name)
 
-    def _learn_from_task_completion(
-        self, workspace: str, task_id: str, *, relayed_by_agent: bool = False
-    ) -> None:
-        """Queue a learning pass for the resolution a manual completion saved (#1154).
-
-        ``relayed_by_agent`` marks a resolution an agent recorded on the user's
-        behalf: the pass is told it is unverified.
-
-        Runs after the completion is written, so nothing here can undo Done: a
-        read failure, a refused resolution or a queue failure is logged and the
-        completion stands. The enqueue itself runs on the engine loop, because
-        starting the pass's turn needs one.
-        """
-        try:
-            document = self._task_call(workspace, lambda store: store.get(task_id))
-            latest = _latest_completion(document.body)
-        except Exception:  # noqa: BLE001 — the completion already stands
-            logger.exception("tasks: could not read task %s to learn from it", task_id)
-            return
-        if latest is None:
-            return
-        task_path = document.relative_path
-
-        async def _queue() -> None:
-            try:
-                self._enqueue_task_resolution(
-                    workspace, task_path, latest, relayed_by_agent=relayed_by_agent
-                )
-            except Exception:  # noqa: BLE001 — the completion already stands
-                logger.exception(
-                    "tasks: could not queue a learning pass for task %s", task_id
-                )
-
-        self._run_on_engine_loop(f"task-resolution-{task_id[:8]}", _queue)
-
-    def _enqueue_task_resolution(
-        self,
-        workspace: str,
-        task_path: str,
-        completion: Completion,
-        *,
-        relayed_by_agent: bool = False,
-    ) -> str | None:
-        """Hand one saved resolution to the memory pass queue (#1154)."""
-        queued: str | None = self.pcm.enqueue_task_completion(
-            workspace=workspace,
-            task_path=task_path,
-            completion_id=completion.id,
-            resolution=completion.resolution,
-            completed_at=completion.completed_at.isoformat(),
-            relayed_by_agent=relayed_by_agent,
-        )
-        return queued
-
     async def workspace_task_resolution_review(
         self, workspace: str, task_id: str, *, expected_revision: str
     ) -> dict[str, Any]:
-        """Queue a learning pass for a task's saved resolution, on request (#1154).
-
-        Editing a resolution never queues a pass by itself. This is the explicit
-        ask, and it answers from the queue: the same text on the same completion
-        returns the pass already queued rather than extracting it twice. Runs on
-        the engine loop, so a queue failure reaches the caller instead of being
-        logged; a refused resolution raises ``invalid_task``.
-        """
+        """Direct explicit review to the Queue without recapturing a saved task."""
         clean = str(task_id or "").strip()
-        task_path, latest = await asyncio.to_thread(
+        latest = await asyncio.to_thread(
             self._resolution_to_review, workspace, clean, str(expected_revision or "")
         )
-        try:
-            chat_id = self._enqueue_task_resolution(workspace, task_path, latest)
-        except ValueError as exc:
-            raise ControlPlaneError("invalid_task", str(exc)) from exc
         return {
-            "queued": chat_id is not None,
+            "queued": False,
             "completion_id": latest.id,
-            "memory_chat_id": chat_id or "",
+            "memory_chat_id": "",
+            "reason": "Open Memory → Queue to draft a proposal from captured evidence.",
         }
 
     def _resolution_to_review(
         self, workspace: str, task_id: str, expected_revision: str
-    ) -> tuple[str, Completion]:
-        """The task's path and latest completion, once the caller's read is current."""
+    ) -> Completion:
+        """The latest completion, once the caller's read is current."""
         document = self._task_call(workspace, lambda store: store.get(task_id))
         if document.revision != expected_revision:
             raise ControlPlaneError(
@@ -3370,7 +3071,7 @@ class CiaoControlPlane:
         latest = _latest_completion(document.body)
         if latest is None or not latest.resolution.strip():
             raise ControlPlaneError("invalid_task", "nothing to review: no resolution is saved.")
-        return document.relative_path, latest
+        return latest
 
     def _relink_after_refusal(
         self,

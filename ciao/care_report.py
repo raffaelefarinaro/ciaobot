@@ -42,20 +42,23 @@ MAX_FIELD_CHARS = 600
 MAX_PATH_CHARS = 240
 MAX_SECTION_CHARS = 80
 
-# The step files the care prompt dispatches (ciao/stock/schedules.json, step 2),
-# under the durable-memory procedures' `references/` folder. A test keeps this
-# map equal to the prompt's own list.
+# The step files dispatched by the current Care prompt (stock/schedules.json).
 STEP_FILES: dict[str, str] = {
     "unsure": "curation-pass-1-unsure.md",
-    "drain": "drain-legacy-queues.md",
-    "second-look": "curation-pass-8-second-look.md",
-    "closed-tasks": "curation-pass-9-closed-tasks.md",
     "regions": "curation-pass-2-regions.md",
-    "learnings": "curation-pass-4-learnings.md",
     "stale": "curation-pass-3-stale-notes.md",
     "guide-review": "curation-pass-7-guide-body.md",
     "rules": "curation-pass-7b-decision-rules.md",
     "hygiene": "curation-pass-6-hygiene.md",
+}
+
+# Read-only links for reports already on disk. The current prompt never
+# dispatches these steps.
+LEGACY_STEP_FILES: dict[str, str] = {
+    "drain": "drain-legacy-queues.md",
+    "second-look": "curation-pass-8-second-look.md",
+    "closed-tasks": "curation-pass-9-closed-tasks.md",
+    "learnings": "curation-pass-4-learnings.md",
 }
 
 _STEP_LINE = re.compile(r"^\s*[-*]\s+\[([ xX!])\]\s+([A-Za-z0-9][A-Za-z0-9_-]{0,63})\s*:\s*(.*)$")

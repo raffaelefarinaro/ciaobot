@@ -651,11 +651,13 @@ class ScheduleDispatcher:
         sched_id = getattr(entry, "schedule_id", "") or ""
         sched_title = (getattr(entry, "title", "") or "").strip()
 
-        def _stamp(chat: ChatInfo) -> None:
+        def _stamp(chat: ChatInfo, *, fresh: bool = False) -> None:
             # Record the schedule backlink so the PWA can show a
             # "triggered by schedule X" banner that survives later runs.
             chat.schedule_id = sched_id
             chat.schedule_title = sched_title
+            if fresh and entry.scope == "system" and schedule_support.is_care_schedule_id(sched_id):
+                chat.queue_care = True
 
         if web_project_id:
             project = self._host._projects.get(web_project_id)
@@ -692,7 +694,7 @@ class ScheduleDispatcher:
                 mode=mode,
                 provider=provider or None,
             )
-            _stamp(chat)
+            _stamp(chat, fresh=True)
             self._supersede_earlier_runs(chat)
             self._host._save()
             return chat.chat_id
@@ -764,7 +766,7 @@ class ScheduleDispatcher:
                 mode=mode,
                 provider=provider or None,
             )
-            _stamp(chat)
+            _stamp(chat, fresh=True)
             self._supersede_earlier_runs(chat)
             self._host._save()
             return chat.chat_id

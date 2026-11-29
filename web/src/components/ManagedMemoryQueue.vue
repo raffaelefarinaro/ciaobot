@@ -3,7 +3,7 @@
     <header class="managed-queue-header">
       <div>
         <h2 id="managed-queue-heading">Memory proposals</h2>
-        <p>Draft a proposal from recent activity, then decide whether to keep it for later application.</p>
+        <p>Draft a proposal from recent activity yourself or with Ciaobot in a chat.</p>
       </div>
       <button type="button" class="btn-small" :disabled="busy" @click="refresh()">Refresh</button>
     </header>
@@ -65,6 +65,7 @@
         </form>
         <div v-else class="managed-queue-actions">
           <button type="button" class="btn-small" :disabled="busy" @click="startDraft(capture)">Draft proposal</button>
+          <button type="button" class="btn-small" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
           <button type="button" class="btn-small" :disabled="busy" @click="discard(capture)">Discard evidence</button>
         </div>
       </details>
@@ -175,6 +176,29 @@ async function submit(change: Change, success: string) {
 function startDraft(capture: Capture) {
   draftId.value = capture.id
   draft.value = capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
+}
+
+async function draftInChat(capture: Capture) {
+  if (busy.value || !store.workspaceScopeReady || page.value?.workspace !== store.activeWorkspace) return
+  const workspace = store.activeWorkspace
+  const current = generation
+  const project = store.generalProject(workspace)
+  if (!project) {
+    error.value = 'No General project is available in this workspace.'
+    return
+  }
+  const shouldOpen = () => current === generation && store.workspaceScopeReady && store.activeWorkspace === workspace
+  busy.value = true
+  error.value = ''
+  try {
+    await store.createChat(project.project_id, 'Draft a memory proposal', undefined, undefined, {
+      requireNew: true, shouldOpen, memoryCaptureId: capture.id,
+    })
+  } catch (failure) {
+    if (shouldOpen()) error.value = failure instanceof Error ? failure.message : 'Could not open the chat draft.'
+  } finally {
+    if (current === generation) busy.value = false
+  }
 }
 
 function stage(capture: Capture) {

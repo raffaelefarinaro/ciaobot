@@ -1,5 +1,7 @@
 # Step closed-tasks: learn from tasks finished without a memory pass
 
+**Retired. Do not run this procedure.** If an older Care prompt calls this step, return `blocked: retired procedure` without any scan or write. The former procedure below is historical.
+
 A memory pass reads a finished task only when the completion carried a note, or when the task was worked in a chat (that chat's archive pass reads it). A task closed with a blank note and no chat is read by nobody else. This step reads those tasks and files what they show.
 
 ## Inputs

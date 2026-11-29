@@ -43,6 +43,7 @@ def _bare_manager() -> ProjectChatManager:
     manager._held_stop_notes = {}
     manager.schedule_store = None
     manager._broker = ChatStreamBroker()
+    manager._chats = {}
     manager._retry_generations = {}
     manager._restart_draining = False
     manager._events = EventsHub()

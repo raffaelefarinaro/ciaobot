@@ -347,11 +347,13 @@ def test_care_preflight_checks_every_command_the_care_run_uses() -> None:
     assert 'grep -q -- $f || echo "missing: $f"' in snippet
     for flag, command in (
         ("--with-vault", "memory-audit"), ("--write", "vault-index"), ("--json", "decisions-digest"),
-        ("--completed-since", "task list"),
     ):
         assert f"has {flag} {command}" in snippet, flag
     steps = [p.read_text(encoding="utf-8") for p in sorted((root / "references").glob("*.md"))]
-    text = "\n".join([prompt, *(s for s in steps if s.startswith("# Step "))])
+    text = "\n".join([
+        prompt,
+        *(s for s in steps if s.startswith("# Step ") and "Retired. Do not run this procedure." not in s),
+    ])
     named = {
         (first, second) if (first, second) in leaves else (first,)
         for first, second in re.findall(r"`ciao ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?", text)

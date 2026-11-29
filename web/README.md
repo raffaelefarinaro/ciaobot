@@ -30,13 +30,17 @@ without moving clusters or refitting the camera. Opening a local file in the
 Memory Map returns from List to Graph and focuses its node.
 
 Memory · Queue (`/memory/queue?section=managed`, **Captured activity**) lists managed proposals
-and recent captured activity. Drafting a statement
-stages a proposal linked to its evidence ID. Discard evidence removes the
+and recent captured activity. **Draft in chat** opens an unsent draft in
+General in the evidence's workspace, using its existing provider. The engine
+attaches the evidence when you send; the editable composer contains only the
+request. Review the
+reply and use **Draft proposal** to stage a statement linked to its evidence
+ID. Discard evidence removes the
 unstaged Queue copy. Proposals are grouped by source and retain their review
 outcome. Approving records a review decision. On the device running Ciaobot,
 a separate confirmation creates one new note from the approved text. Changes and Usage show committed
-user-confirmed notes. Automatic extraction has no production transport; this
-Queue does not replace or extend the existing memory-pass write path.
+user-confirmed notes. Automatic model drafting is unavailable; the legacy
+direct-writing pass has been retired.
 
 The file viewer is Vue-first. Text, Markdown, CSV, PDF/PPTX (via a binary preview), and HTML artifacts all render through native Vue components (`HtmlArtifactViewer.vue`, `CsvViewer.vue`, plus text/iframe previews). Diagrams live inside HTML artifacts as inline SVG; `.excalidraw` is no longer a viewer type. History and Diff operate on the raw file snapshots.
 

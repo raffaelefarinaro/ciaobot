@@ -777,6 +777,8 @@ class ChatStream:
         "background",
         "foreground_origin",
         "archive_prompt_parts",
+        "include_memory_draft",
+        "exclude_queue_starter",
         "care_dispatch_token",
         "admitted_turn",
         "execution",
@@ -842,6 +844,8 @@ class ChatStream:
         # prompts, including mixed-origin sends whose public echo is untagged.
         self.foreground_origin = ""
         self.archive_prompt_parts: PromptParts = ()
+        self.include_memory_draft = False
+        self.exclude_queue_starter = False
         # Set only on new admission. A reused broker stream cannot take credit
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None

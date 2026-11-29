@@ -601,13 +601,7 @@ async def task_complete(request: Request) -> JSONResponse:
 
 
 async def task_resolution_review(request: Request) -> JSONResponse:
-    """Ask for a learning pass over one task's saved resolution (#1154).
-
-    An edit to a resolution never queues a pass; this route is the explicit ask.
-    The same text on the same completion is not extracted twice. A resolution
-    holding the closing fence token is refused with a 400, and a task with no
-    resolution to review is a 400 too.
-    """
+    """Check the saved resolution and direct the reader to the Memory Queue."""
     plane = _control_plane(request)
     if plane is None:
         return _unavailable()

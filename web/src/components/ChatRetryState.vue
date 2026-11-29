@@ -23,6 +23,7 @@ const props = defineProps<{
 defineEmits<{ (e: 'continue'): void; (e: 'try-now'): void; (e: 'stop'): void; (e: 'fix'): void }>()
 
 const title = computed(() => {
+  if (props.retry.manual_only) return 'Waiting for you to retry this draft'
   if (isProviderAuthError(props.retry.last_error)) return 'Signed out — retrying this turn'
   if (props.retry.kind === 'quota') return 'Retrying this turn'
   const seconds = props.retry.interval_seconds || 0
@@ -48,7 +49,7 @@ const nextTry = computed(() => {
     </div>
     <div class="retry-state-actions">
       <button v-if="retry.mode === 'continue_recovery'" type="button" class="btn-small" :disabled="streaming || !recoveryReady" @click="$emit('continue')">Continue with...</button>
-      <button type="button" class="btn-small" :disabled="streaming || (retry.mode === 'continue_recovery' ? !recoveryReady : !retry.schedule_id)" @click="$emit('try-now')">{{ retry.mode === 'continue_recovery' ? 'Try now' : 'Run scheduled prompt' }}</button>
+      <button type="button" class="btn-small" :disabled="streaming || (retry.mode === 'continue_recovery' ? !recoveryReady : !retry.schedule_id)" @click="$emit('try-now')">{{ retry.manual_only ? 'Retry now' : retry.mode === 'continue_recovery' ? 'Try now' : 'Run scheduled prompt' }}</button>
       <button type="button" class="btn-small" :disabled="retry.mode !== 'continue_recovery' && !retry.schedule_id" @click="$emit('stop')">Stop trying</button>
       <button v-if="canFix" type="button" class="retry-state-fix" @click="$emit('fix')">Fix this error</button>
     </div>

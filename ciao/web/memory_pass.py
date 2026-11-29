@@ -1,17 +1,14 @@
 """The end-of-conversation memory pass as a normal Ciaobot chat.
 
-The #594 experiment measured a full chat session against the one-shot insights
-extraction on 50 real conversations, and the chat won, so the pass is now an
-attended ``bypass`` chat in a per-workspace system project called ``Memory``:
+The #594 experiment measured a full chat session against one-shot insights
+extraction on 50 real conversations. The former pass was an attended
+``bypass`` chat in a per-workspace system project called ``Memory``:
 one running pass per workspace, FIFO, auto-archived when it ends cleanly, left
 open for the owner when it does not, and silent on every notification surface,
 including when it is blocked.
 
-Everything here was inert until ``MEMORY_PASS_CHATS`` was flipped, and is live
-now. The archive pipeline reads that module attribute — never a
-``from … import`` copy, so tests can monkeypatch it — both to suppress the
-one-shot insights / project-doc stages and to enqueue the pass
-chat.
+This is the legacy lifecycle. New source events go to the managed Queue;
+startup, the pump and new turns leave the old pass chats read-only.
 
 The Memory project holds those passes and nothing else. The pass predicate
 falls back on the project kind — a chat there is silenced whatever its helper
@@ -24,9 +21,6 @@ fork or a continuation of a pass in the workspace's General project instead.
 The project id is derived from a vault folder that is never written to disk, so
 auto-discovery cannot claim the project, the name is free to be localised, and
 the id stays stable across a registry rebuild.
-
-Lessons are recorded directly with ``ciao memory learn``; the care run routes a
-learning that recurs to a proposal file for a person.
 """
 
 from __future__ import annotations
@@ -50,8 +44,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
-# Every reader must go through this module attribute so the flip is a single edit.
-MEMORY_PASS_CHATS = True
+# Legacy pass chats remain readable. Neither restart nor a user turn may run
+# their direct-writing prompts again.
+MEMORY_PASS_CHATS = False
 _PUMP_RETRY_SECONDS = 30
 
 MEMORY_PROJECT_NAME = "Memory"
@@ -395,6 +390,10 @@ class MemoryPassCoordinator:
         self._pump_retry_handles: dict[str, asyncio.TimerHandle] = {}
         self._closed = False
 
+    @property
+    def dispatch_enabled(self) -> bool:
+        return MEMORY_PASS_CHATS
+
     def close(self) -> None:
         """Stop deferred admission without changing the persisted queue."""
         self._closed = True
@@ -681,7 +680,7 @@ class MemoryPassCoordinator:
     def pump(self, workspace: str) -> None:
         """Start the oldest queued pass in *workspace*, if nothing is running."""
         host = self._host
-        if self._closed:
+        if self._closed or not self.dispatch_enabled:
             return
         passes = self._passes_in(workspace)
         queued: list[ChatInfo] = []
@@ -727,6 +726,10 @@ class MemoryPassCoordinator:
         the pump for the same vault. Other states are left untouched.
         """
         helper = self._helper(chat)
+        if not self.dispatch_enabled and (
+            allow_queued or is_memory_pass_chat(chat, self._host._projects.get(chat.project_id))
+        ):
+            raise ValueError("Legacy memory passes are read-only. Open Memory → Queue to review captured evidence.")
         if allow_queued and (
             chat.archived or helper.get("kind") != MEMORY_PASS_KIND
             or helper.get("state") != "queued"
@@ -761,6 +764,8 @@ class MemoryPassCoordinator:
 
     async def on_turn_finished(self, chat_id: str) -> bool:
         """Settle one memory pass whose turn ended. True when it archived."""
+        if not self.dispatch_enabled:
+            return False
         host = self._host
         chat = host._chats.get(chat_id)
         if chat is None or chat.archived:
@@ -802,6 +807,8 @@ class MemoryPassCoordinator:
         and archiving, so resume finishes the archive. The queue is otherwise
         untouched and pumped again.
         """
+        if not self.dispatch_enabled:
+            return
         workspaces: set[str] = set()
         finished: list[ChatInfo] = []
         for chat in list(self._host._chats.values()):

@@ -189,7 +189,8 @@ def test_cli_skill_example_is_not_an_entry_argv_fact() -> None:
     cli = _stock("skills", "ciao-cli", "reference.md")
     assert 'ciao memory update --region memory --action add --entry "Prefers terse' not in cli
     assert "memory-proposal-add" not in cli
-    assert "ciao memory learn --text-file lesson.txt" in cli
+    assert "ciao memory learn --text-file" not in cli
+    assert "use **Memory → Queue** to draft a reusable lesson from captured evidence" in cli
     caps = _capabilities()
     assert "`ciao memory update --region {memory,profile} --action {add,replace,remove}`" not in caps
 
