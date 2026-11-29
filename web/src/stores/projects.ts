@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowRef, computed, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
 import {
   parseImageUploadResults,
@@ -4926,6 +4926,7 @@ export const useProjectStore = defineStore('projects', () => {
   // Bumped when another tab or device archived or restored a workspace, so
   // views holding their own copy of the registry (Settings) refetch it too.
   const workspaceRegistryRevision = ref(0)
+  const workspaceRegistryEvent = shallowRef<Extract<EventsWsMessage, { type: 'workspaces_changed' }>>()
   let workspacesRefetchTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleWorkspacesRefetch(): void {
     if (workspacesRefetchTimer !== null) return
@@ -5331,6 +5332,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       case 'workspaces_changed': {
         invalidateWorkspaceRegistry()
+        workspaceRegistryEvent.value = msg
         // A workspace was archived, restored, renamed or reordered in another tab or
         // device. Refetch the registry so the sidebar and pickers stop
         // offering it (or show it again) without a reload. A rename also
@@ -7285,7 +7287,7 @@ export const useProjectStore = defineStore('projects', () => {
     sendQueuedNow,
     fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
-    workspaceRegistryRevision, refreshWorkspaceRegistry,
+    workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,

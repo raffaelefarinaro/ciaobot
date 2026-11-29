@@ -1383,6 +1383,21 @@ def test_reorder_workspaces_publishes_workspaces_changed(tmp_path):
     assert pcm.events.published == [{"type": "workspaces_changed"}]
 
 
+def test_shared_registration_changes_publish_workspace_event(tmp_path):
+    client, _, pcm = _client(tmp_path)
+    pcm.events = _ReorderEvents()
+    folder = _away(tmp_path) / "notes"
+    folder.mkdir(parents=True)
+    link = {"path": str(folder), "kind": "folder"}
+    url = "/api/workspaces/personal"
+    for links in ([link], [{**link, "enabled": False}], []):
+        assert client.patch(url, json={"shared_brains": links}).status_code == 200
+    assert client.patch(url, json={"shared_brains": []}).status_code == 200
+    assert pcm.events.published == [
+        {"type": "workspaces_changed", "workspace": "personal"}
+    ] * 3
+
+
 def test_rename_keeps_position_after_reorder(tmp_path):
     client, config, _pcm = _reorder_client(tmp_path)
     pcm = _RenamePCM()

@@ -320,7 +320,9 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   const visibleEdgeCount = computed(
     () => edges.value.filter(e => visibleIds.value.has(e.source) && visibleIds.value.has(e.target)).length,
   )
-  const orphanCount = computed(() => visibleNodes.value.filter(n => n.degree === 0).length)
+  const mapUnlinkedCount = computed(() =>
+    [...nodes.value, ...sharedMapNodes.value].filter(n => mapDegreeOf(n) === 0).length,
+  )
   const mostConnected = computed(() =>
     [...visibleNodes.value].sort((a, b) => b.degree - a.degree).slice(0, 6).filter(n => n.degree > 0),
   )
@@ -331,7 +333,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    */
   const orphanNotes = computed(() =>
     nodes.value
-      .filter(n => n.degree === 0 && activeCats.has(catKeyFor(n)))
+      .filter(n => mapDegreeOf(n) === 0 && activeCats.has(catKeyFor(n)))
       .sort((a, b) => b.mtime - a.mtime),
   )
   /**
@@ -691,7 +693,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     nodes, edges, loading, loadError, search, activeCats, selectedId, focusSignal, loadedWorkspace,
     pendingFocus,
     hideOrphans, orphanFilter, view, mapView, section, setSection,
-    nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, orphanCount,
+    nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, mapUnlinkedCount,
     mostConnected, selectedNode, visibleSharedNodes, setSharedMapNodes, mapDegreeOf,
     orphanNotes, recentNotes, staleNotes, entryStaleNotes, ageLabelOf,
     neighborsOf, loadGraph, toggleCategory, isolateCategory, resetCategories,

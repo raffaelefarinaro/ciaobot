@@ -122,6 +122,7 @@ export interface SharedBrainLink {
   path: string
   identity: string
   kind?: 'git' | 'folder'
+  enabled?: boolean
 }
 
 /** The last update attempt for a brain, as `ciao/shared_brain.py` records it. */
@@ -669,7 +670,7 @@ export type EventsWsMessage =
   // A workspace was archived, restored or renamed (here or on another
   // device). Only a rename carries `from`/`to`; the client refetches
   // /api/workspaces either way.
-  | { type: 'workspaces_changed'; from?: string; to?: string }
+  | { type: 'workspaces_changed'; from?: string; to?: string; workspace?: string }
   | { type: 'server_restarting'; message?: string }
   | { type: 'server_restart_cancelled' }
   | { type: 'auth_required'; message?: string }

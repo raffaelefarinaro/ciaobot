@@ -17,7 +17,7 @@ import { nextTick } from 'vue'
 import MemoryMapView from '../MemoryMapView.vue'
 import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
-import { fitCameraFor } from '../../lib/graphLayout'
+import { fitCameraFor, stepSimulation } from '../../lib/graphLayout'
 
 const apiGet = vi.hoisted(() => vi.fn())
 const apiPost = vi.hoisted(() => vi.fn())
@@ -30,7 +30,7 @@ vi.mock('../../lib/api', () => ({
 // view asked it to frame.
 vi.mock('../../lib/graphLayout', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/graphLayout')>()
-  return { ...actual, fitCameraFor: vi.fn(actual.fitCameraFor) }
+  return { ...actual, fitCameraFor: vi.fn(actual.fitCameraFor), stepSimulation: vi.fn(actual.stepSimulation) }
 })
 
 const Stub = { template: '<div />' }
@@ -139,7 +139,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     const wrapper = await mountView()
     await flushPromises()
     expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
-    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=personal')
+    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=personal', expect.any(AbortSignal))
     expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Graph', 'List'])
     expect(wrapper.find('.mm-brain-notice').exists()).toBe(false)
     wrapper.unmount()
@@ -220,9 +220,131 @@ describe('MemoryMapView keyboard and touch access', () => {
     await flushPromises()
     finishPersonal(sharedPayload())
     await flushPromises()
-    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=other')
+    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=other', expect.any(AbortSignal))
     expect(wrapper.get('.mm-canvas-note').text()).not.toContain('Note citation')
     expect(useMemoryMapStore().visibleSharedNodes).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('drops shared notes on a workspace event and ignores a superseded same-workspace scan', async () => {
+    const store = useProjectStore()
+    const registration = { name: 'Studio', path: '/synthetic/studio', identity: 'studio', kind: 'folder' as const, enabled: true }
+    store.workspaces[0].shared_brains = [registration]
+    let socket!: { onmessage: (event: { data: string }) => void }
+    vi.stubGlobal('WebSocket', class {
+      readyState = 0
+      constructor() { socket = this as unknown as typeof socket }
+      close() {}
+    })
+    let registry = store.workspaces[0]
+    let finishOld!: (value: ReturnType<typeof sharedPayload>) => void
+    let oldSignal: AbortSignal | undefined
+    let scans = 0
+    apiGet.mockImplementation(async (url: string, signal?: AbortSignal) => {
+      if (url === '/api/workspaces') return { workspaces: [registry], active: 'personal' }
+      if (url === '/api/projects') return []
+      if (!url.includes('shared-brain-graph')) return graphPayload()
+      scans++
+      if (scans === 1) return sharedPayload()
+      if (scans === 3) {
+        oldSignal = signal
+        return new Promise(resolve => { finishOld = resolve })
+      }
+      return { ...sharedPayload(), brains: [], citations: [], connections: [] }
+    })
+    const { wrapper } = await mountList()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(true)
+    store.connectEventsWs()
+
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'elsewhere' }) })
+    await nextTick()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(true)
+    expect(scans).toBe(1)
+    registry = { ...registry, shared_brains: [] }
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'personal' }) })
+    await nextTick()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+    expect(scans).toBe(1)
+    await vi.waitFor(() => expect(scans).toBe(2))
+
+    // A same-workspace reconfiguration updates the registry projection.
+    registry = { ...registry, shared_brains: [{ ...registration, enabled: false }] }
+    store.workspaces = [registry]
+    await flushPromises()
+    expect(scans).toBe(3)
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+
+    // Another client unlinks it. Invalidate on the event, ahead of the
+    // debounced registry response, even though the workspace name is unchanged.
+    registry = { ...registry, shared_brains: [] }
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed' }) })
+    expect(oldSignal?.aborted).toBe(true)
+    finishOld(sharedPayload())
+    await flushPromises()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(scans).toBe(4))
+    expect(wrapper.text()).not.toContain('Loading shared brains')
+    wrapper.unmount()
+  })
+
+  it('counts citation-only local and shared notes as linked and counts only real orphans', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) return sharedPayload()
+      const { nodes } = graphPayload()
+      return { nodes: nodes.map(node => ({ ...node, degree: 0 })), edges: [] }
+    })
+    const { wrapper } = await mountList()
+    const stats = wrapper.get('.mm-toolbar-stats')
+    expect(stats.text()).toContain('5 notes')
+    expect(stats.text()).toContain('2 links')
+    expect(stats.text()).toContain('2 unlinked')
+    const ids = () => wrapper.findAll('.mm-title-btn').map(button => button.attributes('data-mm-return')).sort()
+    const filter = wrapper.get<HTMLSelectElement>('#mm-orphan-filter')
+    await filter.setValue('hide')
+    expect(ids()).toEqual(['a', 'research-note', 'studio-note'])
+    expect(stats.text()).toContain('3 notes')
+    expect(stats.text()).toContain('2 unlinked')
+    await filter.setValue('only')
+    expect(ids()).toEqual(['archive-note', 'b'])
+    wrapper.unmount()
+  })
+
+  it('repaints filters without moving settled clusters or running physics again', async () => {
+    apiGet.mockImplementation(async (url: string) => url.includes('shared-brain-graph') ? sharedPayload() : graphPayload())
+    let frame: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1 }))
+    const runFrame = () => {
+      const callback = frame
+      frame = undefined
+      callback?.(performance.now())
+    }
+    const { wrapper, mm } = await mountGraph()
+    const layout = vi.mocked(stepSimulation)
+    runFrame()
+    expect(layout).toHaveBeenCalled()
+    // Settle the current run before changing filters.
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => Number.MAX_SAFE_INTEGER)
+    for (let n = 0; n < 120; n++) runFrame()
+    now.mockRestore()
+    expect(frame).toBeUndefined()
+    layout.mockClear()
+    vi.mocked(fitCameraFor).mockClear()
+    for (const search of ['same', 'same title', '']) {
+      mm.search = search
+      await nextTick()
+      runFrame()
+    }
+    mm.toggleCategory('reference')
+    await nextTick()
+    runFrame()
+    await wrapper.get<HTMLSelectElement>('#mm-orphan-filter').setValue('only')
+    runFrame()
+    expect(layout.mock.calls.length).toBe(0)
+    expect(fitCameraFor).not.toHaveBeenCalled()
+    mm.edges = []
+    await nextTick()
+    runFrame()
+    expect(layout).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -978,7 +1100,7 @@ describe('MemoryMapView stale notes', () => {
     wrapper.unmount()
   })
 
-  it('re-frames the camera on the unchecked notes when the filter turns on and off', async () => {
+  it('keeps the camera framing when the unchecked filter turns on and off', async () => {
     const wrapper = await mountView('/memory/map')
     await flushPromises()
     await nextTick()
@@ -989,12 +1111,12 @@ describe('MemoryMapView stale notes', () => {
     fit.mockClear()
     await wrapper.get('button.mm-toolbar-stale').trigger('click')
     await flushPromises()
-    expect(framed()).toEqual(['old', 'untouched'])
+    expect(fit).not.toHaveBeenCalled()
 
     fit.mockClear()
     await wrapper.get('button.mm-toolbar-stale').trigger('click')
     await flushPromises()
-    expect(framed()).toEqual(['fresh', 'old', 'untouched'])
+    expect(fit).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

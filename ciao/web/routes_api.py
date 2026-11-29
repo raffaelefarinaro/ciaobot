@@ -500,6 +500,11 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
             payload["bootstrapped"] = bootstrapped
         if renamed is not None:
             _publish_workspaces_changed(request, renamed["from"], renamed["to"])
+        elif "shared_brains" in body and (
+            [shared_brain_row(link) for link in existing_links]
+            != [shared_brain_row(link) for link in workspace.shared_brains]
+        ):
+            _publish_workspaces_changed(request, workspace=workspace.name)
         return JSONResponse(payload, status_code=201 if created else 200)
 
 
@@ -612,7 +617,8 @@ def _publish_automations_changed(request: Request) -> None:
 
 
 def _publish_workspaces_changed(
-    request: Request, old: str | None = None, new: str | None = None
+    request: Request, old: str | None = None, new: str | None = None, *,
+    workspace: str | None = None,
 ) -> None:
     """Tell every open client the workspace registry changed.
 
@@ -620,7 +626,8 @@ def _publish_workspaces_changed(
     archived or restored; without this their workspace list and active
     workspace stayed stale until a reload. Carries no payload by default:
     clients refetch ``/api/workspaces``. A rename passes the pair, so a
-    client can follow the workspace without a second fetch.
+    client can follow the workspace without a second fetch. A shared-brain
+    change names its workspace so maps for other workspaces can stay intact.
     Fire-and-forget, like ``schedules_changed``.
     """
     pcm = getattr(request.app.state, "project_chat_manager", None)
@@ -632,6 +639,8 @@ def _publish_workspaces_changed(
         if old and new:
             payload["from"] = old
             payload["to"] = new
+        if workspace:
+            payload["workspace"] = workspace
         events.publish(payload)
     except Exception:  # noqa: BLE001 - a missed nudge only delays a refresh
         logger.debug("Could not publish workspaces_changed", exc_info=True)

@@ -87,17 +87,16 @@
             v-model="mm.orphanFilter"
             class="mm-filter"
             aria-label="Which notes to show"
-            :title="hasBrains ? 'Filter by note links and citations' : `${mm.orphanCount} notes have no links`"
+            title="Filter by links and citations in the loaded map"
           >
             <option value="all">All notes</option>
             <option value="hide">Linked only</option>
             <option value="only">Orphans only</option>
           </select>
-          <p class="mm-toolbar-stats" :aria-label="hasBrains ? 'Local vault' : 'Vault'">
-            <span v-if="hasBrains">Local</span>
-            <span><strong>{{ mm.visibleNodes.length.toLocaleString() }}</strong> {{ mm.visibleNodes.length === 1 ? 'note' : 'notes' }}</span>
-            <span><strong>{{ mm.edges.length.toLocaleString() }}</strong> {{ mm.edges.length === 1 ? 'link' : 'links' }}</span>
-            <span><strong>{{ mm.orphanNotes.length.toLocaleString() }}</strong> unlinked</span>
+          <p class="mm-toolbar-stats" aria-label="Map counts">
+            <span title="Notes shown after filters"><strong>{{ visibleMapNodes.length.toLocaleString() }}</strong> {{ visibleMapNodes.length === 1 ? 'note' : 'notes' }}</span>
+            <span title="Links and citations across the loaded map, before filters"><strong>{{ mapLinkCount.toLocaleString() }}</strong> {{ mapLinkCount === 1 ? 'link' : 'links' }}</span>
+            <span title="Notes with no links or citations in the loaded map, before filters"><strong>{{ mm.mapUnlinkedCount.toLocaleString() }}</strong> unlinked</span>
             <!-- The number is the one figure worth acting on: pressing it
                  narrows the map and the list to those notes, pressing it again
                  brings the rest back. -->
@@ -418,22 +417,36 @@ const sharedLoading = ref(false)
 const sharedError = ref(false)
 const relationshipsOpen = ref(false)
 let sharedRequest = 0
+let sharedAbort: AbortController | undefined
 
-async function loadSharedGraph(workspace: string) {
+function invalidateSharedGraph(workspace: string) {
   const ticket = ++sharedRequest
+  sharedAbort?.abort()
+  sharedAbort = undefined
   sharedGraph.value = null
   sharedError.value = false
   sharedLoading.value = Boolean(workspace)
+  return ticket
+}
+
+async function loadSharedGraph(workspace: string) {
+  const ticket = invalidateSharedGraph(workspace)
   if (!workspace) return
+  sharedAbort = new AbortController()
   try {
-    const graph = await api.get<SharedMapGraph>(`/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`)
+    const graph = await api.get<SharedMapGraph>(
+      `/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`, sharedAbort.signal,
+    )
     if (ticket !== sharedRequest) return
     if (graph.workspace !== workspace) throw new Error('Shared map workspace changed')
     sharedGraph.value = graph
   } catch {
     if (ticket === sharedRequest) sharedError.value = true
   } finally {
-    if (ticket === sharedRequest) sharedLoading.value = false
+    if (ticket === sharedRequest) {
+      sharedAbort = undefined
+      sharedLoading.value = false
+    }
   }
 }
 
@@ -481,6 +494,7 @@ const selectedMapNote = computed(() => mm.selectedNode ?? sharedNodes.value.find
 const visibleMapNodes = computed(() => [...mm.visibleNodes, ...mm.visibleSharedNodes])
 const visibleMapById = computed(() => new Map(visibleMapNodes.value.map(note => [note.id, note])))
 const sharedInternalEdges = computed(() => (sharedGraph.value?.brains ?? []).flatMap(brain => brain.edges))
+const mapLinkCount = computed(() => mm.edges.length + sharedInternalEdges.value.length + knownCitations.value.length)
 function visibleEdges(edges: MemoryGraphEdge[]) {
   return edges.filter(({ source, target }) => visibleMapById.value.has(source) && visibleMapById.value.has(target))
 }
@@ -853,7 +867,7 @@ function attachCanvas() {
   fitCamera()
   // A graph restored from the store already carries settled positions from the
   // last visit, so it only needs the short settle, not the full warmup.
-  if (mm.graphIsWarm && !mm.visibleSharedNodes.length) {
+  if (mm.graphIsWarm && !sharedNodes.value.length) {
     wakeSimulation()
     // Settled positions, so a focus handed over from another view can land
     // now; a cold graph waits for the warmup to place its nodes first.
@@ -886,38 +900,21 @@ watch(() => mm.pendingFocus, (path) => {
   // attachCanvas delivers it after the new graph has been placed.
   if (ctx && canvasEl.value?.isConnected) deliverPendingFocus()
 })
-// A category/search filter change can bring previously-hidden nodes back
-// into the simulation; wake it so they settle instead of sitting inert at
-// whatever position they last had.
-watch([visibleMapNodes, () => mm.edges, sharedInternalEdges], () => {
+// Filters only change what is painted and hit-tested. An independently
+// settled layout gives the user the same spatial reference between searches.
+watch(visibleMapNodes, () => {
+  refreshVisibleNodes()
+  clearHover()
+  requestRedraw()
+})
+watch([() => mm.nodes, () => mm.edges, () => sharedGraph.value?.brains.length ? sharedGraph.value.brains : null], () => {
   if (!canvasEl.value?.isConnected) return
-  const wasClustered = clusterPlacements.length > 0
   refreshSimNodes()
   clearHover()
-  if (wasClustered || clusterPlacements.length) {
-    fitCamera()
-    beginWarmup(warmupStepsFor(simNodes.length))
-  } else {
-    wakeSimulation()
-  }
-})
-// draw() only ever runs inside the RAF loop, which stops once the layout is
-// calm (see tick()) — so changing which node is selected/on-path while the
-// graph is at rest updated the reactive state but never repainted, and the
-// canvas kept showing whichever node was highlighted last. A selection
-// change doesn't need physics, just one more frame; waking the existing loop
-// is simpler than adding a second, physics-free redraw path.
-watch(() => mm.selectedId, () => wakeSimulation())
-// Hiding orphans, showing only orphans or showing only unchecked notes
-// changes *which* nodes exist in the layout, so the graph has to be re-framed as well as re-settled — otherwise
-// filtering leaves the camera zoomed into empty space.
-watch([() => mm.orphanFilter, () => mm.staleFilter], async () => {
-  await nextTick()
-  if (!canvasEl.value?.isConnected) return
-  refreshSimNodes()
   fitCamera()
   beginWarmup(warmupStepsFor(simNodes.length))
 })
+watch(() => mm.selectedId, requestRedraw)
 watch(canvasEl, (el) => {
   if (el) nextTick(() => attachCanvas())
   else {
@@ -951,11 +948,13 @@ watch(canvasEl, (el) => {
 let simNodes: MemoryGraphNode[] = []
 let simById = new Map<string, MemoryGraphNode>()
 let simGroups: Array<{ name: string; nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] }> = []
+let visibleSimNodes: MemoryGraphNode[] = []
+let visibleSimGroups: MemoryGraphNode[][] = []
 let clusterPlacements: ReturnType<typeof placeBrainClusters> = []
 const placementsByNode = new Map<string, { x: number; y: number }>()
 
 function refreshSimNodes() {
-  simNodes = visibleMapNodes.value.map(n => toRaw(n))
+  simNodes = [...mm.nodes, ...sharedNodes.value].map(n => toRaw(n))
   simById = new Map(simNodes.map(n => [n.id, n]))
   const byBrain = new Map<string, MemoryGraphNode[]>()
   const localNodes: MemoryGraphNode[] = []
@@ -975,12 +974,19 @@ function refreshSimNodes() {
     if (nodes) groups.push({ name: brain.name, nodes, edges: toRaw(brain.edges) })
   }
   simGroups = groups.filter(group => group.nodes.length)
+  refreshVisibleNodes()
   placeClusters()
+}
+
+function refreshVisibleNodes() {
+  const visible = visibleMapById.value
+  visibleSimGroups = simGroups.map(group => group.nodes.filter(note => visible.has(note.id)))
+  visibleSimNodes = visibleSimGroups.flat()
 }
 
 function placeClusters() {
   placementsByNode.clear()
-  clusterPlacements = mm.visibleSharedNodes.length
+  clusterPlacements = sharedNodes.value.length
     ? placeBrainClusters(simGroups.map(group => group.nodes), H ? W / H : 1)
     : []
   clusterPlacements.forEach((placement, index) => {
@@ -1076,7 +1082,7 @@ function draw() {
   ctx.clearRect(0, 0, W, H)
   // Same raw mirror the physics uses: 552 nodes plus their edges every frame
   // is another few hundred thousand property reads to keep off the proxies.
-  const vis = simNodes
+  const vis = visibleSimNodes
   const highlightSet = mm.selectedId
     ? new Set([mm.selectedId, ...(mm.adjacency.get(mm.selectedId) ?? []),
         ...selectedRelationships.value.flatMap(({ source, target }) => [source, target])])
@@ -1085,7 +1091,7 @@ function draw() {
   // Hovering a note previews its links. In a hairball the one question a dot
   // cannot answer is "what is this connected to?", and answering it only on
   // click meant losing the current selection to ask.
-  const hoverId = hoveredNode.value && simById.has(hoveredNode.value.id) ? hoveredNode.value.id : null
+  const hoverId = hoveredNode.value && visibleMapById.value.has(hoveredNode.value.id) ? hoveredNode.value.id : null
 
   ctx.lineWidth = dpr
   drawnEdges.value.forEach(e => {
@@ -1166,6 +1172,7 @@ function drawClusterNames() {
   ctx.textAlign = 'center'
   ctx.textBaseline = 'bottom'
   clusterPlacements.forEach(({ labelX, labelY, labelWidth }, index) => {
+    if (!visibleSimGroups[index].length) return
     const [x, y] = worldToScreen(labelX, labelY)
     const name = simGroups[index].name
     const maxWidth = labelWidth * camera.scale
@@ -1186,7 +1193,7 @@ function drawClusterNames() {
 function drawPulse() {
   if (!pulse) return
   const n = simById.get(pulse.id)
-  if (!n) {
+  if (!n || !visibleMapById.value.has(pulse.id)) {
     pulse = null
     return
   }
@@ -1328,11 +1335,11 @@ function tick() {
 }
 
 function hitTest(wx: number, wy: number, minRadius = 0): MemoryGraphNode | null {
-  if (!clusterPlacements.length) return hitTestNodes(simNodes, wx, wy, minRadius)
+  if (!clusterPlacements.length) return hitTestNodes(visibleSimNodes, wx, wy, minRadius)
   let nearest: MemoryGraphNode | null = null
   let distance = Infinity
   clusterPlacements.forEach(({ x, y }, index) => {
-    const node = hitTestNodes(simGroups[index].nodes, wx - x, wy - y, minRadius)
+    const node = hitTestNodes(visibleSimGroups[index], wx - x, wy - y, minRadius)
     if (!node) return
     const candidateDistance = Math.hypot(node.x + x - wx, node.y + y - wy)
     if (candidateDistance < distance) {
@@ -1766,10 +1773,28 @@ const sortedVisibleNodes = computed(() => {
 // ---------- lifecycle ----------
 const mapWorkspace = computed(() => route.path.startsWith('/memory') && route.params.section !== 'review' && mm.section === 'map'
   ? store.activeWorkspace : '')
-watch(mapWorkspace, workspace => {
-  relationshipsOpen.value = false
-  void loadSharedGraph(workspace)
+const registrations = computed(() => JSON.stringify(
+  store.workspaces.find(workspace => workspace.name === mapWorkspace.value)?.shared_brains?.map(link =>
+    [link.name, link.path, link.identity, link.kind, link.enabled ?? true]) ?? [],
+))
+let waitingForRegistry = false
+watch([mapWorkspace, registrations], ([workspace], previous) => {
+  if (workspace !== previous[0]) {
+    relationshipsOpen.value = false
+    waitingForRegistry = false
+  }
+  if (!waitingForRegistry) void loadSharedGraph(workspace)
 }, { immediate: true, flush: 'sync' })
+watch(() => store.workspaceRegistryEvent, event => {
+  if (!mapWorkspace.value || (event?.workspace && event.workspace !== mapWorkspace.value)) return
+  waitingForRegistry = true
+  invalidateSharedGraph(mapWorkspace.value)
+}, { flush: 'sync' })
+watch(() => store.workspaceRegistryStatus, status => {
+  if (!waitingForRegistry || status === 'loading') return
+  waitingForRegistry = false
+  void loadSharedGraph(mapWorkspace.value)
+}, { flush: 'sync' })
 onMounted(async () => {
   // ensureGraph, not loadGraph: a workspace already in the store's snapshot
   // cache paints immediately and revalidates in the background, so returning
@@ -1786,9 +1811,9 @@ watch(isLightTheme, () => {
   requestRedraw()
 })
 onBeforeUnmount(() => {
-  sharedRequest++
-  mm.setSharedMapNodes([])
   if (mm.selectedId && brainByNote.value.has(mm.selectedId)) mm.selectNode(null)
+  invalidateSharedGraph('')
+  mm.setSharedMapNodes([])
   if (rafId) cancelAnimationFrame(rafId)
   if (redrawRafId) cancelAnimationFrame(redrawRafId)
   if (animRafId) cancelAnimationFrame(animRafId)

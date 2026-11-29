@@ -21,7 +21,12 @@ The keyboard-accessible List shows the same filtered notes and names both
 sources for each displayed relationship. Shared notes expose only read-only
 metadata. Disabled, unavailable and partial scans are identified in List.
 Shared scans run only on Map, are scoped to the active workspace, and leave
-the local vault usable while they load or fail. Opening a local file in the
+the local vault usable while they load or fail. Registration changes discard
+older scans. The toolbar counts notes shown after filters; links (including
+citations) and unlinked notes describe the loaded map before filters. Notes
+with a citation are linked, including when their counterpart is hidden by a
+filter. The unchecked counts concern the local vault. Filters hide notes
+without moving clusters or refitting the camera. Opening a local file in the
 Memory Map returns from List to Graph and focuses its node.
 
 Memory · Queue (`/memory/queue?section=managed`, **Captured activity**) lists managed proposals
