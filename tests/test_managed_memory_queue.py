@@ -53,8 +53,8 @@ def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, 
 async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from ciao import shared_brain_review as sampler
     from ciao.fts_search import ConnectedRegistration
-    from ciao.shared_brain_review import ReviewRotation
 
     config, manager, workspace, brain = _linked_care_world(tmp_path)
     attach_stub_mcp(manager)
@@ -72,7 +72,7 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
         fault.setattr(CaptureStore, "capture", fail_capture)
         assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "unavailable"
     checkpoint, = config.state_path.parent.glob("shared-brain-care-*.json")
-    rotation = ReviewRotation(
+    rotation = sampler.ReviewRotation(
         checkpoint, config=config, registration=ConnectedRegistration.capture(config.state_path.parent),
     )
     assert rotation.receipt("clean") is None
@@ -81,6 +81,15 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
     assert rotation.receipt("clean")
     assert _review_managed_queue(config, workspace, "clean", lambda: True)["external_care"] == "completed"
+    read_note = sampler.read_note
+    attended_reads = []
+
+    def observe_read(directory, path):
+        assert active_registry_owner(config.state_path.parent) is not None
+        attended_reads.append(path)
+        return read_note(directory, path)
+
+    monkeypatch.setattr(sampler, "read_note", observe_read)
     app = create_app(config)
     app.state.project_chat_manager = manager
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
@@ -92,6 +101,7 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert capture["kind"] == "external_care"
     assert "review.md" not in response.text and "Useful synthetic team evidence." not in response.text
     assert client.get("/api/memory/managed-queue?workspace=personal").json()["captures"] == []
+    assert not attended_reads
     project = manager._general_project_for("work")
     assert project is not None
     opened = client.post(f"/api/projects/{project.project_id}/chats", json={"memory_capture_id": capture_id})
@@ -100,6 +110,7 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert chat is not None
     with pytest.raises(ValueError, match="needs an attended send"):
         manager.start_stream(chat.chat_id, "Send automatically", unattended=True)
+    assert attended_reads == ["review.md"]  # Create reads for admission; no dispatch yet.
     release = asyncio.Event()
     received = []
 
@@ -117,6 +128,7 @@ async def test_linked_care_revision_is_delivered_only_to_an_attended_draft(
     assert stream is not None
     release.set()
     _ = [frame async for frame in stream.subscribe()]
+    assert attended_reads == ["review.md", "review.md"]
     request, = received
     assert not request.unattended and "Useful synthetic team evidence." in request.prompt
     assert "REDACT_ME_NOW" not in request.prompt and "review.md" not in request.prompt
