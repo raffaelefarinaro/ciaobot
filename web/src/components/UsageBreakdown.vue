@@ -8,13 +8,13 @@ import {
   heatmapCells,
   heatmapMonths,
   modelShares,
-  periodText,
   topProjects,
 } from '../lib/usageStats'
-import type { UsageStats } from '../lib/usageStats'
+import { periodText } from '../lib/usageRanges'
+import type { StatsRange, UsageStats } from '../lib/usageStats'
 
 // Presentational only: UsageView owns the request and passes the normalized stats down.
-const props = defineProps<{ stats: UsageStats | null; rangeDays: number }>()
+const props = defineProps<{ stats: UsageStats | null; rangeDays: StatsRange | number }>()
 
 const cells = computed(() => heatmapCells(props.stats?.daily_messages ?? []))
 const weeks = computed(() => Math.ceil(cells.value.length / 7))
@@ -78,7 +78,7 @@ function hourTitle(h: number, v: number | null): string {
         </li>
       </ul>
       <p v-else class="usage-caption">No project activity in this period.</p>
-      <p class="usage-caption">Messages sent, last {{ period }}.</p>
+      <p class="usage-caption">Messages sent, {{ period }}.</p>
     </section>
     <div class="usage-pair">
       <section class="usage-card usage-card--fill" aria-labelledby="usage-hours-title">
@@ -87,7 +87,7 @@ function hourTitle(h: number, v: number | null): string {
           <span v-for="(v, h) in hours" :key="h" class="usage-hour" :style="{ height: barPercent(v, hourMax) }" :title="hourTitle(h, v)" />
         </div>
         <div class="usage-hours-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>
-        <p class="usage-caption">Messages sent, last {{ period }}.</p>
+        <p class="usage-caption">Messages sent, {{ period }}.</p>
       </section>
       <section class="usage-card" aria-labelledby="usage-models-title">
         <h3 id="usage-models-title" class="usage-card-title">Models used</h3>
@@ -99,7 +99,7 @@ function hourTitle(h: number, v: number | null): string {
           </li>
         </ul>
         <p v-else class="usage-caption">No model turns in this period.</p>
-        <p class="usage-caption">Share of turns, last {{ period }}.</p>
+        <p class="usage-caption">Share of turns, {{ period }}.</p>
       </section>
     </div>
   </div>

@@ -6,14 +6,12 @@ import SkeletonLoader from './SkeletonLoader.vue'
 import { errorMessage } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
 import {
-  STATS_RANGES,
   fetchUsageStats,
   formatCompact,
   formatCount,
   formatDelta,
-  periodLabel,
-  rangeLabel,
 } from '../lib/usageStats'
+import { STATS_RANGES, periodLabel, rangeLabel } from '../lib/usageRanges'
 import type { StatsRange, UsageCounts, UsageStats } from '../lib/usageStats'
 
 const emit = defineEmits<{ 'open-sidebar': [] }>()
@@ -65,7 +63,7 @@ const KPIS: Array<{ key: keyof UsageCounts; label: string; compact?: boolean }> 
   { key: 'chats_archived', label: 'Chats archived' },
   { key: 'tasks_completed', label: 'Tasks completed' },
   { key: 'projects_worked_on', label: 'Projects worked on' },
-  { key: 'automation_runs', label: 'Automation runs' },
+  { key: 'automation_runs', label: 'Scheduled runs' },
   { key: 'tokens', label: 'Tokens processed', compact: true },
 ]
 
@@ -77,7 +75,7 @@ const kpis = computed(() => KPIS.map(k => {
     key: k.key,
     label: k.label,
     value: k.compact ? formatCompact(current) : formatCount(current),
-    delta: delta ? `${delta} vs ${periodLabel(stats.value?.range_days ?? range.value)}` : '',
+    delta: delta ? `${delta} vs ${periodLabel(range.value)}` : '',
   }
 }))
 </script>
@@ -87,7 +85,7 @@ const kpis = computed(() => KPIS.map(k => {
     <PaneHeader page-tag="Usage" @open-sidebar="emit('open-sidebar')" />
     <div class="page-grid page-grid--single usage-grid">
       <div class="page-main" :aria-busy="loading ? 'true' : undefined">
-        <p class="usage-lede">How you and your agents spent the time in this workspace.</p>
+        <p class="usage-lede">Chats and messages include recorded schedules, loops and webhooks, as well as your own activity.</p>
         <div class="usage-range" role="group" aria-label="Range">
           <button
             v-for="r in STATS_RANGES"
@@ -146,7 +144,7 @@ const kpis = computed(() => KPIS.map(k => {
             </div>
           </dl>
         </section>
-        <UsageBreakdown :stats="stats" :range-days="stats?.range_days ?? range" />
+        <UsageBreakdown :stats="stats" :range-days="range" />
         </template>
       </div>
     </div>
