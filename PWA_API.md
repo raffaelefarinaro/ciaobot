@@ -296,7 +296,13 @@ as its backing root and checks all placements of the same backing filesystem
 against protected roots from the pinned registry. A placement beneath a
 protected root or ambiguous mount ancestry makes the brain unavailable, even
 when its linked path is outside that root. This includes subtree binds and
-subvolumes reported as subtree mounts.
+subvolumes reported as subtree mounts. An alternate placement whose parent
+cannot be traversed, or whose mount ancestry passes through a subtree mount
+(including a Btrfs subvolume), cannot be proved disjoint. The graph then
+returns the brain as `unavailable` with no notes. If the parent and mountpoint
+metadata can be verified, the mountpoint's contents do not need to be readable.
+A subtree mount outside the ancestry of all placements of the backing
+filesystem does not affect the result.
 
 Released 1.10.x had workspace vaults and no shared-brain links to migrate.
 For links without local approval from a 2.0 preview or an archive restore,

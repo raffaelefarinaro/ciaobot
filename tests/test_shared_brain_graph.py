@@ -676,6 +676,74 @@ def test_full_graph_refuses_whole_filesystem_alias_of_mount_under_pinned_vault(s
     assert data["brains"][0]["nodes"] == []
 
 
+def test_linux_mount_scope_requires_provable_ancestry_for_disjoint_placements(setup, monkeypatch):
+    config, roots = setup
+    note(roots["team"], "A.md", "# Linked filesystem content")
+    branch = roots["other"] / "external"
+    alternate = branch / "alternate"
+    alternate.mkdir(parents=True)
+    unrelated = roots["other"] / "unrelated"
+    unrelated.mkdir()
+    client = signed_in(TestClient(create_app(config)))
+    monkeypatch.setattr(graph.folder_io, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(graph.folder_io, "mount_identity", lambda fd: 35)
+    device = roots["team"].stat().st_dev
+    backing = b"%d:%d" % (os.major(device), os.minor(device))
+    parent_root = b"/"
+
+    def proc_open(path, mode):
+        assert path == "/proc/self/mountinfo" and mode == "rb"
+        return io.BytesIO(
+            b"34 1 8:1 / / rw - ext4 /dev/root rw\n"
+            + b"35 34 %s / %s rw - ext4 /dev/test rw\n" % (backing, os.fsencode(roots["team"]))
+            + b"36 34 8:3 %s %s rw - btrfs /dev/other rw\n" % (parent_root, os.fsencode(branch))
+            + b"37 36 %s / %s rw - ext4 /dev/test rw\n" % (backing, os.fsencode(alternate))
+            + b"38 34 8:4 /@unrelated %s rw - btrfs /dev/unrelated rw\n" % os.fsencode(unrelated)
+        )
+
+    monkeypatch.setattr(graph.folder_io, "open", proc_open, raising=False)
+    open_chain = graph.folder_io.open_chain
+
+    def require_metadata_only(root, parts):
+        if tuple(parts) == (*alternate.parts[1:], "."):
+            pytest.fail("opened an unrelated mountpoint instead of checking its metadata")
+        return open_chain(root, parts)
+
+    # The scope check needs only metadata at the mountpoint. It does not
+    # open the unreadable leaf, and the unrelated subtree is not consulted.
+    alternate.chmod(0)
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(graph.folder_io, "open_chain", require_metadata_only)
+            response = client.get(f"{URL}?workspace=personal").json()
+            assert response["brains"][0]["status"] == "available"
+            assert [node["title"] for node in response["brains"][0]["nodes"]] == ["Linked filesystem content"]
+    finally:
+        alternate.chmod(0o700)
+
+    def deny_placement_parent(root, parts):
+        if tuple(parts) == alternate.parts[1:]:
+            raise PermissionError("fixture: alternate mount parent cannot be traversed")
+        return open_chain(root, parts)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(graph.folder_io, "open_chain", deny_placement_parent)
+        scoped.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read without placement ancestry"))
+        data = client.get(f"{URL}?workspace=personal").json()
+        assert data["brains"][0]["status"] == "unavailable"
+        assert data["brains"][0]["nodes"] == []
+        assert data["citations_truncated"]
+
+    # The same related placement now sits beneath a Btrfs subtree mount.
+    # Its visible path is outside the vault, but its backing ancestry is unknown.
+    parent_root = b"/@snapshots"
+    monkeypatch.setattr(graph.folder_io, "read_all", lambda *args: pytest.fail("read through ambiguous subtree"))
+    data = client.get(f"{URL}?workspace=personal").json()
+    assert data["brains"][0]["status"] == "unavailable"
+    assert data["brains"][0]["nodes"] == []
+    assert data["citations_truncated"]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs the Linux mount namespace and kernel mountinfo")
 @pytest.mark.parametrize("placement_kind", ["subtree", "whole-filesystem"])
 def test_linux_kernel_rejects_unsafe_mount_placements(tmp_path, placement_kind):
