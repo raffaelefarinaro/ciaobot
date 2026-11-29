@@ -12,6 +12,8 @@ import { useWebhookStore } from '../stores/webhooks'
 import type { Schedule, WebhookTrigger } from '../lib/types'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
 import { connectedRender, json, neverSettles } from './settingsGeneralFixture'
+import { skillFixtureList } from './skillsFixture'
+import { unsureFixtureList } from './unsureFixture'
 
 const meta = {
   id: 'automations',
@@ -224,12 +226,19 @@ export const WebhooksPageEmpty: Story = {
   play: async ({ canvas }) => { expect(await canvas.findByText(/No webhook triggers yet/)).toBeTruthy() },
 }
 export const SidebarSection: Story = {
-  // The sidebar's own reads that this section does not draw stay pending.
-  parameters: { fixture: { routes: [loadedHooks, { method: 'GET', path: '/api/housekeeping', respond: neverSettles }, { method: 'GET', path: '/api/workspace-health', respond: neverSettles }, { method: 'GET', path: '/api/memory/unsure?workspace=personal', respond: neverSettles }, { method: 'GET', path: '/api/memory/skill-proposals?workspace=personal', respond: neverSettles }] } },
+  // Primary navigation still shows the active workspace's Memory badge here.
+  parameters: { fixture: { routes: [
+    loadedHooks,
+    { method: 'GET', path: '/api/housekeeping', respond: neverSettles },
+    { method: 'GET', path: '/api/workspace-health', respond: neverSettles },
+    { method: 'GET', path: '/api/memory/unsure?workspace=personal', respond: () => json(unsureFixtureList('personal', [])) },
+    { method: 'GET', path: '/api/memory/proposals?workspace=personal', respond: () => json(skillFixtureList('personal')) },
+  ] } },
   render: () => routedSidebar(seedFullWorkspace),
   play: async ({ canvas }) => {
     const nav = await canvas.findByRole('navigation', { name: 'Automations' })
     await waitFor(() => expect(nav.querySelector('a[href="/automations/webhooks"]')).toHaveAttribute('data-count', '1'))
+    expect(await canvas.findByRole('link', { name: 'memory — 3 waiting in Queue' })).toBeTruthy()
     expect(nav.querySelector('a[aria-current="page"]')).toHaveAttribute('href', '/schedules')
     const nextUp = canvas.getByRole('group', { name: 'Next up' })
     expect(nextUp.querySelectorAll('.sidebar-row')).toHaveLength(5)

@@ -108,8 +108,8 @@ type Story = StoryObj<typeof meta>
 async function assertSettled(canvas: Parameters<NonNullable<Story['play']>>[0]['canvas']) {
   await waitFor(() => expect(canvas.getByText(/Fixture requests: [1-9]/)).toBeTruthy())
   await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(canvas.queryAllByText(/Story network violation/).map(node => node.textContent)).toEqual([])
   expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()
-  expect(canvas.queryByText(/Story network violation/)).toBeNull()
 }
 
 // The store's default section is the map: toolbar over the drawing.
@@ -135,11 +135,12 @@ const NORTHWIND = 'Is the live Northwind deployment unaffected by the December 1
 // saves and where), the rail's two docked windows, S skipping without a write,
 // and Approve writing the tick through the one route and moving to the next.
 export const Unsure: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'empty' }) } },
   render: () => renderState('unsure'),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await waitFor(() => expect(canvas.getByRole('heading', { name: 'Waiting for you' })).toBeTruthy())
-    expect(canvas.getByText('Memory · Unsure')).toBeTruthy()
+    expect(canvas.getByText('Memory · Queue')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Unsure' })).toHaveAttribute('aria-pressed', 'true')
     expect(canvas.getByRole('heading', { name: NORTHWIND, level: 3 })).toBeTruthy()
     expect(canvas.getByText('The live Northwind deployment uses no model that retires on December 11.')).toBeTruthy()
     // The destination note opens from the box.
@@ -162,7 +163,7 @@ export const Unsure: Story = {
 // The same queue in a phone-wide pane: one card, its place, the swipe hints and
 // the two 44px buttons under it; Approve sends the card off and shows the next.
 export const UnsurePhone: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'empty' }) } },
   render: () => renderState('unsure-phone'),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')).toBeTruthy())
@@ -186,7 +187,8 @@ export const Skills: Story = {
   render: () => renderState('skills'),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await waitFor(() => expect(canvas.getByRole('heading', { name: 'Suggestions' })).toBeTruthy())
-    expect(canvas.getByText('Memory · Skills')).toBeTruthy()
+    expect(canvas.getByText('Memory · Queue')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Proposals' })).toHaveAttribute('aria-pressed', 'true')
     expect(canvas.getByRole('heading', { name: WEEKLY, level: 3 })).toBeTruthy()
     expect(canvasElement.querySelector('.pd-change-count')?.textContent).toBe('+2 −1')
     expect(canvas.getByRole('link', { name: 'Open the chat chat-a290cb48' })).toBeTruthy()
@@ -213,7 +215,7 @@ export const SkillsPhone: Story = {
 }
 
 export const UnsureEmpty: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'empty' }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'empty', skills: 'empty' }) } },
   render: () => renderState('unsure-empty'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Nothing is waiting\. Care adds a line here only when/)).toBeTruthy())
@@ -223,18 +225,17 @@ export const UnsureEmpty: Story = {
 }
 
 export const UnsureError: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'error' }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'error', skills: 'empty' }) } },
   render: () => renderState('unsure-error'),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('alert')).toBeTruthy())
-    expect(canvas.getByText(/Could not read the list\./)).toBeTruthy()
+    expect(await canvas.findByText(/Could not read the list\. Synthetic Unsure read failure/)).toBeTruthy()
     expect(canvas.getByRole('button', { name: 'Try again' })).toBeTruthy()
     await assertSettled(canvas)
   },
 }
 
 export const UnsureMany: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'many' }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'many', skills: 'empty' }) } },
   render: () => renderState('unsure-many'),
   play: async ({ canvas, canvasElement }) => {
     await waitFor(() => expect(canvas.getByRole('heading', { name: 'Waiting for you' })).toBeTruthy())

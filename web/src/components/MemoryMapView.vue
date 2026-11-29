@@ -1580,7 +1580,7 @@ onBeforeUnmount(() => {
   color: var(--fg);
   background: var(--bg2);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   cursor: pointer;
 }
 .mm-queue-switch button[aria-pressed="true"] { border-color: var(--accent); }
