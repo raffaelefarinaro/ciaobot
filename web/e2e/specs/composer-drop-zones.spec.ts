@@ -72,12 +72,13 @@ test('the Mac app offers both zones and a drop on use in place references the pa
 
   await expect(page.locator('.pending-attachments')).toContainText('Q3 data/')
   await expect(page.locator('.file-chip-tag')).toHaveText('in place')
+  await expect(page.getByRole('button', { name: 'Attach', exact: true })).toHaveCount(1)
   expect(bodies).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
   await expect(page.locator('.toast')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('drop-in-place-chip.png') })
 })
 
-test('the in-place button is the keyboard path and asks the app for its panel', async ({ page }) => {
+test('the Attach menu is the keyboard path and asks the app for its panel', async ({ page }, testInfo) => {
   await installNativeBridge(page)
   await page.route('**/api/desktop-drop', route => route.fulfill({
     status: 200,
@@ -86,12 +87,30 @@ test('the in-place button is the keyboard path and asks the app for its panel', 
   }))
   await boot(page, CHAT_PATH, COMPOSER)
 
-  const button = page.getByRole('button', { name: 'Use a file or folder in place (path only, nothing copied)' })
+  const button = page.getByRole('button', { name: 'Attach', exact: true })
   await button.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('attach-menu-native.png') })
+  await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
 
   await expect(page.locator('.file-chip-tag')).toHaveText('in place')
   expect(await page.evaluate(() => (window as unknown as { __nativeDropCalls: unknown[] }).__nativeDropCalls)).toEqual([{ op: 'pick' }])
+})
+
+test('the Attach menu closes on Escape and keeps focus on the paperclip', async ({ page }) => {
+  await installNativeBridge(page)
+  await boot(page, CHAT_PATH, COMPOSER)
+
+  const attach = page.getByRole('button', { name: 'Attach', exact: true })
+  await attach.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(attach).toBeFocused()
 })
 
 test('a browser tab on the engine machine offers only a copy, and says why', async ({ page }, testInfo) => {
@@ -102,5 +121,6 @@ test('a browser tab on the engine machine offers only a copy, and says why', asy
   await expect(page.locator('.drop-zone')).toHaveCount(1)
   await expect(page.locator('.drop-zone__note')).toContainText('A browser tab cannot see where a file lives')
   await expect(page.getByRole('button', { name: /in place/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toHaveCount(1)
   await page.screenshot({ path: testInfo.outputPath('drop-zones-loopback.png') })
 })

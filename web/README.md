@@ -756,9 +756,11 @@ heading bars and project indentation as the loaded sidebar.
 - **Native file drops.** The Mac app on its own engine offers **Attach a copy**
   and **Use in place**. Copy is the default outside an explicit zone; folders
   only work in place. Drop zones show the result before the drop and do not
-  intercept page input. A named picker provides the same in-place action
-  without drag. A browser or an app connected to another host offers copy
-  only; the [native bridge](../mac/docs/reference.md) and
+  intercept page input. One paperclip **Attach** button in the composer opens a
+  menu with both choices: **Attach a copy** uploads, and **Use in place** opens
+  the app's picker for the same path action without drag. A browser or an app
+  connected to another host offers copy only, with the paperclip opening its
+  file picker directly; the [native bridge](../mac/docs/reference.md) and
   [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
   An in-place chip labels that no copy was made and names an outside path in
   its tooltip; a successful in-place attachment raises no toast. Reading an

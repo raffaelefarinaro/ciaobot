@@ -580,7 +580,10 @@ upload remains unchanged. *Use in place* needs the Mac app on its own engine
 (a browser never sees a path): run `ciao-dev-install`, drag a file and a folder
 from Finder onto the chat's **Use in place** zone, check the chips say *in place*,
 nothing lands in the project folder, and the sent message names the real paths;
-then drop on **Attach a copy** and check the old upload still runs.
+then drop on **Attach a copy** and check the old upload still runs. The
+composer's one paperclip **Attach** button opens the same two choices as a
+menu: check Enter then ArrowDown then Enter reaches *Use in place*, and Escape
+closes the menu with focus back on the paperclip.
 
 For security changes, the boundary is one origin and one session: every
 `/api/*` route needs the signed cookie (minus the small public allowlist in

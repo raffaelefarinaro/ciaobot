@@ -9,6 +9,7 @@ import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
+import ComposerAttachButton from '../ComposerAttachButton.vue'
 
 const PaneHeaderStub = defineComponent({
   name: 'PaneHeaderStub',
@@ -100,7 +101,7 @@ describe('ChatPanel drop zones', () => {
     const zones = wrapper.findAll('.drop-zone')
     expect(zones.map(z => z.find('.drop-zone__title').text())).toEqual(['Attach a copy', 'Use in place'])
     expect(zones[1].text()).toContain('Nothing is copied')
-    expect(wrapper.find('.in-place-btn').attributes('aria-label')).toBe('Use a file or folder in place (path only, nothing copied)')
+    expect(wrapper.findComponent(ComposerAttachButton).props('inPlaceAvailable')).toBe(true)
     wrapper.unmount()
   })
 
@@ -111,7 +112,7 @@ describe('ChatPanel drop zones', () => {
 
     expect(wrapper.findAll('.drop-zone')).toHaveLength(1)
     expect(wrapper.find('.drop-zone__note').text()).toContain('A browser tab cannot see where a file lives')
-    expect(wrapper.find('.in-place-btn').exists()).toBe(false)
+    expect(wrapper.findComponent(ComposerAttachButton).props('inPlaceAvailable')).toBe(false)
     wrapper.unmount()
   })
 
@@ -131,7 +132,7 @@ describe('ChatPanel drop zones', () => {
 
     expect(wrapper.find('.drop-overlay').text()).toBe('Drop files to attach a copy to the project')
     expect(wrapper.find('.drop-zone').exists()).toBe(false)
-    expect(wrapper.find('.in-place-btn').exists()).toBe(false)
+    expect(wrapper.findComponent(ComposerAttachButton).props('inPlaceAvailable')).toBe(false)
     wrapper.unmount()
   })
 })
