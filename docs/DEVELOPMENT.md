@@ -622,6 +622,10 @@ seven days. Opaque deduplication and human-authored decision receipts remain.
 A committed unlink or rename also prunes the revoked link’s private checkpoint
 paths, preserving other cursors and opaque receipts. A refused rename leaves
 the old registration and evidence intact. Maintenance retries interrupted cleanup.
+A paused link cannot be re-enabled until its old locators and checkpoint paths
+are durably cleared. A checkpoint retry syncs the parent directory even when
+an earlier rename already made the pruned state visible. The same source
+revision stays deduplicated; a changed revision can be reviewed again.
 A linked finding does not authorize a write to either vault.
 
 ### Testing untrusted text guards

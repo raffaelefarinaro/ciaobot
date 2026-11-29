@@ -552,20 +552,32 @@ class ReviewRotation:
 
     def prune_links(self, keep: set[str]) -> None:
         """Forget revoked paths without changing other links or opaque receipts."""
-        with review_registry_guard(self._config, self._registration) as verify, self._lock, queue_lock(self._path):
+        with (
+            review_registry_guard(self._config, self._registration) as verify,
+            self._lock,
+            queue_lock(self._path),
+            ExitStack() as files,
+        ):
+            parent = folder_io.open_directory_nofollow(str(self._path.parent))
+            files.callback(os.close, parent)
             state = self._load()
             removed = state.links.keys() - keep
-            if not removed:
-                return
-            for key in removed:
-                del state.links[key]
 
             @contextmanager
             def publish() -> Iterator[None]:
                 verify()
                 yield
 
-            self._save(state, publish)
+            if removed:
+                for key in removed:
+                    del state.links[key]
+                self._save(state, publish)
+            # A previous replace may be visible despite a failed directory sync.
+            # Confirm durability even when a retry has no entries left to remove.
+            verify()
+            if _identity(os.fstat(parent)) != _identity(self._path.parent.stat(follow_symlinks=False)):
+                raise ReviewUnavailable("The checkpoint directory changed.")
+            folder_io.fsync_directory(parent)
 
     def acknowledge(
         self, run: str, open_roots: dict[str, RootOpener], page_ids: list[str],

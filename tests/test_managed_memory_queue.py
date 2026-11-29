@@ -269,6 +269,99 @@ def test_workspace_rename_only_scrubs_linked_evidence_after_commit(
         assert json.loads(checkpoint.read_bytes())["links"] == {}
 
 
+def test_reenabling_link_requires_durable_cleanup_after_failed_disable_scrub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    note = brain / "review.md"
+    note.write_text("Old review.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "initial", lambda: True)["external_care"] == "completed"
+    store = CaptureStore(config.state_path.parent, workspace)
+    [old], _ = store.review_page()
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    settings = "/api/workspaces/work"
+    queue = "/api/memory/managed-queue?workspace=work"
+    old_read = {"action": "read_linked", "capture_id": old.source.capture_id}
+
+    def set_enabled(enabled: bool):
+        revision = client.get(settings + "/shared-brains").json()["revision"]
+        return client.patch(settings, json={
+            "shared_brains": [{"name": "team", "path": str(brain), "kind": "folder", "enabled": enabled}],
+            "shared_brains_if": revision,
+        })
+
+    def fail_scrub(*args, **kwargs):
+        raise OSError("synthetic locator scrub failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(CaptureStore, "revoke_external_links", fail_scrub)
+        assert set_enabled(False).status_code == 200
+        assert store.get(old.source.capture_id).source.external is not None
+        assert set_enabled(True).status_code == 503
+        assert client.post(queue, json=old_read).status_code == 409
+
+    assert set_enabled(True).status_code == 200
+    current = config.workspace("work")
+    assert current is not None
+    before, = workspace.shared_brains
+    after, = current.shared_brains
+    assert after.enabled and (after.lifetime_id, after.directory_identity) == (before.lifetime_id, before.directory_identity)
+    receipt = store.get(old.source.capture_id)
+    assert receipt.status == "discarded" and receipt.source.external is None
+    assert client.post(queue, json=old_read).status_code == 404
+    assert _review_managed_queue(config, current, "same-revision", lambda: True)["external_care"] == "completed"
+    assert store.review_page() == ([], None)
+    note.write_text("Fresh revision.", encoding="utf-8")
+    assert _review_managed_queue(config, current, "new-revision", lambda: True)["external_care"] == "completed"
+    [fresh], _ = store.review_page()
+    assert fresh.source.capture_id != old.source.capture_id
+    assert client.post(queue, json={
+        "action": "read_linked", "capture_id": fresh.source.capture_id,
+    }).json()["excerpt"] == "Fresh revision."
+
+
+def test_checkpoint_prune_retries_directory_sync_after_visible_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.fts_search import ConnectedRegistration
+    from ciao.shared_brain_review import ReviewRotation
+
+    config, _, workspace, brain = _linked_care_world(tmp_path)
+    (brain / "review.md").write_text("Sampled note.", encoding="utf-8")
+    assert _review_managed_queue(config, workspace, "run", lambda: True)["external_care"] == "completed"
+    runtime = config.state_path.parent
+    checkpoint, = runtime.glob("shared-brain-care-*.json")
+    before = json.loads(checkpoint.read_bytes())
+    parent = runtime.stat()
+    rotation = ReviewRotation(checkpoint, config=config, registration=ConnectedRegistration.capture(runtime))
+    fsync = os.fsync
+    synced = []
+    fail = True
+
+    def sync_at_rename(fd):
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == (parent.st_dev, parent.st_ino):
+            assert json.loads(checkpoint.read_bytes())["links"] == {}
+            synced.append(fail)
+            if fail:
+                raise OSError("synthetic post-rename directory sync failure")
+        return fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync_at_rename)
+    with pytest.raises(OSError, match="post-rename"):
+        rotation.prune_links(set())
+    after = json.loads(checkpoint.read_bytes())
+    inode = checkpoint.stat().st_ino
+    assert after["links"] == {} and after["receipts"] == before["receipts"]
+    with pytest.raises(OSError, match="post-rename"):
+        rotation.prune_links(set())
+    fail = False
+    rotation.prune_links(set())
+    assert synced[-1] is False
+    assert checkpoint.stat().st_ino == inode and json.loads(checkpoint.read_bytes()) == after
+
+
 @pytest.mark.parametrize("symlink_staging", [False, True])
 def test_linked_care_recovers_abandoned_proof_key_staging_after_restart(
     tmp_path: Path, symlink_staging: bool,

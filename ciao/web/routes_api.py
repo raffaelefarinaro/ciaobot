@@ -454,6 +454,20 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     )
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
+                if not renaming and existing is not None and "shared_brains" in body:
+                    from ciao.file_kernel import QueueLockError
+                    from ciao.fts_search import ConnectedWorkspaceChanged
+                    from ciao.memory_queue_external_care import confirm_reenabled_link_cleanup
+
+                    try:
+                        await run_while_claimed(
+                            confirm_reenabled_link_cleanup, config, registry_owner, existing, workspace,
+                        )
+                    except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError):
+                        return JSONResponse(
+                            {"error": "Could not clear old linked Queue evidence. The link remains paused."},
+                            status_code=503,
+                        )
                 created = not renaming and workspace.name not in previous_workspaces
                 candidate_workspaces = {**previous_workspaces, workspace.name: workspace}
                 with workspace_registry_lock(config):

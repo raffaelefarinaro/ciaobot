@@ -92,6 +92,23 @@ def prune_care_checkpoint(config: CiaoConfig, workspace: WorkspaceConfig, keep: 
         ReviewRotation(path, config=config, registration=registration).prune_links(keep)
 
 
+def confirm_reenabled_link_cleanup(
+    config: CiaoConfig, owner: WorkspaceRegistryOwnership, previous: WorkspaceConfig, updated: WorkspaceConfig,
+) -> None:
+    """Require a durable scrub before a paused link can authorize reviews again."""
+    from ciao.shared_brain_review import enabled_links, registered_rotation_keys, rotation_key
+
+    if not previous._lifetime_persisted:
+        return
+    enabled_before = {rotation_key(previous.name, link) for link in enabled_links(previous)}
+    enabled_after = {rotation_key(updated.name, link) for link in enabled_links(updated)}
+    reenabled = (registered_rotation_keys(previous) - enabled_before) & enabled_after
+    if reenabled:
+        with registry_owner_scope(owner):
+            prune_care_checkpoint(config, previous, enabled_before)
+            CaptureStore(Path(owner.key), previous).revoke_external_links(reenabled)
+
+
 def revoke_removed_links(
     config: CiaoConfig, owner: WorkspaceRegistryOwnership, previous: WorkspaceConfig, updated: WorkspaceConfig,
 ) -> None:
