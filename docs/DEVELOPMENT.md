@@ -850,6 +850,9 @@ and checks the service MainPID's kernel `fdinfo` record for the exclusive
 flock on the expected runtime lock inode. After repointing it rechecks the
 loaded binding before starting the unit. Forward and rollback startup both
 require that flock proof for the current MainPID and a matching HTTP startup ID.
+Linux shutdown requires a stopped systemd unit with no main or control PID
+and a free runtime flock. An unrelated HTTP listener cannot block restoring
+the folder and service definition, but cannot confirm a healthy restart either.
 Environment injection sources the mover cannot verify are refused. If the
 rewrite is refused, the existing move rollback puts the install back and
 uses the source runtime for any reverse rewrite. A Linux move launched as

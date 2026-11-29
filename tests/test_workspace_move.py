@@ -530,6 +530,7 @@ def test_linux_flock_record_must_name_the_pid_and_exact_inode(
 @pytest.mark.parametrize("outcome", [
     "done", "rolled_back", "corrupt", "unproven", "wrong_lock", "tampered", "repoint_mismatch",
     "opener", "forward_opener", "forward_wrong_pid", "rollback_wrong_pid",
+    "persistent_listener",
 ])
 def test_install_move_preserves_pending_queue_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, outcome: str,
@@ -559,6 +560,7 @@ def test_install_move_preserves_pending_queue_retirement(
     stale_registry = tmp_path / "stale-runtime" / "workspaces.json"
     stale_bytes = json.dumps([{"name": "decoy", "vault_root": str(source / "decoy")}]).encode()
     before: bytes
+    original_unit: bytes
     capture_id: str
     lock = WorkspaceInstanceLock(runtime, workspace_root=source, port=8443)
     pid = os.getpid()
@@ -590,6 +592,9 @@ def test_install_move_preserves_pending_queue_retirement(
         def start_engine(self):
             nonlocal lock, pid
             result = super().start_engine()
+            if outcome == "persistent_listener":
+                self.up = False  # systemd accepts the start, then the engine loses the port.
+                return result
             if result.ok:
                 pid += 1
                 root = target if target.exists() else source
@@ -599,6 +604,10 @@ def test_install_move_preserves_pending_queue_retirement(
             return result
 
     def startup_status(_url: str) -> dict[str, Any] | None:
+        if outcome == "persistent_listener" and "start" in host.calls:
+            # The unrelated listener takes the port at destination startup
+            # and stays there through stop, folder restore and source restart.
+            return {"overall_ready": True, "pid": 777777, "startup_id": "unrelated"}
         if not host.up:
             return None
         wrong_pid = (
@@ -608,11 +617,13 @@ def test_install_move_preserves_pending_queue_retirement(
         return {"overall_ready": True, "pid": pid + wrong_pid, "startup_id": lock.startup_id}
 
     def service(path: Path, root: Path) -> workspace_move.LinuxServiceDefinition:
+        nonlocal original_unit
         unit = f"[Service]\nWorkingDirectory={root}\n"
         unit += f'Environment="HOME={tmp_path / "home"}"\n'
         if layout in ("inside", "external"):
             unit += f'Environment="CIAO_WORKSPACE={root}" "CIAO_RUNTIME_ROOT={runtime}" "OTHER=with spaces"\n'
         path.write_text(unit)
+        original_unit = path.read_bytes()
 
         def systemctl(*args):
             output = ""
@@ -622,7 +633,9 @@ def test_install_move_preserves_pending_queue_retirement(
                 properties = {
                     "LoadState": "loaded", "FragmentPath": str(path), "NeedDaemonReload": "no",
                     "DynamicUser": "no", "WorkingDirectory": work_dir(),
-                    "User": pwd.getpwuid(os.geteuid()).pw_name, "MainPID": str(pid),
+                    "User": pwd.getpwuid(os.geteuid()).pw_name,
+                    "MainPID": str(pid if host.up else 0),
+                    "ActiveState": "active" if host.up else "inactive", "ControlPID": "0",
                 }
                 if outcome == "unproven":
                     properties["EnvironmentFiles"] = "/etc/ciaobot.env (ignore_errors=no)"
@@ -695,7 +708,7 @@ def test_install_move_preserves_pending_queue_retirement(
     expected_phase = {
         "corrupt": "rolled_back", "repoint_mismatch": "rolled_back",
         "forward_opener": "rolled_back", "forward_wrong_pid": "rolled_back",
-        "rollback_wrong_pid": "rollback_failed",
+        "rollback_wrong_pid": "rollback_failed", "persistent_listener": "rollback_failed",
     }.get(outcome, outcome)
     assert result.phase == expected_phase, result.error
     if outcome == "corrupt":
@@ -708,6 +721,11 @@ def test_install_move_preserves_pending_queue_retirement(
     if outcome in ("forward_opener", "forward_wrong_pid", "rollback_wrong_pid"):
         assert "verified runtime" in result.error
         assert source.is_dir() and not target.exists()
+    if outcome == "persistent_listener":
+        assert "the engine did not come back at the old folder with its verified runtime" in result.error
+        assert source.is_dir() and not target.exists()
+        assert (tmp_path / "definition").read_bytes() == original_unit
+        assert host.calls == ["stop", "start", "stop", "start"]
 
     final = target if outcome == "done" else source
     if final == target and layout != "external":
@@ -1444,6 +1462,44 @@ def test_linux_host_drives_systemctl_and_reads_the_port(tmp_path: Path) -> None:
     assert host.start_engine().ok is True
     assert host.stop_engine(wait=lambda: True) is True
     assert calls == [("start", "ciaobot.service"), ("stop", "ciaobot.service")]
+
+
+def test_linux_unit_stop_requires_terminal_state_and_no_processes(tmp_path: Path) -> None:
+    properties = {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0", "ControlPID": "0"}
+
+    def systemctl(*args):
+        assert args == ("show", "--all", "--property=LoadState,ActiveState,MainPID,ControlPID", "ciaobot.service")
+        output = "\n".join(f"{key}={value}" for key, value in properties.items())
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    definition = workspace_move.LinuxServiceDefinition(tmp_path / "unit", systemctl=systemctl)
+    assert definition.is_stopped()
+    properties["ActiveState"] = "failed"
+    assert definition.is_stopped()
+    for key, value in (
+        ("ActiveState", "deactivating"), ("MainPID", "42"), ("ControlPID", "42"), ("LoadState", "not-found"),
+    ):
+        previous = properties[key]
+        properties[key] = value
+        assert not definition.is_stopped()
+        properties[key] = previous
+    del properties["MainPID"]
+    assert not definition.is_stopped()
+
+
+def test_linux_stop_requires_a_free_private_runtime_lock(tmp_path: Path) -> None:
+    from ciao.os_support.locks import lock_exclusive
+
+    lock = tmp_path / "server.lock"
+    assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    with lock.open("wb") as handle:
+        lock.chmod(0o600)
+        lock_exclusive(handle.fileno(), blocking=False)
+        assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    assert workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
+    lock.rename(tmp_path / "other.lock")
+    lock.symlink_to(tmp_path / "other.lock")
+    assert not workspace_move._linux_runtime_lock_free(tmp_path, os.geteuid())
 
 
 def test_linux_unit_repoints_once_when_the_new_path_ends_with_the_old(tmp_path: Path) -> None:

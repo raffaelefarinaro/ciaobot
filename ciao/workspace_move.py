@@ -1007,6 +1007,25 @@ class LinuxServiceDefinition:
     def user(self) -> str | None:
         return self._setting("User")
 
+    def _unit_properties(self, *names: str) -> dict[str, str]:
+        result = self._systemctl("show", "--all", f"--property={','.join(names)}", LINUX_UNIT)
+        pairs = [line.split("=", 1) for line in result.stdout.splitlines()]
+        properties = dict(pairs)
+        if result.returncode or len(pairs) != len(names) or set(properties) != set(names):
+            raise ValueError("incomplete systemd service properties")
+        return properties
+
+    def is_stopped(self) -> bool:
+        """Confirm the unit has no main or control process left."""
+        try:
+            state = self._unit_properties("LoadState", "ActiveState", "MainPID", "ControlPID")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return (
+            state["LoadState"] == "loaded" and state["ActiveState"] in ("inactive", "failed")
+            and state["MainPID"] == "0" and state["ControlPID"] == "0"
+        )
+
     def main_pid(self) -> int:
         """Read the current PID from systemd, independent of the HTTP listener."""
         try:
@@ -1032,11 +1051,7 @@ class LinuxServiceDefinition:
             unit = self.path.lstat()
             if not stat.S_ISREG(unit.st_mode) or unit.st_uid != TRUSTED_UNIT_UID or unit.st_mode & 0o022:
                 raise ValueError("the service fragment is not trusted")
-            result = self._systemctl("show", "--all", f"--property={','.join(names)}", LINUX_UNIT)
-            pairs = [line.split("=", 1) for line in result.stdout.splitlines()]
-            properties = dict(pairs)
-            if result.returncode or len(pairs) != len(names) or set(properties) != set(names):
-                raise ValueError("incomplete systemd service properties")
+            properties = self._unit_properties(*names)
             if (
                 properties["LoadState"] != "loaded"
                 or properties["NeedDaemonReload"] != "no"
@@ -1170,7 +1185,7 @@ class LinuxEngineHost:
         return SimpleNamespace(ok=ok, message="" if ok else _completed_detail(completed))
 
     def stop_engine(self, wait: Callable[[], bool] | None = None) -> bool:
-        # Synchronous: systemd returns once the unit's control group is gone.
+        # The move independently verifies shutdown after this stop request.
         self._systemctl("stop", LINUX_UNIT)
         return wait() if wait is not None else True
 
@@ -1490,6 +1505,23 @@ def _runtime_lock_held(runtime: Path) -> bool:
         return False
 
 
+def _linux_runtime_lock_free(runtime: Path, uid: int) -> bool:
+    """Prove the intended private lock is free; unreadable or missing is inconclusive."""
+    lock = runtime / "server.lock"
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            identity = os.fstat(fd)
+            if not stat.S_ISREG(identity.st_mode) or stat.S_IMODE(identity.st_mode) != 0o600 or identity.st_uid != uid:
+                return False
+            lock_exclusive(fd, blocking=False)
+            return os.path.samestat(lock.lstat(), identity)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 _LINUX_FLOCK = re.compile(
     r"lock:\s+[0-9]+:\s+FLOCK\s+ADVISORY\s+WRITE\s+([0-9]+)\s+"
     r"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9]+)\s+0\s+EOF"
@@ -1662,12 +1694,18 @@ def run_move(
     forward_denial_before_start = ""
     forward_exit_before_start: int | None = None
 
-    def wait_until_unreachable() -> bool:
-        # The port closes before the process has finished shutting down; its
-        # last writes go to absolute paths under the folder, so the stop is
-        # confirmed only once `server.lock` is released as well.
+    def engine_stopped() -> bool:
+        if isinstance(service, LinuxServiceDefinition):
+            return (
+                linux_binding is not None and service.is_stopped()
+                and _linux_runtime_lock_free(engine_runtime, linux_binding.uid)
+            )
+        # On macOS keep the port probe as well as the runtime lock check.
+        return get(f"{base}/api/startup-status") is None and not _runtime_lock_held(engine_runtime)
+
+    def wait_until_stopped() -> bool:
         deadline = clock() + _STOP_TIMEOUT
-        while get(f"{base}/api/startup-status") is not None or _runtime_lock_held(engine_runtime):
+        while not engine_stopped():
             if clock() >= deadline:
                 return False
             sleep(_POLL_INTERVAL)
@@ -1767,7 +1805,7 @@ def run_move(
             if _verify_linux_running_runtime(linux_binding) != original_linux_startup_id:
                 raise MoveError("The Linux service restarted while draining.")
         advance("stopping")
-        if not host.stop_engine(wait=wait_until_unreachable):
+        if not host.stop_engine(wait=wait_until_stopped):
             host.start_engine()
             raise MoveError("the engine did not stop")
         try:
@@ -1846,7 +1884,7 @@ def run_move(
             op.denied = True
         advance("rolling_back", reason)
         try:
-            stopped = host.stop_engine(wait=wait_until_unreachable)
+            stopped = host.stop_engine(wait=wait_until_stopped)
         except Exception as rollback_exc:  # noqa: BLE001
             advance("rollback_failed", f"{reason}; rollback: stopping the engine: {rollback_exc}")
             return op
