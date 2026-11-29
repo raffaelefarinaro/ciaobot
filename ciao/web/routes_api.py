@@ -683,6 +683,7 @@ async def archive_workspace_setting(request: Request) -> JSONResponse:
     """
     from ciao.fts_search import ConnectedIndexBusy
     from ciao import workspace_archive  # noqa: PLC0415
+    from ciao.memory_queue_maintenance import prepare_queue_retirement
     from ciao.web.routes_webhooks import webhook_store  # noqa: PLC0415
 
     config = request.app.state.config
@@ -712,6 +713,12 @@ async def archive_workspace_setting(request: Request) -> JSONResponse:
             request.app.state.project_chat_manager.refuse_workspace_teardown(name)
         except RecoveryLifecycleConflict as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
+
+        try:
+            retirement = prepare_queue_retirement(owner, config.workspaces[name])
+        except (OSError, ValueError, RecursionError):
+            logger.exception("Could not prepare Memory Queue retirement")
+            return JSONResponse({"error": "could not prepare workspace queue retirement"}, status_code=500)
 
         scope = getattr(pcm, "workspace_scope", None)
         project_ids, chat_ids = scope(name) if callable(scope) else (set(), set())
@@ -866,8 +873,8 @@ async def archive_workspace_setting(request: Request) -> JSONResponse:
             )
             return _roll_back(f"its webhook triggers could not be revoked ({exc})")
         try:
-            workspace_archive.unregister(config, name, owner=owner)
-        except (OSError, WorkspaceRegistryConflict) as exc:
+            workspace_archive.unregister(config, name, owner=owner, retirement=retirement)
+        except (OSError, WorkspaceRegistryConflict, ValueError, RecursionError) as exc:
             logger.exception("Could not save the registry after archiving %s", name)
             return _roll_back(f"the workspace registry could not be saved ({exc})")
         _refresh_project_manager_workspaces(request)

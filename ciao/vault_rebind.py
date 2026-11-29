@@ -30,7 +30,12 @@ from typing import Any
 
 from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.os_support.private import make_private_dir, mkstemp_private
-from ciao.workspaces import WorkspaceRegistryBusy, WorkspaceRegistryOwnership, acquire_registry_at
+from ciao.workspaces import (
+    QUEUE_RETIREMENT_WITNESS,
+    WorkspaceRegistryBusy,
+    WorkspaceRegistryOwnership,
+    acquire_registry_at,
+)
 
 STATE_DIRNAME = "vault-rebind"
 _PENDING = "pending.json"
@@ -501,6 +506,8 @@ def _transact(install: Path, kind: str, workspace: str, destination: Path | None
         old_value = _row_root(before, workspace)
         new_value = reversed_record["old_root"] if reversed_record is not None else str(plan.destination)
         rows = repoint_registry(_parse_rows(before), workspace, expected_root=old_value, new_root=new_value)
+        for row in rows:
+            row.pop(QUEUE_RETIREMENT_WITNESS, None)
         after = (json.dumps(rows, indent=2) + "\n").encode()
         state = _state_dir(runtime, create=True)
         op = secrets.token_hex(16)

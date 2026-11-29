@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +30,7 @@ from ciao.os_support.files import acl_blob_names_other_principals, descriptor_po
 from ciao.os_support.folder_io import fsync_directory, open_directory_nofollow, read_all
 from ciao.os_support.locks import lock_exclusive
 from ciao.os_support.private import is_private_descriptor_strict
-from ciao.workspaces import WorkspaceRegistryConflict, acquire_registry_at
+from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, WorkspaceRegistryConflict, acquire_registry_at
 
 if TYPE_CHECKING:
     from ciao.config import WorkspaceConfig
@@ -41,7 +43,8 @@ _RETIRED = re.compile(r"\.retired-[0-9a-f]{64}")
 _INTENT = re.compile(r"\.retirement-intent-[0-9a-f]{64}")
 _TRANSACTION = re.compile(r"[0-9a-f]{32}")
 _REGISTRY_DIGEST = re.compile(r"[0-9a-f]{64}")
-_WITNESS_FIELD = "_memory_queue_retirement"
+_SWEEP_INTERVAL_SECONDS = 60 * 60
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +144,8 @@ def _parse_registry(raw: bytes) -> _Registry:
             raise ValueError("Memory Queue maintenance requires unique persisted workspace identities.")
         names[name.casefold()] = lifetime
         lifetimes.add(lifetime)
-        if _WITNESS_FIELD in row:
-            witness = row[_WITNESS_FIELD]
+        if QUEUE_RETIREMENT_WITNESS in row:
+            witness = row[QUEUE_RETIREMENT_WITNESS]
             if (
                 not isinstance(witness, str) or _TRANSACTION.fullmatch(witness) is None
                 or witness in witnesses
@@ -213,13 +216,17 @@ def _write_record(root: int, record: _RetirementRecord, *, retired: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class _PreparedQueueRetirement:
+class PreparedQueueRetirement:
     _owner: WorkspaceRegistryOwnership
     _before: bytes
     _intent: _RetirementRecord
 
-    def commit_registry(self, payload: bytes) -> bytes:
+    def commit_registry(
+        self, payload: bytes, *, owner: WorkspaceRegistryOwnership, expected: bytes | None,
+    ) -> bytes:
         """Commit the final unregister replacement with its unique durable witness."""
+        if owner is not self._owner or expected != self._before:
+            raise WorkspaceRegistryConflict("Registry no longer matches the prepared retirement.")
         after = _parse_registry(payload)
         with _runtime_dir(Path(self._owner.key)) as runtime:
             before = _registry_under_claim(self._owner, runtime)
@@ -230,44 +237,58 @@ class _PreparedQueueRetirement:
                 raise WorkspaceRegistryConflict("Registry no longer matches the prepared retirement.")
             # The opaque field is part of the same registry replacement as
             # unregister. Rewriting identical workspace rows cannot imitate it.
-            after.rows[0][_WITNESS_FIELD] = self._intent.transaction
+            after.rows[0][QUEUE_RETIREMENT_WITNESS] = self._intent.transaction
             witnessed = (json.dumps(after.rows, indent=2) + "\n").encode()
             if len(witnessed) > _MAX_REGISTRY_BYTES:
                 raise ValueError("Witnessed workspace registry exceeds the maintenance limit.")
+            self._owner.preserve_queue_retirements(expected=before.raw)
             with _locked_root(runtime) as root:
-                _require_accounted_witnesses(root, before)
                 intent = self._intent
+                with _private_dir_at(root, _partition_name(intent.lifetime_id)):
+                    pass
                 if _read_record(root, _intent_name(intent.lifetime_id)) != intent:
                     raise WorkspaceRegistryConflict("Prepared Memory Queue retirement changed.")
                 _write_record(root, _RetirementRecord(
                     intent.lifetime_id, intent.transaction, hashlib.sha256(witnessed).hexdigest(),
                 ))
-                self._owner.replace(witnessed, expected=before.raw)
-                fsync_directory(runtime)
+                self._owner._replace(witnessed, expected=before.raw)
+                try:
+                    fsync_directory(runtime)
+                except OSError:
+                    # The rename already committed the archive in the running
+                    # engine. Recovery will flush it before publishing proof.
+                    logger.warning("Memory Queue retirement registry flush deferred", exc_info=True)
             return witnessed
 
 
 def prepare_queue_retirement(
     owner: WorkspaceRegistryOwnership, workspace: WorkspaceConfig,
-) -> _PreparedQueueRetirement | None:
+) -> PreparedQueueRetirement | None:
     """Persist an intent for a live queue before the archive transaction unregisters it."""
-    with _runtime_dir(Path(owner.key)) as runtime:
-        before = _registry_under_claim(owner, runtime)
-        lifetime = workspace.lifetime_id
-        if not workspace._lifetime_persisted or before.active.get(workspace.name.casefold()) != lifetime:
-            raise WorkspaceRegistryConflict("Cannot establish Memory Queue retirement identity.")
+    if not workspace._lifetime_persisted:
+        return None
+    if owner.closed:
+        raise WorkspaceRegistryConflict("Workspace registry ownership has ended.")
+    lifetime = workspace.lifetime_id
+    with _runtime_dir(Path(owner.key)) as runtime, ExitStack() as opened:
         try:
-            with _locked_root(runtime) as root:
-                with _private_dir_at(root, _partition_name(lifetime)):
-                    pass  # never create an absent queue on retirement
-                intent = _RetirementRecord(lifetime, uuid4().hex)
-                _write_record(root, intent)
+            root = opened.enter_context(_private_dir_at(runtime, _DIR))
+            lock_exclusive(root)
+            opened.enter_context(_private_dir_at(root, _partition_name(lifetime)))
         except FileNotFoundError:
             return None
-    return _PreparedQueueRetirement(owner, before.raw, intent)
+        _discard_staging(root)
+        before = _registry_under_claim(owner, runtime)
+        if before.active.get(workspace.name.casefold()) != lifetime:
+            raise WorkspaceRegistryConflict("Cannot establish Memory Queue retirement identity.")
+        intent = _RetirementRecord(lifetime, uuid4().hex)
+        _write_record(root, intent)
+    return PreparedQueueRetirement(owner, before.raw, intent)
 
 
-def _reconcile_intents(runtime: int, root: int, registry: _Registry) -> tuple[int, int]:
+def _reconcile_intents(
+    runtime: int, root: int, registry: _Registry, *, discard_active: bool = True,
+) -> tuple[int, int]:
     confirmed = deferred = 0
     active = frozenset(registry.active.values())
     digest = hashlib.sha256(registry.raw).hexdigest()
@@ -277,6 +298,8 @@ def _reconcile_intents(runtime: int, root: int, registry: _Registry) -> tuple[in
         try:
             intent = _read_record(root, name)
             lifetime = intent.lifetime_id
+            if lifetime in active and not discard_active:
+                continue
             if lifetime not in active:
                 witnessed = intent.transaction in registry.witnesses and intent.committed_registry_digest == digest
                 if not witnessed:
@@ -341,6 +364,21 @@ def _require_accounted_witnesses(root: int, registry: _Registry) -> None:
         fsync_directory(root)
 
 
+def preserve_retirement_witnesses(owner: WorkspaceRegistryOwnership, *, reconcile: bool) -> None:
+    """Guard a registry replacement without reacquiring its caller's claim."""
+    try:
+        with _runtime_dir(Path(owner.key)) as runtime:
+            registry = _registry_under_claim(owner, runtime)
+            if not registry.witnesses:
+                return
+            with _locked_root(runtime) as root:
+                if reconcile:
+                    _reconcile_intents(runtime, root, registry, discard_active=False)
+                _require_accounted_witnesses(root, registry)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise WorkspaceRegistryConflict("Could not preserve a witnessed Memory Queue retirement.") from exc
+
+
 def reconcile_queue_retirements(runtime: Path) -> RetirementReconciliation:
     """Finalize only witnessed commits under a fresh registry claim."""
     try:
@@ -356,20 +394,6 @@ def reconcile_queue_retirements(runtime: Path) -> RetirementReconciliation:
         return RetirementReconciliation(deferred=1)
 
 
-@contextmanager
-def claim_registry_after_queue_reconciliation(runtime: Path) -> Iterator[WorkspaceRegistryOwnership]:
-    """Reconcile under the fresh claim that will perform the next registry edit."""
-    with _verified_registry(runtime) as (directory, owner, registry):
-        try:
-            with _locked_root(directory) as root:
-                _reconcile_intents(directory, root, registry)
-                _require_accounted_witnesses(root, registry)
-        except FileNotFoundError:
-            if registry.witnesses:
-                raise WorkspaceRegistryConflict("Could not preserve a witnessed Memory Queue retirement.") from None
-        yield owner
-
-
 def sweep_retired_queues(
     runtime: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> RetiredQueueSweep:
@@ -380,6 +404,38 @@ def sweep_retired_queues(
             return _sweep_retired_partitions(directory, registry, now)
     except (OSError, ValueError, WorkspaceRegistryConflict, RecursionError):
         return RetiredQueueSweep(deferred=1)
+
+
+@asynccontextmanager
+async def retired_queue_maintenance(runtime: Path, *, enabled: bool) -> AsyncIterator[None]:
+    """Run retention at serving startup and periodically until engine shutdown."""
+    if not enabled:
+        yield
+        return
+    stop = asyncio.Event()
+
+    async def run() -> None:
+        while not stop.is_set():
+            try:
+                result = await asyncio.to_thread(sweep_retired_queues, runtime)
+                if result.archived or result.purged or result.deferred:
+                    logger.info(
+                        "Retired Memory Queue sweep: archived=%d purged=%d deferred=%d",
+                        result.archived, result.purged, result.deferred,
+                    )
+            except Exception:
+                logger.exception("Retired Memory Queue sweep failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=_SWEEP_INTERVAL_SECONDS)
+            except TimeoutError:
+                pass
+
+    worker = asyncio.create_task(run())
+    try:
+        yield
+    finally:
+        stop.set()
+        await worker
 
 
 def _sweep_retired_partitions(runtime: int, registry: _Registry, now: datetime) -> RetiredQueueSweep:

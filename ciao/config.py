@@ -150,6 +150,7 @@ from ciao.os_support.paths import resolve_path
 from ciao.opencode_cli import OpencodeSettings
 
 if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
     from ciao.provider_registry import ProviderDescriptor
 
 
@@ -1337,7 +1338,9 @@ class CiaoConfig:
                 changed = True
         return changed
 
-    def persist_workspace_registry(self, *, owner: Any | None = None) -> None:
+    def persist_workspace_registry(
+        self, *, owner: Any | None = None, retirement: PreparedQueueRetirement | None = None,
+    ) -> None:
         """Atomically persist the live registry if its loaded snapshot is current."""
         from ciao.workspaces import (
             replace_workspace_registry,
@@ -1351,10 +1354,9 @@ class CiaoConfig:
             if owner is None:
                 owner = acquire_workspace_registry(self)
             try:
-                replace_workspace_registry(
-                    self, payload, expected=self._workspace_registry_bytes, owner=owner
+                self._workspace_registry_bytes = replace_workspace_registry(
+                    self, payload, expected=self._workspace_registry_bytes, owner=owner, retirement=retirement,
                 )
-                self._workspace_registry_bytes = payload
                 self._workspace_registry_changed = False
                 for workspace in self.workspaces.values():
                     workspace._lifetime_persisted = True

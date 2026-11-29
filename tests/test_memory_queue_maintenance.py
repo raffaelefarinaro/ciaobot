@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -14,7 +15,6 @@ from ciao import memory_queue_maintenance
 from ciao.config import WorkspaceConfig
 from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef, run_extraction
 from ciao.memory_queue_maintenance import (
-    claim_registry_after_queue_reconciliation,
     prepare_queue_retirement,
     reconcile_queue_retirements,
     sweep_retired_queues,
@@ -62,12 +62,45 @@ async def stage(
     return source, store.get(source.capture_id).proposals[0].id
 
 
+@pytest.mark.asyncio
+async def test_maintenance_sweeps_at_start_and_repeats_until_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    old = workspace("old")
+    store = CaptureStore(tmp_path, old, clock=clock)
+    source, proposal_id = await stage(store, old, "event")
+    store.record_care_review(proposal_id, expected_revision=1, run_id="care", result="low_value",
+                             finished_at=clock.now)
+    retire(tmp_path, old, workspace("keep", name="primary"))
+    clock.now += timedelta(days=7)
+    observed = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    def sweep(runtime: Path):
+        result = sweep_retired_queues(runtime, clock=clock)
+        loop.call_soon_threadsafe(observed.put_nowait, result)
+        return result
+
+    monkeypatch.setattr(memory_queue_maintenance, "sweep_retired_queues", sweep)
+    monkeypatch.setattr(memory_queue_maintenance, "_SWEEP_INTERVAL_SECONDS", 0.01)
+    async with memory_queue_maintenance.retired_queue_maintenance(tmp_path, enabled=True):
+        assert (await asyncio.wait_for(observed.get(), 2)).archived == 1
+        assert (await asyncio.wait_for(observed.get(), 2)).archived == 0
+    assert store.get(source.capture_id).proposals[0].status == "archived"
+    while not observed.empty():
+        observed.get_nowait()
+    async with memory_queue_maintenance.retired_queue_maintenance(tmp_path, enabled=False):
+        await asyncio.sleep(0.03)
+        assert observed.empty()
+
+
 def retire(runtime: Path, before: WorkspaceConfig, retained: WorkspaceConfig) -> None:
     write_registry(runtime, registry(before, retained))
     with acquire_registry_at(runtime) as owner:
         retirement = prepare_queue_retirement(owner, before)
         assert retirement is not None
-        retirement.commit_registry(registry(retained))
+        retirement.commit_registry(registry(retained), owner=owner, expected=owner.current)
     assert reconcile_queue_retirements(runtime).confirmed == 1
 
 
@@ -149,6 +182,7 @@ async def test_requires_positive_retirement_and_trustworthy_current_registry(tmp
     assert store.get(source.capture_id).proposals[0].status == "pending"
 
     write_registry(tmp_path, registry(old, primary))
+    await stage(CaptureStore(tmp_path, replacement, clock=clock), replacement, "other")
     with acquire_registry_at(tmp_path) as owner:
         with pytest.raises(WorkspaceRegistryConflict, match="retirement identity"):
             prepare_queue_retirement(owner, replacement)
@@ -156,7 +190,7 @@ async def test_requires_positive_retirement_and_trustworthy_current_registry(tmp
         assert pending is not None
         assert reconcile_queue_retirements(tmp_path).deferred == 1  # archive still owns the registry
     with pytest.raises(WorkspaceRegistryConflict, match="ownership"):
-        pending.commit_registry(registry(primary))
+        pending.commit_registry(registry(primary), owner=owner, expected=owner.current)
     retire(tmp_path, old, primary)
     assert sweep_retired_queues(tmp_path, clock=clock).archived == 1
     clock.now += timedelta(days=31)
@@ -236,10 +270,10 @@ workspace = WorkspaceConfig(name="same-name", vault_root="same-name", lifetime_i
 with acquire_registry_at(runtime) as owner:
     original = owner.current
     prepared = prepare_queue_retirement(owner, workspace)
-    prepared.commit_registry(sys.argv[2].encode())
+    prepared.commit_registry(sys.argv[2].encode(), owner=owner, expected=owner.current)
     if sys.argv[3] == "rollback":
         assert reconcile_queue_retirements(runtime).deferred == 1
-        owner.replace(original, expected=owner.current)
+        owner._replace(original, expected=owner.current)
     os._exit(17)
 """, str(tmp_path), registry(primary).decode(), interruption],
         check=False, timeout=10,
@@ -264,7 +298,7 @@ with acquire_registry_at(runtime) as owner:
             replacement = workspace("replacement")
             # The next writer reconciles under the same claim as its edit,
             # before replacing the witnessed registry bytes.
-            with claim_registry_after_queue_reconciliation(tmp_path) as owner:
+            with acquire_registry_at(tmp_path) as owner:
                 owner.replace(registry(primary, replacement), expected=owner.current)
             with pytest.raises(FileNotFoundError):
                 CaptureStore(tmp_path, replacement, clock=clock).get(source.capture_id)
@@ -288,7 +322,7 @@ async def test_next_writer_preserves_witness_when_receipt_cannot_be_written(
     with acquire_registry_at(tmp_path) as owner:
         intent = prepare_queue_retirement(owner, old)
         assert intent is not None
-        witnessed = intent.commit_registry(registry(primary))
+        witnessed = intent.commit_registry(registry(primary), owner=owner, expected=owner.current)
 
     real_replace = memory_queue_maintenance._atomic_replace
 
@@ -300,11 +334,9 @@ async def test_next_writer_preserves_witness_when_receipt_cannot_be_written(
     with monkeypatch.context() as patcher:
         patcher.setattr(memory_queue_maintenance, "_atomic_replace", fail_receipt)
         with pytest.raises(WorkspaceRegistryConflict, match="preserve a witnessed"):
-            with claim_registry_after_queue_reconciliation(tmp_path):
-                pytest.fail("writer must not discard the only retirement witness")
+            write_registry(tmp_path, registry(primary, workspace("replacement")))
     assert (tmp_path / "workspaces.json").read_bytes() == witnessed
-    with claim_registry_after_queue_reconciliation(tmp_path) as owner:
-        owner.replace(registry(primary, workspace("replacement")), expected=owner.current)
+    write_registry(tmp_path, registry(primary, workspace("replacement")))
 
 
 @pytest.mark.parametrize("receipt_state", ["missing", "wrong_transaction", "wrong_digest", "exact"])
@@ -318,7 +350,7 @@ async def test_unreadable_intent_requires_an_exact_durable_receipt_before_regist
     with acquire_registry_at(tmp_path) as owner:
         prepared = prepare_queue_retirement(owner, old)
         assert prepared is not None
-        witnessed = prepared.commit_registry(registry(primary))
+        witnessed = prepared.commit_registry(registry(primary), owner=owner, expected=owner.current)
 
     root = tmp_path / "memory-queue"
     digest = hashlib.sha256(b"old").hexdigest()
@@ -338,20 +370,17 @@ async def test_unreadable_intent_requires_an_exact_durable_receipt_before_regist
     intent.chmod(0o600)
 
     if receipt_state == "exact":
-        with claim_registry_after_queue_reconciliation(tmp_path) as owner:
-            owner.replace(registry(primary, workspace("new")), expected=owner.current)
+        write_registry(tmp_path, registry(primary, workspace("new")))
         assert receipt.is_file()
         return
 
     with pytest.raises(WorkspaceRegistryConflict, match="preserve a witnessed"):
-        with claim_registry_after_queue_reconciliation(tmp_path):
-            pytest.fail("an unaccounted current witness must block the writer")
+        write_registry(tmp_path, registry(primary, workspace("new")))
     assert (tmp_path / "workspaces.json").read_bytes() == witnessed
     intent.write_bytes(readable)
     receipt.unlink(missing_ok=True)
     assert reconcile_queue_retirements(tmp_path).confirmed == 1
-    with claim_registry_after_queue_reconciliation(tmp_path) as owner:
-        owner.replace(registry(primary, workspace("new")), expected=owner.current)
+    write_registry(tmp_path, registry(primary, workspace("new")))
 
 
 @pytest.mark.asyncio
@@ -364,16 +393,25 @@ async def test_second_retirement_cannot_replace_an_unaccounted_witness(tmp_path:
     with acquire_registry_at(tmp_path) as owner:
         prepared = prepare_queue_retirement(owner, old)
         assert prepared is not None
-        witnessed = prepared.commit_registry(registry(next_workspace, primary))
+        witnessed = prepared.commit_registry(registry(next_workspace, primary), owner=owner, expected=owner.current)
     digest = hashlib.sha256(b"old").hexdigest()
-    (tmp_path / "memory-queue" / f".retirement-intent-{digest}").write_text("unreadable intent")
+    intent = tmp_path / "memory-queue" / f".retirement-intent-{digest}"
+    readable = intent.read_bytes()
+    intent.write_text("unreadable intent")
 
     with acquire_registry_at(tmp_path) as owner:
         prepared = prepare_queue_retirement(owner, next_workspace)
         assert prepared is not None
         with pytest.raises(WorkspaceRegistryConflict, match="preserve a witnessed"):
-            prepared.commit_registry(registry(primary))
+            prepared.commit_registry(registry(primary), owner=owner, expected=owner.current)
     assert (tmp_path / "workspaces.json").read_bytes() == witnessed
+    intent.write_bytes(readable)
+    with acquire_registry_at(tmp_path) as owner:
+        prepared = prepare_queue_retirement(owner, next_workspace)
+        assert prepared is not None
+        prepared.commit_registry(registry(primary), owner=owner, expected=owner.current)
+    assert reconcile_queue_retirements(tmp_path).confirmed == 1
+    assert len(list((tmp_path / "memory-queue").glob(".retired-*"))) == 2
 
 
 @pytest.mark.parametrize("position", ["before", "after"])
@@ -410,7 +448,7 @@ with workspaces.acquire_registry_at(runtime) as owner:
     prepared = prepare_queue_retirement(owner, workspace)
     assert prepared is not None
     workspaces.replace_file = interrupt
-    prepared.commit_registry(sys.argv[2].encode())
+    prepared.commit_registry(sys.argv[2].encode(), owner=owner, expected=owner.current)
 """, str(tmp_path), registry(primary).decode(), position],
         check=False, timeout=10,
     )
@@ -452,8 +490,7 @@ with workspaces.acquire_registry_at(runtime) as owner:
         deferred = sweep_retired_queues(tmp_path, clock=clock)
         assert (deferred.archived, deferred.deferred) == (0, 1)
         with pytest.raises(WorkspaceRegistryConflict, match="preserve a witnessed"):
-            with claim_registry_after_queue_reconciliation(tmp_path):
-                pytest.fail("a currently unconfirmed commit must block subsequent registry writes")
+            write_registry(tmp_path, registry(primary))
     assert list(root.glob(".retired-*")) == []
     monkeypatch.setattr(memory_queue_maintenance, "fsync_directory", flush_runtime)
     monkeypatch.setattr(memory_queue_maintenance, "_atomic_replace", check_receipt_publish)

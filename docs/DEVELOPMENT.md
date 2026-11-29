@@ -816,27 +816,37 @@ Dismissed and applied decision records and existing Changes/undo history are
 outside this retention path. There is no scheduled invocation yet, and no
 upgrade migration for the undeployed prototype format.
 
-Retired-lifetime maintenance is separate from active queue reads. Under the
-archive transaction's existing registry ownership, `prepare_queue_retirement`
-verifies the active lifetime and durably writes a private intent. At the last
-compensation point, `commit_registry` writes a unique witness in the same
-atomic registry replacement that unregisters the workspace. Reconciliation
-under a fresh claim confirms only the exact witnessed replacement and flushes
-the registry directory before publishing a private receipt. An active lifetime
-discards the abandoned or rolled-back intent. Registry absence or synced
-`archive.json` cannot confirm retirement. Future registry edits must use
-`claim_registry_after_queue_reconciliation`: every current witness needs a
-durable receipt matching its transaction and exact registry digest. If an
-intent is missing or unreadable and there is no matching receipt, the writer
-is refused and the witnessed bytes stay in place for recovery. The older,
-undeployed receipt format cannot account for a witness. None of those
-production hooks are wired yet.
+Retired-lifetime maintenance is separate from active queue reads. The workspace
+archive route prepares a private intent only for an existing partition whose
+active lifetime matches the persisted registry. The route holds the app edit
+lock, linked checkout claims and the registry claim, in that order. Both
+archive and maintenance take the registry claim before the queue root lock
+and take the partition lock last when mutating receipts.
+
+The archive's final unregister publishes the witness in the same atomic
+registry replacement, after the folder, schedule, chat and webhook steps.
+A failure before replacement follows normal archive compensation. Once
+replacement succeeds, a directory flush failure leaves the archive committed
+in the running engine and leaves the witness for recovery. The next fresh
+registry claim confirms only the exact witnessed replacement and flushes the
+registry directory before publishing a private receipt. An active lifetime
+discards an abandoned or rolled-back intent. Registry absence and synced
+`archive.json` cannot confirm retirement.
+
+`WorkspaceRegistryOwnership.replace` accounts for current witnesses before
+overwriting the registry; each needs a durable receipt matching its transaction
+and exact registry digest. If an intent is missing or unreadable and there is
+no matching receipt, the writer is refused and the witnessed bytes stay in
+place for recovery. Writers that copy registry rows omit the witness from
+their new payload. Restore registers a fresh lifetime.
 
 `sweep_retired_queues` reconciles pending intents, then checks the current
 registry and validates the whole retired partition before changing any row.
-It keeps retired snoozes intact, uses the same due dates, and returns counts
-only. When a later row fails, the report counts already completed writes and
-marks the partition deferred for retry.
+The engine runs it off-loop at serving startup and hourly outside bootstrap.
+It keeps retired snoozes intact, uses the same due dates, and reports only
+counts. When a later row fails, the report counts completed writes and marks
+the partition deferred for retry. Active sweeps, extraction and application
+are not scheduled by this lifecycle.
 
 ### Provider context and native memory
 

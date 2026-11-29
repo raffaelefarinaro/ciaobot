@@ -153,6 +153,96 @@ def _tree(root: Path) -> dict[str, str]:
     return out
 
 
+@pytest.mark.parametrize("outcome", [
+    "restore", "rollback", "no_queue", "unpersisted", "other_queue", "flush_failure", "corrupt_intent",
+    "prepare_failure",
+])
+def test_archive_route_retires_only_its_committed_queue(tmp_path, monkeypatch, outcome):
+    import asyncio
+    from datetime import timedelta
+
+    from ciao import memory_queue_maintenance, workspaces
+    from ciao.memory_queue_capture import CaptureStore
+    from tests.test_memory_queue_maintenance import Clock, stage
+
+    client, config, _pcm, _schedules = _app(tmp_path)
+    runtime = config.state_path.parent
+    if outcome != "unpersisted":
+        config.persist_workspace_registry()
+    old = config.workspaces["work"]
+    clock = Clock()
+    root = runtime / "memory-queue"
+    if outcome == "other_queue":
+        primary = config.workspaces["personal"]
+        asyncio.run(stage(CaptureStore(runtime, primary, clock=clock), primary, "other-event"))
+    if outcome not in ("no_queue", "unpersisted", "other_queue"):
+        store = CaptureStore(runtime, old, clock=clock)
+        source, proposal_id = asyncio.run(stage(store, old, "event"))
+        store.record_care_review(proposal_id, expected_revision=1, run_id="care", result="low_value",
+                                 finished_at=clock.now)
+
+    before = config._workspace_registry_bytes
+
+    def fail_replace(*_args):
+        raise OSError("injected registry replacement failure")
+
+    def fail_intent(*_args):
+        raise FileNotFoundError("injected intent write failure")
+
+    with monkeypatch.context() as patcher:
+        if outcome == "rollback":
+            patcher.setattr(workspaces, "replace_file", fail_replace)
+        if outcome == "flush_failure":
+            patcher.setattr(memory_queue_maintenance, "fsync_directory", fail_replace)
+        if outcome == "prepare_failure":
+            patcher.setattr(memory_queue_maintenance, "_atomic_replace", fail_intent)
+        response = client.post("/api/workspaces/work/archive")
+
+    clock.now += timedelta(days=7)
+    if outcome in ("rollback", "prepare_failure"):
+        assert response.status_code == 500
+        assert (runtime / "workspaces.json").read_bytes() == before
+        assert config.workspaces["work"].lifetime_id == old.lifetime_id
+        assert (tmp_path / "work" / "AGENTS.md").is_file()
+        assert len(list(root.glob(".retirement-intent-*"))) == (1 if outcome == "rollback" else 0)
+        assert memory_queue_maintenance.sweep_retired_queues(runtime, clock=clock).archived == 0
+        assert store.get(source.capture_id).proposals[0].status == "pending"
+        assert not list(root.glob(".retired-*"))
+        return
+
+    assert response.status_code == 200, response.text
+    assert "work" not in config.workspaces
+    if outcome in ("no_queue", "unpersisted", "other_queue"):
+        assert root.exists() == (outcome == "other_queue")
+        assert not list(root.glob(".retirement-intent-*"))
+        assert not list(root.glob(".retired-*"))
+        return
+
+    witnessed = (runtime / "workspaces.json").read_bytes()
+    assert config._workspace_registry_bytes == witnessed
+    assert len(list(root.glob(".retirement-intent-*"))) == 1
+    assert not list(root.glob(".retired-*"))
+    archive_id = response.json()["archived"]["id"]
+    if outcome == "corrupt_intent":
+        intent, = root.glob(".retirement-intent-*")
+        contents = intent.read_bytes()
+        intent.write_bytes(b"corrupt")
+        refused = client.post("/api/workspaces/archived/restore", json={"id": archive_id})
+        assert refused.status_code >= 400
+        assert (runtime / "workspaces.json").read_bytes() == witnessed
+        assert "work" not in config.workspaces
+        assert not (tmp_path / "work" / "AGENTS.md").exists()
+        intent.write_bytes(contents)
+    restored = client.post("/api/workspaces/archived/restore", json={"id": archive_id})
+    assert restored.status_code == 200, restored.text
+    assert (tmp_path / "work" / "AGENTS.md").is_file()
+    assert config.workspaces["work"].lifetime_id != old.lifetime_id
+    assert len(list(root.glob(".retired-*"))) == 1
+    assert not list(root.glob(".retirement-intent-*"))
+    assert memory_queue_maintenance.sweep_retired_queues(runtime, clock=clock).archived == 1
+    assert store.get(source.capture_id).proposals[0].status == "archived"
+
+
 def _index_all(config: CiaoConfig) -> Path:
     db = fts_search.get_db_path(config.state_path.parent)
     conn = sqlite3.connect(db)
