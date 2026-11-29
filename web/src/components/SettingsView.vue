@@ -2641,25 +2641,24 @@ onMounted(() => {
 watch(currentTab, tab => { void loadSettingsTab(tab) })
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
+  workspaceAdmin.invalidateWorkspaceDraft()
   tabLoads.delete('workspace')
   for (const key of tabLoads.keys()) {
     if (key.startsWith('providers:')) tabLoads.delete(key)
   }
   workspaceListLoad = null
   const form = workspaceAdmin.activeWorkspaceForm.value
-  if (form && workspaceAdmin.workspaceDirty(form)) {
-    workspaceAdmin.workspaceRegistryStale.value = true
-  } else if (currentTab.value === 'workspace' || currentTab.value === 'providers') {
+  if ((!form || !workspaceAdmin.workspaceDirty(form)) && (currentTab.value === 'workspace' || currentTab.value === 'providers')) {
     void loadSettingsTab(currentTab.value)
   }
-})
+}, { flush: 'sync' })
 
 watch(
   () => {
     const form = workspaceAdmin.activeWorkspaceForm.value
-    return workspaceAdmin.workspaceRegistryStale.value && (!form || !workspaceAdmin.workspaceDirty(form))
+    return !!form && workspaceAdmin.workspaceDirty(form)
   },
-  ready => { if (ready) retryWorkspaceList() },
+  (dirty, wasDirty) => { if (wasDirty && !dirty && workspaceAdmin.workspaceRegistryStale.value) retryWorkspaceList() },
 )
 
 watch(() => projectStore.activeWorkspace, () => {

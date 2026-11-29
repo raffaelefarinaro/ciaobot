@@ -84,7 +84,7 @@
         <button type="button" class="btn-small trim-reset" :disabled="!hasOverrides || saving" @click="resetTrim">Reset to defaults</button>
       </div>
       <p v-if="workspacesResult" class="hint hint--warn" role="alert">{{ workspacesResult }}</p>
-      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Discard the draft to load the latest workspace settings.</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
       <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Overview.</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
         <button type="button" class="btn-primary btn-small workspace-save" :disabled="saving || workspaceRegistryStale || archivingWorkspace === form.name" @click="saveWorkspace(form.name)">{{ saving ? 'Saving...' : 'Save changes' }}</button>

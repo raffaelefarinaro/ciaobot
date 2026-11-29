@@ -14,11 +14,12 @@ import { useProjectStore } from '../../stores/projects'
 const state = vi.hoisted(() => ({
   workspaces: null as unknown,
   failWorkspaces: false,
+  workspaceRead: null as Promise<unknown> | null,
 }))
 
 vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
-    if (path === '/api/workspaces') return state.failWorkspaces ? Promise.reject(new Error('offline')) : Promise.resolve(state.workspaces)
+    if (path === '/api/workspaces') return state.workspaceRead ?? (state.failWorkspaces ? Promise.reject(new Error('offline')) : Promise.resolve(state.workspaces))
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
     if (path === '/api/projects') return Promise.resolve([])
     // The Overview's Chats and models card reads the engine defaults.
@@ -121,8 +122,96 @@ describe('Settings > Providers Claude context trimming card', () => {
   beforeEach(async () => {
     setActivePinia(createPinia())
     state.failWorkspaces = false
+    state.workspaceRead = null
     const { api } = await import('../../lib/api')
     vi.mocked(api.patch).mockClear()
+  })
+
+  it('blocks saving edits made while a clean registry refresh is pending', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      let resolve!: (value: unknown) => void
+      state.workspaceRead = new Promise(r => { resolve = r })
+      useProjectStore().workspaceRegistryRevision++
+      await nextTick()
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      await wrapper.get('.workspace-save').trigger('click')
+      const { api } = await import('../../lib/api')
+      expect(api.patch).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('workspace registry changed')
+      state.workspaces = workspaces({ claude_trim: { 'tool:ReportFindings': true } })
+      state.workspaceRead = null
+      resolve(state.workspaces)
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('true')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      await wrapper.get('.workspace-discard').trigger('click')
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Report findings').attributes('aria-checked')).toBe('false')
+    } finally { state.workspaceRead = null; wrapper.unmount() }
+  })
+
+  it('keeps save blocked after a clean refresh fails until retry succeeds', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      state.failWorkspaces = true
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      expect(wrapper.text()).toContain('Failed to load workspaces')
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      state.failWorkspaces = false
+      await wrapper.get('[data-testid="retry-provider-workspaces"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      await wrapper.get('.workspace-discard').trigger('click')
+      await flushPromises()
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('clears stale status after a failed clean refresh is retried successfully', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      state.failWorkspaces = true
+      useProjectStore().workspaceRegistryRevision++
+      await flushPromises()
+      expect(wrapper.text()).toContain('workspace registry changed')
+      state.failWorkspaces = false
+      await wrapper.get('[data-testid="retry-provider-workspaces"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('workspace registry changed')
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not clear a newer invalidation when an older refresh finishes', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      let first!: (value: unknown) => void
+      let second!: (value: unknown) => void
+      state.workspaceRead = new Promise(r => { first = r })
+      useProjectStore().workspaceRegistryRevision++
+      await nextTick()
+      state.workspaceRead = new Promise(r => { second = r })
+      useProjectStore().workspaceRegistryRevision++
+      await nextTick()
+      first(workspaces({ claude_trim: { 'tool:ReportFindings': true } }))
+      await flushPromises()
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+      state.workspaceRead = null
+      second(workspaces())
+      await flushPromises()
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeDefined()
+    } finally { state.workspaceRead = null; wrapper.unmount() }
   })
 
   it('refreshes Providers on registry update and on re-entry', async () => {

@@ -44,6 +44,11 @@ export function useWorkspaceAdmin(deps: {
   const workspacesLoaded = ref(false)
   const workspacesError = ref('')
   const workspaceRegistryStale = ref(false)
+  let workspaceRegistryGeneration = 0
+  function invalidateWorkspaceDraft(): void {
+    workspaceRegistryGeneration++
+    workspaceRegistryStale.value = true
+  }
   const workspacesSaving = ref<string | null>(null)
   const workspacesResult = ref('')
   const archivingWorkspace = ref<string | null>(null)
@@ -143,9 +148,11 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function fetchWorkspacesList(acceptSavedDraft = false) {
+    const generation = workspaceRegistryGeneration
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
+      if (generation !== workspaceRegistryGeneration) return
       const active = activeWorkspaceForm.value
       if (active && workspaceDirty(active) && !acceptSavedDraft) {
         workspaceRegistryStale.value = true
@@ -159,7 +166,7 @@ export function useWorkspaceAdmin(deps: {
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
       workspaceRegistryStale.value = false
     } catch (e) {
-      workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
+      if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
       workspacesLoaded.value = true
     }
@@ -401,6 +408,7 @@ export function useWorkspaceAdmin(deps: {
     workspacesLoaded,
     workspacesError,
     workspaceRegistryStale,
+    invalidateWorkspaceDraft,
     workspacesSaving,
     workspacesResult,
     archivingWorkspace,
