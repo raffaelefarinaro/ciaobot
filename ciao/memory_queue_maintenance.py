@@ -68,7 +68,7 @@ class _Registry:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class _RetirementIntent:
+class _RetirementRecord:
     lifetime_id: str
     transaction: str
     committed_registry_digest: str | None = None
@@ -178,58 +178,45 @@ def _intent_name(lifetime_id: str) -> str:
     return f".retirement-intent-{_partition_name(lifetime_id).removeprefix('ws-')}"
 
 
-def _read_intent(root: int, name: str) -> _RetirementIntent:
+def _read_record(root: int, name: str, *, retired: bool = False) -> _RetirementRecord:
     data = _read_private(root, name, _MAX_RECEIPT_BYTES)
     row = json.loads(data, object_pairs_hook=_unique_object)
     if not isinstance(row, dict) or set(row) != {
         "schema_version", "lifetime_id", "transaction", "committed_registry_digest",
     }:
-        raise ValueError("Invalid Memory Queue retirement intent.")
+        raise ValueError("Invalid Memory Queue retirement record.")
     version, lifetime = row["schema_version"], row["lifetime_id"]
     transaction, digest = row["transaction"], row["committed_registry_digest"]
     if (
-        type(version) is not int or version != 1
+        type(version) is not int or version != (2 if retired else 1)
         or not isinstance(lifetime, str) or _LIFETIME.fullmatch(lifetime) is None
-        or _intent_name(lifetime) != name
+        or (_receipt_name(lifetime) if retired else _intent_name(lifetime)) != name
         or not isinstance(transaction, str) or _TRANSACTION.fullmatch(transaction) is None
+        or (retired and digest is None)
         or (digest is not None and (
             not isinstance(digest, str) or _REGISTRY_DIGEST.fullmatch(digest) is None
         ))
     ):
-        raise ValueError("Invalid Memory Queue retirement intent identity.")
-    return _RetirementIntent(lifetime, transaction, digest)
+        raise ValueError("Invalid Memory Queue retirement record identity.")
+    return _RetirementRecord(lifetime, transaction, digest)
 
 
-def _write_intent(root: int, intent: _RetirementIntent) -> None:
+def _write_record(root: int, record: _RetirementRecord, *, retired: bool = False) -> None:
     data = json.dumps({
-        "schema_version": 1,
-        "lifetime_id": intent.lifetime_id,
-        "transaction": intent.transaction,
-        "committed_registry_digest": intent.committed_registry_digest,
+        "schema_version": 2 if retired else 1,
+        "lifetime_id": record.lifetime_id,
+        "transaction": record.transaction,
+        "committed_registry_digest": record.committed_registry_digest,
     }).encode()
-    _atomic_replace(root, _intent_name(intent.lifetime_id), data)
-
-
-def _read_receipt(root: int, name: str) -> str:
-    data = _read_private(root, name, _MAX_RECEIPT_BYTES)
-    row = json.loads(data, object_pairs_hook=_unique_object)
-    if not isinstance(row, dict) or set(row) != {"schema_version", "lifetime_id"}:
-        raise ValueError("Invalid Memory Queue retirement receipt.")
-    version, lifetime = row["schema_version"], row["lifetime_id"]
-    if (
-        type(version) is not int or version != 1
-        or not isinstance(lifetime, str) or _LIFETIME.fullmatch(lifetime) is None
-        or _receipt_name(lifetime) != name
-    ):
-        raise ValueError("Invalid Memory Queue retirement identity.")
-    return lifetime
+    name = _receipt_name(record.lifetime_id) if retired else _intent_name(record.lifetime_id)
+    _atomic_replace(root, name, data)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class _PreparedQueueRetirement:
     _owner: WorkspaceRegistryOwnership
     _before: bytes
-    _intent: _RetirementIntent
+    _intent: _RetirementRecord
 
     def commit_registry(self, payload: bytes) -> bytes:
         """Commit the final unregister replacement with its unique durable witness."""
@@ -248,10 +235,11 @@ class _PreparedQueueRetirement:
             if len(witnessed) > _MAX_REGISTRY_BYTES:
                 raise ValueError("Witnessed workspace registry exceeds the maintenance limit.")
             with _locked_root(runtime) as root:
+                _require_accounted_witnesses(root, before)
                 intent = self._intent
-                if _read_intent(root, _intent_name(intent.lifetime_id)) != intent:
+                if _read_record(root, _intent_name(intent.lifetime_id)) != intent:
                     raise WorkspaceRegistryConflict("Prepared Memory Queue retirement changed.")
-                _write_intent(root, _RetirementIntent(
+                _write_record(root, _RetirementRecord(
                     intent.lifetime_id, intent.transaction, hashlib.sha256(witnessed).hexdigest(),
                 ))
                 self._owner.replace(witnessed, expected=before.raw)
@@ -272,25 +260,22 @@ def prepare_queue_retirement(
             with _locked_root(runtime) as root:
                 with _private_dir_at(root, _partition_name(lifetime)):
                     pass  # never create an absent queue on retirement
-                intent = _RetirementIntent(lifetime, uuid4().hex)
-                _write_intent(root, intent)
+                intent = _RetirementRecord(lifetime, uuid4().hex)
+                _write_record(root, intent)
         except FileNotFoundError:
             return None
     return _PreparedQueueRetirement(owner, before.raw, intent)
 
 
-def _reconcile_intents(
-    root: int, registry: _Registry, *, require_current_witness: bool = False,
-) -> tuple[int, int]:
+def _reconcile_intents(runtime: int, root: int, registry: _Registry) -> tuple[int, int]:
     confirmed = deferred = 0
     active = frozenset(registry.active.values())
     digest = hashlib.sha256(registry.raw).hexdigest()
     for name in sorted(os.listdir(root)):
         if _INTENT.fullmatch(name) is None:
             continue
-        witnessed = False
         try:
-            intent = _read_intent(root, name)
+            intent = _read_record(root, name)
             lifetime = intent.lifetime_id
             if lifetime not in active:
                 witnessed = intent.transaction in registry.witnesses and intent.committed_registry_digest == digest
@@ -301,21 +286,59 @@ def _reconcile_intents(
                     pass
                 receipt = _receipt_name(lifetime)
                 try:
-                    _read_receipt(root, receipt)
+                    prior = _read_record(root, receipt, retired=True)
                 except FileNotFoundError:
-                    data = json.dumps({"schema_version": 1, "lifetime_id": lifetime}).encode()
-                    _atomic_replace(root, receipt, data)
+                    # A crashed owner may have replaced workspaces.json but
+                    # not flushed its directory yet. Publish proof only once
+                    # that observed, still-locked registry commit is durable.
+                    fsync_directory(runtime)
+                    _write_record(root, intent, retired=True)
                     confirmed += 1
+                else:
+                    if prior != intent:
+                        raise ValueError("Retirement intent and receipt name different transactions.")
             # A fresh registry claim sees the lifetime still active only if
             # unregistration was not committed or was compensated. Neither
             # case may leave an intent available for a later transaction.
             os.unlink(name, dir_fd=root)
             fsync_directory(root)
         except (OSError, ValueError, RecursionError):
-            if witnessed and require_current_witness:
-                raise WorkspaceRegistryConflict("Could not preserve a witnessed Memory Queue retirement.") from None
             deferred += 1
     return confirmed, deferred
+
+
+def _unaccounted_witnesses(root: int, registry: _Registry) -> frozenset[str]:
+    if not registry.witnesses:
+        return frozenset()
+    active = frozenset(registry.active.values())
+    digest = hashlib.sha256(registry.raw).hexdigest()
+    accounted: set[str] = set()
+    ambiguous: set[str] = set()
+    for name in os.listdir(root):
+        if _RETIRED.fullmatch(name) is None:
+            continue
+        try:
+            receipt = _read_record(root, name, retired=True)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if (
+            receipt.lifetime_id in active or receipt.transaction not in registry.witnesses
+            or receipt.committed_registry_digest != digest
+        ):
+            continue
+        if receipt.transaction in accounted:
+            ambiguous.add(receipt.transaction)
+        accounted.add(receipt.transaction)
+    return (registry.witnesses - accounted) | ambiguous
+
+
+def _require_accounted_witnesses(root: int, registry: _Registry) -> None:
+    if _unaccounted_witnesses(root, registry):
+        raise WorkspaceRegistryConflict("Could not preserve a witnessed Memory Queue retirement.")
+    if registry.witnesses:
+        # A prior receipt rename may be visible before its own directory
+        # flush. Seal it before allowing a writer to remove the witness.
+        fsync_directory(root)
 
 
 def reconcile_queue_retirements(runtime: Path) -> RetirementReconciliation:
@@ -324,9 +347,10 @@ def reconcile_queue_retirements(runtime: Path) -> RetirementReconciliation:
         with _verified_registry(runtime) as (directory, _, registry):
             try:
                 with _locked_root(directory) as root:
-                    confirmed, deferred = _reconcile_intents(root, registry)
+                    confirmed, deferred = _reconcile_intents(directory, root, registry)
+                    deferred = max(deferred, len(_unaccounted_witnesses(root, registry)))
             except FileNotFoundError:
-                return RetirementReconciliation(registry_verified=True)
+                return RetirementReconciliation(deferred=len(registry.witnesses), registry_verified=True)
             return RetirementReconciliation(confirmed, deferred, registry_verified=True)
     except (OSError, ValueError, WorkspaceRegistryConflict, RecursionError):
         return RetirementReconciliation(deferred=1)
@@ -338,9 +362,11 @@ def claim_registry_after_queue_reconciliation(runtime: Path) -> Iterator[Workspa
     with _verified_registry(runtime) as (directory, owner, registry):
         try:
             with _locked_root(directory) as root:
-                _reconcile_intents(root, registry, require_current_witness=True)
+                _reconcile_intents(directory, root, registry)
+                _require_accounted_witnesses(root, registry)
         except FileNotFoundError:
-            pass
+            if registry.witnesses:
+                raise WorkspaceRegistryConflict("Could not preserve a witnessed Memory Queue retirement.") from None
         yield owner
 
 
@@ -361,12 +387,17 @@ def _sweep_retired_partitions(runtime: int, registry: _Registry, now: datetime) 
     active = frozenset(registry.active.values())
     try:
         with _locked_root(runtime) as root:
-            _, deferred = _reconcile_intents(root, registry)
+            _, deferred = _reconcile_intents(runtime, root, registry)
+            unresolved = _unaccounted_witnesses(root, registry)
+            if unresolved:
+                return RetiredQueueSweep(deferred=max(deferred, len(unresolved)), registry_verified=True)
+            if registry.witnesses:
+                fsync_directory(root)
             for name in sorted(os.listdir(root)):
                 if _RETIRED.fullmatch(name) is None:
                     continue
                 try:
-                    lifetime = _read_receipt(root, name)
+                    lifetime = _read_record(root, name, retired=True).lifetime_id
                     if lifetime in active:
                         deferred += 1
                         continue
@@ -380,7 +411,7 @@ def _sweep_retired_partitions(runtime: int, registry: _Registry, now: datetime) 
                 except (OSError, ValueError, RecursionError):
                     deferred += 1
     except FileNotFoundError:
-        pass
+        deferred = max(deferred, len(registry.witnesses))
     except OSError:
         deferred += 1
     return RetiredQueueSweep(archived, purged, deferred, registry_verified=True)

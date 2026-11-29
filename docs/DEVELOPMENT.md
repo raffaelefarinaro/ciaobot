@@ -821,12 +821,16 @@ archive transaction's existing registry ownership, `prepare_queue_retirement`
 verifies the active lifetime and durably writes a private intent. At the last
 compensation point, `commit_registry` writes a unique witness in the same
 atomic registry replacement that unregisters the workspace. Reconciliation
-under a fresh claim confirms only the exact witnessed replacement; an active
-lifetime discards the abandoned or rolled-back intent. Registry absence or
-synced `archive.json` cannot confirm retirement. Future registry edits must
-use `claim_registry_after_queue_reconciliation` to preserve recoverable proof
-before overwriting witnessed bytes; if that proof cannot be committed, the
-claim refuses the edit. None of those production hooks are wired yet.
+under a fresh claim confirms only the exact witnessed replacement and flushes
+the registry directory before publishing a private receipt. An active lifetime
+discards the abandoned or rolled-back intent. Registry absence or synced
+`archive.json` cannot confirm retirement. Future registry edits must use
+`claim_registry_after_queue_reconciliation`: every current witness needs a
+durable receipt matching its transaction and exact registry digest. If an
+intent is missing or unreadable and there is no matching receipt, the writer
+is refused and the witnessed bytes stay in place for recovery. The older,
+undeployed receipt format cannot account for a witness. None of those
+production hooks are wired yet.
 
 `sweep_retired_queues` reconciles pending intents, then checks the current
 registry and validates the whole retired partition before changing any row.
