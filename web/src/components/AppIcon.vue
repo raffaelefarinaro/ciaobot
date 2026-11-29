@@ -91,6 +91,10 @@
       <polyline points="4 12 10 18 20 6" />
     </template>
 
+    <template v-else-if="name === 'close'">
+      <path d="M6 6l12 12M18 6 6 18" />
+    </template>
+
     <!-- Terminal: a window with a prompt chevron and a cursor line. -->
     <template v-else-if="name === 'terminal'">
       <rect x="3" y="4" width="18" height="16" />
@@ -187,6 +191,7 @@ export type AppIconName =
   | 'shield'
   | 'spark'
   | 'check'
+  | 'close'
   | 'terminal'
   | 'arrow'
   | 'chevron'

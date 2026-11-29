@@ -26,7 +26,7 @@ async function searchFor(q: string) {
 describe('ChatSearchDialog', () => {
   Element.prototype.scrollIntoView = vi.fn()
 
-  afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks(); vi.useRealTimers() })
+  afterEach(() => { document.body.innerHTML = ''; post.mockReset(); vi.clearAllMocks(); vi.useRealTimers() })
 
   it('offers to draft a chat search when no matches are found', async () => {
     vi.useFakeTimers()
@@ -41,15 +41,24 @@ describe('ChatSearchDialog', () => {
     wrapper.unmount()
   })
 
-  it('distinguishes a partially scanned empty page from no matches', async () => {
+  it('searches through empty pages before offering a model-assisted draft', async () => {
     vi.useFakeTimers()
+    let finishSearch!: (value: unknown) => void
     post.mockResolvedValueOnce({ items: [], next_cursor: 'next', skipped_large_transcripts: false })
+    post.mockResolvedValueOnce({ items: [], next_cursor: 'last', skipped_large_transcripts: false })
+    post.mockImplementationOnce(() => new Promise(resolve => { finishSearch = resolve }))
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
     await settle()
     await searchFor('launch')
-    expect(document.querySelector('[role="status"]')?.textContent).toContain('more chats remain')
-    expect(document.body.textContent).not.toContain('No matching chats.')
-    expect(document.body.textContent).not.toContain('Search more')
+    expect(post.mock.calls.map(([, body]) => body.cursor)).toEqual([undefined, 'next', 'last'])
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('Searching…')
+    expect(document.querySelector('.chat-search-ask')).toBeNull()
+    expect(document.body.textContent).not.toContain('Check next batch')
+    finishSearch({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    await settle()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('No literal matches.')
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('model')
+    expect(document.querySelector('.chat-search-ask')).not.toBeNull()
     wrapper.unmount()
   })
 
@@ -155,9 +164,27 @@ describe('ChatSearchDialog', () => {
     await settle()
     const close = document.querySelector<HTMLButtonElement>('.chat-search-title + button')
     expect(close?.getAttribute('aria-label')).toBe('Close')
-    expect(close?.textContent?.trim()).toBe('×')
+    expect(close?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
     close?.click()
     expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('clears and refocuses the field using a labelled icon button', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    await settle()
+    await vi.advanceTimersByTimeAsync(20)
+    const input = await searchFor('launch')
+    const clear = document.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!
+    expect(clear.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    clear.focus()
+    clear.click()
+    await settle()
+    expect(input.value).toBe('')
+    expect(document.activeElement).toBe(input)
+    expect(document.querySelector('.chat-search-ask')).toBeNull()
     wrapper.unmount()
   })
 
@@ -190,7 +217,7 @@ describe('ChatSearchDialog', () => {
     wrapper.unmount()
   })
 
-  it('discards late responses after query or workspace changes and fetches another page on demand', async () => {
+  it('discards late responses after query or workspace changes and automatically appends matches', async () => {
     vi.useFakeTimers()
     let resolveOld!: (value: unknown) => void
     post.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
@@ -217,16 +244,11 @@ describe('ChatSearchDialog', () => {
     await nextTick()
     expect(document.querySelector('.chat-search-results')).toBeNull()
     await vi.advanceTimersByTimeAsync(250)
-    resolveOld({ items: [{ chat_id: 'stale', title: 'Stale', project_title: 'Old', archived: false, snippet: '' }], next_cursor: null, skipped_large_transcripts: false })
+    resolveOld({ items: [{ chat_id: 'stale', title: 'Stale', project_title: 'Old', archived: false, snippet: '' }], next_cursor: 'stale', skipped_large_transcripts: false })
     await nextTick()
     await nextTick()
     expect(document.querySelector('.chat-search-result-title')?.textContent).toBe('Active match')
     expect(post.mock.calls[1]).toEqual(['/api/chats/search', { workspace: 'work', q: 'new query' }])
-    await vi.advanceTimersByTimeAsync(0)
-    const more = document.querySelector<HTMLButtonElement>('.chat-search-more')!
-    more.click()
-    await nextTick()
-    await nextTick()
     expect(post.mock.calls[2]).toEqual(['/api/chats/search', { workspace: 'work', q: 'new query', cursor: 'next' }])
     expect([...document.querySelectorAll('.chat-search-result-title')].map(node => node.textContent)).toEqual([
       'Active match', 'Archived match', 'Next result',
@@ -258,7 +280,7 @@ describe('ChatSearchDialog', () => {
     await nextTick()
     await vi.advanceTimersByTimeAsync(250)
     await nextTick()
-    expect(document.querySelector('[role="status"]')?.textContent).toBe('No matching chats.')
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('No literal matches.')
     input.value = 'retry'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -293,10 +315,7 @@ describe('ChatSearchDialog', () => {
     await nextTick()
     expect(document.body.textContent).toContain('Some large transcripts were skipped')
 
-    document.querySelector<HTMLButtonElement>('.chat-search-more')!.click()
-    await nextTick()
-    await nextTick()
-    expect(document.querySelector('[role="status"]')?.textContent).toContain('Loading more chats failed')
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Search could not finish')
     document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
     await nextTick()
     await nextTick()
@@ -457,7 +476,7 @@ describe('ChatSearchDialog', () => {
     wrapper.unmount()
   })
 
-  it('keeps Search more and Try again as real tab stops after the field, and scrolls the active option into view', async () => {
+  it('keeps Try again as a real tab stop and scrolls the active option into view', async () => {
     vi.useFakeTimers()
     post.mockResolvedValueOnce({ ...two, next_cursor: 'next' })
     post.mockRejectedValueOnce(new Error('offline'))
@@ -466,15 +485,12 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toEqual(['×', 'chat-search-input', 'Load more results'])
+    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['Close', 'chat-search-input', 'Clear search', 'Try again'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })
     await vi.advanceTimersByTimeAsync(0)
     expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
-    document.querySelector<HTMLButtonElement>('.chat-search-more')!.click()
-    await settle()
-    expect(tabbable().map(el => el.textContent?.trim() || el.id)).toContain('Try again')
     wrapper.unmount()
   })
 
