@@ -10,7 +10,7 @@ vi.mock('../../lib/api', () => ({ api: { get: vi.fn(), patch: vi.fn() } }))
 
 const context = { target: { kind: 'installation' as const }, workspace: 'personal', revision: 1, provisioned: true }
 const routine = {
-  schedule_id: 'system-memory-curation@personal', title: 'Workspace care', prompt: 'unchanged prompt', frequency: 'weekly',
+  schedule_id: 'system-memory-curation@personal', revision: 'care-1', title: 'Workspace care', prompt: 'unchanged prompt', frequency: 'weekly',
   enabled: true, timezone_name: 'UTC', daily_time_utc: '06:00', scope: 'system',
 }
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -69,7 +69,7 @@ describe('OnboardingCareStage', () => {
     expect(api.patch).not.toHaveBeenCalled()
 
     expect(await save(wrapper)).toBe(true)
-    expect(api.patch).toHaveBeenCalledWith('/api/schedules/system-memory-curation@personal', { time: '09:15', timezone: 'Europe/Paris' })
+    expect(api.patch).toHaveBeenCalledWith('/api/schedules/system-memory-curation@personal', { time: '09:15', timezone: 'Europe/Paris', revision: 'care-1' })
     expect(api.patch).toHaveBeenCalledOnce()
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ dirty: false })
     expect(wrapper.text()).toContain('Daily at 09:15 Europe/Paris')
@@ -77,6 +77,30 @@ describe('OnboardingCareStage', () => {
     // Saving again with nothing new writes nothing more.
     expect(await save(wrapper)).toBe(true)
     expect(api.patch).toHaveBeenCalledOnce()
+  })
+
+  it('re-binds to the saved row revision on the next edit', async () => {
+    vi.mocked(api.get).mockResolvedValue([routine])
+    vi.mocked(api.patch)
+      .mockResolvedValueOnce({ ...routine, revision: 'care-2', daily_time_utc: '09:15', timezone_name: 'UTC' } as never)
+      .mockResolvedValueOnce({ ...routine, revision: 'care-3', daily_time_utc: '10:00', timezone_name: 'UTC' } as never)
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenNthCalledWith(1, '/api/schedules/system-memory-curation@personal', {
+      time: '09:15', timezone: 'UTC', revision: 'care-1',
+    })
+
+    // The next edit presents the revision the save returned, not the one the
+    // screen started with.
+    await wrapper.get('input[type="time"]').setValue('10:00')
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenNthCalledWith(2, '/api/schedules/system-memory-curation@personal', {
+      time: '10:00', timezone: 'UTC', revision: 'care-2',
+    })
+    expect(wrapper.text()).toContain('Daily at 10:00 UTC')
   })
 
   it('does not dead-end when the installation has no care routine, and creates nothing', async () => {
@@ -239,6 +263,107 @@ describe('OnboardingCareStage safety', () => {
       time: '09:15', timezone: 'UTC', revision: 'care-3',
     })
     expect(wrapper.text()).toContain('Daily at 09:15 UTC')
+  })
+
+  it('binds the save to the displayed revision when the shared cache changes', async () => {
+    const displayed = { ...routine, revision: 'care-1' }
+    const newer = { ...routine, revision: 'care-2', daily_time_utc: '08:00', timezone_name: 'Europe/Zurich' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        return Promise.resolve([reads === 1 ? displayed : newer]) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch)
+      .mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+      .mockResolvedValueOnce({ ...newer, revision: 'care-3', daily_time_utc: '09:15', timezone_name: 'UTC' } as never)
+    const store = useTaskStore()
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    // The shared cache moves to a row this screen never displayed.
+    store.schedules = [newer] as never
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(false)
+
+    // The write presents the displayed revision, so the engine conflicts instead
+    // of silently overwriting the newer row with this screen's stale view.
+    expect(api.patch).toHaveBeenNthCalledWith(1, '/api/schedules/system-memory-curation@personal', {
+      time: '09:15', timezone: 'UTC', revision: 'care-1',
+    })
+    expect(wrapper.text()).toContain('Daily at 08:00 Europe/Zurich')
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:15')
+
+    // Only the next explicit save writes, against the verified row it adopted.
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenNthCalledWith(2, '/api/schedules/system-memory-curation@personal', {
+      time: '09:15', timezone: 'UTC', revision: 'care-2',
+    })
+  })
+
+  it('keeps the draft and stays blocked when the explicit reload also fails', async () => {
+    const initial = { ...routine, revision: 'care-1' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        if (reads === 1) return Promise.resolve([initial]) as never
+        return Promise.reject(new Error('offline')) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch).mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(false)
+    expect(wrapper.text()).toContain('Unverified: the latest schedule could not be read')
+
+    await wrapper.get('button.reload-schedule').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Could not read the current schedule. Reload it before saving.')
+    expect(wrapper.text()).toContain('Unverified: the latest schedule could not be read')
+    expect((wrapper.get('input[type="time"]').element as HTMLInputElement).value).toBe('09:15')
+    expect((wrapper.get('input[name="timezone"]').element as HTMLInputElement).value).toBe('UTC')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ dirty: true, canContinue: false })
+    expect(api.patch).toHaveBeenCalledOnce()
+    expect(await save(wrapper)).toBe(false)
+    expect(api.patch).toHaveBeenCalledOnce()
+  })
+
+  it('discloses the unsaved draft when the routine disappears on reload', async () => {
+    const initial = { ...routine, revision: 'care-1' }
+    let reads = 0
+    vi.mocked(api.get).mockImplementation(((url: string) => {
+      if (url === '/api/schedules') {
+        reads += 1
+        if (reads === 1) return Promise.resolve([initial]) as never
+        if (reads === 2) return Promise.reject(new Error('offline')) as never
+        return Promise.resolve([]) as never
+      }
+      return Promise.reject(new Error(`unexpected ${url}`)) as never
+    }) as typeof api.get)
+    vi.mocked(api.patch).mockRejectedValueOnce(Object.assign(new Error('schedule changed since you read it; reload and retry'), { status: 409 }))
+    const wrapper = mount(OnboardingCareStage, { props: { context, busy: false } })
+    await loaded(wrapper)
+
+    await wrapper.get('input[type="time"]').setValue('09:15')
+    expect(await save(wrapper)).toBe(false)
+    await wrapper.get('button.reload-schedule').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('This workspace no longer has a care schedule.')
+    expect(wrapper.text()).toContain('Your unsaved time (09:15 UTC) was not saved.')
+    expect(wrapper.find('input[type="time"]').exists()).toBe(false)
+    expect(wrapper.find('button.reload-schedule').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Unverified')
+    expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: true })
+    expect(await save(wrapper)).toBe(true)
+    expect(api.patch).toHaveBeenCalledOnce()
   })
 
   it('refuses to write a time without a timezone', async () => {

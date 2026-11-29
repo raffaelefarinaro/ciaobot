@@ -451,6 +451,57 @@ export const ConflictRecovery: Story = {
   },
 }
 
+let disappearedReads = 0
+let disappearedWrites = 0
+
+export const RoutineDisappeared: Story = {
+  // The explicit reload succeeds but the routine is gone. The controls disappear
+  // and the stage discloses the unsaved draft and its value instead of hiding it.
+  parameters: {
+    fixture: {
+      routes: [
+        schedules(() => {
+          disappearedReads += 1
+          if (disappearedReads === 1) return json([careRoutine({ revision: 'sb-care-1' })])
+          if (disappearedReads === 2) return json({ error: 'Synthetic read failure' }, 503)
+          return json([])
+        }),
+        patchRoutine(() => {
+          disappearedWrites += 1
+          return json({ error: 'schedule changed since you read it; reload and retry', code: 'schedule_conflict' }, 409)
+        }),
+      ],
+    },
+  },
+  render: () => {
+    disappearedReads = 0
+    disappearedWrites = 0
+    return stagePanel({ label: 'care', component: OnboardingCareStage, props: props(), exposed: ['save'] })
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    await settled(canvasElement)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Daily at 06:00 UTC'))
+    await userEvent.click(canvasElement.querySelector<HTMLInputElement>('input[value="varies"]')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Not saved yet'))
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.stage-host-button')!)
+    await waitFor(() => expect(canvasElement.textContent).toContain('Unverified: the latest schedule could not be read'))
+    await userEvent.click(canvasElement.querySelector<HTMLButtonElement>('button.reload-schedule')!)
+
+    await waitFor(() => expect(canvasElement.textContent).toContain('This workspace no longer has a care schedule.'))
+    expect(canvasElement.textContent).toContain(`Your unsaved time (09:00 ${browserZone}) was not saved.`)
+    expect(canvasElement.querySelector('input[type="time"]')).toBeNull()
+    expect(canvasElement.querySelector('button.reload-schedule')).toBeNull()
+    expect(canvasElement.textContent).not.toContain('Unverified')
+    const goneState = [...canvasElement.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.startsWith('StageState:'))!
+    expect(goneState).toContain('"dirty":false')
+    expect(goneState).toContain('"canContinue":true')
+    expect(canvasElement.textContent).toContain('Fixture requests: 4.')
+    expect(canvasElement.textContent).toMatch(/Violations: 0\./)
+  },
+}
+
 export const Narrow: Story = {
   // At 390px the time and timezone fields stack: the explanation, schedule and
   // proposal stay one column.

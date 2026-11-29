@@ -521,7 +521,7 @@ describe('OnboardingView failed save', () => {
 
 describe('OnboardingView care step unchanged schedule', () => {
   it('advances without writing a schedule the person did not change', async () => {
-    const routine = { schedule_id: 'system-memory-curation@personal', title: 'Workspace care', prompt: 'p', frequency: 'weekly', enabled: true, timezone_name: 'UTC', daily_time_utc: '06:00', scope: 'system' }
+    const routine = { schedule_id: 'system-memory-curation@personal', revision: 'care-1', title: 'Workspace care', prompt: 'p', frequency: 'weekly', enabled: true, timezone_name: 'UTC', daily_time_utc: '06:00', scope: 'system' }
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'care' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never
@@ -543,7 +543,7 @@ describe('OnboardingView care step unchanged schedule', () => {
 
 describe('OnboardingView care step failed save', () => {
   it('keeps Continue enabled after a failed commit and the retry succeeds', async () => {
-    const routine = { schedule_id: 'system-memory-curation@personal', title: 'Workspace care', prompt: 'p', frequency: 'weekly', enabled: true, timezone_name: 'Europe/Zurich', daily_time_utc: '08:00', scope: 'system' }
+    const routine = { schedule_id: 'system-memory-curation@personal', revision: 'care-1', title: 'Workspace care', prompt: 'p', frequency: 'weekly', enabled: true, timezone_name: 'Europe/Zurich', daily_time_utc: '08:00', scope: 'system' }
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === '/api/onboarding') return Promise.resolve({ schema: 1, revision: 2, installation: { status: 'in_progress', step: 'care' }, workspaces: {} }) as never
       if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal' }] }) as never

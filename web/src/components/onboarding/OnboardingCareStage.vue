@@ -24,6 +24,9 @@ const error = ref('')
 // A conflict whose fresh read failed leaves the schedule unverified. Writes are
 // blocked until an explicit reload succeeds; a changed cached row is not proof.
 const unverified = ref(false)
+// The routine disappeared while a draft existed: say plainly that the draft was
+// not saved instead of hiding it with the removed controls.
+const draftUnavailable = ref(false)
 // An availability answer proposes a wall clock in the browser's own IANA zone,
 // not the stored row's zone: 07:00 local is the point, and the zone carries DST.
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -70,6 +73,7 @@ async function load() {
     touchedTime.value = false
     touchedZone.value = false
     unverified.value = false
+    draftUnavailable.value = false
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not load care timing.' }
   finally { loaded.value = true }
 }
@@ -103,6 +107,7 @@ async function reloadStored(): Promise<boolean> {
     return false
   }
   if (!careRow()) {
+    draftUnavailable.value = pendingWrite.value
     routine.value = null
     saved.value = null
     availability.value = ''
@@ -111,6 +116,7 @@ async function reloadStored(): Promise<boolean> {
   }
   adoptStoredRow()
   unverified.value = false
+  draftUnavailable.value = false
   return true
 }
 // Availability guides the proposal only; picking it writes nothing by itself.
@@ -137,6 +143,12 @@ async function save(): Promise<boolean> {
     error.value = 'The current schedule is unverified. Reload it before saving.'
     return false
   }
+  const revision = routine.value.revision
+  if (!revision) {
+    unverified.value = true
+    error.value = 'The schedule has no revision to verify. Reload it before saving.'
+    return false
+  }
   if (!time.value || !timezone.value) {
     error.value = 'Enter both a time and a timezone, or leave the current schedule unchanged.'
     return false
@@ -147,7 +159,11 @@ async function save(): Promise<boolean> {
   saving.value = true
   error.value = ''
   try {
-    await store.updateSchedule(routine.value.schedule_id, { time: submitted.time, timezone: submitted.zone })
+    // The revision is the displayed snapshot's, never the shared cache's newer
+    // one: a row changed since this screen loaded must conflict, not be
+    // overwritten unseen.
+    const updated = await store.updateSchedule(routine.value.schedule_id, { time: submitted.time, timezone: submitted.zone, revision })
+    routine.value = updated
     saved.value = submitted
     touchedTime.value = false
     touchedZone.value = false
@@ -161,14 +177,16 @@ async function save(): Promise<boolean> {
       // unverified and blocks writes until the explicit reload succeeds.
       if (failure.refetched === true) {
         if (!careRow()) {
+          draftUnavailable.value = pendingWrite.value
           routine.value = null
           saved.value = null
           availability.value = ''
           unverified.value = false
-          error.value = 'This workspace no longer has a care schedule; nothing was saved.'
+          error.value = ''
         } else {
           adoptStoredRow()
           unverified.value = false
+          draftUnavailable.value = false
           error.value = pendingWrite.value
             ? 'The schedule changed elsewhere. The current schedule below is the latest; your change is still here. Continue again to save it.'
             : 'The schedule changed elsewhere. The current schedule below is the latest; your change matches it, so nothing will be written.'
@@ -193,6 +211,11 @@ defineExpose({ refresh: load, save })
       <h2 id="care-title">When should Workspace care run?</h2>
       <p class="hint">Workspace care is a daily tidy-up for this workspace: it re-reads recent notes and finished tasks and updates memory. It runs only while Ciaobot is running on this computer, and a missed time is caught up when Ciaobot starts again.</p>
       <p v-if="loading" role="status" class="hint">Reading the care schedule…</p>
+      <p v-else-if="!routine && draftUnavailable" class="error" role="alert">
+        This workspace no longer has a care schedule.
+        <template v-if="proposalTiming">Your unsaved time ({{ proposalTiming }}) was not saved.</template>
+        <template v-else>Your unsaved change was not saved.</template>
+      </p>
       <p v-else-if="!routine && !error" role="status" class="hint">No Workspace care routine is installed for this workspace, so there is no schedule to change. Nothing was created.</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </OnboardingStack>
