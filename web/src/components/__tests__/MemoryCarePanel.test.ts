@@ -198,10 +198,10 @@ describe('MemoryCarePanel', () => {
     serveWith(57, careReports.needsYou)
     const wrapper = await mountPanel()
     const row = wrapper.findAll('.mc-need')[2]
-    expect(row.get('.mc-need-title').text()).toBe('Suggestions are waiting for your decision.')
+    expect(row.get('.mc-need-title').text()).toBe('Items are waiting for your decision.')
     const open = row.get('button')
     expect(open.text()).toBe('Open Unsure · 57')
-    expect(open.attributes('aria-label')).toBe('Open Unsure · 57: Suggestions are waiting for your decision.')
+    expect(open.attributes('aria-label')).toBe('Open Unsure · 57: Items are waiting for your decision.')
     // Other items keep their plain labels.
     expect(wrapper.findAll('.mc-need')[0].get('button').text()).toBe('Review proposal')
   })

@@ -15,11 +15,11 @@
       Workspace care run writes it; Dismiss removes the line; Skip leaves it for later. Acting moves to the next item.
     </p>
     <p class="unsure-rail-text">
-      Keys: <kbd>A</kbd> approve, <kbd>D</kbd> dismiss, <kbd>S</kbd> skip, arrows move. On a phone, swipe the card right to approve
+      Keys: <kbd>A</kbd> approve or discuss, <kbd>D</kbd> dismiss, <kbd>S</kbd> skip, arrows move. On a phone, swipe the card right to approve or discuss
       or left to dismiss.
     </p>
     <p class="unsure-rail-text">
-      A new category, a change to a code repository's instructions and a rule change are settled in a chat, so Approve opens one.
+      For an unresolved conflict, Discuss opens a chat without approving a change. A new category, a change to a code repository's instructions and a rule change are also settled in a chat.
     </p>
   </DockedWindow>
 </template>

@@ -3,6 +3,7 @@
 ## Inputs
 - `ciao memory status`: usage per region of this workspace's `AGENTS.md` (`ciao:memory`, `ciao:profile`). Dispatched when a region's `pct` is 85 or more.
 - The undo log `<vault>/Workspace/Memory-Consolidations.md` (create it if missing).
+- `Workspace/Unsure.md`: check for an existing proposal before adding one.
 
 ## Procedure
 Consolidate each region at or above ~85% (or over its cap). Consolidation rewrites what the regions already hold; it is not where new facts come from. Before removing or replacing any entry, log it in the undo log, so the person can restore any line.
@@ -14,7 +15,7 @@ Consolidate each region at or above ~85% (or over its cap). Consolidation rewrit
 - Move project-scoped entries out to their owning project's canonical doc (move, do not delete).
 - Keep or add the trailing learned-at stamp `[YYYY-MM-DD]` on entries you rewrite (today's date for a merged entry).
 
-Change a region one entry at a time with `ciao memory update --region <region> --action replace|remove --match "<entry>"` (`--entry "<new text>"` for replace); never edit `AGENTS.md` directly or rewrite a whole region, so no write ever leaves it empty. Run `ciao memory status` after every region write. When a removal needs judgment you cannot make confidently, keep the entry and add a line to `Workspace/Unsure.md` (skip one already there): `- [ ] drop <region>: <plain question, e.g. Remove the note that … from what every chat loads?> "<entry text>" — unsure because <reason>; source: care run; <YYYY-MM-DD>` (the line format is in `unsure-and-proposals.md`).
+Change a region one entry at a time with `ciao memory update --region <region> --action replace|remove --match "<entry>"` (`--entry "<new text>"` for replace); never edit `AGENTS.md` directly or rewrite a whole region, so no write ever leaves it empty. Run `ciao memory status` after every region write. Keep an entry when you lack evidence or face cap pressure alone. When a concrete removal meets the admission gate and only the person can decide it, propose the exact entry: `- [ ] drop <region>: <plain question?> "<exact entry>" — unsure because <reason>; source: <supporting chat or note>; <YYYY-MM-DD>`. Use the discussion-only format for unresolved durable conflicts.
 
 The cap is advisory: nothing refuses a write, and a durable fact is never worth dropping to fit it. A region at or above 85% that stays high-signal is left alone and is at most a `note:`, never a needs-you item. Write a needs-you item only when, after this step, at least one region has a `pct` in `ciao memory status` (`data.regions.*.pct`) of 100.5 or more, so it rounds to 101% or higher: `needs you: Your always-loaded memory is nearly full (A%) and everything in it still matters. Decide what to trim. (path: AGENTS.md)`, as whole numbers (105%, not 104.8%). Name only the regions with `pct` of 100.5 or more: `(A%)` for one, `(A% and B%)` only when both are. Never write a percentage of 100% or less, and write no item when no region is above 100. State the decision, not a button name: the page picks the button from the path. A write that waits for room (an Unsure line, say) is a `note:`, not a second item.
 

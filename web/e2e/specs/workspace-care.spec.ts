@@ -192,7 +192,7 @@ test.describe('Workspace care', () => {
     const waiting = list.counts.waiting
     expect(waiting).toBeGreaterThan(0)
     const need = page.locator('.mc-need').nth(2)
-    await expect(need.locator('.mc-need-title')).toHaveText('Suggestions are waiting for your decision.')
+    await expect(need.locator('.mc-need-title')).toHaveText('Items are waiting for your decision.')
     await expect(need.getByRole('button', { name: /^Open Unsure/ })).toHaveText(`Open Unsure · ${waiting}`)
     // The same number as the Unsure row in the sidebar.
     await expect(page.locator('a[href="/memory/unsure"] .memory-nav-count')).toHaveText(String(waiting))

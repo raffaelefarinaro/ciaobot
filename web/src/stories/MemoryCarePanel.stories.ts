@@ -57,7 +57,7 @@ export const NeedsYou: Story = {
     expect(canvas.getByRole('button', { name: /^Optimize: Your always-loaded memory/ })).toBeTruthy()
     // The sentence carries no number (the report is a snapshot); the button carries the live count, the sidebar badge's.
     const waiting = unsureFixtureList(CARE_WORKSPACE).counts.waiting
-    await waitFor(() => expect(canvas.getByRole('button', { name: `Open Unsure · ${waiting}: Suggestions are waiting for your decision.` })).toBeTruthy())
+    await waitFor(() => expect(canvas.getByRole('button', { name: `Open Unsure · ${waiting}: Items are waiting for your decision.` })).toBeTruthy())
     // A proposal, the guide and Unsure each have one destination; the item about a real note is decided in a chat,
     // with Open note and its report section beside it, each at the 44px floor.
     expect(canvas.queryAllByRole('button', { name: /^Fix with a chat: / })).toHaveLength(0)

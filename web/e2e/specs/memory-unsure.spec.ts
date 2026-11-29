@@ -12,6 +12,12 @@ import type { UnsureItem } from '../../src/lib/unsureList'
  */
 type State = { items: UnsureItem[]; conflictNext?: boolean; posts: Array<Record<string, string>> }
 
+async function markGeneralProject(page: Page): Promise<void> {
+  const projects = await (await page.request.get('/api/projects')).json()
+  const marked = projects.map((p: { name: string }) => (p.name === 'General' ? { ...p, is_auto: true } : p))
+  expect((await page.request.post('/__fixture__/projects', { data: { projects: marked } })).ok()).toBe(true)
+}
+
 function payload(state: State) {
   const ticked = state.items.filter(i => i.checked).length
   return {
@@ -127,9 +133,7 @@ test.describe('Memory › Unsure', () => {
   test('Approve on a repository item opens a new chat in the General project', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await answerList(page)
-    const projects = await (await page.request.get('/api/projects')).json()
-    const marked = projects.map((p: { name: string }) => (p.name === 'General' ? { ...p, is_auto: true } : p))
-    expect((await page.request.post('/__fixture__/projects', { data: { projects: marked } })).ok()).toBe(true)
+    await markGeneralProject(page)
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
     const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
@@ -174,6 +178,27 @@ test.describe('Memory › Unsure on a phone', () => {
       expect(box!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     await page.screenshot({ path: 'test-results/memory-unsure-phone.png' })
+  })
+
+  test('a discussion-only conflict has a touch-sized Discuss action', async ({ page }) => {
+    const title = 'Which release rule applies?'
+    await markGeneralProject(page)
+    const state = await answerList(page, [{
+      ...FIRST, title, text: title, raw: `- Discuss: ${title}`, malformed: true,
+      checked: false, kind: '', qualifier: '', reason: '', source: '', proposal: '', destination: '',
+    }])
+    await boot(page, '/memory/unsure', '[data-review-card]')
+    await expect(page.getByText('Discussion only')).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Approve/ })).toHaveCount(0)
+    const discuss = page.getByRole('button', { name: `Discuss: ${title}` })
+    const box = await discuss.boundingBox()
+    expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
+    await discuss.click()
+    await created
+    expect(state.posts).toEqual([])
   })
 
   test('swiping the card right approves and left dismisses; a short drag springs back', async ({ page }) => {

@@ -103,6 +103,7 @@
             <tr><td>Settings → Update, Repair and the native installer</td><td>The Mac app updates itself; on Linux, <code>ciao update</code>.</td></tr>
             <tr><td>The Code mode switch</td><td>A chat works in code mode when its project has a linked repository.</td></tr>
             <tr><td>A permission mode per schedule</td><td>Scheduled runs use the agent's default mode.</td></tr>
+            <tr><td>The bundled <code>/remember</code> command</td><td>New installs no longer include it. You can still ask a chat to remember something in plain language. An installed copy can still appear in Ciaobot and your provider after upgrading. To retire it, remove the old <code>commands/remember.md</code> and its <code>remember.md.ciao-stock-command</code> marker, if present. Check <code>.claude/commands/</code> and <code>.opencode/commands/</code> for any old native copies or links. Remove only copies you recognize and want to retire; custom commands still work as before.</td></tr>
           </tbody>
         </table>
       </div>

@@ -244,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     learn = memory.add_parser("learn", help="Record one reusable lesson in Workspace/Learnings.md.")
     learn.add_argument("--text-file", required=True, help="File holding the lesson, one line.")
     learn.add_argument("--source", default="", help="Chat or archive id the lesson came from.")
-    learn.add_argument("--request", default="", help="User-request id, for a /remember with no archived turn.")
+    learn.add_argument("--request", default="", help="User-request id, for a memory instruction with no archived turn.")
 
     vault = _verbs(nouns.add_parser("vault", help="Vault search."))
     search = vault.add_parser("search", help="Full-text search of the active vault.")

@@ -196,22 +196,28 @@ def test_create_command_writes_canonical_file_vault_mirror_and_claude_link(tmp_p
     assert link_source(link) == target.resolve()
 
 
-def test_update_and_delete_custom_command(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["summarize-decision", "remember"])
+def test_update_and_delete_custom_command(tmp_path: Path, name: str) -> None:
     client = _client(tmp_path)
     create = client.post(
         "/api/agent-assets/commands",
         json={
             "workspace": TEST_WORKSPACE,
-            "name": "summarize-decision",
+            "name": name,
             "description": "Summarize a decision.",
             "argument_hint": "<notes>",
             "prompt": "Old prompt.",
         },
     )
     assert create.status_code == 201
+    target = tmp_path / "commands" / f"{name}.md"
+    claude = tmp_path / ".claude" / "commands" / f"{name}.md"
+    opencode = tmp_path / ".opencode" / "commands" / f"{name}.md"
+    assert is_link(claude) and link_source(claude) == target.resolve()
+    assert "Old prompt." in opencode.read_text(encoding="utf-8")
 
     update = client.patch(
-        "/api/agent-assets/commands/summarize-decision",
+        f"/api/agent-assets/commands/{name}",
         json={
             "workspace": TEST_WORKSPACE,
             "description": "Summarize a decision into the vault.",
@@ -221,59 +227,63 @@ def test_update_and_delete_custom_command(tmp_path: Path) -> None:
     )
 
     assert update.status_code == 200
-    target = tmp_path / "commands" / "summarize-decision.md"
     text = target.read_text(encoding="utf-8")
     assert "argument-hint: <decision notes>" in text
     assert "New prompt." in text
-    mirror = tmp_path / "memory-vault" / "Workspace" / "Commands" / "summarize-decision.md"
+    mirror = tmp_path / "memory-vault" / "Workspace" / "Commands" / f"{name}.md"
     assert "New prompt." in mirror.read_text(encoding="utf-8")
+    assert claude.read_text(encoding="utf-8") == text
+    opencode_text = opencode.read_text(encoding="utf-8")
+    assert "New prompt." in opencode_text
+    assert "Old prompt." not in opencode_text
 
     delete = client.delete(
-        f"/api/agent-assets/commands/summarize-decision?workspace={TEST_WORKSPACE}"
+        f"/api/agent-assets/commands/{name}?workspace={TEST_WORKSPACE}"
     )
 
     assert delete.status_code == 200
     assert not target.exists()
     assert not mirror.exists()
-    assert not (tmp_path / ".claude" / "commands" / "summarize-decision.md").exists()
+    assert not is_link(claude) and not claude.exists()
+    assert not opencode.exists()
 
 
 def test_agent_assets_labels_unmodified_stock_command_as_built_in(tmp_path: Path) -> None:
     from importlib import resources
 
     stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "remember.md").read_text(encoding="utf-8")
+        resources.files("ciao.stock").joinpath("commands", "interrogation.md").read_text(encoding="utf-8")
     )
     commands_dir = tmp_path / "commands"
     commands_dir.mkdir()
-    (commands_dir / "remember.md").write_text(stock_text, encoding="utf-8")
+    (commands_dir / "interrogation.md").write_text(stock_text, encoding="utf-8")
 
     resp = _client(tmp_path).get("/api/agent-assets")
 
     assert resp.status_code == 200
-    remember = next(c for c in resp.json()["commands"] if c["name"] == "remember")
-    assert remember["scope"] == "built-in"
-    assert remember["source"] == "ciaobot"
-    assert remember["editable"] is True
+    interrogation = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
+    assert interrogation["scope"] == "built-in"
+    assert interrogation["source"] == "ciaobot"
+    assert interrogation["editable"] is True
 
 
 def test_agent_assets_labels_edited_stock_command_as_custom(tmp_path: Path) -> None:
     from importlib import resources
 
     stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "remember.md").read_text(encoding="utf-8")
+        resources.files("ciao.stock").joinpath("commands", "interrogation.md").read_text(encoding="utf-8")
     )
     commands_dir = tmp_path / "commands"
     commands_dir.mkdir()
-    (commands_dir / "remember.md").write_text(stock_text + "\nExtra local instruction.\n", encoding="utf-8")
+    (commands_dir / "interrogation.md").write_text(stock_text + "\nExtra local instruction.\n", encoding="utf-8")
 
     resp = _client(tmp_path).get("/api/agent-assets")
 
     assert resp.status_code == 200
-    remember = next(c for c in resp.json()["commands"] if c["name"] == "remember")
-    assert remember["scope"] == "custom"
-    assert remember["source"] == "workspace"
-    assert remember["editable"] is True
+    interrogation = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
+    assert interrogation["scope"] == "custom"
+    assert interrogation["source"] == "workspace"
+    assert interrogation["editable"] is True
 
 
 def test_create_subagent_rejects_installed_name_collision(tmp_path: Path) -> None:
@@ -296,15 +306,15 @@ def test_create_subagent_rejects_installed_name_collision(tmp_path: Path) -> Non
 
 
 def test_create_command_rejects_installed_name_collision(tmp_path: Path) -> None:
-    installed = tmp_path / ".claude" / "commands" / "remember.md"
+    installed = tmp_path / ".claude" / "commands" / "weekly-status.md"
     installed.parent.mkdir(parents=True)
-    installed.write_text("# System remember\n", encoding="utf-8")
+    installed.write_text("# System weekly status\n", encoding="utf-8")
 
     resp = _client(tmp_path).post(
         "/api/agent-assets/commands",
         json={
             "workspace": TEST_WORKSPACE,
-            "name": "remember",
+            "name": "weekly-status",
             "description": "Replacement.",
             "prompt": "Do something else.",
         },

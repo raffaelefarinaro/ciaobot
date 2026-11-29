@@ -642,7 +642,7 @@ inspect every path.
 
 ### Proposal files and the Unsure list
 
-Memory is written directly and Git is the record, so there is no review queue. What the agent is unsure of is one line on `Workspace/Unsure.md` (`ciao/unsure_list.py`: `append_unsure` takes the file lock from `ciao/file_kernel.py`, skips an item already on the list and refuses credential-shaped text; `read_list`, `change_line` and `restore_line` serve Memory · Unsure's `GET`/`POST /api/memory/unsure` under the same lock, naming a line by a hash of its text). A skill edit, guide edit, upstream issue or note retirement is a proposal file `Workspace/Proposals/<slug>.md`; `ciao proposal-check FILE [--json]` (`ciao/proposal_files.py`) prints every problem in it at once and never edits it. The line format, the table of what a ticked line means and the proposal front matter are in the stock memory guide (`references/unsure-and-proposals.md`), and `tests/test_proposal_files.py` and `tests/test_unsure_list.py` pin both. The legacy queue is drained by the care run (`references/drain-legacy-queues.md`).
+Memory is written directly and Git is the record, so there is no review queue. A durable proposal that needs the person’s decision uses one line on `Workspace/Unsure.md`; a genuine unresolved durable conflict uses a `- Discuss:` bullet that cannot be ticked. In `ciao/unsure_list.py`, `append_unsure` takes the file lock from `ciao/file_kernel.py`, skips an item already on the list and refuses credential-shaped text; `read_list`, `change_line` and `restore_line` serve Memory · Unsure's `GET`/`POST /api/memory/unsure` under the same lock, naming a line by a hash of its text. A skill edit, guide edit, upstream issue or note retirement is a proposal file `Workspace/Proposals/<slug>.md`; `ciao proposal-check FILE [--json]` (`ciao/proposal_files.py`) prints every problem in it at once and never edits it. The line format, the table of what a ticked line means and the proposal front matter are in the stock memory guide (`references/unsure-and-proposals.md`), and `tests/test_proposal_files.py` and `tests/test_unsure_list.py` pin both. The legacy queue is drained by the care run (`references/drain-legacy-queues.md`).
 
 ### AI OS audit
 
@@ -744,6 +744,11 @@ exit code). Exit 0 clean, 1 findings, 2 a region could not be read.
 `memory_audit.note_entry_coverage` is the one function that decides which list item inside a note is overdue (each item ages from its own `[verified: YYYY-MM-DD]` stamp, the note's date is only the fallback). `os-audit` and the Memory Map both read it, so they cannot disagree about which fact is due; a paragraph, table or quote is reported as not measurable rather than as clean. The tests are `tests/test_memory_audit.py` and `tests/test_vault_graph.py`.
 
 ## Skills, subagents, and slash commands
+
+`/remember` is no longer bundled. Stock command sync seeds and refreshes
+commands still shipped with Ciaobot. Commands removed from the bundle and
+their stock markers remain in the workspace, where ordinary command sync
+and discovery still apply. See the upgrade guide for manual removal.
 
 Packaged generic skills live in `ciao/stock/skills/` and are installed into every workspace's `.claude/skills/` by `ciao sync-skills` on startup. This includes Ciaobot-specific skills (`ciao-capabilities`, `workspace-authoring`, …); Ciaobot troubleshooting is a reference under `ciao-capabilities`. In a **workspace**, user-owned skills live in `skills/`, project agents in `subagents/`, and slash commands in `commands/`; `ciao sync-skills` mirrors them into the generated `.claude/` directories. A workspace skill with the same name as a packaged one overrides it. A workspace-owned `ciao-capabilities` override replaces the installed skill and its references. Durable-memory procedures are loaded separately from the engine-managed package, so the override does not need to copy them.
 

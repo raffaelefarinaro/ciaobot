@@ -55,7 +55,6 @@ class SyncSkillsResult:
     stock_commands_seeded: int = 0
     stock_commands_refreshed: int = 0
     stock_commands_customised: int = 0
-    stock_commands_pruned: int = 0
     # Set when the memory-region ensure/migrate step raised. Skill sync
     # still ran to completion; `ciao setup` and `ciao sync-skills` report
     # it and exit non-zero.
@@ -69,7 +68,6 @@ class StockCommandSync:
     seeded: int = 0
     refreshed: int = 0
     customised: int = 0
-    pruned: int = 0
 
 
 # Marker dropped into skills copied from ciao.stock so stale copies can be
@@ -77,7 +75,7 @@ class StockCommandSync:
 STOCK_SKILL_MARKER = ".ciao-stock-skill"
 STOCK_AGENT_MARKER_SUFFIX = ".ciao-stock-agent"
 STOCK_COMMAND_MARKER_SUFFIX = ".ciao-stock-command"
-# sha256 of every revision of each stock command ever shipped. An unmarked
+# sha256 of shipped revisions of commands still bundled. An unmarked
 # workspace copy whose digest is listed here is a pristine older revision, so
 # it is adopted and refreshed rather than treated as user-authored. When you
 # edit a stock command, append the digest of the NEW text here too;
@@ -90,31 +88,7 @@ SHIPPED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
         "39fe04830f698d88980d2e90b564c2ebbb0f0cd0809ea68ceb299f1ed883c3f3",
         "d21a3788354ffa84ef7178e5e3ff9dd5b159bda518eb210cb4ba2fe6e2e4faa9",
         "efcc5d781e3d4fb04657ba6505b833c56bb07851bac28d7d34f634a745fe7408",
-    }),
-    "remember.md": frozenset({
-        "bb00817ab632192e60a1f6d8cd630d47d9c9afd4f2516bc5ac1c05926647c5f4",
-        "bc5c473888f771508cf24092bc396d5ea8f2d4b9e159dc911c475bbee9c40097",
-        "468197c9052a2e866df53d55291ea25d787514f788137aca92aef28f9d6d1ab5",
-        "11c15259ef073e84101bbe41d1dfa480cb625711551e1b2b1b25e04e3831a62b",
-        "015aee7694fcd85eb27475e84b030c6f871c9da217f7bbaf04cd4caabf8770e0",
-        "3d56ae540d634af504816743fd8725db5aa7cea152d29bcf0918c80fcb4ef94b",
-        "524564ef06129f6f59af473851fc738dbc9aa72013dd0cef2f637a2170930ebb",
-        "5bbbc47cc694ee6499e9189a8f571b4135890df451b48d279b1d8e65d43d790d",
-        "d2d0301801b2281d22019c464dd6f967f6c4a738af6021f872c5ce7ea0bb0d51",
-        "7aaca3b9e0c94e8d5cf7c2b0afd802fdc91c3569fba9d2f63bf344e1e17c5096",
-        "7d4b0175e15e55dad8201b98a58ef743419afbbbe472f5c89a0f3931465b658a",
-        "86f6854b33701e02518cec19160fb0e2b466c31d48819678088af4c27a9560d5",
-        "98950dfedb6db9dc0f2c0e8c39c2164369e3f591d4c1928dd4d18e18a6665fd3",
-        "98bf1b2cda1b97d9ae7caf43357d002580b038645737b895a42267f08cf4c7ec",
-        "acdfae91dc5d3ba91803b0c2c854e0ab7a615c2800ecb79310a8b9690fd0868d",
-        "d7d8eb94dd11a6f84b9bb329c4f7ed6c5050d79a6fd2fa20fd1e7369c361ce6c",
-        "e89dbfdda0580280fdced71cabf50fad529c9824fb275104f60969b000ebb012",
-        "f0124b04d973b243b87f63cea957132deefd3022c1018637b71ca702208b1e2e",
-        "b8c7661aed39132e0695763e387e3d25f29663a4041f42af3b5516cd82aa23a9",
-        "fbed2860f1d8fb5846c0d3ee32a6e4d7014df3c53b1263972cd0268f2bed7c77",
-        "cedf37b07894a9f16c5ed7d34f82e2961d4b5c4c49bab42d92a4d57fde010a5f",
-        "6aa41918b80e9c579e17d745743856b24f348b3947ab9b15e060d3bbf1fa47fb",
-        "7987b9ce52901c353343b78063ed6752a28091e1ceeff1f31f4acecc77dc8e42",
+        "ab8f5fab8a049d9b9930cb2e699be76d68ebe4f9197c4ef07d492c5a878bfb53",
     }),
 }
 CODEX_WRAPPER_MARKER = ".ciao-codex-wrapper"
@@ -476,10 +450,8 @@ def _seed_stock_commands(workspace: Path) -> StockCommandSync:
     marker is adopted when it is byte-identical to the packaged text or
     matches a previously shipped revision listed in
     ``SHIPPED_STOCK_COMMAND_DIGESTS`` (an upgrade's pristine older copy);
-    anything else is treated as user-authored and left alone. Marked copies
-    whose stock source disappeared from the package are pruned when still
-    unmodified; their markers are dropped when the file was edited or is a
-    user-managed symlink.
+    anything else is treated as user-authored and left alone. Commands no
+    longer bundled and their markers are left to the workspace owner.
     """
     from importlib import resources
 
@@ -493,14 +465,11 @@ def _seed_stock_commands(workspace: Path) -> StockCommandSync:
             key=lambda item: item.name,
         )
     except (ModuleNotFoundError, FileNotFoundError, OSError):
-        # An unreadable package must not look like "every stock command was
-        # removed": that would prune each managed copy on the next sync.
         return StockCommandSync()
 
     seeded = 0
     refreshed = 0
     customised = 0
-    live: set[str] = set()
     for stock_entry in stock_files:
         name = stock_entry.name
         canonical = commands_dir / name
@@ -514,7 +483,6 @@ def _seed_stock_commands(workspace: Path) -> StockCommandSync:
                 file=sys.stderr,
             )
             continue  # never follow or replace a symlinked marker
-        live.add(name)
         with resources.as_file(stock_entry) as stock_path:
             stock_bytes = stock_path.read_bytes()
             if not canonical.exists():
@@ -554,29 +522,10 @@ def _seed_stock_commands(workspace: Path) -> StockCommandSync:
                 _write_stock_command_marker(canonical, stock_digest)
                 refreshed += 1
 
-    pruned = 0
-    for marker in commands_dir.glob(f"*{STOCK_COMMAND_MARKER_SUFFIX}"):
-        command_path = marker.with_name(marker.name[: -len(STOCK_COMMAND_MARKER_SUFFIX)])
-        if is_link(marker):
-            # Never unlink or read a symlinked marker: the link itself is not
-            # ours and its target must stay untouched.
-            continue
-        if command_path.name in live:
-            continue
-        if command_path.is_file() and not is_link(command_path):
-            marker_digest = _read_stock_command_marker(command_path)
-            if marker_digest is not None and _digest(command_path.read_bytes()) == marker_digest:
-                _remove_path(command_path)
-                _unmark_stock_command(command_path)
-                pruned += 1
-                continue
-        _unmark_stock_command(command_path)
-
     return StockCommandSync(
         seeded=seeded,
         refreshed=refreshed,
         customised=customised,
-        pruned=pruned,
     )
 
 
@@ -958,14 +907,12 @@ def sync_workspace_skills(
             stock_command_sync.seeded,
             stock_command_sync.refreshed,
             stock_command_sync.customised,
-            stock_command_sync.pruned,
         )
     ):
         print(
             f"Skills: {stock_command_sync.seeded} stock command(s) seeded, "
             f"{stock_command_sync.refreshed} refreshed, "
-            f"{stock_command_sync.customised} customised (left as-is), "
-            f"{stock_command_sync.pruned} stale pruned."
+            f"{stock_command_sync.customised} customised (left as-is)."
         )
     commands_installed, commands_pruned = _mirror_dir_symlinks(
         root / "commands",
@@ -1009,7 +956,6 @@ def sync_workspace_skills(
         stock_commands_seeded=stock_command_sync.seeded,
         stock_commands_refreshed=stock_command_sync.refreshed,
         stock_commands_customised=stock_command_sync.customised,
-        stock_commands_pruned=stock_command_sync.pruned,
         legacy_codex_pruned=legacy_codex_pruned,
         opencode_agents_installed=opencode_agents_installed,
         opencode_agents_pruned=opencode_agents_pruned,

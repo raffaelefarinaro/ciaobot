@@ -39,7 +39,7 @@ Run at most **20 sessions per run**, counting skipped ones. Create `V/Workspace/
 
 Write the date, then one line per chosen session, exactly:
 
-`- [ ] <agent>:<session-id>: <title or first user line, 80 characters> (<first message date>)`
+`- [ ] <agent>:<session-id>: <safe short topic, at most 80 characters> (<first message date>)`
 
 Work the lines one at a time. After each, edit its line to:
 
@@ -51,9 +51,9 @@ You may not tick `[x]` without the verify output (step 5). Never end your turn w
 
 ## 4. Extract and file
 
-Read one session at a time, bounded: for a long one read the user's turns and the assistant's final answers first, and open tool output only when a fact depends on it. Keep only what will matter in later conversations: a stated preference, a decision and its reason, a person and their role, a project fact, a lesson, a stable constraint of the user's setup. Leave out chit-chat, code that is in a repository anyway, one-off debugging, and anything the user later reversed in the same session.
+Read one session at a time, bounded: for a long one read the user's turns and the assistant's final answers first, and open tool output only when a fact depends on it. Before routing, name the future decision the fact would change. Leave task status, temporary workarounds, speculation, repository-derivable details and superseded statements in the source. One explicit durable instruction or confirmed correction can suffice. Infer a standing preference only from independent, comparable occurrences within the requested scope; check for contrary context.
 
-Before filing, search: `ciao vault search "<distinctive words>"`. If the fact is already there, do not add it again; if it changed, replace the old one.
+Before filing, verify against original evidence and search: `ciao vault search "<distinctive words>"`. Read the owning note and check Unsure for duplicates. Replace a stored fact only when the evidence establishes the correction.
 
 File each confident fact where it belongs:
 
@@ -63,11 +63,11 @@ File each confident fact where it belongs:
 
 Date every fact with the date of the *message it came from*, not today, so an old conversation files facts that stay old. Cite the source in the entry or note as `<agent>:<session-id>`; never cite a Ciaobot chat id.
 
-Anything you doubt (who or what it is about, whether it still holds, which destination) goes on `V/Workspace/Unsure.md` instead, never into a region. Create the file with a `# Unsure` heading if missing; add one line, after checking the list does not already carry it:
+Use `V/Workspace/Unsure.md` only when the person must decide an exact change, or when credible durable sources in the same scope still conflict. Use the guide's discussion-only format for that conflict; missing corroboration or a one-off inference stays unfiled. For an approvable change:
 
-`- [ ] <one-line fact, present tense> — unsure because <reason>; source: <agent>:<session-id>; <YYYY-MM-DD of the message>`
+`- [ ] <plain question?> "<exact text>" — unsure because <reason>; to: <destination>; source: <agent>:<session-id>; <YYYY-MM-DD of the message>`
 
-**Never copy a credential.** No API key, token, password, cookie, private key, or connection string goes into a note, a region, the Unsure list or the report, even if the conversation shows one. Name it ("uses a Stripe key stored in 1Password") and stop. If a line you are about to write contains a secret-shaped string, drop that part.
+Keep only the minimum sensitive detail necessary in every write, including reports, checklist topics, verification output and undo entries. **Never copy a credential.** Name it instead.
 
 ## 5. Verify
 
@@ -82,4 +82,4 @@ A `ciao` command that exits nonzero leaves that item unfiled: report it on the l
 
 ## 6. Finish
 
-Re-read `Import-Report.md` and count `[x]`, `[-]`, `[!]` and total. Append `## What needs you`: the Unsure lines added (how to tick or delete them, in Memory · Unsure), each `[!]` line, and how many sessions remain, so the user can say "continue" for the next 20. Reply `Import complete: N/N` (or `Import incomplete: N/M, blocked: <ids>`) and a plain-words summary: what was filed where, what went to Unsure, what was skipped and why. Do not restart the engine, edit skills or AGENTS.md outside the regions, run git, or delete anything.
+Re-read `Import-Report.md` and count `[x]`, `[-]`, `[!]` and total. Append `## What needs you`: point to the items in Memory · Unsure without copying sensitive content, list each `[!]` line and say how many sessions remain, so the user can say "continue" for the next 20. Reply `Import complete: N/N` (or `Import incomplete: N/M, blocked: <ids>`) and a plain-words summary: what was filed where, what went to Unsure, what was skipped and why. Do not restart the engine, edit skills or AGENTS.md outside the regions, run git, or delete anything.

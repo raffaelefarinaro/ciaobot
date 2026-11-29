@@ -58,12 +58,13 @@
             :title-id="detailTitleId"
             :behind="Math.min(2, waiting.length - 1)"
             :disabled="locked(selected)"
+            :approve-stamp="isDiscussionOnly(selected) ? 'DISCUSS' : 'APPROVE'"
             @decide="op => decide(op, selected!)"
           >
             <MemoryUnsureDetail :item="selected" :list-path="listPath" :title-id="detailTitleId" compact />
           </ReviewDeck>
           <p class="rq-swipe-hint" aria-hidden="true">
-            <span>← swipe left to dismiss</span><span>swipe right to approve →</span>
+            <span>← swipe left to dismiss</span><span>swipe right to {{ isDiscussionOnly(selected) ? 'discuss' : 'approve' }} →</span>
           </p>
           <div class="rq-deck-actions">
             <button
@@ -79,7 +80,7 @@
               :disabled="approveLocked(selected)"
               :aria-label="approveLabel(selected)"
               @click="effectOf(selected).chat ? discussItem(selected) : fling('approve')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ effectOf(selected).chat ? 'Approve in a chat' : 'Approve' }}</button>
+            ><svg v-if="!isDiscussionOnly(selected)" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ primaryAction(selected) }}</button>
           </div>
           <div v-if="notice && noticeAt === 'deck'" class="rq-notice " data-unsure-notice>
         <span class="rq-notice-text">{{ notice.text }}</span>
@@ -133,7 +134,7 @@
               data-unsure-row
               @click="select(entry.item)"
             >
-              <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
+              <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? 'conflict' : entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
               <span class="rq-row-title">{{ entry.item.title }}</span>
               <span v-if="entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
             </li>
@@ -207,7 +208,7 @@
                 :aria-label="approveLabel(selected)"
                 aria-keyshortcuts="A"
                 @click="approve(selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ effectOf(selected).chat ? 'Approve in a chat' : 'Approve' }} <kbd aria-hidden="true">A</kbd></button>
+              ><svg v-if="!isDiscussionOnly(selected)" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ primaryAction(selected) }} <kbd aria-hidden="true">A</kbd></button>
               <button
                 type="button"
                 class="rq-btn"
@@ -231,6 +232,7 @@
           </div>
           </div>
           <button
+            v-if="!isDiscussionOnly(selected)"
             type="button"
             class="rq-link mu-discuss"
             :aria-label="`Discuss: ${selected.title}`"
@@ -259,7 +261,7 @@ import { startFileDiscussion } from '../lib/fileDiscussion'
 import MemoryUnsureDetail from './MemoryUnsureDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
 import {
-  appliesUnattended, approveEffect, discussSeed, kindLabel, unsureSources,
+  appliesUnattended, approveEffect, discussSeed, isDiscussionOnly, kindLabel, unsureSources,
   type UnsureItem,
 } from '../lib/unsureList'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
@@ -360,8 +362,12 @@ function locked(item: UnsureItem): boolean {
 function approveLocked(item: UnsureItem): boolean {
   return approveEffect(item).blocked || (appliesUnattended(item) && locked(item))
 }
+function primaryAction(item: UnsureItem): string {
+  if (isDiscussionOnly(item)) return 'Discuss'
+  return appliesUnattended(item) ? 'Approve' : 'Approve in a chat'
+}
 function approveLabel(item: UnsureItem): string {
-  return appliesUnattended(item) ? `Approve: ${item.title}` : `Approve in a chat: ${item.title}`
+  return `${primaryAction(item)}: ${item.title}`
 }
 
 // ── Saying what happened ────────────────────────────────────────────────────
