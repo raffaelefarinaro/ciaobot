@@ -134,6 +134,7 @@ describe('sharedBrainStatus', () => {
     ['local_changes', 'Not updated: local changes in the folder'],
     ['detached', 'Not updated: the folder is not on a branch'],
     ['no_upstream', 'Not updated: the branch has no remote to pull from'],
+    ['branch_changed', 'Not updated: the tracked branch changed during the update'],
   ])('skipped %s says why in words', (reason, text) => {
     expect(sharedBrainStatus(brain({ last_update: update('skipped', reason) })))
       .toMatchObject({ text, tone: 'warn' })

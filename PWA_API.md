@@ -852,8 +852,11 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # updates at the checkout's current exact origin. The Settings picker includes
 # `sync_approval` from the reviewed origin so a changed checkout path or origin
 # cannot be approved by a stale form. The persisted exact destination is checked
-# before each fetch. HTTPS redirects and Git URL rewrites or SSH aliases from
-# user config aren't used by reviewed fetches.
+# before each fetch. A private temporary Git repository fetches the tracked
+# branch with no checkout config, HTTPS redirects, user Git rewrites or SSH
+# aliases. It only downloads history if the branch tip changed. A local bundle
+# import and an offline fast-forward update the
+# checkout. Other remote-tracking branches are not refreshed.
 # `enabled` (boolean, default true;
 # a save that omits it on a retained row keeps its value) turns the brain off for
 # chats and the memory pass without removing it. Ciaobot never claims that cloud sync finished.

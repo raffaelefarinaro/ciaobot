@@ -44,6 +44,7 @@ const SKIPPED_TEXT: Record<string, string> = {
   local_changes: 'Not updated: local changes in the folder',
   detached: 'Not updated: the folder is not on a branch',
   no_upstream: 'Not updated: the branch has no remote to pull from',
+  branch_changed: 'Not updated: the tracked branch changed during the update',
 }
 
 function localTime(at: string): string {
