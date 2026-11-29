@@ -19,8 +19,10 @@ Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, serv
 The Memory Map keeps its personal Graph and List intact; **Connected brains**
 opens a separate read-only overview on demand. It draws personal and registered
 shared clusters, dashed Settings connections, dotted note links and solid accent
-citations only when both endpoints are shown. Citations run through the gaps
-between marker rows and outside the clusters, rather than through other notes.
+citations only when both endpoints are shown. The graph shows one selected
+citation at a time, with a named keyboard-accessible selector and marked
+endpoints, so shared routes cannot imply extra connections. Citations run
+through the gaps between marker rows and outside the clusters.
 The text disclosure qualifies each endpoint by its cluster and lists the
 same notes and relationships. Shared notes have no file actions. Disabled,
 unavailable and partial scans are named; the overview samples at most 192

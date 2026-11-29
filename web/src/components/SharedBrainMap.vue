@@ -16,6 +16,14 @@
         <p v-if="graph.citations_truncated || personalTruncated" class="shared-map-notice">
           This is a partial map. Some notes or citations may not be shown.
         </p>
+        <label v-if="selectedCitation" class="shared-map-citation">
+          <span>One citation at a time</span>
+          <select aria-label="Citation shown on the graph" :value="selectedCitation.key"
+            @change="selectedCitationKey = ($event.target as HTMLSelectElement).value">
+            <option v-for="(line, index) in citationLines" :key="line.key" :value="line.key">{{ index + 1 }}. {{ line.description }}</option>
+          </select>
+        </label>
+        <p v-if="selectedCitation" class="shared-map-notice">{{ selectedCitation.description }}</p>
         <p class="shared-map-notice">Scroll the graph horizontally to see every cluster. Use the text view for note names and connections.</p>
         <div class="shared-map-drawing" tabindex="0" role="region" aria-label="Connected memory graph">
           <svg :viewBox="`0 0 ${width} ${height}`" :style="{ minWidth: width + 'px' }" aria-hidden="true">
@@ -28,10 +36,11 @@
               :d="`M ${line.x1} 16 V 8 H ${line.x2} V 16`" class="connection" />
             <line v-for="(line, i) in internalLines" :key="`e${i}`"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" class="internal" />
-            <polyline v-for="(line, i) in citationLines" :key="`c${i}`" data-citation
-              :points="line.points" class="citation" />
+            <polyline v-if="selectedCitation" data-citation :points="selectedCitation.points" class="citation" />
             <g v-for="point in points" :key="point.id">
               <circle :cx="point.x" :cy="point.y" r="5" :fill="categoryColorFor(point.type)" />
+              <circle v-if="selectedCitation && (point.id === selectedCitation.a.id || point.id === selectedCitation.b.id)"
+                :cx="point.x" :cy="point.y" r="8" class="citation-end" />
               <title>{{ point.title }}</title>
             </g>
           </svg>
@@ -67,6 +76,7 @@ interface Brain { id: string; name: string; kind: string; status: 'available' | 
 interface Graph { workspace: string; brains: Brain[]; connections: Edge[]; citations: Edge[]; citations_truncated: boolean }
 const props = defineProps<{ workspace: string; nodes: Node[]; edges: Edge[] }>()
 const graph = ref<Graph | null>(null)
+const selectedCitationKey = ref('')
 const loading = ref(false)
 const error = ref(false)
 let revision = 0
@@ -130,8 +140,10 @@ const citationLines = computed(() => visibleEdges(graph.value?.citations ?? []).
   const bottom = height.value - 8
   const vertices = [[a.x, a.y], [a.x, a.y + 9], [ax, a.y + 9], [ax, bottom],
     [bx, bottom], [bx, b.y + 9], [b.x, b.y + 9], [b.x, b.y]]
-  return { ...line, points: vertices.map(p => p.join(',')).join(' ') }
+  return { ...line, key: JSON.stringify([a.id, b.id]), points: vertices.map(p => p.join(',')).join(' ') }
 }))
+const selectedCitation = computed(() =>
+  citationLines.value.find(line => line.key === selectedCitationKey.value) ?? citationLines.value[0])
 const internalDescriptions = computed(() => internalLines.value.map(({ a, b }) =>
   `${a.clusterName}: ${a.title} — ${b.clusterName}: ${b.title}`))
 const citationDescriptions = computed(() => citationLines.value.map(e => e.description))
@@ -152,6 +164,8 @@ const connectionDescriptions = computed(() => (graph.value?.connections ?? []).f
 button, summary { cursor: pointer; min-height: 44px; }
 button { color: var(--fg); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 0 var(--space-3); }
 .shared-map-legend, .shared-map-notice { color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; }
+.shared-map-citation { display: grid; gap: var(--space-1); max-width: 42rem; color: var(--fg2); font-size: var(--text-sm); }
+.shared-map-citation select { min-height: 44px; width: 100%; color: var(--fg); background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 0 var(--space-2); }
 .shared-map-legend span { display: inline-block; width: 24px; margin: 0 var(--space-1) 3px var(--space-3); border-top: 2px solid var(--fg2); }
 .shared-map-legend span:first-child { margin-left: 0; }
 .shared-map-legend .legend-connection { border-top-style: dashed; }
@@ -165,6 +179,7 @@ svg { display: block; width: 100%; }
 .connection { fill: none; stroke: var(--fg2); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .internal { stroke: var(--fg2); stroke-opacity: .7; stroke-width: 1; stroke-dasharray: 1 3; }
 .citation { fill: none; stroke: var(--accent); stroke-width: 2; }
+.citation-end { fill: none; stroke: var(--accent); stroke-width: 1.5; }
 .shared-map-list { margin-top: var(--space-3); }
 .shared-map-list h3 { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
 .shared-map-list small { color: var(--fg2); font-weight: 400; }

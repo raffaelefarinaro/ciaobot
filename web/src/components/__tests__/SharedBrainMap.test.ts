@@ -49,19 +49,48 @@ it('routes a nonadjacent citation around every unrelated marker and qualifies na
   const wrapper = mount(SharedBrainMap, { props: { workspace: 'alpha', nodes: own, edges: [] } })
   await flushPromises()
   expect(wrapper.text()).toContain('alpha: Same title → Far: Same title')
-  const circles = wrapper.findAll('circle').map(c => [Number(c.attributes('cx')), Number(c.attributes('cy'))])
+  const circles = wrapper.findAll('circle:not(.citation-end)').map(c => [Number(c.attributes('cx')), Number(c.attributes('cy'))])
   const distance = ([x, y]: number[], [ax, ay]: number[], [bx, by]: number[]) => {
     const dx = bx - ax, dy = by - ay
     const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
     return Math.hypot(x - ax - t * dx, y - ay - t * dy)
   }
-  for (const citation of wrapper.findAll('[data-citation]')) {
-    const path = citation.attributes('points')!.trim().split(/\s+/).map(pair => pair.split(',').map(Number))
+  const select = wrapper.get('select[aria-label="Citation shown on the graph"]')
+  expect(select.findAll('option')).toHaveLength(2)
+  for (const option of select.findAll('option')) {
+    await select.setValue(option.element.value)
+    expect(wrapper.findAll('[data-citation]')).toHaveLength(1)
+    const path = wrapper.get('[data-citation]').attributes('points')!.trim().split(/\s+/).map(pair => pair.split(',').map(Number))
     const endpoints = [path[0], path[path.length - 1]]
     for (const circle of circles.filter(c => !endpoints.some(p => p[0] === c[0] && p[1] === c[1]))) {
       for (let i = 1; i < path.length; i++) expect(distance(circle, path[i - 1], path[i])).toBeGreaterThan(6)
     }
   }
+  wrapper.unmount()
+})
+
+it('shows exactly the selected citation for dense shared routes, never merging edges', async () => {
+  const own = Array.from({ length: 16 }, (_, i) => ({ id: `p${i}`, title: `Personal ${i}`, type: 'note', degree: 0 }))
+  const shared = Array.from({ length: 16 }, (_, i) => ({ id: `s${i}`, title: `Shared ${i}`, type: 'note', degree: 0 }))
+  const citations = Array.from({ length: 16 }, (_, i) => ({ source: `p${i}`, target: `s${15 - i}` }))
+  get.mockResolvedValue({ ...payload, brains: [{ ...payload.brains[0], nodes: shared }], citations })
+  const wrapper = mount(SharedBrainMap, { props: { workspace: 'alpha', nodes: own, edges: [] } })
+  await flushPromises()
+  const select = wrapper.get('select[aria-label="Citation shown on the graph"]')
+  expect(select.findAll('option')).toHaveLength(16)
+  const seen = new Set<string>()
+  for (const option of select.findAll('option')) {
+    await select.setValue(option.element.value)
+    const lines = wrapper.findAll('[data-citation]')
+    expect(lines).toHaveLength(1)
+    seen.add(lines[0].attributes('points')!)
+  }
+  expect(seen.size).toBe(16)
+  expect(wrapper.text()).toContain('One citation at a time')
+  await wrapper.setProps({ nodes: own.slice(0, 1) })
+  expect(wrapper.findAll('[data-citation]')).toHaveLength(1)
+  expect((wrapper.get('select').element as HTMLSelectElement).selectedOptions[0].textContent)
+    .toContain('Personal 0 → Team: Shared 15')
   wrapper.unmount()
 })
 
