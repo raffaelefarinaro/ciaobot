@@ -1,5 +1,6 @@
 import type { Component } from 'vue'
 import type { MemoryGraphEntryCoverage } from '../stores/memoryMap'
+import type { SharedMapGraph } from '../lib/memoryBrainGraph'
 import { useMemoryMapStore } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
 import type { FixtureRoute } from './fixtureBoundary'
@@ -307,9 +308,43 @@ const markdownPathsRoute: FixtureRoute = {
 }
 
 /** The exact declared reads and writes for one MemoryMapView story. */
-export function mapRoutes(options: { graph: GraphMode; dense?: boolean; notes?: string[]; unsure?: UnsureMode; skills?: SkillsMode }): FixtureRoute[] {
-  const routes = [
-    graphRoute(options.graph, (options.dense ? denseSyntheticVault : syntheticVault)()),
+export function syntheticSharedGraph(local: SyntheticGraph, populated = false): SharedMapGraph {
+  if (!populated) return { workspace: mapWorkspace, brains: [], connections: [], citations: [], citations_truncated: false }
+  const brains = [
+    { id: 'studio', name: 'Studio handbook', count: 26 },
+    { id: 'research', name: 'Research library', count: 17 },
+    { id: 'archive', name: 'Design archive', count: 12 },
+  ].map(brain => {
+    const nodes = Array.from({ length: brain.count }, (_, index) => ({
+      id: `${brain.id}-${index}`, title: `${brain.name} note ${index + 1}`,
+      type: ['note', 'project', 'resource', 'document', 'reference'][index % 5], degree: 0,
+    }))
+    const edges = nodes.slice(1).map((node, index) => {
+      const parent = nodes[Math.floor(index / 3)]
+      parent.degree++
+      node.degree++
+      return { source: parent.id, target: node.id }
+    })
+    return { ...brain, status: 'available' as const, truncated: false, nodes, edges }
+  })
+  return {
+    workspace: mapWorkspace, brains,
+    connections: brains.map(brain => ({ source: mapWorkspace, target: brain.id })),
+    citations: [
+      { source: local.nodes[0].id, target: 'studio-0' },
+      { source: local.nodes[12].id, target: 'research-1' },
+      { source: 'studio-3', target: 'research-7' },
+    ],
+    citations_truncated: false,
+  }
+}
+
+export function mapRoutes(options: { graph: GraphMode; dense?: boolean; shared?: boolean; notes?: string[]; unsure?: UnsureMode; skills?: SkillsMode }): FixtureRoute[] {
+  const local = (options.dense ? denseSyntheticVault : syntheticVault)()
+  const routes: FixtureRoute[] = [
+    graphRoute(options.graph, local),
+    { method: 'GET', path: `/api/vault/shared-brain-graph?workspace=${mapWorkspace}`,
+      respond: () => response(syntheticSharedGraph(local, options.shared)) },
     ...memoryPageRoutes(options.unsure),
   ]
   if (options.skills) routes.push(...skillsRoutes(options.skills))

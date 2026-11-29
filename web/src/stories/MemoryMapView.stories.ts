@@ -32,12 +32,13 @@ function noteFilesFor(state: MapState): string[] {
 }
 
 type MapState =
-  | 'default' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
+  | 'default' | 'shared' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
   | 'skills' | 'skills-phone' | 'queue'
   | 'detail-plain' | 'detail-stale' | 'detail-facts'
 
 const stateDescription: Record<MapState, string> = {
   default: 'the store default section (the map): toolbar over the drawing',
+  shared: 'the local vault and three shared brains on one graph',
   unsure: 'the Unsure queue: thirteen lines, one approved, the first open in full, with the rail windows',
   'unsure-phone': 'the Unsure queue in a 390px pane: one card at a time with the buttons under it',
   'unsure-empty': 'the Unsure section with nothing waiting',
@@ -78,9 +79,14 @@ function renderState(state: MapState) {
         // `chat-pane` container its grid answers to, so the rail drops below.
         // Every other state gets the same container without the width cap: the
         // map toolbar's own narrow-pane rule reads that container.
-        h('div', state === 'unsure-phone' || state === 'skills-phone'
-          ? { ref: host, style: 'max-width: 390px; container: chat-pane / inline-size' }
-          : { ref: host, style: 'container: chat-pane / inline-size' }),
+        h('div', {
+          ref: host,
+          style: {
+            container: 'chat-pane / inline-size',
+            maxWidth: state === 'unsure-phone' || state === 'skills-phone' ? '390px' : undefined,
+            height: state === 'shared' ? 'calc(100dvh - 108px)' : undefined,
+          },
+        }),
         h('p', { role: 'status' }, `Fixture requests: ${fixture.value?.boundary.requests.length ?? 0}. Violations: ${fixture.value?.boundary.violations.length ?? 0}.`),
         error.value ? h('p', { role: 'alert' }, error.value) : null,
         ...(fixture.value?.boundary.violations ?? []).map((message) => h('p', { role: 'alert' }, message)),
@@ -120,6 +126,16 @@ export const Default: Story = {
     await waitFor(() => expect(canvas.getByRole('group', { name: 'View' })).toBeTruthy())
     expect(canvas.getByText('Memory · Map')).toBeTruthy()
     expect(canvas.queryByRole('complementary', { name: 'Always loaded' })).toBeNull()
+    await assertSettled(canvas)
+  },
+}
+
+export const Shared: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', dense: true, shared: true }) } },
+  render: () => renderState('shared'),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Note citation ·', { exact: false })).toBeTruthy()
+    expect(canvas.getByRole('region', { name: 'Vault graph' })).toBeTruthy()
     await assertSettled(canvas)
   },
 }

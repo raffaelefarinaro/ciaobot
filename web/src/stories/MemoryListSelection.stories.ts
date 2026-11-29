@@ -106,7 +106,7 @@ export const Filter: Story = {
   play: async ({ canvas, userEvent }) => {
     await waitFor(() => expect(canvas.getByRole('region', { name: 'Vault notes list' })).toBeTruthy())
     const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
-    expect(filter.getAttribute('title')).toBe('1 notes have no links')
+    expect(filter.getAttribute('title')).toBe('Filter by links and citations in the loaded map')
     await userEvent.selectOptions(filter, 'only')
     await waitFor(() => expect(listRows(canvas).length).toBe(1))
     expect(listRows(canvas)[0].textContent).toContain('Storybook orphan')

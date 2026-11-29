@@ -17,7 +17,7 @@ import { nextTick } from 'vue'
 import MemoryMapView from '../MemoryMapView.vue'
 import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
-import { fitCameraFor } from '../../lib/graphLayout'
+import { fitCameraFor, stepSimulation } from '../../lib/graphLayout'
 
 const apiGet = vi.hoisted(() => vi.fn())
 const apiPost = vi.hoisted(() => vi.fn())
@@ -30,7 +30,7 @@ vi.mock('../../lib/api', () => ({
 // view asked it to frame.
 vi.mock('../../lib/graphLayout', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/graphLayout')>()
-  return { ...actual, fitCameraFor: vi.fn(actual.fitCameraFor) }
+  return { ...actual, fitCameraFor: vi.fn(actual.fitCameraFor), stepSimulation: vi.fn(actual.stepSimulation) }
 })
 
 const Stub = { template: '<div />' }
@@ -128,7 +128,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     wrapper.unmount()
   })
 
-  it('keeps the personal graph as the default and opens the connected overview on demand', async () => {
+  it('keeps the established Graph and List when the workspace has no shared brains', async () => {
     apiGet.mockImplementation((url: string) => {
       if (url.includes('/api/vault/shared-brain-graph')) return Promise.resolve({
         workspace: 'personal', brains: [], connections: [], citations: [], citations_truncated: false,
@@ -139,26 +139,303 @@ describe('MemoryMapView keyboard and touch access', () => {
     const wrapper = await mountView()
     await flushPromises()
     expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
-    expect(apiGet.mock.calls.some(([url]) => url.includes('shared-brain-graph'))).toBe(false)
-    const connected = wrapper.findAll('button').find(button => button.text() === 'Connected brains')!
-    await connected.trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('No shared brains are linked')
-    expect(connected.attributes('aria-pressed')).toBe('true')
-    await wrapper.findAll('button').find(button => button.text() === 'Graph')!.trigger('click')
-    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
+    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=personal', expect.any(AbortSignal))
+    expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Graph', 'List'])
+    expect(wrapper.find('.mm-brain-notice').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it.each(['connected', 'list'])('restores an attached graph before consuming same-route file focus from %s', async (view) => {
+  it.each([true, false])('waits for the local graph to validate a preselected note (exists: %s)', async (exists) => {
+    const mm = useMemoryMapStore()
+    mm.selectNode('b')
+    let finishLocal!: (graph: ReturnType<typeof graphPayload>) => void
+    const local = new Promise(resolve => { finishLocal = resolve })
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) {
+        return { workspace: 'personal', brains: [], connections: [], citations: [], citations_truncated: false }
+      }
+      return local
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(mm.loadedWorkspace).toBe('')
+    expect(mm.selectedId).toBe('b')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    const graph = graphPayload()
+    finishLocal(exists ? graph : { nodes: graph.nodes.filter(note => note.id !== 'b'), edges: [] })
+    await flushPromises()
+    expect(mm.selectedId).toBe(exists ? 'b' : null)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(exists)
+    if (exists) {
+      expect(wrapper.get('[role="dialog"]').attributes('aria-label')).toBe('Details for Note B')
+    } else {
+      mm.selectNode('b')
+      await mm.loadGraph('personal')
+      expect(mm.selectedId).toBeNull()
+    }
+    wrapper.unmount()
+  })
+
+  it('clears a local selection on workspace switch even when the new graph reuses its ID', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (!url.includes('shared-brain-graph')) return graphPayload()
+      const workspace = new URL(url, 'http://localhost').searchParams.get('workspace')
+      return { workspace, brains: [], connections: [], citations: [], citations_truncated: false }
+    })
+    const { wrapper, mm } = await mountList()
+    await wrapper.get('[data-mm-return="a"]').trigger('click')
+    expect(mm.selectedId).toBe('a')
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    expect(mm.loadedWorkspace).toBe('other')
+    expect(mm.selectedId).toBeNull()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not reopen a same-ID local note after switching workspaces off the Map', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      const workspace = new URL(url, 'http://localhost').searchParams.get('workspace')
+      if (url.includes('shared-brain-graph')) {
+        return { workspace, brains: [], connections: [], citations: [], citations_truncated: false }
+      }
+      const graph = graphPayload()
+      return {
+        ...graph,
+        nodes: graph.nodes.map(note => ({ ...note, workspace, title: `${workspace}: ${note.title}` })),
+      }
+    })
+    const { wrapper, mm } = await mountList()
+    await wrapper.get('[data-mm-return="a"]').trigger('click')
+    expect(mm.selectedId).toBe('a')
+    wrapper.unmount()
+
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    expect(mm.nodesById.get('a')?.title).toBe('other: Note A')
+    expect(mm.selectedId).toBeNull()
+
+    const { wrapper: returned } = await mountList()
+    expect(returned.get('[data-mm-return="a"]').text()).toBe('other: Note A')
+    expect(returned.find('[role="dialog"]').exists()).toBe(false)
+    returned.unmount()
+  })
+
+  function sharedPayload() {
+    const brain = (id: string, name: string, note: string) => ({
+      id, name, status: 'available', truncated: false, edges: [],
+      nodes: [{ id: note, title: 'Same title', type: 'reference', degree: 0 }],
+    })
+    return {
+      workspace: 'personal',
+      brains: [brain('studio', 'Studio', 'studio-note'), brain('research', 'Research', 'research-note'),
+        brain('archive', 'Archive', 'archive-note'), { id: 'old', name: 'Old brain', status: 'disabled', nodes: [], edges: [], truncated: false }],
+      connections: ['studio', 'research', 'archive'].map(target => ({ source: 'personal', target })),
+      citations: [{ source: 'a', target: 'studio-note' }, { source: 'studio-note', target: 'research-note' },
+        { source: 'missing', target: 'archive-note' }],
+      citations_truncated: false,
+    }
+  }
+
+  it('mounts all sources on the same canvas and lists only note-level relationships', async () => {
+    apiGet.mockImplementation((url: string) => Promise.resolve(url.includes('/api/vault/shared-brain-graph') ? sharedPayload() : graphPayload()))
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.findAll('canvas')).toHaveLength(1)
+    const fit = vi.mocked(fitCameraFor).mock.calls.at(-1)![0]
+    expect(fit.filter(node => node.id).map(node => node.id)).toEqual(['a', 'b', 'studio-note', 'research-note', 'archive-note'])
+    expect(wrapper.get('.mm-canvas-note').text()).toContain('Note citation')
+    expect(wrapper.find('select[aria-label*="Citation"]').exists()).toBe(false)
+
+    await wrapper.get('[aria-label="View"] button:nth-child(2)').trigger('click')
+    const details = wrapper.get<HTMLDetailsElement>('.mm-map-relationships')
+    details.element.open = true
+    await details.trigger('toggle')
+    expect(details.text()).toContain('Archive · Linked in Settings · Read-only')
+    expect(details.text()).toContain('Old brain · Disabled in Settings')
+    expect(details.text()).toContain('Local vault · personal: Note A → Studio: Same title')
+    expect(details.text()).toContain('Studio: Same title → Research: Same title')
+    expect(details.text()).not.toContain('→ Archive:')
+
+    const mm = useMemoryMapStore()
+    expect(mm.categoryList.find(cat => cat.key === 'reference')?.count).toBe(3)
+    await wrapper.get<HTMLSelectElement>('#mm-orphan-filter').setValue('hide')
+    expect(wrapper.find('[data-mm-return="archive-note"]').exists()).toBe(false)
+    const shared = wrapper.get('[data-mm-return="research-note"]')
+    expect(shared.attributes('aria-label')).toBe('View Same title (Research)')
+    ;(shared.element as HTMLElement).focus()
+    await shared.trigger('click')
+    const tile = wrapper.get('[role="dialog"]')
+    expect(tile.text()).toContain('Research · References · Read-only')
+    expect(tile.find('.pfp-stub').exists()).toBe(false)
+    expect(tile.findAll('button').map(button => button.text())).toEqual(['Close note'])
+    await tile.get('button').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(shared.element)
+
+    mm.toggleCategory('reference')
+    await nextTick()
+    expect(details.text()).toContain('No citations between the notes shown.')
+    expect(wrapper.find('[data-mm-return="research-note"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('ignores a shared scan from the previous workspace', async () => {
+    let finishPersonal!: (value: ReturnType<typeof sharedPayload>) => void
+    const personal = new Promise(resolve => { finishPersonal = resolve })
+    apiGet.mockImplementation((url: string) => {
+      if (url.includes('shared-brain-graph?workspace=personal')) return personal
+      if (url.includes('shared-brain-graph?workspace=other')) return Promise.resolve({
+        workspace: 'other', brains: [], connections: [], citations: [], citations_truncated: false,
+      })
+      return Promise.resolve(graphPayload())
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    useProjectStore().activeWorkspace = 'other'
+    await flushPromises()
+    finishPersonal(sharedPayload())
+    await flushPromises()
+    expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=other', expect.any(AbortSignal))
+    expect(wrapper.get('.mm-canvas-note').text()).not.toContain('Note citation')
+    expect(useMemoryMapStore().visibleSharedNodes).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('drops shared notes on a workspace event and ignores a superseded same-workspace scan', async () => {
+    const store = useProjectStore()
+    const registration = { name: 'Studio', path: '/synthetic/studio', identity: 'studio', kind: 'folder' as const, enabled: true }
+    store.workspaces[0].shared_brains = [registration]
+    let socket!: { onmessage: (event: { data: string }) => void }
+    vi.stubGlobal('WebSocket', class {
+      readyState = 0
+      constructor() { socket = this as unknown as typeof socket }
+      close() {}
+    })
+    let registry = store.workspaces[0]
+    let finishOld!: (value: ReturnType<typeof sharedPayload>) => void
+    let oldSignal: AbortSignal | undefined
+    let scans = 0
+    apiGet.mockImplementation(async (url: string, signal?: AbortSignal) => {
+      if (url === '/api/workspaces') return { workspaces: [registry], active: 'personal' }
+      if (url === '/api/projects') return []
+      if (!url.includes('shared-brain-graph')) return graphPayload()
+      scans++
+      if (scans === 1) return sharedPayload()
+      if (scans === 3) {
+        oldSignal = signal
+        return new Promise(resolve => { finishOld = resolve })
+      }
+      return { ...sharedPayload(), brains: [], citations: [], connections: [] }
+    })
+    const { wrapper, mm } = await mountList()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(true)
+    await wrapper.get('[data-mm-return="studio-note"]').trigger('click')
+    expect(mm.selectedId).toBe('studio-note')
+    store.connectEventsWs()
+
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'elsewhere' }) })
+    await nextTick()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(true)
+    expect(scans).toBe(1)
+    registry = { ...registry, shared_brains: [] }
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed', workspace: 'personal' }) })
+    await nextTick()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+    expect(mm.selectedId).toBeNull()
+    expect(scans).toBe(1)
+    await vi.waitFor(() => expect(scans).toBe(2))
+
+    // A same-workspace reconfiguration updates the registry projection.
+    registry = { ...registry, shared_brains: [{ ...registration, enabled: false }] }
+    store.workspaces = [registry]
+    await flushPromises()
+    expect(scans).toBe(3)
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+
+    // Another client unlinks it. Invalidate on the event, ahead of the
+    // debounced registry response, even though the workspace name is unchanged.
+    registry = { ...registry, shared_brains: [] }
+    socket.onmessage({ data: JSON.stringify({ type: 'workspaces_changed' }) })
+    expect(oldSignal?.aborted).toBe(true)
+    finishOld(sharedPayload())
+    await flushPromises()
+    expect(wrapper.find('[data-mm-return="studio-note"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(scans).toBe(4))
+    expect(wrapper.text()).not.toContain('Loading shared brains')
+    wrapper.unmount()
+  })
+
+  it('counts citation-only local and shared notes as linked and counts only real orphans', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) return sharedPayload()
+      const { nodes } = graphPayload()
+      return { nodes: nodes.map(node => ({ ...node, degree: 0 })), edges: [] }
+    })
+    const { wrapper } = await mountList()
+    const stats = wrapper.get('.mm-toolbar-stats')
+    expect(stats.text()).toContain('5 notes')
+    expect(stats.text()).toContain('2 links')
+    expect(stats.text()).toContain('2 unlinked')
+    const ids = () => wrapper.findAll('.mm-title-btn').map(button => button.attributes('data-mm-return')).sort()
+    const filter = wrapper.get<HTMLSelectElement>('#mm-orphan-filter')
+    await filter.setValue('hide')
+    expect(ids()).toEqual(['a', 'research-note', 'studio-note'])
+    expect(stats.text()).toContain('3 notes')
+    expect(stats.text()).toContain('2 unlinked')
+    await filter.setValue('only')
+    expect(ids()).toEqual(['archive-note', 'b'])
+    wrapper.unmount()
+  })
+
+  it('repaints filters without moving settled clusters or running physics again', async () => {
+    apiGet.mockImplementation(async (url: string) => url.includes('shared-brain-graph') ? sharedPayload() : graphPayload())
+    let frame: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1 }))
+    const runFrame = () => {
+      const callback = frame
+      frame = undefined
+      callback?.(performance.now())
+    }
+    const { wrapper, mm } = await mountGraph()
+    const layout = vi.mocked(stepSimulation)
+    runFrame()
+    expect(layout).toHaveBeenCalled()
+    // Settle the current run before changing filters.
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => Number.MAX_SAFE_INTEGER)
+    for (let n = 0; n < 120; n++) runFrame()
+    now.mockRestore()
+    expect(frame).toBeUndefined()
+    layout.mockClear()
+    vi.mocked(fitCameraFor).mockClear()
+    for (const search of ['same', 'same title', '']) {
+      mm.search = search
+      await nextTick()
+      runFrame()
+    }
+    mm.toggleCategory('reference')
+    await nextTick()
+    runFrame()
+    await wrapper.get<HTMLSelectElement>('#mm-orphan-filter').setValue('only')
+    runFrame()
+    expect(layout.mock.calls.length).toBe(0)
+    expect(fitCameraFor).not.toHaveBeenCalled()
+    mm.edges = []
+    await nextTick()
+    runFrame()
+    expect(layout).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('restores an attached graph before consuming same-route file focus from List', async () => {
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({})) as never
     const wrapper = await mountView()
     await flushPromises()
     const mm = useMemoryMapStore()
     mm.markGraphWarm()
     const firstCanvas = wrapper.get('canvas').element
-    const button = view === 'connected' ? 'Connected brains' : 'List'
-    await wrapper.findAll('button').find(b => b.text() === button)!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === 'List')!.trigger('click')
     await nextTick()
     expect(wrapper.find('canvas').exists()).toBe(false)
     const originalConsume = mm.consumePendingFocus.bind(mm)
@@ -903,7 +1180,7 @@ describe('MemoryMapView stale notes', () => {
     wrapper.unmount()
   })
 
-  it('re-frames the camera on the unchecked notes when the filter turns on and off', async () => {
+  it('keeps the camera framing when the unchecked filter turns on and off', async () => {
     const wrapper = await mountView('/memory/map')
     await flushPromises()
     await nextTick()
@@ -914,12 +1191,12 @@ describe('MemoryMapView stale notes', () => {
     fit.mockClear()
     await wrapper.get('button.mm-toolbar-stale').trigger('click')
     await flushPromises()
-    expect(framed()).toEqual(['old', 'untouched'])
+    expect(fit).not.toHaveBeenCalled()
 
     fit.mockClear()
     await wrapper.get('button.mm-toolbar-stale').trigger('click')
     await flushPromises()
-    expect(framed()).toEqual(['fresh', 'old', 'untouched'])
+    expect(fit).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
