@@ -30,7 +30,7 @@ async function openCard(page: Page, id: string, patches: Array<Record<string, un
     }
     await route.fallback()
   })
-  await boot(page, '/settings/workspace', '.trim-card')
+  await boot(page, '/settings/providers', '.trim-card')
 }
 
 test.describe('Claude context trimming card', () => {
@@ -41,8 +41,8 @@ test.describe('Claude context trimming card', () => {
     const notebook = page.getByRole('switch', { name: 'Notebook editing' })
     await expect(notebook).toHaveAttribute('aria-checked', 'false')
 
-    // Reachable by Tab: walk forward from the Name field, the first control above the card.
-    await page.locator('#workspace-name-input').focus()
+    // Reachable by Tab from the preceding switch.
+    await page.getByRole('switch', { name: 'Cron schedules' }).focus()
     let reached = false
     for (let i = 0; i < 12 && !reached; i++) {
       await page.keyboard.press('Tab')
@@ -56,6 +56,7 @@ test.describe('Claude context trimming card', () => {
     })
     expect(ring.matches).toBe(true)
     expect(ring.outlineStyle !== 'none' || ring.boxShadow !== 'none', JSON.stringify(ring)).toBe(true)
+    await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-desktop.png') })
 
     await page.keyboard.press('Space')
     await expect(notebook).toHaveAttribute('aria-checked', 'true')
@@ -70,6 +71,7 @@ test.describe('Claude context trimming card', () => {
     const page = await context.newPage()
     try {
       await openCard(page, `trim-m-${testInfo.workerIndex}`, [])
+      await page.locator('.trim-card').screenshot({ path: testInfo.outputPath('trim-mobile.png') })
       const targets = [
         page.getByRole('switch', { name: 'Notebook editing' }),
         page.locator('.trim-disclosure > summary').first(),

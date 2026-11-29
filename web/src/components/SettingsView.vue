@@ -710,6 +710,7 @@
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
           <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
         </div>
+        <SettingsClaudeTrim />
       </template>
 
       <!-- WORKSPACE OVERVIEW TAB (the active workspace's cards, then every workspace; /settings/workspace) -->
@@ -1265,6 +1266,7 @@ import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
+import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { settingsTabLabel } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
@@ -2582,7 +2584,7 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove(), fetchAgentAssets()]
       break
     case 'providers':
-      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels()]
+      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
       // Not scoped: the list covers every workspace. Handover

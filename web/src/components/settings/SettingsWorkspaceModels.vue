@@ -114,7 +114,7 @@
       <p class="hint hint--compact models-hint">
         Switching the provider shows that provider's overrides; each provider keeps its own.
       </p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to every card above it.</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Providers.</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
         <button
           type="button"

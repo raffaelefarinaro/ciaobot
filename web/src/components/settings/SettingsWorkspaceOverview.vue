@@ -37,8 +37,6 @@
       </div>
     </div>
 
-    <SettingsClaudeTrim />
-
     <SettingsWorkspaceModels />
 
     <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
@@ -70,7 +68,6 @@
 import { inject } from 'vue'
 import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'
-import SettingsClaudeTrim from './SettingsClaudeTrim.vue'
 import SettingsWorkspaceModels from './SettingsWorkspaceModels.vue'
 import SettingsSharedBrains from './SettingsSharedBrains.vue'
 import WorkspaceColorPicker from './WorkspaceColorPicker.vue'

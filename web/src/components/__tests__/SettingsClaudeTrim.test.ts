@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 
-// Settings > Workspace > Overview: the "Claude context trimming" card. It edits
-// the workspace draft's claude_trim and disallowed_tools; the Chats and models
-// Save changes row sends them, and nothing is sent by the card itself.
+// Settings > Providers: the card edits the shared workspace draft and saves
+// claude_trim and disallowed_tools through the existing workspace API.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -90,7 +89,7 @@ function workspaces(entryExtra: Record<string, unknown> = {}, withCatalog = true
   } as unknown as WorkspacesResponse
 }
 
-async function mountWorkspacesTab(path = '/settings/workspace') {
+async function mountWorkspacesTab(path = '/settings/providers') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -115,7 +114,7 @@ function trimSwitch(wrapper: Mounted, label: string) {
   return row!.get('button[role="switch"]')
 }
 
-describe('Settings > Workspaces Claude context trimming card', () => {
+describe('Settings > Providers Claude context trimming card', () => {
   beforeEach(async () => {
     setActivePinia(createPinia())
     const { api } = await import('../../lib/api')
@@ -162,8 +161,36 @@ describe('Settings > Workspaces Claude context trimming card', () => {
       const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
       const at = labels.indexOf('Claude context trimming')
       expect(at).toBeGreaterThan(-1)
-      expect(labels[at - 1]).toBe('Workspace')
-      expect(labels[at + 1]).toBe('Chats and models')
+      expect(labels[at - 1]).toBe('Chat providers')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not appear in workspace overview', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      expect(wrapper.find('.trim-card').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the shared draft when navigating between Providers and Overview', async () => {
+    state.workspaces = workspaces()
+    const wrapper = await mountWorkspacesTab()
+    try {
+      await trimSwitch(wrapper, 'Notebook editing').trigger('click')
+      await wrapper.vm.$router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+      await wrapper.vm.$router.push('/settings/providers')
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('true')
+      await wrapper.get('.workspace-discard').trigger('click')
+      await flushPromises()
+      expect(trimSwitch(wrapper, 'Notebook editing').attributes('aria-checked')).toBe('false')
     } finally {
       wrapper.unmount()
     }
