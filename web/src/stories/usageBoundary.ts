@@ -70,7 +70,8 @@ function parseDeclaredPath(path: string): { workspace: string; range: StatsRange
   const qs = path.split('?', 2)[1] ?? ''
   const params = new URLSearchParams(qs)
   const workspace = params.get('workspace') ?? ''
-  const range = Number(params.get('range'))
+  const rawRange = params.get('range')
+  const range = rawRange === 'today' || rawRange === 'yesterday' ? rawRange : Number(rawRange)
   if (!usageWorkspaces.includes(workspace as (typeof usageWorkspaces)[number])) return null
   if (!STATS_RANGES.includes(range as StatsRange)) return null
   return { workspace, range: range as StatsRange }

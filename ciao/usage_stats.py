@@ -130,16 +130,18 @@ def clear_cache() -> None:
         _DAY_CACHE.clear()
 
 
-def parse_range(raw: str | None) -> int:
+def parse_range(raw: str | None) -> int | str:
     """The ``range`` query value as days; blank means :data:`DEFAULT_RANGE`."""
     if raw is None or not raw.strip():
         return DEFAULT_RANGE
+    if raw.strip() in ("today", "yesterday"):
+        return raw.strip()
     try:
         value = int(raw.strip())
     except ValueError:
         value = 0
     if value not in RANGES:
-        raise ValueError(f"range must be one of {', '.join(str(r) for r in RANGES)}")
+        raise ValueError(f"range must be today, yesterday, or one of {', '.join(str(r) for r in RANGES)}")
     return value
 
 
@@ -477,7 +479,7 @@ def build_response(
     *,
     workspace: str,
     today: date,
-    range_days: int,
+    range_days: int | str,
     generated_at: datetime,
     project_names: Mapping[str, str],
 ) -> dict[str, Any]:
@@ -486,8 +488,10 @@ def build_response(
     def pick(days: list[date]) -> list[DayBucket]:
         return [buckets.get(day) or DayBucket() for day in days]
 
-    current = pick(_days(today, range_days))
-    previous = pick(_days(today - timedelta(days=range_days), range_days))
+    count = range_days if isinstance(range_days, int) else 1
+    last = today - timedelta(days=1 if range_days == "yesterday" else 0)
+    current = pick(_days(last, count))
+    previous = pick(_days(last - timedelta(days=count), count))
     prior = pick(_days(today - timedelta(days=1), AVG_DAYS))
     today_totals = _totals(pick([today]))
     prior_daily = [_totals([bucket]) for bucket in prior]
@@ -513,7 +517,7 @@ def build_response(
 
     return {
         "workspace": workspace,
-        "range_days": range_days,
+        "range_days": range_days if isinstance(range_days, int) else 1,
         "generated_at": generated_at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "today": {
             **{key: today_totals[key] for key in _TODAY_KEYS},
@@ -542,17 +546,18 @@ def build_response(
 
 def compute_usage_stats(
     sources: StatsSources,
-    range_days: int,
+    range_days: int | str,
     *,
     now: datetime | None = None,
     tz: tzinfo | None = None,
 ) -> dict[str, Any]:
     """The stats payload; past days come from the cache, today is live."""
-    if range_days not in RANGES:
-        raise ValueError(f"range must be one of {', '.join(str(r) for r in RANGES)}")
+    if range_days not in (*RANGES, "today", "yesterday"):
+        raise ValueError(f"range must be today, yesterday, or one of {', '.join(str(r) for r in RANGES)}")
     moment = now if now is not None else datetime.now(UTC)
     today = _local(moment, tz).date()
-    span = max(2 * range_days, DAILY_DAYS, AVG_DAYS + 1)
+    count = range_days if isinstance(range_days, int) else 1
+    span = max(2 * count, DAILY_DAYS, AVG_DAYS + 1)
     past_days = _days(today - timedelta(days=1), span - 1)
     with _CACHE_LOCK:
         missing = [day for day in past_days if (sources.workspace, day) not in _DAY_CACHE]

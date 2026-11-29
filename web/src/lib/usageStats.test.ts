@@ -139,7 +139,7 @@ describe('formatters', () => {
     expect(rangeLabel(365)).toBe('Year')
     expect(periodLabel(30)).toBe('previous 30 days')
     expect(periodLabel(365)).toBe('previous year')
-    expect(STATS_RANGES).toEqual([7, 30, 90, 365])
+    expect(STATS_RANGES).toEqual(['today', 'yesterday', 7, 30, 90, 365])
   })
 })
 
@@ -248,7 +248,7 @@ describe('breakdown helpers', () => {
   })
 
   it('words the period', () => {
-    expect(periodText(30)).toBe('30 days')
-    expect(periodText(365)).toBe('year')
+    expect(periodText(30)).toBe('last 30 days')
+    expect(periodText(365)).toBe('last year')
   })
 })

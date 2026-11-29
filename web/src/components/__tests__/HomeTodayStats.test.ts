@@ -106,7 +106,7 @@ describe('HomeTodayStats', () => {
   it('says what the averages cover', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
-    expect(wrapper.get('.rail-note').text()).toBe('Averages over the last 30 days.')
+    expect(wrapper.get('.rail-note').text()).toBe('Includes recorded automation chats and messages. Averages over the last 30 days.')
     wrapper.unmount()
   })
 

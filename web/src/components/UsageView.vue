@@ -77,7 +77,7 @@ const kpis = computed(() => KPIS.map(k => {
     key: k.key,
     label: k.label,
     value: k.compact ? formatCompact(current) : formatCount(current),
-    delta: delta ? `${delta} vs ${periodLabel(stats.value?.range_days ?? range.value)}` : '',
+    delta: delta ? `${delta} vs ${periodLabel(range.value)}` : '',
   }
 }))
 </script>
@@ -87,7 +87,7 @@ const kpis = computed(() => KPIS.map(k => {
     <PaneHeader page-tag="Usage" @open-sidebar="emit('open-sidebar')" />
     <div class="page-grid page-grid--single usage-grid">
       <div class="page-main" :aria-busy="loading ? 'true' : undefined">
-        <p class="usage-lede">How you and your agents spent the time in this workspace.</p>
+        <p class="usage-lede">Chats and messages include recorded schedules, loops and webhooks, as well as your own activity.</p>
         <div class="usage-range" role="group" aria-label="Range">
           <button
             v-for="r in STATS_RANGES"
@@ -146,7 +146,7 @@ const kpis = computed(() => KPIS.map(k => {
             </div>
           </dl>
         </section>
-        <UsageBreakdown :stats="stats" :range-days="stats?.range_days ?? range" />
+        <UsageBreakdown :stats="stats" :range-days="range" />
         </template>
       </div>
     </div>

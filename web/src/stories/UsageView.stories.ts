@@ -114,9 +114,11 @@ export const RangeFocus: Story = {
   render: () => renderState('loaded'),
   play: async ({ canvas, userEvent }) => {
     await waitFor(() => expect(canvas.getByText('30 days')).toBeTruthy())
-    const seven = canvas.getByRole('button', { name: '7 days' })
-    await userEvent.click(seven)
-    expect(document.activeElement).toBe(seven)
-    expect(seven.getAttribute('aria-pressed')).toBe('true')
+    const today = canvas.getByRole('button', { name: 'Today' })
+    await userEvent.click(today)
+    await waitFor(() => expect(canvas.getAllByText('Messages sent, today.')).toHaveLength(2))
+    expect(document.activeElement).toBe(today)
+    expect(today.getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()
   },
 }

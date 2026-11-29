@@ -3,7 +3,7 @@
 import { api } from './api'
 import { modelDisplayName } from './modelLabels'
 
-export const STATS_RANGES = [7, 30, 90, 365] as const
+export const STATS_RANGES = ['today', 'yesterday', 7, 30, 90, 365] as const
 export type StatsRange = (typeof STATS_RANGES)[number]
 
 export interface UsageCounts {
@@ -65,7 +65,7 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
   const hours = list(o.hours).slice(0, 24).map(num)
   while (hours.length < 24) hours.push(null)
   return {
-    range_days: num(o.range_days) ?? range,
+    range_days: num(o.range_days) ?? (typeof range === 'number' ? range : 1),
     generated_at: str(o.generated_at),
     today: pick(o.today, TODAY_KEYS),
     totals: pick(o.totals, COUNT_KEYS),
@@ -111,8 +111,10 @@ export function formatDelta(current: number | null, previous: number | null): st
   return pct > 0 ? `+${pct}%` : `${pct === 0 ? 0 : pct}%` // never "-0%"
 }
 
-export function periodLabel(rangeDays: number): string { return rangeDays === 365 ? 'previous year' : `previous ${rangeDays} days` }
-export function rangeLabel(range: StatsRange): string { return range === 365 ? 'Year' : `${range} days` }
+export function periodLabel(range: StatsRange): string {
+  return range === 'today' ? 'yesterday' : range === 'yesterday' ? 'the day before yesterday' : range === 365 ? 'previous year' : `previous ${range} days`
+}
+export function rangeLabel(range: StatsRange): string { return range === 'today' ? 'Today' : range === 'yesterday' ? 'Yesterday' : range === 365 ? 'Year' : `${range} days` }
 
 export type HeatLevel = 0 | 1 | 2 | 3 | 4
 export interface HeatCell { date: string | null; count: number | null; level: HeatLevel }
@@ -190,4 +192,6 @@ export function modelShares(models: UsageModel[]): ModelShare[] {
   }))
 }
 
-export function periodText(rangeDays: number): string { return rangeDays === 365 ? 'year' : `${rangeDays} days` }
+export function periodText(range: StatsRange | number): string {
+  return range === 'today' || range === 'yesterday' ? range : `last ${range === 365 ? 'year' : `${range} days`}`
+}

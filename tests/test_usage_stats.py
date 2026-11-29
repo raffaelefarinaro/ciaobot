@@ -120,6 +120,41 @@ def test_cli_ranges_match_engine() -> None:
     assert agent_cli.STATS_RANGES == usage_stats.RANGES
 
 
+@pytest.mark.parametrize(("selection", "current", "previous"), [
+    ("today", 2, 2), ("yesterday", 2, 1),
+])
+def test_calendar_ranges_use_local_days_across_dst(
+    tmp_path: Path, selection: str, current: int, previous: int
+) -> None:
+    zone = ZoneInfo("Europe/Zurich")
+    chat = _chat(tmp_path, sent=(
+        "2026-03-28T22:59:00Z",  # March 28 local
+        "2026-03-28T23:00:00Z",  # March 29 local
+        "2026-03-29T21:59:00Z",  # March 29 local, DST day
+        "2026-03-29T22:00:00Z",  # March 30 local
+        "2026-03-30T10:00:00Z",
+    ))
+    result = compute_usage_stats(
+        _sources(tmp_path, (chat,)), selection,
+        now=datetime(2026, 3, 30, 12, tzinfo=UTC), tz=zone,
+    )
+    assert result["totals"]["messages_sent"] == current
+    assert result["previous"]["messages_sent"] == previous
+    assert sum(result["hours"]) == current
+    assert usage_stats.parse_range(selection) == selection
+
+
+def test_yesterday_includes_both_repeated_dst_hours(tmp_path: Path) -> None:
+    chat = _chat(tmp_path, sent=("2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z",
+                                  "2026-10-25T23:00:00Z"))
+    result = compute_usage_stats(
+        _sources(tmp_path, (chat,)), "yesterday",
+        now=datetime(2026, 10, 26, 12, tzinfo=UTC), tz=ZoneInfo("Europe/Zurich"),
+    )
+    assert result["totals"]["messages_sent"] == 2
+    assert result["hours"][2] == 2
+
+
 # ── bucket_events ────────────────────────────────────────────────────────
 
 
@@ -383,6 +418,18 @@ def test_automation_turns_contribute_to_workspace_usage(tmp_path: Path) -> None:
     assert result["projects"] == [{"project_id": project.project_id, "name": project.name, "messages": 3}]
 
 
+@pytest.mark.parametrize("origin", ["schedule", "loop", "webhook", "background_run", "retry"])
+async def test_stats_reads_origins_written_by_real_turn_admission(tmp_path: Path, origin: str) -> None:
+    from tests.test_turn_origin import _run_turn
+
+    config, pcm = _engine(tmp_path)
+    project = pcm.create_project("admission", workspace="work")
+    chat = pcm.create_chat(project.project_id, title=origin)
+    await _run_turn(pcm, chat, "input", origin=origin, unattended=origin != "webhook")
+    facts = usage_stats.snapshot_sources(config, pcm, "work").chats[0]
+    assert len(facts.person_sent_at) == (1 if origin in {"schedule", "loop", "webhook"} else 0)
+
+
 def _client(config: CiaoConfig, pcm: ProjectChatManager):
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -402,6 +449,8 @@ def test_stats_route_validates_workspace_and_range(tmp_path: Path) -> None:
     assert client.get("/api/stats", cookies=cookies).status_code == 400
     assert client.get("/api/stats?workspace=nope", cookies=cookies).status_code == 400
     assert client.get("/api/stats?workspace=work&range=14", cookies=cookies).status_code == 400
+    assert client.get("/api/stats?workspace=work&range=today", cookies=cookies).json()["range_days"] == 1
+    assert client.get("/api/stats?workspace=work&range=yesterday", cookies=cookies).json()["range_days"] == 1
 
 
 def test_stats_route_returns_the_contract(tmp_path: Path) -> None:
