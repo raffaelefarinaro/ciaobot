@@ -23,14 +23,17 @@ from pathlib import Path
 from typing import Annotated, Literal, Protocol
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ciao.memory_queue_review import (
     STATEMENT_CHARS,
+    CareResult,
     Proposal,
     RetentionChanges,
     ReviewAction,
     advance_retention,
+    record_care,
+    record_evidence,
     review_proposal,
     utc_time,
 )
@@ -103,11 +106,12 @@ class ModelRoute(BaseModel):
 class Capture(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     source: SourceRef
     route: ModelRoute
     status: CaptureStatus
     evidence: str = Field(repr=False, max_length=_EVIDENCE_CHARS)
+    evidence_observed_at: AwareDatetime | None
     explicit: bool = False
     conflicting: bool = False
     proposals: tuple[Proposal, ...] = Field(
@@ -187,10 +191,13 @@ class CaptureStore:
                 row.source.capture_id != capture_id
                 or bool(row.evidence) != (row.status == "ready")
                 or bool(row.proposals) != (row.status == "proposed")
+                or (row.status in {"ready", "claimed", "proposed"} and row.evidence_observed_at is None)
+                or (row.status == "private" and row.evidence_observed_at is not None)
                 or any(
                     proposal.id != f"{capture_id}:{index}"
                     or proposal.explicit != row.explicit
                     or proposal.conflicting != row.conflicting
+                    or (proposal.evidence_ids and proposal.evidence_ids[0] != capture_id)
                     for index, proposal in enumerate(row.proposals)
                 )
             ):
@@ -234,7 +241,8 @@ class CaptureStore:
                 text[:_EVIDENCE_CHARS].encode("utf-8", errors="replace").decode("utf-8"),
             )[:_EVIDENCE_CHARS].strip()
             row = Capture(
-                schema_version=2, source=source, route=route, evidence=evidence,
+                schema_version=3, source=source, route=route, evidence=evidence,
+                evidence_observed_at=utc_time(self._clock()) if evidence else None,
                 status="private" if private else "ready" if evidence else "empty",
                 explicit=explicit, conflicting=conflicting,
             )
@@ -288,6 +296,45 @@ class CaptureStore:
         self, proposal_id: str, workspace: str, expected_revision: int, action: ReviewAction,
         snoozed_until: datetime | None,
     ) -> Proposal:
+        return self._update_proposal(
+            proposal_id, workspace,
+            lambda _directory, current: review_proposal(
+                current, action, expected_revision=expected_revision, now=utc_time(self._clock()),
+                snoozed_until=snoozed_until,
+            ),
+        )
+
+    def record_care_review(
+        self, proposal_id: str, *, workspace: str, expected_revision: int, run_id: str,
+        result: CareResult, finished_at: datetime,
+    ) -> Proposal:
+        """Accept a trusted care result only against the revision it reviewed."""
+        return self._update_proposal(
+            proposal_id, workspace,
+            lambda _directory, current: record_care(
+                current, expected_revision=expected_revision, run_id=run_id, result=result,
+                finished_at=utc_time(finished_at), now=utc_time(self._clock()),
+            ),
+        )
+
+    def record_qualifying_evidence(
+        self, proposal_id: str, *, workspace: str, expected_revision: int, source_capture_id: str,
+    ) -> Proposal:
+        """Associate evidence already captured by a trusted same-workspace producer."""
+        if _CAPTURE_ID.fullmatch(source_capture_id) is None:
+            raise ValueError("Invalid Memory Queue capture ID.")
+
+        def associate(directory: int, current: Proposal) -> Proposal:
+            source = self._read(directory, source_capture_id)
+            if source.source.workspace != workspace or source.evidence_observed_at is None:
+                raise ValueError("No qualifying Memory Queue evidence in the workspace.")
+            return record_evidence(current, source_capture_id, source.evidence_observed_at, expected_revision)
+
+        return self._update_proposal(proposal_id, workspace, associate)
+
+    def _update_proposal(
+        self, proposal_id: str, workspace: str, change: Callable[[int, Proposal], Proposal],
+    ) -> Proposal:
         match = _PROPOSAL_ID.fullmatch(proposal_id)
         if match is None:
             raise ValueError("Invalid Memory Queue proposal ID.")
@@ -298,10 +345,7 @@ class CaptureStore:
             if row.source.workspace != workspace or index >= len(row.proposals):
                 raise FileNotFoundError("Memory Queue proposal not found.")
             current = row.proposals[index]
-            updated = review_proposal(
-                current, action, expected_revision=expected_revision, now=utc_time(self._clock()),
-                snoozed_until=snoozed_until,
-            )
+            updated = change(directory, current)
             if updated is not current:
                 proposals = (*row.proposals[:index], updated, *row.proposals[index + 1:])
                 self._write(directory, capture_id, row.model_copy(update={"proposals": proposals}))
@@ -338,13 +382,14 @@ class CaptureStore:
     def _settle(self, capture_id: str, status: _Settlement, statements: tuple[str, ...] = ()) -> None:
         with self._locked() as directory:
             row = self._read(directory, capture_id)
-            if row.status != "claimed":
+            if row.status != "claimed" or row.evidence_observed_at is None:
                 raise RuntimeError("Cannot settle an unclaimed Memory Queue capture.")
             now = utc_time(self._clock())
             proposals = tuple(
                 Proposal(
                     id=f"{capture_id}:{index}", statement=statement, created_at=now,
                     explicit=row.explicit, conflicting=row.conflicting,
+                    last_evidence_at=row.evidence_observed_at, evidence_ids=(capture_id,),
                 )
                 for index, statement in enumerate(statements)
             )

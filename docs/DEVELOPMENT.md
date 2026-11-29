@@ -792,13 +792,17 @@ success from a trusted future apply path. A stale write is refused unless it
 repeats the last matching decision. This does not replace the existing PWA
 proposal-file or Unsure feeds.
 
-`CaptureStore.sweep(workspace)` archives seven days after dismissal or
-confirmed application, and purges statement text thirty days after actual
-archive. Explicit and conflicting captures are exempt. Pending, snoozed and
-approved-unapplied items do not age out; a due snooze returns to pending.
-The tombstone retains IDs, outcome and timestamps for deduplication. There is
-no scheduled invocation yet. Schema 2 replaces the undeployed prototype
-format; older prototype receipts are refused rather than replayed.
+`CaptureStore.sweep(workspace)` archives only unresolved inferred proposals
+at least seven days after the latest qualifying evidence and only with a
+successful low-value care result for that exact revision. Adding a distinct,
+same-workspace evidence capture advances the revision and invalidates care.
+Unavailable and failed care do not establish eligibility. Explicit,
+conflicting, snoozed and approved-unapplied proposals are exempt; a due snooze
+returns to pending and needs a fresh care review. Thirty days after actual
+archive, statement text and supporting evidence references are dropped.
+Dismissed and applied decision records and existing Changes/undo history are
+outside this retention path. There is no scheduled invocation yet, and no
+upgrade migration for the undeployed prototype format.
 
 ### Provider context and native memory
 
