@@ -15,15 +15,20 @@ from types import SimpleNamespace
 import pytest
 
 from ciao import agent_cli
+from ciao.agent_surface import AgentDispatcher
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ResultEvent
 from ciao.schedules import (
     LOOP_MAX_GLOBAL,
     LOOP_MAX_PER_CHAT,
     ScheduleManager,
     ScheduleStore,
     loop_until_minutes,
+    new_dispatch_id,
     parse_loop_span,
 )
+from tests.test_chat_stop_force_close import _RealPathProviderService, _make_manager
 
 WORK = "work"
 CHAT = "chat-work"
@@ -284,6 +289,120 @@ def test_loop_stop_refuses_another_chats_loop(tmp_path: Path) -> None:
         plane.loop_stop(_principal(), theirs.schedule_id)
     assert excinfo.value.code == "loop_not_found"
     assert store.get(theirs.schedule_id) is not None
+
+
+@pytest.mark.parametrize("case", ["omitted", "explicit", "superseded", "replaced", "moved", "reowned"])
+async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    project = pcm.create_project("Loop project", workspace=WORK)
+    chat = pcm.create_chat(project.project_id, provider="claude", mode="auto")
+    store = ScheduleStore(tmp_path)
+    pcm.schedule_store = store
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id):
+        return await pcm.dispatch_schedule(
+            entry, entry.prompt, model, mode, provider, target_chat_id=target_chat_id,
+        )
+
+    schedules = ScheduleManager(
+        store, dispatch_to_web=dispatch, prepare_chat=pcm.prepare_schedule_chat,
+        chat_busy=pcm.chat_stream_active, owner_alive=lambda _: True,
+    )
+    service = pcm._mcp_service = CiaoMcpService(config)
+    pcm._managed_mcp_candidate = True
+    service.bind(CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=schedules))
+    dispatcher = AgentDispatcher(service)
+    now = datetime.now(UTC)
+    current = store.create_owned_loop(
+        owner_chat_id=chat.chat_id, workspace=WORK, prompt="Current loop",
+        interval_minutes=5, max_runs=1 if case in {"omitted", "explicit"} else 2,
+        now=now - timedelta(minutes=5),
+    )
+    sibling = store.create_owned_loop(
+        owner_chat_id=chat.chat_id, workspace=WORK, prompt="Sibling loop",
+        interval_minutes=5, max_runs=2, now=now,
+    )
+    observed = {}
+
+    async def execute(request):
+        attachment = request.managed_mcp
+        assert request.unattended and attachment is not None
+        registry = service.registry
+        token = attachment.bearer
+        assert registry.mark_discovered(token)
+        assert registry.begin_execution(token, unattended=True)
+
+        async def call(name, args, bearer=token):
+            return (await dispatcher.dispatch(bearer, name, args, surface="mcp"))[1]
+
+        try:
+            observed["sibling"] = await call("loop_stop", {"loop_id": sibling.schedule_id})
+            observed["blank"] = await call("loop_stop", {"loop_id": ""})
+            observed["other_write"] = await call("loop_start", {
+                "every": "5m", "prompt": "another loop", "max_runs": 1,
+            })
+            wrong, _ = registry.issue(
+                chat_id=chat.chat_id, project_id=project.project_id, workspace=WORK,
+                provider="opencode", audience="mcp",
+            )
+            assert registry.mark_discovered(wrong)
+            assert registry.begin_execution(wrong, unattended=True)
+            observed["wrong_grant"] = await call("loop_stop", {}, wrong)
+            registry.revoke(wrong)
+            chat.mode = "plan"
+            observed["plan"] = await call("loop_stop", {})
+            chat.mode = "auto"
+
+            delete = store.delete
+
+            def race(schedule_id, **kwargs):
+                if case == "superseded":
+                    store.update_fields(schedule_id, {"last_dispatch_id": new_dispatch_id()})
+                elif case in {"replaced", "moved", "reowned"}:
+                    rows = store.take_user_items(lambda row: row["schedule_id"] == schedule_id)
+                    assert len(rows) == 1
+                    if case == "moved":
+                        rows[0]["workspace"] = "another-workspace"
+                    if case == "reowned":
+                        rows[0].update(owner_chat_id="another-chat", web_chat_id="another-chat")
+                    assert store.put_back_user_items(rows) == 1
+                return delete(schedule_id, **kwargs)
+
+            monkeypatch.setattr(store, "delete", race)
+            args = {"loop_id": current.schedule_id} if case == "explicit" else {}
+            observed["stop"] = await call("loop_stop", args)
+            registry.stop_execution(token)
+            observed["after_stop"] = await call("loop_stop", {})
+        finally:
+            registry.revoke(token)
+        yield ResultEvent(type="result", result="Done")
+
+    pcm._providers[chat.chat_id] = _RealPathProviderService(chat, execute, asyncio.Event())
+    await schedules.tick(now)
+    await asyncio.wait_for(asyncio.gather(*schedules._run_tasks), timeout=5)
+
+    assert observed["stop"]["ok"] is (case in {"omitted", "explicit"}), observed
+    if observed["stop"]["ok"]:
+        assert observed["stop"]["data"] == {"stopped": True, "id": current.schedule_id}
+        assert store.get(current.schedule_id) is None
+    else:
+        assert store.get(current.schedule_id) is not None
+        assert observed["stop"]["error"]["code"] == {
+            "superseded": "loop_not_found",
+            "replaced": "schedule_conflict",
+            "moved": "workspace_forbidden",
+            "reowned": "loop_not_found",
+        }[case]
+    assert store.get(sibling.schedule_id) is not None
+    assert observed["sibling"]["error"]["code"] == "loop_not_found"
+    assert observed["blank"]["error"]["code"] == "loop_not_found"
+    assert observed["other_write"]["error"]["code"] == "execution_unverified"
+    assert observed["wrong_grant"]["error"]["code"] == "execution_unverified"
+    assert observed["plan"]["error"]["code"] == "plan_mode_read_only"
+    assert observed["after_stop"]["error"]["code"] == "execution_unverified"
 
 
 def test_schedule_verbs_cannot_reach_another_chats_loop(tmp_path: Path) -> None:
