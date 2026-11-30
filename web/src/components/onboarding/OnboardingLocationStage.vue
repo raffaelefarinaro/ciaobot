@@ -195,7 +195,7 @@ defineExpose({ save })
         <span class="set-value">{{ chosenFolder || 'Loading…' }}</span>
         <span v-if="folderError" class="error" role="alert">{{ folderError }}</span>
       </div>
-      <a class="change" href="/settings/advanced#settings-ciaobot-folder">Change</a>
+      <a class="change" href="/settings#settings-ciaobot-folder">Change</a>
     </div>
     <OnboardingField v-else id="onboarding-folder" label="Main Ciaobot folder" :error="folderError">
       <template #default="{ describedby }">

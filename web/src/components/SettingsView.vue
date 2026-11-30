@@ -5,9 +5,13 @@
          settled one hands over to the app-level restart notice. -->
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
     <PaneHeader :page-tag="pageTag" @open-sidebar="emit('open-sidebar')" />
-    <div ref="bodyEl" class="pane-body" @scroll.passive="onBodyScroll">
-      <div class="page-grid">
-      <div ref="mainEl" class="page-main settings-main">
+    <div ref="bodyEl" class="pane-body">
+      <div class="page-grid" :class="{ 'page-grid--single': currentTab === 'keyboard', 'settings-grid--general': currentTab === 'home' }">
+      <header v-if="currentTab === 'home'" class="settings-intro">
+        <h1>General</h1>
+        <p class="hint">Updates, device preferences and engine maintenance.</p>
+      </header>
+      <div class="page-main settings-main" :class="{ 'settings-main--general': currentTab === 'home' }">
 
       <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
         <p class="section-title">Unsaved changes for {{ draft.name }}</p>
@@ -27,7 +31,7 @@
         <div id="updates" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Updates</p>
+              <h2 class="section-title">Updates</h2>
               <p v-if="!updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
                   Ciaobot for Mac updates this engine together with the app.
@@ -103,62 +107,20 @@
           <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
         </div>
 
-        <div class="card">
-          <div class="settings-card-header">
-            <p class="section-title">What can Ciaobot do?</p>
-            <p class="hint">
-              Ask Ciaobot “What can you do?” in any chat for an answer you can follow up on.
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/features.html" target="_blank" rel="noopener noreferrer">Explore the feature guide</a>
-            <p class="hint">
-              Dictation, keeping this computer awake, a browser for the agent and usage tracking are left to tools you choose.
-            </p>
-            <a class="settings-guide-link" href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">Tools to pair with Ciaobot</a>
-          </div>
-        </div>
+        <section class="settings-device" aria-labelledby="settings-device-title">
+          <h2 class="section-title" id="settings-device-title">{{ desktopClient ? 'This Mac' : 'This device' }}</h2>
+          <SettingsNotifications @summary="notificationSummary = $event" />
+          <SettingsMacDevice v-if="desktopClient" @summary="macDeviceSummary = $event" />
+          <p v-if="desktopClient" class="hint settings-device-note">These preferences also apply in the Mac app’s menu-bar Settings.</p>
+        </section>
+        <SettingsEngineLogin v-if="!desktopClient" :app-managed="packageStatus?.mode === 'bundled_app'" />
 
-        <!-- Installing is optional and the guidance is permanent in a browser: the
-             Home setup reminder can be closed for good, so Settings keeps the
-             steps. Ciaobot for Mac is the installed app, so it shows no card. -->
         <SettingsAppInstall v-if="!desktopClient" :expand-steps="route.hash === '#install-app'" />
-
-        <!-- Notifications. -->
-        <SettingsNotifications />
-
-        <SettingsKeyboardShortcuts />
-
-        <!-- Start at sign-in. It changes whether the engine service starts at
-             the *next* sign-in, never the engine running now, and never the
-             optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin :app-managed="packageStatus?.mode === 'bundled_app'" />
-
-        <!-- Open source. The Ciaobot mark on the right appears only while the
-             GitHub-star ask is still live (housekeeping detects it via the
-             `starred` / snoozed receipt): once the user has starred or
-             dismissed, the card quiets back to prose. -->
-        <div class="card open-source-card" :class="{ 'open-source-card--with-mark': showStarNudge }">
-          <div class="settings-card-header">
-            <p class="section-title">Open source</p>
-            <p class="hint">
-              Ciaobot is an open-source project. Support and contributions are welcome:
-              report issues, suggest features, or open a pull request on
-              <a href="https://github.com/raffaelefarinaro/ciaobot" target="_blank" rel="noopener">GitHub</a>.
-              You can browse without an account; submitting an issue or pull request requires a free GitHub account, and GitHub will prompt you to sign in or create one.
-            </p>
-            <div v-if="showStarNudge" class="open-source-actions">
-              <button
-                class="btn-primary btn-small"
-                :disabled="starPending"
-                @click="starOnGitHub"
-              >{{ starPending ? 'Starring…' : '★ Star on GitHub' }}</button>
-              <button class="btn-small" @click="dismissStarNudge">Later</button>
-            </div>
-          </div>
-          <span v-if="showStarNudge" class="open-source-mark" aria-hidden="true"><CiaoMark /></span>
-        </div>
       </template>
 
       <!-- APPEARANCE TAB -->
+      <SettingsKeyboardShortcuts v-if="currentTab === 'keyboard'" />
+
       <template v-if="currentTab === 'appearance'">
         <!-- Appearance -->
         <div class="card">
@@ -277,24 +239,23 @@
       </template>
 
       <!-- ADVANCED TAB -->
-      <template v-if="currentTab === 'advanced'">
-        <!-- Actions. This card is about the Ciaobot *program*: the checkout it
-             runs from, and whether it is up to date. It shares a repository and
-             a serialization with the memory backup below, but never the
-             meaning, so the two never share a label: this one is an explicit,
-             bidirectional hand-off of the program, the other is an unattended
-             one-way copy of the memory. -->
+      <details v-if="currentTab === 'home'" id="engine-maintenance" class="settings-maintenance"
+        :open="maintenanceOpen" @toggle="onMaintenanceToggle">
+        <summary>Engine maintenance</summary>
+        <div v-if="maintenanceOpen" class="maintenance-content">
         <div id="restart-host" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">This host</p>
+              <h2 class="section-title">This host</h2>
               <p v-if="canSyncProgram" class="hint">
                 The Ciaobot program on this computer: send pending changes to its repository, or
-                restart to update it. Your memory and notes are backed up separately, below.
+                restart to update it.
+              </p>
+              <p v-else-if="packageStatus?.mode === 'bundled_app'" class="hint">
+                On the Mac running this engine, quit and reopen Ciaobot to restart it.
               </p>
               <p v-else class="hint">
-                Restart the engine to reload the Ciaobot program on this computer. Updates come with
-                Ciaobot for Mac on macOS; on Linux, see docs/LINUX.md. Your memory and notes are backed up separately, below.
+                Restart the engine to reload the Ciaobot program on its host.
               </p>
             </div>
             <div class="settings-card-header-actions">
@@ -309,7 +270,7 @@
               >
                 {{ actionPending === 'snapshot' ? (localStatus?.git_repo ? 'Syncing...' : 'Snapshotting...') : (localStatus?.git_repo ? 'Sync with Remote' : 'Git Snapshot') }}
               </button>
-              <button class="btn-caution btn-small" @click="() => doDeploy()" :disabled="!!actionPending" :title="localStatus?.restart_only ? 'Wait for active chats, then restart the installed server' : 'Pull latest, reinstall deps, rebuild the frontend, and restart with the latest code'">
+              <button v-if="packageStatus?.mode !== 'bundled_app'" class="btn-caution btn-small" @click="() => doDeploy()" :disabled="!!actionPending" :title="localStatus?.restart_only ? 'Wait for active chats, then restart the installed server' : 'Pull latest, reinstall deps, rebuild the frontend, and restart with the latest code'">
                 {{ actionPending === 'deploy' ? 'Restarting...' : 'Restart' }}
               </button>
             </div>
@@ -331,15 +292,7 @@
           </div>
         </div>
 
-        <!-- Memory backup. The unattended, one-way copy of the user's memory,
-             right below the program's own repository controls so the two are
-             read together and never confused. The panel owns its data and its
-             actions; the only thing it cannot do alone is navigate to a chat,
-             so it emits the setup chat's id for this view to open. -->
-        <SettingsMemoryBackup @open-chat="openBackupSetupChat" />
-
-        <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
-             onboarding Location link use. -->
+        <!-- Stable public anchor for the onboarding Location link. -->
         <div v-if="routines && routines.workspace_context" id="settings-ciaobot-folder" class="card">
           <div class="settings-card-header">
             <p class="section-title">Ciaobot folder</p>
@@ -376,20 +329,36 @@
           />
         </div>
 
-        <!-- Workspace health -->
-        <div class="card">
+        <SettingsEngineLogin v-if="desktopClient && packageStatus && packageStatus.mode !== 'bundled_app'" />
+
+        <SettingsServer
+          section="diagnostics"
+          :source-checkout="canSyncProgram || packageStatus?.mode === 'editable'"
+          :routines="routines"
+          :routines-saving="routinesSaving"
+          :save-routines="saveRoutines"
+        />
+        </div>
+      </details>
+
+      <template v-if="currentTab === 'workspace'">
+        <SettingsWorkspaceOverview />
+        <section id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">Workspace health</p>
-              <p class="hint">Checks Claude Code discovery files, vault writability, and generated asset links.</p>
+              <h2 id="workspace-health-title" class="section-title">Workspace health</h2>
+              <p class="hint">Checks discovery files, vault writability, and generated asset links across this engine’s workspaces.</p>
             </div>
-            <span class="badge" :class="healthBadgeClass(workspaceHealth?.status || '')">
-              {{ workspaceHealth?.status || (agentAssetsLoaded ? 'unknown' : 'loading') }}
+            <span class="badge" :class="healthBadgeClass(housekeeping.healthReport.status === 'ready' ? workspaceHealth?.status || '' : '')">
+              {{ workspaceHealthLabel }}
             </span>
           </div>
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" variant="health" :count="3" />
-          <p v-else-if="agentAssetsError" class="hint hint--warn">{{ agentAssetsError }}</p>
-          <div v-else-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
+          <SettingsListSkeleton v-if="housekeeping.healthReport.status === 'checking'" label="Scanning workspace health" variant="health" :count="3" />
+          <div v-if="housekeeping.healthReport.error" class="action-row">
+            <p class="hint hint--warn" role="status">{{ housekeeping.healthReport.error }}</p>
+            <button type="button" class="btn-small" @click="housekeeping.refreshHealth()">Check again</button>
+          </div>
+          <div v-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
             <div
               v-for="check in prioritizedHealthChecks"
               :key="check.id"
@@ -410,21 +379,14 @@
               <button
                 id="workspace-health-fix"
                 class="btn-primary btn-small"
-                :disabled="healthFixPending"
-                @click="fixWorkspaceHealth"
-              >{{ healthFixPending ? 'Fixing…' : 'Fix issues' }}</button>
-              <span v-if="healthFixError" class="hint hint--warn">{{ healthFixError }}</span>
+                :disabled="housekeeping.healthFixing"
+                @click="housekeeping.fixHealth()"
+              >{{ housekeeping.healthFixing ? 'Fixing…' : 'Fix issues' }}</button>
+              <span v-if="housekeeping.healthFixError" class="hint hint--warn" role="alert">{{ housekeeping.healthFixError }}</span>
             </div>
           </div>
-        </div>
-
-        <!-- Developer switches: server settings that used to live in the workspace .env. -->
-        <SettingsServer
-          section="developer"
-          :routines="routines"
-          :routines-saving="routinesSaving"
-          :save-routines="saveRoutines"
-        />
+        </section>
+        <SettingsMemoryBackup id="settings-memory-backup" @open-chat="openBackupSetupChat" />
       </template>
 
       <!-- PROVIDERS TAB: chat providers. The old models tab was renamed;
@@ -723,9 +685,6 @@
       </template>
 
       <!-- The active workspace and the workspace registry are separate pages. -->
-      <template v-if="currentTab === 'workspace'">
-        <SettingsWorkspaceOverview />
-      </template>
       <template v-if="currentTab === 'workspaces'">
         <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
@@ -1128,37 +1087,19 @@
       </template>
       </div>
 
-      <!-- The rail repeats no task controls: actual section navigation, facts
-           already known by this tab, and links to the owning provider page. -->
-      <aside class="page-rail settings-rail" aria-label="About this page">
-        <DockedWindow v-if="tocItems.length > 1" id="settings-toc-title" title="On this page" class="settings-toc-window">
-          <nav class="settings-toc docked-list docked-list--end" aria-label="Sections on this page">
-            <button
-              v-for="item in tocItems"
-              :key="item.id"
-              type="button"
-              class="settings-toc-item docked-row"
-              :aria-current="item.id === activeTocId ? 'location' : undefined"
-              @click="scrollToSection(item.id)"
-            ><span class="docked-row-title">{{ item.label }}</span></button>
-          </nav>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'home'" id="settings-install-title" title="This install">
-          <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking this install" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
-                <dd><span class="sk-line" style="width: 72px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <dl v-else-if="packageStatus" class="docked-facts">
-            <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus.current_version || 'Not reported' }}</dd></div>
-            <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
+      <aside v-if="currentTab !== 'keyboard'" class="page-rail settings-rail" :aria-label="currentTab === 'home' ? 'Settings summary' : 'About this page'">
+        <DockedWindow v-if="currentTab === 'home'" id="settings-engine-title" title="Current engine">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Host</dt><dd>{{ engineHost }}</dd></div>
+            <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus?.current_version || (packageLoading ? 'Checking…' : 'Not reported') }}</dd></div>
+            <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus?.error }">{{ packageLoading && !packageStatus ? 'Checking…' : installUpdateLabel }}</dd></div>
           </dl>
-          <p v-else class="docked-window-empty">Package status unavailable.</p>
-          <p class="docked-window-note">Settings on this page apply to the whole install unless a row names a device.</p>
+          <h3 class="settings-device-summary">This device</h3>
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Notifications</dt><dd>{{ notificationSummary }}</dd></div>
+            <div v-if="desktopClient" class="docked-fact"><dt>Start at sign-in</dt><dd>{{ macDeviceSummary.login }}</dd></div>
+            <div v-if="desktopClient" class="docked-fact"><dt>Menu bar</dt><dd>{{ macDeviceSummary.menuBar }}</dd></div>
+          </dl>
         </DockedWindow>
 
         <DockedWindow v-if="currentTab === 'appearance'" id="settings-appearance-title" title="Current appearance">
@@ -1198,15 +1139,6 @@
           </dl>
           <p v-else class="docked-window-empty">{{ providerKeys?.connections ? 'No provider status reported.' : 'Provider status unavailable.' }}</p>
           <p v-if="providerKeysLoaded && providerKeys && !providerKeysError" class="docked-window-note">Verify re-reads CLI status and models. It does not test upstream credentials.</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="currentTab === 'advanced'" id="settings-system-status-title" title="System status">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Program</dt><dd>{{ advancedProgramLabel }}</dd></div>
-            <div class="docked-fact"><dt>Host update</dt><dd>{{ advancedHostUpdateLabel }}</dd></div>
-            <div class="docked-fact"><dt>Workspace health</dt><dd :class="{ 'docked-attention': advancedHealthAttention }">{{ advancedHealthLabel }}</dd></div>
-          </dl>
-          <p class="docked-window-note">Program updates and memory backup remain separate operations.</p>
         </DockedWindow>
 
         <DockedWindow v-if="currentTab === 'workspaces'" id="settings-workspace-registry-title" title="Workspace registry">
@@ -1275,7 +1207,6 @@
 </template>
 
 <script setup lang="ts">
-import CiaoMark from './CiaoMark.vue'
 import DockedWindow from './DockedWindow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
@@ -1312,7 +1243,6 @@ import type {
   SkillInventoryItem,
   SlashCommand,
   SubagentAsset,
-  WorkspaceHealthResponse,
   PackageStatus,
   PackageChangelog,
   PackageUpdateResult,
@@ -1360,6 +1290,7 @@ import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
+import SettingsMacDevice from './settings/SettingsMacDevice.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
@@ -1398,135 +1329,17 @@ const pageTag = computed(() => (
     : settingsTabLabel(route.path)
 ))
 
-// ── Keyboard shortcuts: the common four, the rest behind a disclosure ────
-
-// ── On this page ─────────────────────────────────────────────────────────
-// Read from the rendered tab, not a hand-kept list: a section is any
-// top-level .card with a .section-title, so conditional sections (debug,
-// client scope, loading states) appear and disappear with the page itself.
-type TocItem = { id: string; label: string }
 const bodyEl = ref<HTMLElement | null>(null)
-const mainEl = ref<HTMLElement | null>(null)
-const tocItems = ref<TocItem[]>([])
-const activeTocId = ref('')
-let tocObserver: MutationObserver | null = null
-
-function slugify(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section'
-}
-
-function tocSections(): HTMLElement[] {
-  const main = mainEl.value
-  if (!main) return []
-  return Array.from(main.querySelectorAll<HTMLElement>('.card')).filter(card => (
-    card.parentElement?.closest('.card') == null
-    && card.querySelector('.section-title')
-  ))
-}
-
-function rebuildToc(): void {
-  const used = new Set<string>()
-  const items: TocItem[] = []
-  for (const card of tocSections()) {
-    const label = card.querySelector('.section-title')?.textContent?.trim() || ''
-    if (!label) continue
-    let id = card.id
-    if (!id || used.has(id)) {
-      const base = `settings-${slugify(label)}`
-      id = base
-      for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`
-      card.id = id
-    }
-    used.add(id)
-    items.push({ id, label })
-  }
-  const same = items.length === tocItems.value.length
-    && items.every((item, i) => item.id === tocItems.value[i].id && item.label === tocItems.value[i].label)
-  if (!same) tocItems.value = items
-  updateActiveToc()
-}
-
-// The active entry is the last section whose top has scrolled past a line a
-// little below the pane's top edge.
-function updateActiveToc(): void {
-  const body = bodyEl.value
-  if (!body || !tocItems.value.length) return
-  const line = body.getBoundingClientRect().top + 96
-  let active = tocItems.value[0].id
-  for (const item of tocItems.value) {
-    const el = document.getElementById(item.id)
-    if (el && el.getBoundingClientRect().top <= line) active = item.id
-  }
-  activeTocId.value = active
-}
-
-function onBodyScroll(): void {
-  updateActiveToc()
-}
-
-function scrollToSection(id: string): void {
-  const el = document.getElementById(id)
-  if (!el) return
-  const reduce = typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  el.scrollIntoView?.({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
-  // Move focus with the view so keyboard users land in the section too.
-  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
-  el.focus({ preventScroll: true })
-  activeTocId.value = id
-}
-
-watch(currentTab, () => {
-  void nextTick(rebuildToc)
+const notificationSummary = ref('Checking…')
+const macDeviceSummary = ref({ login: 'Checking…', menuBar: 'Checking…' })
+const engineHost = computed(() => {
+  if (authSettings.value?.on_host === true) return desktopClient ? 'This Mac' : 'This computer'
+  return window.location.hostname || 'Not reported'
 })
+const maintenanceOpen = ref(false)
 
-onMounted(() => {
-  void nextTick(rebuildToc)
-  if (mainEl.value && typeof MutationObserver !== 'undefined') {
-    tocObserver = new MutationObserver(rebuildToc)
-    tocObserver.observe(mainEl.value, { childList: true, subtree: true, characterData: true })
-  }
-})
-
-onUnmounted(() => {
-  tocObserver?.disconnect()
-  tocObserver = null
-})
-
-// ── GitHub star nudge, mirrored onto the open-source card ─────────────────
-// The home strip's ask-style action is the source of truth: the backend gates
-// it on a `starred` receipt (permanent) or a "Later" snooze, so this simply
-// reflects whether the ask is currently live. The strip's own toast is the
-// success feedback when the backend button runs; here the button disappears,
-// which is feedback enough.
-const starPending = ref(false)
-const showStarNudge = computed(() =>
-  housekeeping.actions.some(action => action.id === 'github-star'),
-)
-
-async function starOnGitHub(): Promise<void> {
-  if (starPending.value) return
-  starPending.value = true
-  try {
-    const { ok, summary } = await housekeeping.run('github-star')
-    if (ok) {
-      projectStore.pushToast({
-        chat_id: '',
-        title: '★ Starred — thank you!',
-        body: summary || 'It genuinely helps other developers discover Ciaobot.',
-      })
-    } else if (summary) {
-      projectStore.pushErrorToast('Could not star the repository', summary)
-    }
-  } catch (e) {
-    projectStore.pushErrorToast('Could not star the repository', e instanceof Error ? e.message : String(e))
-  } finally {
-    starPending.value = false
-  }
-}
-
-async function dismissStarNudge(): Promise<void> {
-  await housekeeping.dismiss('github-star')
+function onMaintenanceToggle(event: Event): void {
+  maintenanceOpen.value = (event.target as HTMLDetailsElement).open
 }
 
 const expandedSkills = ref<Record<string, boolean>>({})
@@ -1632,7 +1445,6 @@ type AgentAssetList = 'subagents' | 'commands'
 const agentAssets = ref<{
   subagents: SubagentAsset[] | null
   commands: CommandAsset[] | null
-  health?: WorkspaceHealthResponse
 } | null>(null)
 const agentAssetsLoaded = ref(false)
 const agentAssetsError = ref('')
@@ -1906,18 +1718,23 @@ watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 // card's "How to install", #other-devices on Access & devices from "Phone
 // setup"). A link mounts the tab and sets the hash in one navigation and the
 // cards mount after the tab flips, so the scroll re-runs on either change.
-// A restart card's button lands on #updates (General) or #restart-host (Advanced).
+// Maintenance links also open the disclosure before scrolling to the target.
+const MAINTENANCE_ANCHORS = ['#engine-maintenance', '#restart-host', '#settings-ciaobot-folder', '#settings-diagnostics']
 const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates'],
+  home: ['#install-app', '#updates', ...MAINTENANCE_ANCHORS.filter(hash => hash !== '#settings-ciaobot-folder')],
   access: ['#other-devices'],
-  advanced: ['#restart-host'],
+  workspace: ['#workspace-health', '#settings-memory-backup'],
 }
 watch(
   [() => route.hash, currentTab],
   ([hash, tab]) => {
+    if (tab === 'home' && MAINTENANCE_ANCHORS.includes(hash)) maintenanceOpen.value = true
+    if (tab !== 'home') maintenanceOpen.value = false
     if (!TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
-      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' })
+      const target = document.getElementById(hash.slice(1))
+      target?.scrollIntoView?.({ block: 'start' })
+      if (hash === '#workspace-health') target?.focus({ preventScroll: true })
     })
   },
   { immediate: true },
@@ -1930,7 +1747,7 @@ let folderAnchorScrolled = false
 watch(
   [() => route.hash, currentTab, routines],
   ([hash, tab]) => {
-    if (tab !== 'advanced' || hash !== '#settings-ciaobot-folder') {
+    if (tab !== 'home' || hash !== '#settings-ciaobot-folder') {
       folderAnchorScrolled = false
       return
     }
@@ -2122,7 +1939,6 @@ async function fetchAgentAssets() {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
       const inventory = readAssetInventory(assets)
       agentAssets.value = {
-        health: assets.health,
         subagents: readAssetList(inventory, 'subagents'),
         commands: readAssetList(inventory, 'commands'),
       }
@@ -2133,25 +1949,6 @@ async function fetchAgentAssets() {
     }
   } finally {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) agentAssetsLoaded.value = true
-  }
-}
-
-const healthFixPending = ref(false)
-const healthFixError = ref('')
-
-async function fixWorkspaceHealth() {
-  healthFixPending.value = true
-  healthFixError.value = ''
-  try {
-    // Applies the checks' automatic remedies server-side (create missing
-    // scaffold files, re-link skills), then refresh so the card reflects
-    // the fresh report.
-    await api.post('/api/workspace-health/fix', {})
-    await fetchAgentAssets()
-  } catch (e) {
-    healthFixError.value = errorMessage(e, 'fix failed')
-  } finally {
-    healthFixPending.value = false
   }
 }
 
@@ -2207,11 +2004,11 @@ const assetRail = computed<AssetRail | null>(() => {
   }
   return null
 })
-const workspaceHealth = computed<WorkspaceHealthResponse | null>(() => agentAssets.value?.health || null)
-const advancedHealthAttention = computed(() => ['warn', 'error'].includes(workspaceHealth.value?.status ?? ''))
-const advancedHealthLabel = computed(() => {
-  if (!agentAssetsLoaded.value) return 'Checking…'
-  if (agentAssetsError.value || !workspaceHealth.value) return 'Unavailable'
+const workspaceHealth = computed(() => housekeeping.health)
+const workspaceHealthLabel = computed(() => {
+  if (housekeeping.healthReport.status === 'checking') return 'Checking…'
+  if (housekeeping.healthReport.status === 'stale') return 'Last known report'
+  if (!workspaceHealth.value) return 'Unavailable'
   if (workspaceHealth.value.status === 'ok') return 'Healthy'
   if (workspaceHealth.value.status === 'error') return 'Issues found'
   return workspaceHealth.value.status === 'warn' ? 'Needs attention' : 'Not reported'
@@ -2739,8 +2536,12 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
 // in-flight load is reused while this view stays mounted; workspace-scoped
 // tabs get a separate load after switching roots.
 const tabLoads = new Map<string, Promise<void>>()
-const WORKSPACE_SCOPED_TABS = ['providers', 'skills', 'subagents', 'commands', 'mcp', 'advanced']
-let advancedHostLoad: Promise<unknown[]> | undefined
+const WORKSPACE_SCOPED_TABS = ['providers', 'skills', 'subagents', 'commands', 'mcp']
+let maintenanceLoad: Promise<unknown[]> | undefined
+function loadMaintenance(): void {
+  maintenanceLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
+}
+watch(maintenanceOpen, open => { if (open) loadMaintenance() })
 // The workspace list feeds both workspace pages. It loads once per registry
 // revision, not once per page: a second load would rebuild the forms and drop
 // the unsaved edits a user left on Overview when they open Workspaces.
@@ -2761,7 +2562,7 @@ function loadSettingsTab(tab: string): Promise<void> {
   let reads: Promise<unknown>[]
   switch (tab) {
     case 'home':
-      reads = [fetchPackageStatus()]
+      reads = [fetchPackageStatus(), fetchAuthSettings()]
       break
     case 'appearance':
       // The card is local: loadAppearanceSettings() runs on mount.
@@ -2772,14 +2573,11 @@ function loadSettingsTab(tab: string): Promise<void> {
       // owns its own loads.
       reads = [fetchAuthSettings(), fetchRoutines()]
       break
-    case 'advanced':
-      advancedHostLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
-      reads = [advancedHostLoad, fetchAgentAssets()]
-      break
     case 'providers':
       reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
+      housekeeping.init()
       reads = [ensureWorkspaceList()]
       break
     case 'workspaces':
@@ -2810,12 +2608,15 @@ function loadSettingsTab(tab: string): Promise<void> {
 watch(() => route.fullPath, () => { workspaceLinkStatus.value = '' })
 
 onMounted(() => {
+  if (maintenanceOpen.value) loadMaintenance()
   loadAppearanceSettings()
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
 watch(currentTab, tab => {
-  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
+  if ((tab === 'workspace' || tab === 'keyboard' || tab === 'home') && !route.hash) {
+    bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
+  }
 })
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
@@ -3019,16 +2820,6 @@ async function fixDeployErrorInChat() {
 
 // ── Workspace git sync (current branch) ──────────────────────────────────
 const localStatus = ref<LocalStatus | null>(null)
-const advancedProgramLabel = computed(() => {
-  if (!localStatus.value) return 'Unavailable'
-  if (!localStatus.value.git_repo) return 'No Git checkout'
-  return localStatus.value.dirty ? 'Local changes' : 'No local changes'
-})
-const advancedHostUpdateLabel = computed(() => {
-  if (localStatus.value?.restart_only === true) return 'Restart only'
-  if (localStatus.value?.restart_only === false) return 'Deploy from source'
-  return 'Not reported'
-})
 const networkAccessLabel = computed(() => {
   const host = routines.value?.server_running?.pwa_host
   if (host === '127.0.0.1' || host === '::1' || host === 'localhost') return 'This host only'
@@ -3044,7 +2835,7 @@ async function fetchLocalStatus() {
   }
 }
 
-// ── PWA password (Settings → home) ─────────────────────────────────────
+// ── PWA password (Settings → Access & devices) ──────────────────────────
 interface AuthSettings {
   password_configured: boolean
   on_host?: boolean
@@ -3271,34 +3062,6 @@ const updatesCompact = computed(() => {
   container-type: inline-size;
 }
 
-.shortcut-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.shortcut-list li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  border-bottom: 1px solid var(--border);
-  font-size: var(--text-sm);
-  color: var(--fg);
-}
-
-.shortcut-list kbd {
-  flex: 0 0 150px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--fg2);
-}
-
-@media (max-width: 700px) {
-  .shortcut-list kbd { flex-basis: 72px; }
-}
 .pane-body {
   flex: 1;
   overflow-y: auto;
@@ -3317,18 +3080,28 @@ const updatesCompact = computed(() => {
   gap: var(--space-4);
 }
 
-.settings-toc-item[aria-current="location"] .docked-row-title {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-
-.settings-guide-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--touch);
+.settings-grid--general { row-gap: var(--space-6); }
+.settings-intro { grid-column: 1 / -1; }
+.settings-intro h1 { margin: 0 0 var(--space-2); font-size: calc(24px * var(--font-scale)); letter-spacing: -0.025em; }
+.settings-main--general { gap: var(--space-6); }
+.settings-device { display: grid; gap: 0; }
+.settings-device > h2 { padding-bottom: var(--space-2); border-bottom: 1px solid var(--border); }
+.settings-device > :deep(.card) { padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.settings-device-note { margin-top: var(--space-3); }
+.settings-device-summary {
+  margin: var(--space-5) 0 var(--space-2);
+  color: var(--fg2);
   font-size: var(--text-sm);
 }
+.settings-maintenance > summary {
+  border-top: 1px solid var(--border);
+  min-height: var(--touch);
+  padding: var(--space-3) 0;
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.maintenance-content { display: grid; gap: var(--space-5); padding: var(--space-2) 0; }
 
 /* One button size across every settings section: the standard secondary
    control. Header actions used to mix 44px primaries with compact chips,
@@ -3358,38 +3131,6 @@ const updatesCompact = computed(() => {
   white-space: nowrap;
 }
 
-@container chat-pane (max-width: 940px) {
-  .settings-toc-window { display: none; }
-}
-/* Open-source card with the star ask still live: the Ciaobot mark sits on the
-   right, out of the prose's flow. Without the nudge the card has no class and
-   no image renders, so plain cards are untouched. */
-.open-source-card {
-  position: relative;
-}
-
-.open-source-mark {
-  position: absolute;
-  right: var(--space-4);
-  top: var(--space-4);
-  width: 64px;
-  height: 64px;
-  color: var(--fg);
-  opacity: 0.9;
-  pointer-events: none;
-}
-
-/* Keep the title clear of the mark on narrow cards too. */
-.open-source-card--with-mark .settings-card-header {
-  padding-right: 84px;
-}
-
-.open-source-actions {
-  display: flex;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  margin-top: var(--space-2);
-}
 .skill-scope-note {
   margin-top: var(--space-2);
   margin-bottom: var(--space-3);
@@ -3960,21 +3701,6 @@ a.btn-secondary {
 }
 .field-info-panel a {
   color: var(--accent);
-}
-.settings-advanced {
-  padding: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
-}
-.settings-advanced summary {
-  cursor: pointer;
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-.settings-advanced[open] summary {
-  margin-bottom: var(--space-2);
 }
 .skill-source {
   color: var(--fg2);

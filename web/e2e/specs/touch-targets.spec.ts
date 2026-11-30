@@ -14,7 +14,7 @@ const TABS: Array<[string, string]> = [
   ['/settings', '.settings-main'],
   ['/settings/appearance', '.settings-main'],
   ['/settings/access', '.settings-main'],
-  ['/settings/advanced', '.settings-main'],
+  ['/settings#engine-maintenance', '.settings-main'],
   ['/settings/workspace', '#workspace-name-input'],
   ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
@@ -54,7 +54,7 @@ const POPUP_SURFACES: Array<[string, string]> = [
   ['/chat/alpha-chat-1', COMPOSER],
   ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
-  ['/settings/advanced', '.settings-main'],
+  ['/settings#engine-maintenance', '.settings-main'],
 ]
 
 /**

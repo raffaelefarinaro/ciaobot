@@ -922,7 +922,7 @@ class CiaoConfig:
     # access control. Settings → Access & devices → Network access sets "127.0.0.1"
     # for loopback-only (`app_settings.DEFAULT_PWA_HOST` is this default).
     pwa_host: str = "0.0.0.0"
-    # Root log level name (Settings → Advanced → Developer).
+    # Root log level name (Settings → General → Engine maintenance → Diagnostics).
     log_level: str = "info"
     # Per-provider default model for new chats, set from the PWA Settings →
     # Models tab. Empty means the provider's own default applies.

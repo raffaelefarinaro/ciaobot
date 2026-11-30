@@ -21,10 +21,8 @@ test.describe('workspace overview', () => {
     await boot(page, OVERVIEW, READY)
 
     await expect(page.locator('.page-tag')).toContainText('Overview')
-    const rail = page.locator('.settings-toc-item')
-    await expect(rail.first()).toBeVisible()
-    const labels = await rail.allTextContents()
-    for (const title of ['Workspace', 'Shared brains']) {
+    const labels = await page.locator('.settings-main .section-title').allTextContents()
+    for (const title of ['Workspace', 'Shared brains', 'Workspace health', 'Memory backup']) {
       expect(labels).toContain(title)
     }
     expect(labels).not.toContain('All workspaces')

@@ -15,15 +15,10 @@ function mountCard(extra: Partial<RoutineSettings> | null, saveRoutines = vi.fn(
   // The page shows the two cards on different tabs; most cases here exercise
   // both, so they render side by side.
   const wrapper = mount(
-    () => h('div', (['network', 'developer'] as const).map(section =>
-      h(SettingsServer, { section, routines, routinesSaving: false, saveRoutines }))),
+    () => h('div', (['network', 'diagnostics'] as const).map(section =>
+      h(SettingsServer, { section, routines, routinesSaving: false, saveRoutines, sourceCheckout: true }))),
   )
   return { wrapper, saveRoutines }
-}
-
-/** Developer is a closed disclosure; its fields exist only once it is open. */
-async function expandDeveloper(wrapper: ReturnType<typeof mountCard>['wrapper']) {
-  await wrapper.get('button.developer-toggle').trigger('click')
 }
 
 describe('SettingsServer', () => {
@@ -53,7 +48,6 @@ describe('SettingsServer', () => {
 
   it('saves the source checkout and the log level', async () => {
     const { wrapper, saveRoutines } = mountCard({ app_repo: '' })
-    await expandDeveloper(wrapper)
     await wrapper.get('input[type="text"]').setValue('/src/ciaobot')
     await wrapper.get('.checkout-row button').trigger('click')
     expect(saveRoutines).toHaveBeenCalledWith({ app_repo: '/src/ciaobot' })
@@ -62,9 +56,8 @@ describe('SettingsServer', () => {
     expect(saveRoutines).toHaveBeenCalledWith({ log_level: 'debug' })
   })
 
-  it('is disabled until the settings have loaded', async () => {
+  it('is disabled until the settings have loaded', () => {
     const { wrapper } = mountCard(null)
-    await expandDeveloper(wrapper)
     expect(wrapper.get('.checkout-row button').attributes('disabled')).toBeDefined()
     expect(wrapper.findAll('select')[0].attributes('disabled')).toBeDefined()
   })
@@ -73,9 +66,11 @@ describe('SettingsServer', () => {
     const props = { routines: null, routinesSaving: false, saveRoutines: vi.fn(() => Promise.resolve()) }
     const network = mount(SettingsServer, { props: { section: 'network', ...props } })
     expect(network.text()).toContain('Network access')
-    expect(network.text()).not.toContain('Developer')
-    const developer = mount(SettingsServer, { props: { section: 'developer', ...props } })
-    expect(developer.text()).toContain('Developer')
-    expect(developer.text()).not.toContain('Network access')
+    expect(network.text()).not.toContain('Diagnostics')
+    const diagnostics = mount(SettingsServer, { props: { section: 'diagnostics', ...props } })
+    expect(diagnostics.text()).toContain('Diagnostics')
+    expect(diagnostics.text()).toContain('Log level')
+    expect(diagnostics.text()).not.toContain('Source checkout')
+    expect(diagnostics.text()).not.toContain('Network access')
   })
 })

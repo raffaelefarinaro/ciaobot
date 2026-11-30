@@ -458,14 +458,14 @@ describe('Settings > Providers Claude context trimming card', () => {
     }
   })
 
-  it('lists the card in the On this page rail', async () => {
+  it('places the card after chat providers', async () => {
     state.workspaces = workspaces()
     const wrapper = await mountWorkspacesTab()
     try {
-      const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
+      const labels = wrapper.findAll('.settings-main .section-title').map(item => item.text())
       const at = labels.indexOf('Claude context trimming')
-      expect(at).toBeGreaterThan(-1)
-      expect(labels[at - 1]).toBe('Chat providers')
+      expect(at).toBeGreaterThan(labels.indexOf('Chat providers'))
+      expect(labels).toContain('Chat providers')
     } finally {
       wrapper.unmount()
     }

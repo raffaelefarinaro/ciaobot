@@ -127,7 +127,7 @@ describe('SystemSettingBody', () => {
     await restart!.trigger('click')
     await flushPromises()
 
-    expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#restart-host')
+    expect(router.currentRoute.value.fullPath).toBe('/settings#restart-host')
     expect(post).not.toHaveBeenCalled()
     expect(startChatAction).not.toHaveBeenCalled()
   })

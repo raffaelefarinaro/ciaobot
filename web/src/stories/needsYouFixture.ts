@@ -5,7 +5,7 @@
  * only: storybook-alpha ids, no real paths, tokens or user text.
  */
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, type Component } from 'vue'
-import type { RouteRecordRaw } from 'vue-router'
+import { useRoute, type RouteRecordRaw } from 'vue-router'
 import type { ChatAction, ChatActionKind, ChatActionState } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { hold } from './terminalFixtures'
@@ -42,12 +42,16 @@ export function refusedWrite(verb: string, error: string): FixtureRoute {
 /** Inert destinations so a card's navigation lands on a visible page and fetches nothing. */
 export const settingsDestinations: RouteRecordRaw[] = [
   { path: '/settings', component: inertPage('Settings page') },
-  { path: '/settings/advanced', component: inertPage('Advanced settings page') },
   { path: '/settings/workspace', component: inertPage('Workspace settings page') },
 ]
 
 function inertPage(label: string): Component {
-  return defineComponent({ render: () => h('p', { role: 'status' }, label) })
+  return defineComponent({
+    setup() {
+      const route = useRoute()
+      return () => h('p', { role: 'status', 'data-settings-hash': route.hash }, label)
+    },
+  })
 }
 
 export interface BodyOptions {

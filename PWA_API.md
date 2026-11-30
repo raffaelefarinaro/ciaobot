@@ -1113,14 +1113,14 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/sched
 
 # Deploy: snapshot, pull, build, restart. Don't call from inside the live PWA session
 # (AGENTS.md "Never restart the ciao service yourself"); ask the operator to hit Deploy.
-# Steps run against the source checkout setting (Settings → Advanced → Developer)
+# Steps run against the source checkout setting (Settings → General → Engine maintenance → Diagnostics)
 # when set, else the directory holding the running
 # ciao package; a non-checkout returns 400 with a "locate checkout" step. An
 # installer-managed engine is refused up front: re-run install.sh to update it.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/deploy"
 ```
 
-**Routine settings (Settings → General, Access & devices, Advanced, Providers)**
+**Routine settings (Settings → General, Access & devices, Providers)**
 
 ```bash
 # Read internal-routine settings: the per-provider default model / mode /

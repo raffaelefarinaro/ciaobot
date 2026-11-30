@@ -99,7 +99,7 @@ the code references to appear here or in that test's internal allowlist.
 |---|---|
 | `PWA_AUTH_TOKEN` | Dashboard password and session-signing secret. Setup writes it; Settings → Access & devices → PWA password changes it. A workspace without one signs sessions with a generated `.runtime/session-secret` and stays protected. |
 | `PWA_PORT` | Port the server binds. Default `8443`. The bind address is a Setting, not a variable. |
-| `CIAO_WORKSPACE` | Workspace folder (`.env`, `.runtime/`, skills, the registry). Set by the service definition; move it with Settings → Advanced → Ciaobot folder or `ciao workspace-move`. |
+| `CIAO_WORKSPACE` | Workspace folder (`.env`, `.runtime/`, skills, the registry). Set by the service definition; move it with Settings → General → Engine maintenance → Ciaobot folder or `ciao workspace-move`. |
 | `CIAO_RUNTIME_ROOT` | Runtime-state folder, default `<workspace>/.runtime`. Read from the process environment only (the LaunchAgent sets it); a value in `.env` is ignored. |
 | `CIAO_PORT` | Set by the LaunchAgent. CLI commands and the macOS service manager use it to find the running server when `.env` has no `PWA_PORT`. |
 | `CIAO_VAULT_ROOT` | Notes (vault) root, default `<workspace>/memory-vault`. Also set per chat for the agent (see below). |
@@ -115,7 +115,7 @@ Retired variables: when one of these is still in `.env`, the `legacy-env-ignored
 tile asks you to remove it.
 
 - `PWA_HOST`: imported once into Settings → Access & devices → Network access.
-- `CIAO_LOG_LEVEL` and `CIAO_APP_REPO`: imported once into Settings → Advanced → Developer.
+- `CIAO_LOG_LEVEL` and `CIAO_APP_REPO`: imported once into Settings → General → Engine maintenance → Diagnostics.
 - `CIAO_WORKSPACES`: its workspaces were imported once into `.runtime/workspaces.json`; workspaces are managed in Settings.
 - `PWA_AUTH_REQUIRED`: ignored; password protection is always on (the `true` that setup used to write raises no tile).
 - `CIAO_DEV_MODE`: ignored; developer mode no longer exists.

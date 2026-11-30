@@ -4240,7 +4240,7 @@ def build_parser() -> argparse.ArgumentParser:
             "every agent root) to TARGET on the same disk, repair what recorded "
             "the old path, repoint the engine's service and restart it. Prints "
             "the plan by default and changes nothing; --apply performs it. "
-            "Settings -> Advanced -> Ciaobot folder runs the same move. To undo, move it back."
+            "Settings -> General -> Engine maintenance -> Ciaobot folder runs the same move. To undo, move it back."
         ),
     )
     move_parser.add_argument("target", help="The new folder. It must not exist, or be empty.")

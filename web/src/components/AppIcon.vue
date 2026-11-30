@@ -108,6 +108,10 @@
       <polyline points="13 6 19 12 13 18" />
     </template>
 
+    <template v-else-if="name === 'external-link'">
+      <path d="M11 5H5v14h14v-6M13 5h6v6m0-6-8 8" />
+    </template>
+
     <!-- Chevron: a disclosure, pointing right when closed. -->
     <template v-else-if="name === 'chevron'">
       <polyline points="9 6 15 12 9 18" />
@@ -194,6 +198,7 @@ export type AppIconName =
   | 'close'
   | 'terminal'
   | 'arrow'
+  | 'external-link'
   | 'chevron'
   | 'skill'
   | 'plug'

@@ -2,11 +2,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 const pages = [
-  ['/settings', 'This install'],
+  ['/settings', 'Current engine'],
   ['/settings/appearance', 'Current appearance'],
   ['/settings/access', 'Access'],
   ['/settings/providers', 'Provider status'],
-  ['/settings/advanced', 'System status'],
   ['/settings/workspaces', 'Workspace registry'],
   ['/settings/workspace', 'Workspace tools'],
   ['/settings/skills', 'Skills'],
@@ -52,30 +51,63 @@ test('every Settings page and Schedule detail dock at desktop and reflow at 200%
   }
 })
 
-test('the table of contents is keyboard operable and follows pane width', async ({ page }) => {
+test('the General summary stays read-only and follows pane width', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('ciao:sidebar-width', '500'))
   await page.setViewportSize({ width: 1540, height: 900 })
   await boot(page, '/settings', '.settings-main')
   const grid = pane(page)
-  const nav = grid.getByRole('navigation', { name: 'Sections on this page' })
-  await expect(nav).toBeVisible()
-  const first = nav.getByRole('button').first()
-  const second = nav.getByRole('button').nth(1)
-  await expect(first).toHaveAttribute('aria-current', 'location')
-  await expect(first.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'underline')
-  await expect(second.locator('.docked-row-title')).toHaveCSS('text-decoration-line', 'none')
-  await first.focus()
-  await page.keyboard.press('Tab')
-  await expect(second).toBeFocused()
-  expect(await second.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+  const rail = grid.getByRole('complementary', { name: 'Settings summary' })
+  await expect(rail.getByRole('heading', { name: 'This device' })).toBeVisible()
+  await expect(rail.locator('button, a, input, select')).toHaveCount(0)
+  const maintenance = grid.locator('#engine-maintenance')
+  await expect(maintenance).not.toHaveAttribute('open')
+  await maintenance.locator('summary').focus()
   await page.keyboard.press('Enter')
-  await expect(grid.locator('.settings-main .card:focus')).toContainText(await second.innerText())
+  await expect(maintenance.getByRole('heading', { name: 'Diagnostics' })).toBeVisible()
 
   // Only the pane crosses the breakpoint; the viewport stays desktop-sized.
   await page.setViewportSize({ width: 1280, height: 900 })
   await expectReflow(grid, 'stacked')
-  await expect(nav).toBeHidden()
-  await expect(grid.getByRole('region', { name: 'This install' })).toBeVisible()
+  await expect(rail.getByRole('region', { name: 'Current engine' })).toBeVisible()
+})
+
+test('Keyboard shortcuts groups all bindings and changes only the displayed keys', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await boot(page, '/settings/keyboard', '#keyboard-shortcuts-title')
+  const settings = page.locator('.settings-main')
+  const groups = settings.locator('details')
+  await expect(groups).toHaveCount(4)
+  await expect(settings.locator('kbd:visible')).toHaveCount(0)
+  for (const summary of await groups.locator('summary').all()) {
+    await summary.focus()
+    await page.keyboard.press('Enter')
+  }
+  await expect(settings.locator('kbd:visible')).toHaveCount(21)
+  const first = settings.locator('kbd').first()
+  await settings.getByLabel('Show keys for').selectOption('mac')
+  await expect(first).toHaveText('⌥N')
+  await settings.getByLabel('Show keys for').selectOption('pc')
+  await expect(first).toHaveText('Alt+N')
+  await expect(settings.getByLabel('Send a message with')).toBeVisible()
+  expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+})
+
+test('the workspace health signal opens and focuses the shared report', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/api/workspace-health', route => route.fulfill({
+    json: {
+      status: 'warn',
+      checks: [{ id: 'assets', status: 'warn', title: 'Asset links need repair', detail: 'One link is stale.', path: '', action: '' }],
+    },
+  }))
+  await boot(page, '/settings', '.settings-main')
+  const healthLink = page.getByRole('link', { name: '1 health issue' })
+  await healthLink.focus()
+  await page.keyboard.press('Enter')
+  const health = page.getByRole('region', { name: 'Workspace health' })
+  await expect(page).toHaveURL(/\/settings\/workspace#workspace-health$/)
+  await expect(health).toBeFocused()
+  await expect(health).toContainText('Asset links need repair')
 })
 
 test('a keyboard-activated provider link focuses the card after it loads', async ({ page }) => {

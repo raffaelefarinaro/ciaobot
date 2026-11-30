@@ -129,6 +129,16 @@ records a review without offering note creation for this source.
 
 Settings navigation separates the install-wide **Workspaces** page from the active workspace group. Workspaces lists active workspaces and provides create, reorder, archive and restore; selecting Settings on a row opens that workspace's Overview. The workspace's named heading visually owns the indented Overview, Skills, Subagents, Commands and MCP servers links. Overview contains only the selected workspace's settings. This supersedes older descriptions below that place All workspaces on Overview.
 
+General keeps Updates first and uses flat device rows, followed by a collapsed
+**Engine maintenance** disclosure. A single read-only window separates
+**Current engine** facts from **This device** settings. The Mac app and its
+menu-bar Settings share the authorities for notifications, start at sign-in,
+and menu bar visibility. Keyboard shortcuts has its own page: sending
+behavior comes first, followed by four collapsed groups. Changing the
+displayed platform changes key labels only. The sidebar groups help links
+together and signals workspace health issues next to Overview; the health
+report and the install-wide Memory backup are reached from Overview.
+
 A calm, private workbench: the precision of a developer console, with enough warmth for daily conversation. The work follows **request → run → output → durable knowledge**. Home is top-aligned and prompt-first; the workspace is named once and one **Needs you** area holds decisions. The transcript stays dominant; context, activity and output are available on demand.
 
 Production [CSS](web/src/styles/app.css) and components own values and behavior. The frontmatter is the portable token reference. Use [Storybook](web/README.md#dev-workflow) to see rendered states and [the frontend guide](web/README.md#conventions) and app tests for routes, ownership, recovery and real-device behavior. [PRODUCT.md](PRODUCT.md) records the product commitments.
@@ -146,7 +156,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
-- Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
+- Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content. The forms and their actions stay in the main column. Keyboard shortcuts uses a single column.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
 - Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
 

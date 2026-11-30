@@ -47,7 +47,7 @@ describe('RestartBody', () => {
     vi.restoreAllMocks()
   })
 
-  it('opens This host on the Advanced tab and never calls the engine', async () => {
+  it('opens This host in General and never calls the engine', async () => {
     const post = vi.spyOn(api, 'post')
     const startChatAction = vi.spyOn(useProjectStore(), 'startChatAction')
 
@@ -58,7 +58,7 @@ describe('RestartBody', () => {
     await wrapper.get('button').trigger('click')
     await flushPromises()
 
-    expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#restart-host')
+    expect(router.currentRoute.value.fullPath).toBe('/settings#restart-host')
     expect(post).not.toHaveBeenCalled()
     expect(startChatAction).not.toHaveBeenCalled()
   })

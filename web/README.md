@@ -919,14 +919,12 @@ heading bars and project indentation as the loaded sidebar.
   `lib/workspaceOverrides.ts` (`normalizeOverrides`, `setOverride`) so
   `JSON.stringify(form)` stays a stable dirty check;
   `effectiveWorkspaceDefaultModel` feeds the schedule forms' "Inherit" label.
-- **`SettingsView.vue` ownership boundary.** Settings is being split the same
-  way, one tab at a time, into `components/settings/`. General is split
-  into four pages. General begins with the Updates section (compact to a title
-  and an "Up to date" status when nothing is in progress), then the
-  capability-help section linking to the public feature guide, then Use Ciaobot
-  as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
-  by default), Start at sign-in and Open source. For Ciaobot for Mac without
-  a standalone service, Start at sign-in points to the app's menu bar setting.
+- **`SettingsView.vue` ownership boundary.** Settings components live in
+  `components/settings/`. General begins with Updates, then device preferences.
+  In the Mac app, Notifications, Start at sign-in and Show in menu bar reflect
+  the native menu's settings through the app bridge. The Current engine window
+  reports the connected host and package separately from the device summary.
+  The browser keeps its app install and standalone engine sign-in controls.
   Appearance is
   the Appearance card alone: Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
@@ -934,21 +932,21 @@ heading bars and project indentation as the loaded sidebar.
   it through `lib/appearance.ts`, and keeps `ciao-theme`, `ciao-font-scale` and
   `ciao-appearance` as paint caches only. Access & devices holds the PWA password, Other
   devices (`#other-devices` lives on `/settings/access`) and Network access.
-  Advanced holds This host, Memory backup, the Ciaobot folder, Workspace health,
-  and the Developer switches (source checkout, log level). `SettingsServer` takes a
-  `section` prop (`network` or `developer`) so its two cards render on
-  different pages.
-  The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
-  Ciaobot (General, Appearance, Access & devices, Providers, Advanced) and the
-  active workspace, headed by its name and tinted initial tile. The
+  Engine maintenance in General contains standalone restart, the Ciaobot
+  folder and diagnostics. Workspace Overview shows the install-wide health
+  report and memory backup. Keyboard shortcuts (`/settings/keyboard`) groups
+  bindings behind disclosures and lets the reader preview Mac or Windows/Linux
+  key labels without changing a binding.
+  The Settings sidebar lists Ciaobot pages, the Workspaces registry, the
+  active workspace (with a link from its health signal to the report), and
+  Help & resources. The
   workspace switcher menu ends with Workspace settings and New workspace. The workspace
   order is the server registry's list order: Settings → Workspaces reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
   provider connections and the active workspace's Claude context trimming.
-  The "On this page" navigation is built from the rendered sections in DOM order,
-  so it follows that order. The MCP tab is one button per installed agent
+  The MCP tab is one button per installed agent
   (`ProviderMcpButton.vue`). The button is labelled "Open MCP settings in {cli}"
   and starts that agent's CLI (`mcp_command`) in the in-app terminal via
   `composables/useRunInTerminal.ts`, then types `mcp_slash` (`/mcp`, or `/mcps` for OpenCode) once the CLI

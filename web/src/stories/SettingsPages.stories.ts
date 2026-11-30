@@ -44,8 +44,8 @@ const assets = read(`/api/agent-assets?workspace=${WORKSPACE}`, {
   commands: [{ ...asset, argument_hint: '' }],
 })
 
-function page(tab: string, title: string, fact: string, routes: FixtureRoute[] = [], width?: number): Story {
-  const path = tab ? `/settings/${tab}` : '/settings'
+function page(tab: string, title: string, fact: string, routes: FixtureRoute[] = [], width?: number, hash = ''): Story {
+  const path = `${tab ? `/settings/${tab}` : '/settings'}${hash}`
   return {
     parameters: { fixture: { routes } },
     render: () => defineComponent({
@@ -73,10 +73,9 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
       },
     }),
     play: async ({ canvas }) => {
-      const rail = within(await canvas.findByRole('complementary', { name: 'About this page' }))
+      const rail = within(await canvas.findByRole('complementary', { name: tab ? 'About this page' : 'Settings summary' }))
       const window = within(rail.getByRole('region', { name: title }))
       expect(await window.findByText(fact)).toBeVisible()
-      if (width) expect(rail.queryByRole('region', { name: 'On this page' })).toBeNull()
       assertNoFixtureViolations()
     },
   }
@@ -85,10 +84,24 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
 const generalRoutes = [
   read('/api/package/status', { mode: 'dev', current_version: '2.0.0', latest_version: '2.0.1', update_available: true }),
   read('/api/service/login', { supported: true, installed: true, enabled: true, can_change: true }),
-  read('/api/settings/keyboard', { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: 'storybook-1' }),
+  read('/api/auth/settings', { password_configured: true, on_host: true }),
 ]
-export const General: Story = page('', 'This install', 'Update available', generalRoutes)
-export const GeneralNarrow: Story = page('', 'This install', 'Update available', generalRoutes, 390)
+export const General: Story = page('', 'Current engine', 'Update available', generalRoutes)
+export const GeneralNarrow: Story = page('', 'Current engine', 'Update available', generalRoutes, 390)
+export const KeyboardShortcuts: Story = {
+  ...page('keyboard', '', '', [
+    read('/api/settings/keyboard', { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: 'storybook-1' }),
+  ]),
+  play: async ({ canvas, userEvent }) => {
+    expect(await canvas.findByRole('heading', { name: 'Keyboard shortcuts', level: 1 })).toBeVisible()
+    const chats = canvas.getByText('Chats', { exact: true, selector: 'summary > span:first-child' })
+    const binding = canvas.getByText('New chat', { exact: true })
+    expect(binding).not.toBeVisible()
+    await userEvent.click(chats)
+    expect(binding).toBeVisible()
+    assertNoFixtureViolations()
+  },
+}
 export const Appearance: Story = page('appearance', 'Current appearance', 'Serif', [read('/api/settings/appearance', appearance)])
 export const AccessAndDevices: Story = page('access', 'Access', 'All interfaces', [
   routines,
@@ -99,17 +112,19 @@ export const Providers: Story = page('providers', 'Provider status', 'Claude Cod
   providers, workspaces, routines, hostTerminal,
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
-export const Advanced: Story = page('advanced', 'System status', 'Deploy from source', [
-  routines, assets,
+export const EngineMaintenance: Story = page('', 'Current engine', 'This computer', [
+  ...generalRoutes, routines,
   read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
-  read('/api/local/backup', { state: 'not_configured', enabled: false }),
-])
+], undefined, '#engine-maintenance')
 export const Workspaces: Story = page('workspaces', 'Workspace registry', '1', [
   workspaces, read('/api/workspaces/archived', { archived: [] }),
 ])
 export const WorkspaceOverview: Story = page('workspace', 'Workspace tools', 'Skills', [
   workspaces, read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
+  read('/api/housekeeping', { actions: [] }),
+  read('/api/workspace-health', { status: 'ok', checks: [] }),
+  read('/api/local/backup', { state: 'not_configured', enabled: false }),
 ])
 export const Skills: Story = page('skills', 'Skills', '1', [
   hostTerminal,

@@ -28,30 +28,13 @@
     </p>
   </div>
 
-  <!-- Developer is a disclosure, closed until asked for: three fields for
-       working on Ciaobot itself should not sit on every Advanced visit. The
-       fields are not in the page at all while it is closed. -->
-  <div v-if="section === 'developer'" class="card">
+  <div v-else id="settings-diagnostics" class="card">
     <div class="settings-card-header">
-      <h2 class="section-title developer-title">
-        <button
-          type="button"
-          class="developer-toggle"
-          :aria-expanded="developerOpen ? 'true' : 'false'"
-          aria-controls="developer-panel"
-          @click="developerOpen = !developerOpen"
-        >
-          <svg class="developer-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          <span>Developer</span>
-        </button>
-      </h2>
-      <p class="hint">
-        For working on Ciaobot itself. On a macOS source checkout, Restart deploys from the
-        checkout set here.
-      </p>
+      <h2 class="section-title">Diagnostics</h2>
+      <p class="hint">Changes to logging take effect after an engine restart.</p>
     </div>
-    <div v-if="developerOpen" id="developer-panel" class="developer-panel">
-      <div class="checkout-row">
+    <div class="diagnostics-fields">
+      <div v-if="sourceCheckout" class="checkout-row">
         <label class="settings-field checkout-field">
           <span class="ws-label">Source checkout</span>
           <input
@@ -98,8 +81,8 @@ import type { RoutineSettings } from '../../lib/types'
 
 // The settings store is owned by SettingsView (it also feeds the Providers tab).
 const props = defineProps<{
-  // Which of the two cards this page shows: Network access or Developer.
-  section: 'network' | 'developer'
+  section: 'network' | 'diagnostics'
+  sourceCheckout?: boolean
   routines: RoutineSettings | null
   routinesSaving: boolean
   saveRoutines: (patch: Record<string, unknown>) => Promise<void>
@@ -135,9 +118,6 @@ const effectiveLogLevel = computed(() => props.routines?.log_level || defaultLog
 const logLevelPending = computed(
   () => !!props.routines?.server_running && props.routines.server_running.log_level !== effectiveLogLevel.value,
 )
-
-/** Closed on every visit; nothing here is worth remembering open. */
-const developerOpen = ref(false)
 
 const appRepoDraft = ref('')
 watch(
@@ -182,29 +162,7 @@ function saveAppRepo() {
   min-height: var(--touch);
 }
 
-.developer-title { margin: 0; }
-.developer-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch);
-  padding: 0 var(--space-2) 0 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  cursor: pointer;
-}
-.developer-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-.developer-chevron { transition: transform 120ms var(--ease); }
-.developer-toggle[aria-expanded='true'] .developer-chevron { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .developer-chevron { transition: none; } }
-.developer-panel {
+.diagnostics-fields {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);

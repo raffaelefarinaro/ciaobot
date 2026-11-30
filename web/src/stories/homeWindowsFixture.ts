@@ -46,7 +46,7 @@ function destination() {
 
 /** Inert router destinations: no bootstrap, no fetches, no app orchestration. */
 export function homeRoutes(): RouteRecordRaw[] {
-  return ['/onboarding', '/settings', '/settings/advanced', '/settings/providers', '/settings/access',
+  return ['/onboarding', '/settings', '/settings/workspace', '/settings/providers', '/settings/access',
     '/memory/unsure', '/stats', '/chat/:chatId'].map(path => ({ path, component: destination() }))
 }
 

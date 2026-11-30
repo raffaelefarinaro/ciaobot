@@ -139,11 +139,11 @@ describe('actionCopy', () => {
 describe('restart copy', () => {
   it('sends an update to General and a setting to This host', () => {
     expect(restartTarget('update')).toBe('/settings#updates')
-    expect(restartTarget('config')).toBe('/settings/advanced#restart-host')
+    expect(restartTarget('config')).toBe('/settings#restart-host')
   })
 
   it('sends an unknown reason to This host', () => {
-    expect(restartTarget('mcp')).toBe('/settings/advanced#restart-host')
+    expect(restartTarget('mcp')).toBe('/settings#restart-host')
   })
 
   it('words the config why as the app speaking, not the user', () => {

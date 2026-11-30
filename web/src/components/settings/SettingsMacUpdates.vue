@@ -4,14 +4,25 @@
        app), and the card keeps its static text. -->
   <div v-if="mac" class="mac-updates">
     <div class="mac-updates-row">
-      <span class="mac-updates-key">Ciaobot for Mac</span>
       <span class="mac-updates-value">
+        <span class="mac-updates-key">Ciaobot for Mac</span>
         <span class="mac-updates-state">
           <span class="mac-updates-dot" :class="`mac-updates-dot--${tone}`" aria-hidden="true" />
           {{ statusLabel }}
         </span>
         <span v-if="statusDetail" :id="reasonId" class="mac-updates-detail">{{ statusDetail }}</span>
       </span>
+      <div class="mac-updates-actions">
+        <button
+          type="button"
+          class="btn-secondary btn-small"
+          :disabled="!mac.canCheck || busy"
+          :aria-describedby="mac.available ? undefined : reasonId"
+          @click="check"
+        >
+          Check for Updates&hellip;
+        </button>
+      </div>
     </div>
     <div class="mac-updates-row">
       <span class="mac-updates-key">Install Updates Automatically</span>
@@ -25,18 +36,6 @@
           @toggle="toggleAutomatic"
         />
       </span>
-    </div>
-    <div class="mac-updates-actions">
-      <!-- canCheck is false whenever available is false (see parseUpdates in lib/macAppSettings.ts). -->
-      <button
-        type="button"
-        class="btn-secondary btn-small"
-        :disabled="!mac.canCheck || busy"
-        :aria-describedby="mac.available ? undefined : reasonId"
-        @click="check"
-      >
-        Check for Updates&hellip;
-      </button>
     </div>
     <p v-if="actionError" class="action-result" role="alert">{{ actionError }}</p>
   </div>
@@ -157,15 +156,16 @@ function toggleAutomatic() {
 .mac-updates { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 .mac-updates-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-4);
   min-height: var(--touch);
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
 }
-.mac-updates-key { width: 116px; flex: none; color: var(--fg3); line-height: 1.5; }
-.mac-updates-value { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mac-updates-key { color: var(--fg3); line-height: 1.5; }
+.mac-updates-value { flex: 1 1 9rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mac-updates-switch { flex: none; margin-left: auto; align-items: flex-end; }
 .mac-updates-state {
   display: inline-flex;
@@ -179,18 +179,12 @@ function toggleAutomatic() {
 .mac-updates-dot--ok { background: var(--success); }
 .mac-updates-dot--warn { background: var(--warning); }
 .mac-updates-detail { color: var(--fg3); line-height: 1.5; max-width: 72ch; }
-.mac-updates-actions { padding: var(--space-3) 0 0; }
+.mac-updates-actions { margin-inline-start: auto; }
 .mac-updates-actions .btn-small { min-height: var(--touch); }
 /* Same disabled treatment as the other secondary buttons (SettingsView's
    .btn-secondary:disabled): reduced emphasis, a not-allowed cursor, and no hover
    highlight, so a disabled button never reads as an enabled one. */
 .mac-updates-actions .btn-small:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 .mac-updates-actions .btn-small:disabled:hover { background: var(--bg3); border-color: var(--border); }
-@media (max-width: 600px) {
-  .mac-updates-row { flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
-  .mac-updates-key { width: auto; }
-  .mac-updates-value { flex-basis: 100%; order: 3; }
-  .mac-updates-row > .mac-updates-switch { flex-basis: auto; order: 0; }
-}
 .action-result { font-size: var(--text-sm); color: var(--fg2); padding: 4px 0; }
 </style>

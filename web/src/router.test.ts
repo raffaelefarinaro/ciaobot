@@ -34,6 +34,19 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('settings-tab')
     expect(router.currentRoute.value.params.tab).toBe('skills')
   })
+
+  it.each([
+    ['', '/settings', '#engine-maintenance'],
+    ['#restart-host', '/settings', '#restart-host'],
+    ['#settings-ciaobot-folder', '/settings', '#settings-ciaobot-folder'],
+    ['#settings-developer', '/settings', '#settings-diagnostics'],
+    ['#settings-workspace-health', '/settings/workspace', '#workspace-health'],
+    ['#settings-memory-backup', '/settings/workspace', '#settings-memory-backup'],
+  ])('routes the old Advanced link %s to its new owner', async (hash, path, nextHash) => {
+    const router = makeRouter()
+    await router.push(`/settings/advanced?x=1${hash}`)
+    expect(router.currentRoute.value).toMatchObject({ path, hash: nextHash, query: { x: '1' } })
+  })
   it('routes each memory section', async () => {
     const router = makeRouter()
     await router.push('/memory/queue')

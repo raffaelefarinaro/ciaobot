@@ -1,34 +1,27 @@
 <template>
   <div class="card">
-    <div class="settings-card-header">
-      <p class="section-title">Notifications</p>
-      <p class="hint">
-        {{ desktop
-          ? (mac !== null
-            ? 'Ciaobot for Mac shows a macOS notification when a chat replies. This is the same switch as the menu bar\'s Settings → Chat Notifications.'
-            : 'Ciaobot for Mac shows a macOS notification when a chat replies.')
-          : 'Ciaobot notifies you when a chat replies and the browser tab is in the background.' }}
-        <a
-          class="settings-help-link"
-          href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
-          target="_blank"
-          rel="noopener noreferrer"
-        >Notifications on other devices need HTTPS: how to set it up</a>
-      </p>
-    </div>
-    <!-- Status as one key/value row: a dot plus words (never colour alone),
-         the fix on the line below, and the device action at the row's end. -->
-    <div class="notif-rows">
-      <div class="notif-row">
-        <span class="notif-key">Status</span>
-        <span class="notif-value">
-          <span class="notif-state">
-            <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
-            {{ status.label }}
-          </span>
-          <span v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</span>
-          <span v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
+    <div class="notif-row">
+      <div class="notif-value">
+        <h3 class="section-title">Notifications</h3>
+        <p class="hint">
+          {{ desktop
+            ? 'Receive notifications for chat replies on this Mac.'
+            : 'Ciaobot notifies you when a chat replies and the browser tab is in the background.' }}
+          <a
+            v-if="!desktop"
+            class="settings-help-link"
+            href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Notifications on other devices need HTTPS: how to set it up</a>
+        </p>
+        <span class="notif-state" :class="{ 'sr-only': mac?.state === 'off' || (mac?.state === 'on' && mac.ready) }">
+          <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
+          {{ status.label }}
         </span>
+        <span v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</span>
+        <span v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
+      </div>
         <span v-if="mac && mac.action === 'toggle'" class="notif-end">
           <SettingsSwitch
             :checked="mac.state === 'on'"
@@ -51,7 +44,6 @@
             {{ pushPending ? 'Working...' : (pushEnabledFlag ? 'Disable on this device' : 'Enable on this device') }}
           </button>
         </span>
-      </div>
     </div>
     <!-- Mac without web push: web push in an installed app is the only way a Mac
          gets a Ciaobot notification banner, so offer it as an optional upgrade. -->
@@ -67,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../lib/api'
 import { errorMessage } from '../../lib/errorMessage'
 import { currentSubscription, disablePush, enablePush, isPushEnabled, pushSupported } from '../../lib/push'
@@ -84,6 +76,8 @@ import { isDesktopClient, isIos, isMacDesktop, isStandalone } from '../../lib/pw
 /** Ciaobot for Mac sends its own native notifications, so no Web Push state
  *  or enable control applies inside it. */
 const desktop = isDesktopClient()
+const emit = defineEmits<{ summary: [label: string] }>()
+const loaded = ref(false)
 const pushSupportedFlag = ref(false)
 const pushEnabledFlag = ref(false)
 const pushPending = ref(false)
@@ -184,6 +178,14 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
   return { label: 'Off on this device', tone: 'off', detail: '' }
 })
 
+watch([loaded, mac, status], () => {
+  const state = mac.value?.state
+  const label = state === 'on' || state === 'off'
+    ? state === 'on' ? 'On' : 'Off'
+    : (state ? status.value.label : desktop ? 'System Settings' : status.value.label)
+  emit('summary', loaded.value ? label : 'Checking…')
+}, { immediate: true })
+
 onMounted(async () => {
   if (desktop) {
     if (hasMacAppSettings()) {
@@ -191,6 +193,7 @@ onMounted(async () => {
       document.addEventListener('visibilitychange', onVisible)
       await refreshMac()
     }
+    loaded.value = true
     return
   }
   pushSupportedFlag.value = pushSupported()
@@ -202,6 +205,7 @@ onMounted(async () => {
   }
   if (pushSupportedFlag.value) {
     pushEnabledFlag.value = await isPushEnabled()
+    loaded.value = true
     // Self-heal: if the browser thinks it has a subscription but the server
     // forgot it (state file moved, fresh deploy), silently re-register so
     // pushes actually arrive without making the user click anything.
@@ -219,6 +223,7 @@ onMounted(async () => {
       } catch { /* best-effort */ }
     }
   }
+  loaded.value = true
 })
 
 async function togglePush() {
@@ -244,17 +249,13 @@ async function togglePush() {
 <style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
-.notif-rows { border-top: 1px solid var(--border); }
 .notif-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-4);
   min-height: var(--touch);
-  padding: var(--space-3) 0;
-  border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
 }
-.notif-key { width: 116px; flex: none; color: var(--fg3); line-height: 1.5; }
 .notif-value { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .notif-state {
   display: inline-flex;
@@ -270,10 +271,9 @@ async function togglePush() {
 .notif-detail { color: var(--fg3); line-height: 1.5; max-width: 72ch; }
 .notif-end { flex: none; margin-left: auto; }
 .notif-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); max-width: 72ch; }
-@media (max-width: 600px) {
-  .notif-row { flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
-  .notif-key { width: auto; }
-  .notif-value { flex-basis: 100%; order: 3; }
+@container chat-pane (max-width: 480px) {
+  .notif-row:has(button:not([role='switch'])) { flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+  .notif-row:has(button:not([role='switch'])) .notif-value { flex-basis: 100%; }
 }
 .action-result {
   font-size: var(--text-sm);

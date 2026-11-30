@@ -99,6 +99,8 @@ describe('Settings > Workspace Overview', () => {
         'Chats and models',
         'Shared brains',
         'Archive this workspace',
+        'Workspace health',
+        'Memory backup',
       ])
       expect(nameValue(wrapper)).toBe('work')
       expect(wrapper.find('.workspace-tile').exists()).toBe(true)

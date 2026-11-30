@@ -43,11 +43,16 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
 
   // ── Workspace health ─────────────────────────────────────────────────────
   //
-  // The same install-wide report Settings → Advanced shows, read here so an
+  // The same install-wide report Settings → Overview shows, read here so an
   // error (a vault root that is missing, a vault that is not writable) raises a
   // row on Home instead of waiting in a tab nobody opens. Best-effort like the
   // other sources: a failed read leaves the previous report in place.
   const health = ref<WorkspaceHealthResponse | null>(null)
+  const healthReport = ref<SourceHealth>(checkingHealth())
+  const healthIssueCount = computed(
+    () => (health.value?.checks ?? []).filter(check => check.status === 'error' || check.status === 'warn').length,
+  )
+  let healthSeq = 0
   /** The checks that are errors. Warnings stay in Settings: Home is for what
    *  stops something working. */
   const healthErrors = computed<WorkspaceHealthCheck[]>(
@@ -74,22 +79,31 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
   }
 
   async function refreshHealth(): Promise<void> {
+    const seq = ++healthSeq
     try {
-      health.value = await api.get<WorkspaceHealthResponse>('/api/workspace-health')
-    } catch {
-      // Best-effort: the rows stay as they were.
+      const report = await api.get<WorkspaceHealthResponse>('/api/workspace-health')
+      if (seq !== healthSeq) return
+      if (!Array.isArray(report?.checks)) throw new Error('No workspace health report was returned.')
+      health.value = report
+      healthReport.value = readyHealth()
+    } catch (error) {
+      if (seq === healthSeq) healthReport.value = failedHealth(healthReport.value, error)
     }
   }
 
   /** Apply the automatic remedies (`POST /api/workspace-health/fix`), the same
    *  call Settings' "Fix issues" makes, and adopt the fresh report it returns. */
   async function fixHealth(): Promise<boolean> {
+    if (healthFixing.value) return false
     healthFixing.value = true
     healthFixError.value = ''
     try {
       const data = await api.post<WorkspaceHealthResponse>('/api/workspace-health/fix', {})
-      if (Array.isArray(data?.checks)) health.value = data
-      else await refreshHealth()
+      if (Array.isArray(data?.checks)) {
+        healthSeq += 1
+        health.value = data
+        healthReport.value = readyHealth()
+      } else await refreshHealth()
       return true
     } catch (e) {
       healthFixError.value = apiErrorMessage(e, 'Fix failed')
@@ -164,6 +178,8 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
     loading,
     initialLoadPending,
     health,
+    healthReport,
+    healthIssueCount,
     healthErrors,
     healthFixing,
     healthFixError,

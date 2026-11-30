@@ -13,35 +13,30 @@ Settings is **not a single page that scrolls**. Each section has its own route,
 listed in the sidebar, and each renders only its own cards:
 
 `/settings` (General, the default), `/settings/appearance`,
-`/settings/access`, `/settings/providers`, `/settings/advanced`,
-`/settings/workspace` (Overview, which ends with the All workspaces card), `/settings/skills`, `/settings/subagents`,
+`/settings/access`, `/settings/providers`, `/settings/keyboard`,
+`/settings/workspaces`, `/settings/workspace` (Overview), `/settings/skills`, `/settings/subagents`,
 `/settings/commands` and `/settings/mcp`.
 
 Visit each route in turn. On each one, **wait for that route's own heading or
 load state to resolve** — do not sleep a fixed interval and call it loaded.
-`/settings/models` redirects to `/settings/providers`; it is not a section of
-its own. The sidebar rail has two groups: Ciaobot (General, Appearance,
-Access & devices, Providers, Advanced) and the active workspace (Overview, Skills, Subagents, Commands, MCP servers).
+`/settings/models` redirects to `/settings/providers`; `/settings/advanced`
+redirects to Engine maintenance in General, or to Overview for health and
+backup anchors. The sidebar groups Ciaobot pages, workspace pages and help.
 
-`/settings` (General) carries Updates, What can Ciaobot do?, app install,
-notifications, keyboard shortcuts, start at sign-in, insights and open
-source. `/settings/workspace` (Overview) is the active workspace's page: the
-Workspace card, memory handover and,
-for an archivable workspace, Archive this workspace. `/settings/advanced` carries This
-host, memory backup, the Ciaobot folder, workspace health and Developer (and
-Debug only in dev mode). `/settings/access` carries the PWA password card,
+`/settings` (General) carries Updates, device settings, browser app install
+and the collapsed Engine maintenance section (This host, Ciaobot folder and
+Diagnostics). `/settings/workspace` (Overview) has workspace settings plus
+the engine’s workspace health report and memory backup. `/settings/access` carries the PWA password card,
 Other devices and Network access. `/settings/appearance` is the Appearance card
 alone. Watch for:
 
 - The online backup card shows state and last successful upload; scope,
   repository and raw diagnostics sit behind a native `<details>` disclosure.
-- The "What can Ciaobot do?" card links out to the public
-  feature guide.
+- The "What can Ciaobot do?" sidebar link opens the public feature guide.
+- Keyboard shortcuts shows send/newline behavior and four groups, closed by default.
 
-The **"On this page" rail is route-specific**: it is built from the cards the
-current tab rendered (`tocItems` in `web/src/components/SettingsView.vue`), so
-it lists the sections of *that* route, not the ten Settings sections on one
-scroll. A rail that names another route's cards is a finding.
+General’s **Current engine** rail reports the host, version and update status
+separately from the read-only **This device** preferences.
 
 On `/settings/providers`, compare each provider row's version (OpenCode and Claude)
 with `ciao/stock/provider-versions.json` on the release branch. A mismatch is a

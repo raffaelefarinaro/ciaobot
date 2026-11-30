@@ -10,6 +10,7 @@ import { useCommandCopy } from '../composables/useCommandCopy'
 import { useHostTerminal } from '../composables/useHostTerminal'
 import { focusAfterNoticeClose, useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
 import { actionNoticeKey, parseHomeNoticeKey } from '../lib/notificationInbox'
+import { WORKSPACE_HEALTH_ROUTE } from '../lib/settingsNav'
 
 const housekeeping = useHousekeepingStore()
 const projectStore = useProjectStore()
@@ -239,10 +240,9 @@ async function onActionSelect(action: OperatorAction, id: string): Promise<void>
   }
 }
 
-// Workspace health: the install-wide report Settings → Advanced shows. Only
+// Workspace health: the install-wide report Settings → Overview shows. Only
 // errors raise a row; each names its own problem, and the one remedy the engine
 // has (`POST /api/workspace-health/fix`) is the lead of every one of them.
-const HEALTH_SETTINGS_ROUTE = '/settings/advanced'
 const healthItems: NeedsYouMenuItem[] = [{ id: 'settings', label: 'Open in Settings' }]
 
 async function fixHealth(): Promise<void> {
@@ -264,7 +264,7 @@ async function fixHealth(): Promise<void> {
 async function onHealthSelect(id: string): Promise<void> {
   if (id !== 'settings') return
   const { router } = await import('../router')
-  await router.push(HEALTH_SETTINGS_ROUTE)
+  await router.push(WORKSPACE_HEALTH_ROUTE)
 }
 
 watch(

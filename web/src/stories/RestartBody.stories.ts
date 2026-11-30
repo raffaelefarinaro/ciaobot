@@ -45,13 +45,13 @@ export const Update: Story = {
   },
 }
 
-// A reason the PWA does not know gets the generic Settings copy and the advanced restart place.
+// An unknown reason uses the generic Settings copy and opens Engine maintenance.
 export const UnknownReason: Story = {
   render: () => renderBody(RestartBody, props({ reason: 'other', note: NOTE }), options),
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Open Settings' }))
     expect(await canvas.findByRole('status')).toBeTruthy()
-    expect(canvas.getByRole('status').textContent).toBe('Advanced settings page')
+    expect(canvas.getByRole('status')).toHaveAttribute('data-settings-hash', '#restart-host')
   },
 }
 
@@ -72,7 +72,7 @@ export const KeyboardActivate: Story = {
     expect(getComputedStyle(button).outlineStyle).toBe('solid')
     await userEvent.keyboard('{Enter}')
     expect(await canvas.findByRole('status')).toBeTruthy()
-    expect(canvas.getByRole('status').textContent).toBe('Advanced settings page')
+    expect(canvas.getByRole('status')).toHaveAttribute('data-settings-hash', '#restart-host')
   },
 }
 

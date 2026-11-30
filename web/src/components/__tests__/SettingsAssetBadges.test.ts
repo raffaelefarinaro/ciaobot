@@ -155,6 +155,7 @@ it.each([
   }
   vi.mocked(api.get).mockImplementation(async (raw: string) => {
     const path = raw.split('?')[0]
+    if (path === '/api/workspace-health') return mixed.health as never
     return (path === '/api/agent-assets' ? mixed : (responses[path] ?? {})) as never
   })
   const { app, router, host } = await mountSettings(validTab)
@@ -168,10 +169,10 @@ it.each([
       expect(host.querySelector('.settings-rail-assets')?.textContent).toContain(`Could not read ${invalidTab}.`)
     })
 
-    await router.push('/settings/advanced')
+    await router.push('/settings/workspace#workspace-health')
     await vi.waitFor(() => {
       expect(host.querySelector('.health-title')?.textContent).toBe('Asset links need repair')
-      expect(host.querySelector('.settings-rail')?.textContent).toContain('Needs attention')
+      expect(host.querySelector('#workspace-health')?.textContent).toContain('Needs attention')
     })
   } finally {
     app.unmount()

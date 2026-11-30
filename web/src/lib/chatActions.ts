@@ -112,7 +112,7 @@ const RESTART_COST = ' Restarting waits for running chats to finish, and closes 
 
 /** Where a restart card's button leads: the Settings control that restarts or updates. */
 export function restartTarget(reason: string): string {
-  return reason === 'update' ? '/settings#updates' : '/settings/advanced#restart-host'
+  return reason === 'update' ? '/settings#updates' : '/settings#restart-host'
 }
 
 function restartCopy(action: ChatAction): ActionCopy {

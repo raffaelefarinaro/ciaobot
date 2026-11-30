@@ -15,8 +15,8 @@ const ROOT = '/Users/me/ciaobot'
 async function mountSettings(move: Record<string, unknown>) {
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab', component: stub }] })
-  await router.push('/settings/advanced')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: stub }] })
+  await router.push('/settings#settings-ciaobot-folder')
   await router.isReady()
   vi.spyOn(api, 'get').mockImplementation(async (path) => {
     if (path === '/api/settings/routines') {

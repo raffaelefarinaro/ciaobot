@@ -14,7 +14,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     { to: '/settings/appearance', label: 'Appearance' },
     { to: '/settings/access', label: 'Access & devices' },
     { to: '/settings/providers', label: 'Providers' },
-    { to: '/settings/advanced', label: 'Advanced' },
+    { to: '/settings/keyboard', label: 'Keyboard shortcuts' },
   ] },
   { id: 'workspace', label: null, items: [
     { to: '/settings/workspace', label: 'Overview' },
@@ -26,6 +26,12 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
 ]
 
 export const WORKSPACES_NAV: SettingsNavItem = { to: '/settings/workspaces', label: 'Workspaces' }
+export const WORKSPACE_HEALTH_ROUTE = '/settings/workspace#workspace-health'
+export const SETTINGS_RESOURCES = [
+  { label: 'What can Ciaobot do?', href: 'https://www.raffaelefarinaro.com/ciaobot/features.html' },
+  { label: 'Tool pairing', href: 'https://www.raffaelefarinaro.com/ciaobot/companions.html' },
+  { label: 'Open source releases', href: 'https://github.com/raffaelefarinaro/ciaobot/releases' },
+] as const
 export const SETTINGS_NAV: readonly SettingsNavItem[] = [
   ...SETTINGS_NAV_GROUPS[0].items, WORKSPACES_NAV, ...SETTINGS_NAV_GROUPS[1].items,
 ]

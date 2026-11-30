@@ -7,11 +7,13 @@ import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
 import { invalidateProviderReads } from '../../lib/providerOperations'
 import { useProjectStore } from '../../stores/projects'
+import { MAC_APP_SETTINGS_CHANGED } from '../../lib/macAppSettings'
 import SettingsView from '../SettingsView.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
   delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
+  vi.unstubAllGlobals()
 })
 
 const ROUTINES = { workspace_context: { workspace_root: '/srv/ciao' } }
@@ -23,6 +25,7 @@ function stubGet(routines: unknown = {}) {
     if (url === '/api/local/status') return { git_repo: true, branch: 'main', dirty: false } as never
     if (url === '/api/workspace-move') return { workspace_root: '/srv/ciao', operation: null } as never
     if (url === '/api/agent-assets') return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
+    if (url === '/api/workspace-health') return { status: 'ok', checks: [] } as never
     return {} as never
   })
 }
@@ -61,14 +64,14 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
-  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Network access', 'Developer', 'Workspace health', 'Memory backup']
+  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Network access', 'Developer', 'Workspace health', 'Memory backup', 'Keyboard shortcuts']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
     ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     const general = await mountSettings('/settings')
     try {
       const t = titles(general.wrapper)
-      for (const title of ['Updates', 'Notifications', 'Keyboard shortcuts', 'Start at sign-in']) {
+      for (const title of ['Updates', 'Notifications', 'Show in menu bar', 'Start at sign-in']) {
         expect(t).toContain(title)
       }
       expect(t).not.toContain('Use Ciaobot as an app')
@@ -82,10 +85,11 @@ describe('Settings pages', () => {
     const general = await mountSettings('/settings')
     try {
       const t = titles(general.wrapper)
-      for (const title of ['Updates', 'What can Ciaobot do?', 'Use Ciaobot as an app', 'Notifications', 'Keyboard shortcuts', 'Open source']) {
+      for (const title of ['Updates', 'Use Ciaobot as an app', 'Notifications', 'Start at sign-in']) {
         expect(t).toContain(title)
       }
       for (const title of MOVED) expect(t).not.toContain(title)
+      expect(general.wrapper.get('#engine-maintenance').attributes('open')).toBeUndefined()
     } finally {
       general.wrapper.unmount()
     }
@@ -104,21 +108,19 @@ describe('Settings pages', () => {
       access.wrapper.unmount()
     }
 
-    const advanced = await mountSettings('/settings/advanced')
+    const overview = await mountSettings('/settings/workspace')
     try {
-      const t = titles(advanced.wrapper)
-      for (const title of ['This host', 'Memory backup', 'Workspace health', 'Developer']) expect(t).toContain(title)
-      expect(t).not.toContain('Network access')
-      expect(t).not.toContain('Ciaobot folder')
+      expect(titles(overview.wrapper)).toEqual(expect.arrayContaining(['Memory backup', 'Workspace health']))
+      expect(overview.wrapper.find('#engine-maintenance').exists()).toBe(false)
     } finally {
-      advanced.wrapper.unmount()
+      overview.wrapper.unmount()
     }
 
-    const withFolder = await mountSettings('/settings/advanced', ROUTINES)
+    const withFolder = await mountSettings('/settings#engine-maintenance', ROUTINES)
     try {
       const t = titles(withFolder.wrapper)
-      expect(t).toContain('Ciaobot folder')
-      expect(t).not.toContain('Main workspace')
+      expect(t).toEqual(expect.arrayContaining(['This host', 'Ciaobot folder', 'Diagnostics']))
+      expect(t).not.toContain('Developer')
     } finally {
       withFolder.wrapper.unmount()
     }
@@ -126,11 +128,10 @@ describe('Settings pages', () => {
 
   it('gives every navigation tab truthful context in the shared docked-window rail', async () => {
     const cases = [
-      ['/settings', 'This install'],
+      ['/settings', 'Current engine'],
       ['/settings/appearance', 'Current appearance'],
       ['/settings/access', 'Access'],
       ['/settings/providers', 'Provider status'],
-      ['/settings/advanced', 'System status'],
       ['/settings/workspaces', 'Workspace registry'],
       ['/settings/workspace', 'Workspace tools'],
       ['/settings/skills', 'Skills'],
@@ -145,7 +146,7 @@ describe('Settings pages', () => {
         expect(rail.findAll('.docked-window').length, path).toBeGreaterThan(0)
         expect(rail.text(), path).toContain(contextTitle)
         expect(rail.find(':scope > .rail-section').exists(), path).toBe(false)
-        if (path === '/settings/appearance') expect(rail.text()).not.toContain('On this page')
+        expect(rail.text()).not.toContain('On this page')
       } finally {
         page.wrapper.unmount()
       }
@@ -184,7 +185,7 @@ describe('Settings pages', () => {
       const urls = calledUrls(home.get)
       expect(urls).toContain('/api/package/status')
       expect(urls).not.toContain('/api/settings/routines')
-      expect(urls).not.toContain('/api/auth/settings')
+      expect(urls).toContain('/api/auth/settings')
       expect(urls).not.toContain('/api/local/status')
     } finally {
       home.wrapper.unmount()
@@ -211,16 +212,15 @@ describe('Settings pages', () => {
       access.wrapper.unmount()
     }
 
-    const advanced = await mountSettings('/settings/advanced')
+    const maintenance = await mountSettings('/settings#engine-maintenance')
     try {
-      const urls = calledUrls(advanced.get)
-      for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/agent-assets']) {
+      const urls = calledUrls(maintenance.get)
+      for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/package/status']) {
         expect(urls).toContain(url)
       }
-      expect(urls).not.toContain('/api/auth/settings')
-      expect(urls).not.toContain('/api/package/status')
+      expect(urls).not.toContain('/api/agent-assets')
     } finally {
-      advanced.wrapper.unmount()
+      maintenance.wrapper.unmount()
     }
   })
 
@@ -254,36 +254,56 @@ describe('Settings pages', () => {
     }
   })
 
-  it('reads the new workspace health when returning to Advanced and keeps its host reads cached', async () => {
-    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+  it('keeps the same install health report when the active workspace changes', async () => {
+    const { wrapper, router, get } = await mountSettings('/settings/workspace')
     try {
-      get.mockImplementation(async (url: string) => {
-        if (url === '/api/agent-assets?workspace=alpha') {
-          return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
-        }
-        if (url === '/api/agent-assets?workspace=beta') {
-          return { subagents: [], commands: [], health: { status: 'error', checks: [] } } as never
-        }
-        return {} as never
-      })
       const projects = useProjectStore()
-      const health = () => wrapper.get('.settings-rail').findAll('dd').at(-1)?.text()
+      const health = () => wrapper.get('#workspace-health .badge').text()
       projects.activeWorkspace = 'alpha'
-      await router.push('/settings/advanced')
-      await flushPromises()
       expect(health()).toBe('Healthy')
 
       await router.push('/settings/appearance')
       projects.activeWorkspace = 'beta'
-      expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
-      await router.push('/settings/advanced')
+      await router.push('/settings/workspace#workspace-health')
       await flushPromises()
-      expect(health()).toBe('Issues found')
-      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=alpha')
-      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
-      for (const path of ['/api/local/status', '/api/settings/routines', '/api/workspace-move']) {
-        expect(calledUrls(get).filter(url => url === path), path).toHaveLength(1)
-      }
+      expect(health()).toBe('Healthy')
+      expect(document.activeElement).toBe(wrapper.get('#workspace-health').element)
+      expect(calledUrls(get).filter(url => url === '/api/workspace-health')).toHaveLength(1)
+      expect(calledUrls(get)).not.toContain('/api/agent-assets')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('mirrors native changes and delegates each Mac switch independently', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    let login = false
+    let menuBar = true
+    const postMessage = vi.fn(async ({ op, on }: { op: string; on?: boolean }) => {
+      if (op === 'setStartAtSignIn') login = on!
+      if (op === 'setShowInMenuBar') menuBar = on!
+      return { v: 1, notifications: null, startAtSignIn: { enabled: login, detail: '', retry: null }, showInMenuBar: menuBar }
+    })
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotAppSettings: { postMessage } } })
+    const { wrapper } = await mountSettings('/settings')
+    try {
+      const loginSwitch = wrapper.get('[role="switch"][aria-label="Start at sign-in"]')
+      const menuSwitch = wrapper.get('[role="switch"][aria-label="Show in menu bar"]')
+      expect(loginSwitch.attributes('aria-checked')).toBe('false')
+      await loginSwitch.trigger('click')
+      await flushPromises()
+      expect(loginSwitch.attributes('aria-checked')).toBe('true')
+      expect(postMessage).toHaveBeenCalledWith({ op: 'setStartAtSignIn', on: true })
+
+      menuBar = false
+      window.dispatchEvent(new Event(MAC_APP_SETTINGS_CHANGED))
+      await flushPromises()
+      expect(menuSwitch.attributes('aria-checked')).toBe('false')
+      expect(wrapper.get('.settings-rail').text()).toContain('Menu barOff')
+      await menuSwitch.trigger('click')
+      await flushPromises()
+      expect(menuSwitch.attributes('aria-checked')).toBe('true')
+      expect(loginSwitch.attributes('aria-checked')).toBe('true')
     } finally {
       wrapper.unmount()
     }
@@ -330,8 +350,8 @@ describe('Settings pages', () => {
       }
     })
 
-    it('#restart-host scrolls on the advanced page', async () => {
-      const { wrapper } = await mountSettings('/settings/advanced#restart-host')
+    it('#restart-host opens maintenance and scrolls in General', async () => {
+      const { wrapper } = await mountSettings('/settings#restart-host')
       try {
         await flushPromises()
         const spy = vi.mocked(Element.prototype.scrollIntoView)
@@ -342,8 +362,8 @@ describe('Settings pages', () => {
       }
     })
 
-    it('#settings-ciaobot-folder scrolls to the Ciaobot folder card on the advanced page', async () => {
-      const { wrapper } = await mountSettings('/settings/advanced#settings-ciaobot-folder', ROUTINES)
+    it('#settings-ciaobot-folder scrolls to the Ciaobot folder card in General', async () => {
+      const { wrapper } = await mountSettings('/settings#settings-ciaobot-folder', ROUTINES)
       try {
         await flushPromises()
         // The onboarding location stage links here to change the install folder.

@@ -29,11 +29,19 @@ export interface MacUpdateSettings {
   reason: string
 }
 
+export interface MacLoginSettings {
+  enabled: boolean | null
+  detail: string
+  retry: boolean | null
+}
+
 export interface MacAppSettings {
   v: 1
   notifications: MacNotificationSettings | null
   /** Null when the app predates the updates key or sends no updater. */
   updates: MacUpdateSettings | null
+  startAtSignIn: MacLoginSettings | null
+  showInMenuBar: boolean | null
 }
 
 /** Dispatched on `window` by the Mac app when its state changes. Carries no
@@ -111,20 +119,38 @@ function parseUpdates(raw: unknown): MacUpdateSettings | null {
   return { available: u.available, automatic: u.automatic, canCheck: u.canCheck, reason }
 }
 
+function parseLogin(raw: unknown): MacLoginSettings | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const { enabled, retry, detail: rawDetail } = raw as Record<string, unknown>
+  const detail = cap(rawDetail)
+  if (detail === null || (typeof enabled !== 'boolean' && enabled !== null)) return null
+  if (typeof retry !== 'boolean' && retry !== null) return null
+  if (enabled !== null && retry !== null) return null
+  return { enabled, detail, retry }
+}
+
 function parse(raw: unknown): MacAppSettings | null {
   if (typeof raw !== 'object' || raw === null) return null
   const r = raw as Record<string, unknown>
   if (r.v !== 1) return null
   const notifications = parseNotifications(r.notifications)
   if (notifications === undefined) return null
-  return { v: 1, notifications, updates: parseUpdates(r.updates) }
+  return {
+    v: 1,
+    notifications,
+    updates: parseUpdates(r.updates),
+    startAtSignIn: parseLogin(r.startAtSignIn),
+    showInMenuBar: typeof r.showInMenuBar === 'boolean' ? r.showInMenuBar : null,
+  }
 }
+
+export type MacDevicePreference = 'setStartAtSignIn' | 'setShowInMenuBar'
 
 type Request =
   | { op: 'get' }
   | { op: 'notifications' }
   | { op: 'checkForUpdates' }
-  | { op: 'setAutomaticUpdates'; on: boolean }
+  | { op: 'setAutomaticUpdates' | MacDevicePreference; on: boolean }
 
 async function send(request: Request): Promise<MacAppSettings | null> {
   const h = handler()
@@ -158,4 +184,9 @@ export function requestMacCheckForUpdates(): Promise<MacAppSettings | null> {
  *  gesture. */
 export function requestMacAutomaticUpdates(on: boolean): Promise<MacAppSettings | null> {
   return send({ op: 'setAutomaticUpdates', on })
+}
+
+/** Change the Mac app's own preferences from a user gesture. */
+export function requestMacDevicePreference(op: MacDevicePreference, on: boolean): Promise<MacAppSettings | null> {
+  return send({ op, on })
 }

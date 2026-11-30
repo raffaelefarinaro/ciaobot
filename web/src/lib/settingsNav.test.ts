@@ -18,7 +18,7 @@ describe('settingsTabLabel', () => {
 
 describe('the workspace pages', () => {
   it('separates workspace management from the active workspace overview', () => {
-    expect(SETTINGS_NAV_GROUPS[0].items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
+    expect(SETTINGS_NAV_GROUPS[0].items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Keyboard shortcuts'])
     expect(settingsTabLabel('/settings/workspace')).toBe('Overview')
     expect(SETTINGS_NAV.some(i => i.to === '/settings/workspaces')).toBe(true)
     expect(settingsTabLabel('/settings/workspaces')).toBe('Workspaces')
@@ -30,7 +30,7 @@ describe('SETTINGS_NAV_GROUPS', () => {
     expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['engine', 'workspace'])
     const [engine, workspace] = SETTINGS_NAV_GROUPS
     expect(engine.label).toBe('Ciaobot')
-    expect(engine.items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
+    expect(engine.items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Keyboard shortcuts'])
     expect(workspace.label).toBeNull()
     expect(workspace.items.map(i => i.label)).toEqual(['Overview', 'Skills', 'Subagents', 'Commands', 'MCP servers'])
     expect(SETTINGS_NAV).toContainEqual({ to: '/settings/workspaces', label: 'Workspaces' })
@@ -44,7 +44,7 @@ describe('SETTINGS_NAV_GROUPS', () => {
       ['Appearance', '/settings/appearance'],
       ['Access & devices', '/settings/access'],
       ['Providers', '/settings/providers'],
-      ['Advanced', '/settings/advanced'],
+      ['Keyboard shortcuts', '/settings/keyboard'],
     ])
     expect(settingsTabLabel('/settings/access')).toBe('Access & devices')
   })

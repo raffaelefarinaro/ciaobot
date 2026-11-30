@@ -140,7 +140,7 @@ export const Provisioned: Story = {
     expect(canvasElement.querySelector<HTMLInputElement>('.set-value')!.textContent).toBe('/storybook/alpha')
     // The Change link is asserted, never clicked: it would leave the workshop page.
     const link = canvasElement.querySelector<HTMLAnchorElement>('a.change')!
-    expect(link.getAttribute('href')).toBe('/settings/advanced#settings-ciaobot-folder')
+    expect(link.getAttribute('href')).toBe('/settings#settings-ciaobot-folder')
     expect(canvasElement.querySelector<HTMLButtonElement>('button.change-name')?.textContent?.trim()).toBe('Change')
     expect(canvasElement.querySelectorAll('input')).toHaveLength(0)
     expect(canvasElement.textContent).not.toContain('Loading…')

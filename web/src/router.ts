@@ -127,6 +127,22 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/providers', query: to.query, hash: to.hash }),
   },
   {
+    path: '/settings/advanced',
+    redirect: to => {
+      const redirects: Record<string, string> = {
+        '#settings-workspace-health': '#workspace-health',
+        '#settings-developer': '#settings-diagnostics',
+      }
+      const hash = redirects[to.hash] || to.hash
+      const workspace = hash === '#workspace-health' || hash === '#settings-memory-backup'
+      return {
+        path: workspace ? '/settings/workspace' : '/settings',
+        query: to.query,
+        hash: hash || '#engine-maintenance',
+      }
+    },
+  },
+  {
     path: '/settings/:tab',
     name: 'settings-tab',
     component: () => import('./components/ChatLayout.vue'),

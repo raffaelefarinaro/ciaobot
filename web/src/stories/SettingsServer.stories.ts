@@ -46,9 +46,6 @@ type Story = StoryObj<typeof meta>
 
 const cardSelect = (canvasElement: HTMLElement) => canvasElement.querySelector('select') as HTMLSelectElement
 
-const developerToggle = (canvasElement: HTMLElement) =>
-  canvasElement.querySelector('.developer-toggle') as HTMLButtonElement
-
 export const NetworkDefault: Story = {
   args: { saveRoutines: fn() },
   play: async ({ args, canvasElement, userEvent }) => {
@@ -97,53 +94,34 @@ export const NetworkUnloaded: Story = {
   },
 }
 
-export const DeveloperClosed: Story = {
-  args: { section: 'developer', saveRoutines: fn() },
-  play: async ({ canvasElement, userEvent }) => {
-    const toggle = developerToggle(canvasElement)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(canvasElement.querySelector('#developer-panel')).toBeNull()
-    await userEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(canvasElement.querySelector('#developer-panel')).toBeTruthy()
-  },
-}
-
-export const DeveloperOpen: Story = {
-  args: { section: 'developer', saveRoutines: fn() },
+export const DiagnosticsSourceCheckout: Story = {
+  args: { section: 'diagnostics', sourceCheckout: true, saveRoutines: fn() },
   play: async ({ args, canvasElement, userEvent }) => {
-    await userEvent.click(developerToggle(canvasElement))
     expect(canvasElement.querySelector('[role="switch"]')).toBeNull()
     const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
     expect(save.disabled).toBe(true)
-    const checkout = canvasElement.querySelector('#developer-panel input[type="text"]') as HTMLInputElement
+    const checkout = canvasElement.querySelector('input[type="text"]') as HTMLInputElement
     await userEvent.type(checkout, '/src/ciaobot')
     await userEvent.click(save)
     expect(args.saveRoutines).toHaveBeenCalledWith({ app_repo: '/src/ciaobot' })
   },
 }
 
-export const DeveloperLogLevelPending: Story = {
+export const DiagnosticsLogLevelPending: Story = {
   args: {
-    section: 'developer',
+    section: 'diagnostics',
     saveRoutines: fn(),
     routines: { ...baseRoutines, log_level: 'debug' },
   },
-  play: async ({ canvasElement, userEvent }) => {
-    await userEvent.click(developerToggle(canvasElement))
+  play: async ({ canvasElement }) => {
     await waitFor(() => expect(canvasElement.querySelector('[role="status"]')?.textContent)
       .toContain('Restart Ciaobot to log at debug'))
   },
 }
 
-export const DeveloperSaving: Story = {
-  args: { section: 'developer', saveRoutines: fn(), routinesSaving: true },
+export const DiagnosticsSaving: Story = {
+  args: { section: 'diagnostics', sourceCheckout: true, saveRoutines: fn(), routinesSaving: true },
   play: async ({ args, canvasElement }) => {
-    expect(developerToggle(canvasElement).getAttribute('aria-expanded')).toBe('false')
-    // The toggle itself stays usable while saving; only the persisted controls lock.
-    const panelToggle = developerToggle(canvasElement)
-    panelToggle.click()
-    await waitFor(() => expect(canvasElement.querySelector('#developer-panel')).toBeTruthy())
     const select = cardSelect(canvasElement)
     expect(select.disabled).toBe(true)
     const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
