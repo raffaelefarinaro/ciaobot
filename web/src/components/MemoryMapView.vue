@@ -1889,7 +1889,15 @@ onBeforeUnmount(() => {
 .mm-review-grid {
   padding-block: var(--space-5) var(--space-6);
 }
-.mm-queue-switch { display: flex; gap: var(--space-2); margin-bottom: var(--space-4); }
+@media (min-height: 600px) {
+  .mm-review-wrap:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: 100%; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: flex; flex-direction: column; min-height: 0; }
+}
+@container chat-pane (max-width: 940px) {
+  .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: auto; grid-template-rows: auto; }
+  .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: block; }
+}
+.mm-queue-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
 .mm-queue-switch button {
   min-height: 44px;
   padding: 0 var(--space-4);
