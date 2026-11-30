@@ -43,7 +43,7 @@ async def agent_status_endpoint(request: Request) -> JSONResponse:
         return JSONResponse(
             {"ready": False, "operations": [], "telemetry_path": "", "version": _app_version()}
         )
-    operations = tuple(sorted(getattr(service, "operation_table", {}) or {}))
+    operations = AgentDispatcher(service).operations()
     telemetry = getattr(service, "_telemetry_path", None)
     return JSONResponse({
         "ready": getattr(service, "control_plane", None) is not None,
@@ -82,6 +82,12 @@ async def agent_dispatch_endpoint(request: Request) -> JSONResponse:
         return JSONResponse(
             {"ok": False, "error": {"code": "unauthorized", "message": "A valid Ciaobot agent token is required.", "retryable": False}},
             status_code=401,
+        )
+    operation = service.operation_table.get(op)
+    if operation is not None and not operation.cli_exposed:
+        return JSONResponse(
+            {"ok": False, "error": {"code": "unknown_operation", "message": "Unknown Ciaobot operation.", "retryable": False}},
+            status_code=404,
         )
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
