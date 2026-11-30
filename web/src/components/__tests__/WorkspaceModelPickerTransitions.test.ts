@@ -320,6 +320,8 @@ it('recovers an open Home picker when the registry returns without changing the 
   await flushPromises()
   expect(get).toHaveBeenCalledWith('/api/models?workspace=personal')
   await wrapper.get('.home-intake-model-trigger').trigger('click')
+  await vi.dynamicImportSettled()
+  await flushPromises()
   expect(wrapper.text()).toContain('Ready Model')
   projects.workspaces = []
   await flushPromises()

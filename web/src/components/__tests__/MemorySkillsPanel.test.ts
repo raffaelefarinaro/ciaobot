@@ -784,6 +784,10 @@ describe('MemorySkillsPanel', () => {
     const wrapper = await mountPanel()
     expect(detailTitle(wrapper)).toBe('leaky.md')
     expect(wrapper.text()).toContain('shaped like a credential')
+    expect(wrapper.text()).toContain('remove the secret value')
+    expect(wrapper.text()).toContain('placeholder')
+    expect(wrapper.text()).toContain('refresh')
+    expect(wrapper.text()).not.toContain('Approve opens a chat')
     expect(button(wrapper, 'Approve in a chat: leaky.md').attributes('disabled')).toBeDefined()
     press('a')
     await flushPromises()
@@ -798,6 +802,18 @@ describe('MemorySkillsPanel', () => {
         disconnect(): void {}
         unobserve(): void {}
       })
+    })
+
+    it('explains a withheld proposal without offering approval instructions', async () => {
+      serve(listOf([item('leaky', { withheld: true, title: '', target: '', evidence: [], proposed_change: '', body: '', summary: '', rationale: '' })]))
+      files({})
+      const wrapper = await mountPanel()
+      expect(wrapper.text()).toContain('remove the secret value')
+      expect(wrapper.text()).toContain('placeholder')
+      expect(wrapper.text()).toContain('refresh')
+      expect(wrapper.text()).not.toContain('swipe right to approve')
+      expect(wrapper.text()).not.toContain('Approve opens a chat')
+      expect(button(wrapper, 'Approve in a chat: leaky.md').attributes('disabled')).toBeDefined()
     })
 
     it('returns from a settled proposal to a waiting card and focuses it', async () => {
