@@ -909,7 +909,8 @@ async def _op_schedule_draft(
     """
     fields = {key: value for key, value in locals().items() if key != "service" and value is not None}
     return await service._invoke(
-        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields), mutating=True
+        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields),
+        mutating=True, requires_input_execution=True,
     )
 
 
@@ -2016,7 +2017,7 @@ class CiaoMcpService:
                 access = get_access_token()
                 if access is None or not self.registry.input_allowed(access.token):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
-            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+            if (requires_execution or (mutating and name != "schedule_draft")) and _SURFACE_VAR.get() == "mcp":
                 raise ControlPlaneError("execution_unverified", "Managed MCP mutations are not enabled.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")

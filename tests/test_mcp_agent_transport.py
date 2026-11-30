@@ -189,6 +189,13 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
                     assert "command" not in tool.inputSchema["properties"]
+                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    assert refused.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False)
+                    chat.mode = "plan"
+                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    assert refused.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    chat.mode = "auto"
                     result = await session.call_tool("schedule_draft", {"title": "Proposal"})
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]
