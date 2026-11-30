@@ -4,10 +4,12 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, userEvent, waitFor } from 'storybook/test'
 import ItemPeekHost from '../components/ItemPeekHost.vue'
 import { useItemPeekStore } from '../stores/itemPeek'
+import { useTaskStore } from '../stores/tasks'
+import type { Schedule } from '../lib/types'
 import { peekHost, peekView, settlePeek } from './taskPeekFixture'
 import {
   sheetAnswers, sheetBoard, sheetDetail, sheetDetailRoute, sheetDraft, sheetFailure,
-  sheetHeld, sheetJson, sheetList, sheetListRoute, seedSheetStore,
+  sheetHeld, sheetJson, sheetList, sheetListRoute, seedSheetStore, sheetWorkspace,
 } from './taskSheetsFixture'
 
 /**
@@ -78,6 +80,42 @@ export const TaskOpen: Story = {
     // Closing the overlay's own close ends the target, and the host unmounts it.
     await userEvent.click(dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
     await waitFor(() => expect(canvasElement.querySelector('[role="dialog"]')).toBeNull())
+  },
+}
+
+export const SavedAutomation: Story = {
+  render: () => h(peekView({
+    label: 'saved automation over a conversation',
+    component: peekHost(() => h(ItemPeekHost)),
+    seed: (pinia) => {
+      seedSheetStore(pinia)
+      const tasks = useTaskStore(pinia)
+      tasks.schedulesLoaded = true
+      tasks.schedules = [{
+        schedule_id: 'story-morning-brief', title: 'Morning briefing',
+        workspace: sheetWorkspace, prompt: 'Summarise the project.',
+        daily_time_utc: '08:30', timezone_name: 'UTC', frequency: 'daily',
+        enabled: true, archive_policy: 'manual', days_of_week: [], chat_id: 0,
+        web_project_id: 'sb-sheet-general', revision: 'story-r1',
+        created_at: '2026-01-01T00:00:00Z', last_triggered_on: '', thread_id: null,
+        context_label: 'General', interval_minutes: 0, day_of_month: null,
+        run_at_date: null, web_chat_id: null, model: '', provider: '',
+        next_run: null, last_expected_run: null, missed: false,
+      } as Schedule]
+      useItemPeekStore(pinia).openSchedule('story-morning-brief')
+    },
+    maxWidth: 640,
+  })),
+  play: async ({ canvasElement }) => {
+    const dialog = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Automation"]')
+      expect(found?.textContent).toContain('Morning briefing')
+      return found!
+    })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.textContent).toContain('Where it runs')
+    expect(dialog.textContent).toContain('Results')
+    await settlePeek(canvasElement)
   },
 }
 

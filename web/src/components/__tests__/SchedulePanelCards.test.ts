@@ -80,7 +80,7 @@ function card(wrapper: VueWrapper, name: string) {
 // keep reacting to key events fired by later tests.
 const mounted: VueWrapper[] = []
 
-async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
+async function mountPanel(schedule = makeSchedule(), peek = false): Promise<VueWrapper> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -105,6 +105,7 @@ async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
 
   const { default: SchedulePanel } = await import('../SchedulePanel.vue')
   const wrapper = mount(SchedulePanel, {
+    props: peek ? { peekTarget: { id: schedule.schedule_id, workspace: 'work' } } : {},
     global: { plugins: [router], stubs: { ModelSelector: ModelSelectorStub, PaneHeader: false } },
   })
   await flushPromises()
@@ -121,6 +122,74 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('uses the revision at edit start even after a refresh', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }))
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    useTaskStore().schedules = [makeSchedule({ revision: 'r2' })]
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ revision: 'r1' }))
+  })
+
+  it('edits a one-off date in the When card', async () => {
+    const wrapper = await mountPanel()
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('select').setValue('once')
+    await card(wrapper, 'When').find('input[type="date"]').setValue('2999-01-01')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ frequency: 'once', run_at_date: '2999-01-01' }))
+  })
+
+  it('keeps a conflicting draft and requires restarting the edit', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce({ status: 409 })
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(wrapper.text()).toContain('This automation changed')
+    expect(card(wrapper, 'When').find('.btn-primary').attributes('disabled')).toBeDefined()
+  })
+
+  it('refuses to close a dirty peek and does not switch workspaces for a foreign row', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    confirmMock.mockResolvedValueOnce(false)
+    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(useProjectStore().activeWorkspace).toBe('work')
+    useTaskStore().schedules = [makeSchedule({ workspace: 'other' })]
+    await flushPromises()
+    expect(wrapper.text()).toContain('unavailable in this workspace')
+    expect(useProjectStore().activeWorkspace).toBe('work')
+  })
+
+  it('moves delivery from a peek without switching the chat workspace', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1', model: '', provider: '' }), true)
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(makeSchedule({ workspace: 'personal', revision: 'r2' }))
+    await card(wrapper, 'Where it runs').find('.card-edit').trigger('click')
+    await card(wrapper, 'Where it runs').find('select').setValue('personal')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(projects.activeWorkspace).toBe('work')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(store.updateSchedule).toHaveBeenLastCalledWith('sched-1', expect.objectContaining({ workspace: 'personal', revision: 'r1' }), expect.any(Symbol))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(projects.activeWorkspace).toBe('work')
   })
 
   it('shows the schedule command in the read view', async () => {
@@ -589,6 +658,7 @@ describe('SchedulePanel property cards', () => {
   it('keeps Delete out of the header and behind the actions menu', async () => {
     const wrapper = await mountPanel()
     const store = useTaskStore()
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
     store.deleteSchedule = vi.fn(async () => {})
     const headerText = wrapper.findAll('.btn-small').map(b => b.text()).join(' ')
     expect(headerText).not.toContain('Delete')
@@ -602,7 +672,112 @@ describe('SchedulePanel property cards', () => {
     await flushPromises()
 
     expect(confirmMock).toHaveBeenCalledWith('Delete this automation? It will stop running.')
-    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1')
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(push).toHaveBeenCalledWith('/schedules')
+  })
+
+  it('deletes a clean peek and closes it without routing away', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    const del = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!
+    del.click()
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('does not delete a dirty peek when discard is refused', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    confirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('deletes a dirty peek only after discard is accepted', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(store.deleteSchedule).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('keeps a peek open while its deletion is in flight', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    let finish!: () => void
+    useTaskStore().deleteSchedule = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    finish()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('keeps a dirty peek on a stale delete and retries only after review', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
+    const store = useTaskStore()
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    let confirmDelete!: (answer: boolean) => void
+    confirmMock.mockImplementationOnce(() => new Promise(resolve => { confirmDelete = resolve }))
+    store.deleteSchedule = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
+      .mockResolvedValueOnce(undefined)
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    store.schedules = [makeSchedule({ revision: 'r2', daily_time_utc: '11:00' })]
+    confirmDelete(true)
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', 'r1')
+    expect(wrapper.text()).toContain('changed')
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(push).not.toHaveBeenCalled()
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenLastCalledWith('sched-1', 'r2')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
   })
 
   it('draws a chat loop with its own rows, no edit, run or pause controls, and one Stop', async () => {

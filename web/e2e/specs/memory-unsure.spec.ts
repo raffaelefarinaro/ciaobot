@@ -92,6 +92,65 @@ test.describe('Memory › Unsure', () => {
     await page.screenshot({ path: 'test-results/memory-unsure-desktop.png', fullPage: true })
   })
 
+  test('long synthetic Unsure list and detail scroll independently', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const items = Array.from({ length: 30 }, (_, n) => ({
+      ...FIRST, id: `synthetic-${n}`, title: `Synthetic question ${n}`,
+      reason: 'Synthetic explanation. '.repeat(250), checked: false,
+    }))
+    await answerList(page, items)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const list = page.locator('.mu .rq-list')
+    const detail = page.locator('.mu .rq-detail')
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    expect(await detail.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await list.hover()
+    await page.mouse.wheel(0, 300)
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect(await detail.evaluate(el => el.scrollTop)).toBe(0)
+    await detail.focus()
+    await page.keyboard.press('PageDown')
+    await expect.poll(() => detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('wide Unsure panes contain wheel overscroll; stacked Unsure permits page scrolling', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const items = Array.from({ length: 30 }, (_, n) => ({
+      ...FIRST, id: `boundary-${n}`, title: `Boundary question ${n}`,
+      reason: 'Synthetic explanation. '.repeat(250), checked: false,
+    }))
+    await answerList(page, items)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const wrap = page.locator('.mm-review-wrap')
+    await wrap.evaluate(el => {
+      el.style.position = 'relative'
+      const spacer = document.createElement('div')
+      Object.assign(spacer.style, { position: 'absolute', top: '2000px', height: '1px', width: '1px' })
+      el.appendChild(spacer)
+    })
+    for (const selector of ['.mu .rq-list', '.mu .rq-detail']) {
+      const pane = page.locator(selector)
+      for (const direction of [-1, 1]) {
+        await pane.hover()
+        await wrap.evaluate(el => { el.scrollTop = 100 })
+        await pane.evaluate((el, dir) => { el.scrollTop = dir < 0 ? 0 : el.scrollHeight }, direction)
+        await page.mouse.wheel(0, direction * 300)
+        await page.waitForTimeout(150)
+        expect(await wrap.evaluate(el => el.scrollTop), `${selector} direction ${direction}`).toBe(100)
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await expect.poll(() => page.locator('.mu .rq-list').evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('auto')
+    expect(await page.locator('.mu .rq-detail').evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('auto')
+    const list = page.locator('.mu .rq-list')
+    await list.hover()
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const before = await wrap.evaluate(el => el.scrollTop)
+    await page.mouse.wheel(0, 300)
+    await expect.poll(() => wrap.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  })
+
   test('A approves and moves on, D dismisses, Undo puts it back, and the arrows move', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     const state = await answerList(page)

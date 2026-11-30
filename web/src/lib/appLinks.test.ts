@@ -6,13 +6,15 @@ const push = vi.hoisted(() => vi.fn(async (_href: string) => undefined))
 const currentRoute = vi.hoisted(() => ({ value: { name: 'chat-detail' as string | undefined } }))
 vi.mock('../router', () => ({ router: { push, currentRoute } }))
 const openTask = vi.hoisted(() => vi.fn((_id: string) => undefined))
-vi.mock('../stores/itemPeek', () => ({ useItemPeekStore: () => ({ openTask }) }))
+const openSchedule = vi.hoisted(() => vi.fn((_id: string) => undefined))
+vi.mock('../stores/itemPeek', () => ({ useItemPeekStore: () => ({ openTask, openSchedule }) }))
 
 import {
   handleAppLinkClick,
   isAppRouteHref,
   parseChatHref,
   parseTaskHref,
+  parseScheduleHref,
 } from './appLinks'
 
 const ID = '0123456789abcdef0123456789abcdef'
@@ -56,10 +58,30 @@ afterEach(() => {
   document.body.innerHTML = ''
   push.mockClear()
   openTask.mockClear()
+  openSchedule.mockClear()
   currentRoute.value = { name: 'chat-detail' }
 })
 
 describe('isAppRouteHref', () => {
+  it('recognises exact saved schedule addresses', () => {
+    for (const id of ['sched-a1b2c3d4', 'alpha-daily-brief', 'loop-a1b2c3d4', 'a'.repeat(64)]) {
+      expect(parseScheduleHref(`/schedules/${id}`)).toBe(id)
+      expect(isAppRouteHref(`/schedules/${id}`)).toBe(true)
+    }
+    expect(parseScheduleHref('/schedules/system-memory-curation%40work')).toBe('system-memory-curation@work')
+    for (const id of ['a'.repeat(65), 'a%2fb', 'abc?x=1', 'abc#x']) {
+      expect(parseScheduleHref(`/schedules/${id}`)).toBeNull()
+    }
+  })
+  it('opens a schedule in the peek except on its own pages and modified clicks', async () => {
+    const a = anchor('/schedules/sched-abc')
+    expect(handleAppLinkClick(click(a, { ctrlKey: true }))).toBe(false)
+    expect(handleAppLinkClick(click(a))).toBe(true)
+    await vi.waitFor(() => expect(openSchedule).toHaveBeenCalledWith('sched-abc'))
+    currentRoute.value = { name: 'schedule-detail' }
+    expect(handleAppLinkClick(click(a))).toBe(true)
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/schedules/sched-abc'))
+  })
   it('knows every page an assistant may link to', () => {
     for (const href of PAGES) {
       expect(isAppRouteHref(href), href).toBe(true)
