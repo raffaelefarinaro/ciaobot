@@ -1613,6 +1613,60 @@ def bump_row_revision(row: dict) -> None:
     row[_REV_KEY] = _rev_value(row.get(_REV_KEY)) + 1
 
 
+class ScheduleDraftUnavailable(LookupError):
+    """A draft or its saved schedule is unavailable."""
+
+
+SCHEDULE_DRAFT_RETENTION = timedelta(days=7)
+SCHEDULE_DRAFT_MAX_PENDING = 24
+_DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
+_DRAFT_FIELDS = frozenset({
+    "title", "description", "prompt", "frequency", "daily_time", "timezone",
+    "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
+    "project_id", "provider", "model", "archive_policy",
+})
+
+
+def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    if set(fields) - _DRAFT_FIELDS:
+        raise ValueError("invalid draft fields")
+    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    result: dict[str, object] = {}
+    for key, value in fields.items():
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > limits.get(key, 128):
+                raise ValueError("draft field too long")
+            if any(
+                0xD800 <= ord(c) <= 0xDFFF or
+                (ord(c) < 32 and not (key in {"description", "prompt"} and c in "\n\t"))
+                or 0x7F <= ord(c) <= 0x9F
+                for c in value
+            ):
+                raise ValueError("invalid draft text")
+        elif key == "days_of_week" and isinstance(value, list):
+            if len(value) > 7 or any(not isinstance(x, str) or len(x) > 16 for x in value):
+                raise ValueError("invalid draft days")
+            value = list(value)
+        elif key not in {"day_of_month", "interval_minutes"} or type(value) is not int:
+            raise ValueError("invalid draft field")
+        result[key] = value
+    return result
+
+
+def _live_drafts(data: dict, now: datetime) -> dict:
+    drafts = data.get("schedule_drafts", {})
+    if not isinstance(drafts, dict):
+        raise ScheduleStoreCorrupt("invalid schedule drafts")
+    return {
+        key: value for key, value in drafts.items()
+        if isinstance(key, str) and _DRAFT_ID.fullmatch(key)
+        and isinstance(value, dict)
+        and (stamp := _parse_utc_stamp(value.get("stored_at"))) is not None
+        and now < stamp + SCHEDULE_DRAFT_RETENTION
+    }
+
+
 class ScheduleStore:
     """JSON-backed storage for user schedules plus packaged system schedules."""
 
@@ -1639,6 +1693,89 @@ class ScheduleStore:
         # goes through ``_txn`` so other processes are excluded as well.
         self._lock = root.rlock
         self._txn = root.hold
+
+    def create_draft(
+        self, *, source_chat_id: str, workspace: str, fields: Mapping[str, object],
+        now: datetime | None = None,
+    ) -> dict:
+        """Persist an inert proposal. The caller validates the live source and target."""
+        if not source_chat_id or not workspace or len(source_chat_id) > 128 or len(workspace) > 128:
+            raise ValueError("invalid draft binding")
+        cleaned = _draft_fields(fields)
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write()
+            drafts = _live_drafts(data, current)
+            if sum(d.get("state") == "draft" and d.get("workspace") == workspace
+                   for d in drafts.values()) >= SCHEDULE_DRAFT_MAX_PENDING:
+                raise ValueError("draft capacity reached")
+            draft_id = uuid.uuid4().hex
+            record = {"state": "draft", "draft_id": draft_id, "source_chat_id": source_chat_id,
+                      "workspace": workspace, "fields": cleaned, "stored_at": _utc_stamp(current)}
+            drafts[draft_id] = record
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return dict(record)
+
+    def get_draft(self, draft_id: str, *, now: datetime | None = None) -> dict:
+        """Read a retained proposal or receipt; callers must validate pending bindings."""
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        with self._lock:
+            data = self._load_for_write()
+            record = _live_drafts(data, now or datetime.now(UTC)).get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            if record.get("state") == "created":
+                if not any(isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id")
+                           for row in data.get("schedules", [])):
+                    raise ScheduleDraftUnavailable()
+            elif record.get("state") != "draft":
+                raise ScheduleDraftUnavailable()
+            return dict(record)
+
+    def commit_draft(
+        self, draft_id: str, *, prepare: Callable[[dict], ScheduleEntry],
+        now: datetime | None = None,
+    ) -> tuple[ScheduleEntry, bool]:
+        """Atomically commit once; prepare validates source/target and builds the row.
+
+        Call synchronously on the registry-owning event loop, without an await
+        between validation in prepare and this transaction. Replays never call
+        prepare; they return the saved row and False, even for a changed body.
+        The caller publishes change events only when the returned bool is True.
+        """
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write()
+            drafts = _live_drafts(data, current)
+            record = drafts.get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            rows = data.setdefault("schedules", [])
+            if record.get("state") == "created":
+                for row in rows:
+                    if isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id"):
+                        return self._entry_from_item(row), False
+                raise ScheduleDraftUnavailable()
+            if record.get("state") != "draft":
+                raise ScheduleDraftUnavailable()
+            entry = prepare(record.copy())
+            if entry.scope != "user" or is_owned_loop(entry) or any(
+                isinstance(row, dict) and row.get("schedule_id") == entry.schedule_id for row in rows
+            ):
+                raise ValueError("invalid schedule candidate")
+            self._finalize_entry(entry)
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            rows.append(row)
+            drafts[draft_id] = {"state": "created", "draft_id": draft_id,
+                                "schedule_id": entry.schedule_id, "stored_at": _utc_stamp(current)}
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return entry, True
 
     def list_entries(self, *, chat_id: int | None = None) -> list[ScheduleEntry]:
         with self._lock:
