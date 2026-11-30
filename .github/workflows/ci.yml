@@ -209,11 +209,21 @@ jobs:
         docker run --rm -i \
           -v "$PWD:/src:ro" \
           -v "$RUNNER_TEMP/smoke-out:/src-out" \
+          -v /etc/ssl/certs/ca-certificates.crt:/tmp/apt-bootstrap-ca.pem:ro \
           ubuntu:24.04 sh -es <<'EOS'
         set -eu
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update
-        apt-get install -y curl ca-certificates
+        # Bootstrap TLS in the minimal image without replacing Ubuntu's
+        # archive signing keys or writing to the mounted host CA bundle.
+        sources=/etc/apt/sources.list.d/ubuntu.sources
+        sed -i -E 's#^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/?$#URIs: https://azure.archive.ubuntu.com/ubuntu/#' "$sources"
+        test "$(grep -c '^URIs: https://azure\.archive\.ubuntu\.com/ubuntu/$' "$sources")" -eq 2
+        apt_setup() {
+          apt-get -o Acquire::https::CaInfo=/tmp/apt-bootstrap-ca.pem \
+            -o Acquire::https::Timeout=15 -o Acquire::Retries=2 "$@"
+        }
+        apt_setup -o APT::Update::Error-Mode=any update
+        apt_setup install -y curl ca-certificates
         useradd -m smoke
         su smoke -c 'sh /src/scripts/install.sh --wheel /src/dist/ciaobot-*.whl --no-service --workspace /home/smoke/ws'
         version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' /src/pyproject.toml)
