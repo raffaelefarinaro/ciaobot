@@ -1456,6 +1456,7 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
         "task_report",
         lambda cp, p: cp.task_report(p, task_id, outcome=outcome, summary=summary),
         mutating=True,
+        managed_write=True,
     )
 
 
