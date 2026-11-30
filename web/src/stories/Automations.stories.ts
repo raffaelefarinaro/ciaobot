@@ -297,7 +297,18 @@ export const NewSchedule: Story = {
     expect(canvas.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
   },
 }
+const scheduleModelRoute = {
+  method: 'GET' as const,
+  path: '/api/models?workspace=personal',
+  respond: () => json({
+    models: ['story-model'], default: '',
+    providers: [{ id: 'claude', label: 'Claude', short_label: 'Claude Code', capabilities: {} }],
+    provider_models: { claude: ['story-model'] },
+  }),
+}
+
 export const ProposedSchedule: Story = {
+  parameters: { fixture: { routes: [scheduleModelRoute] } },
   render: () => connectedRender({
     component: defineComponent({
       render: () => h(NewScheduleForm, {
@@ -321,7 +332,7 @@ export const ProposedSchedule: Story = {
   },
 }
 export const NewScheduleModelAndArchive: Story = {
-  parameters: { fixture: { routes: [{ method: 'GET', path: '/api/models?workspace=personal', respond: () => json({ models: ['story-model'], default: '', providers: [{ id: 'claude', label: 'Claude', short_label: 'Claude Code', capabilities: {} }], provider_models: { claude: ['story-model'] } }) }] } },
+  parameters: { fixture: { routes: [scheduleModelRoute] } },
   render: () => connectedRender({ component: NewScheduleForm, seed: (pinia) => {
     const projects = useProjectStore(pinia)
     projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces
