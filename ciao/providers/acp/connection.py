@@ -82,8 +82,19 @@ class StderrRing:
         self._max_bytes = max_bytes
         self._lines: deque[str] = deque()
         self._bytes = 0
+        self._secrets: set[str] = set()
+
+    def add_secret(self, secret: str) -> None:
+        if secret:
+            self._secrets.add(secret)
+
+    def sanitize(self, line: str) -> str:
+        for secret in self._secrets:
+            line = line.replace(secret, "[REDACTED]")
+        return line
 
     def feed(self, line: str) -> None:
+        line = self.sanitize(line)
         self._lines.append(line)
         self._bytes += len(line.encode("utf-8", "replace"))
         while self._lines and (len(self._lines) > self._max_lines or self._bytes > self._max_bytes):
@@ -514,6 +525,10 @@ class AcpConnection:
     def stderr_tail(self, lines: int = 20) -> str:
         return self._stderr.tail(lines)
 
+    def register_secret(self, secret: str) -> None:
+        """Redact the exact attachment bearer from subsequent adapter diagnostics."""
+        self._stderr.add_secret(secret)
+
     async def close(self) -> None:
         """Stop the agent and its whole tree; survives cancellation of the caller.
 
@@ -572,7 +587,7 @@ async def _drain_stderr(stream: asyncio.StreamReader, ring: StderrRing, agent_id
             return
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
         ring.feed(line)
-        log.debug("%s", redact_text(line))
+        log.debug("%s", redact_text(ring.sanitize(line)))
 
 
 def _signal_leader(process: asyncio.subprocess.Process, sig: int) -> None:

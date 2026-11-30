@@ -171,6 +171,10 @@ class _Session:
     expires_at: int
     audience: Literal["cli", "mcp"] = "cli"
     discovered: bool = False
+    execution_started: bool = False
+    execution_active: bool = False
+    foreground_verified: bool = False
+    unattended: bool = True
 
 
 AGENT_SESSION_AUTH_POLL_S = 0.25
@@ -193,6 +197,7 @@ class AgentSessionRegistry:
         workspace: str,
         provider: str,
         audience: Literal["cli", "mcp"] = "cli",
+        fresh: bool = False,
     ) -> tuple[str, AgentPrincipal]:
         if audience not in ("cli", "mcp"):
             raise ValueError("Invalid agent grant audience")
@@ -210,9 +215,9 @@ class AgentSessionRegistry:
                 self.revoke(token)
             existing_token = self._by_key.get(key)
             existing = self._by_token.get(existing_token or "")
-            if existing is not None and existing.expires_at > now:
+            if existing is not None and existing.expires_at > now and not fresh:
                 return existing.token, existing.principal
-            elif existing is not None:
+            elif existing is not None and existing.expires_at <= now:
                 self.revoke(existing.token)
             token = secrets.token_urlsafe(36)
             principal = AgentPrincipal(
@@ -324,6 +329,45 @@ class AgentSessionRegistry:
         with self._lock:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time()) and item.discovered)
+
+    def clear_discovery(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is None or item.audience != "mcp" or item.execution_started or item.expires_at <= int(time.time()):
+                return False
+            item.discovered = False
+            return True
+
+    def begin_execution(self, token: str, *, unattended: bool, foreground_verified: bool) -> bool:
+        """Open at most one window per grant; provenance must be host-attested."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (item is None or item.audience != "mcp" or item.expires_at <= int(time.time())
+                    or item.execution_started or not item.discovered):
+                return False
+            item.execution_started = item.execution_active = True
+            item.unattended = unattended
+            item.foreground_verified = foreground_verified
+            return True
+
+    def end_execution(self, token: str) -> None:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is not None:
+                item.execution_active = False
+
+    def mutation_allowed(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and item.foreground_verified and not item.unattended)
+
+    def input_allowed(self, token: str) -> bool:
+        """An input proposal needs an attended active grant, not foreground attestation."""
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and not item.unattended)
 
 
 # ── Module-level operation table ────────────────────────────────────────────
@@ -747,7 +791,8 @@ async def _op_request_input(
     operation never authorizes a separate action.
     """
     return await service._invoke(
-        "request_input", lambda cp, p: cp.request_input(p, question, fields)
+        "request_input", lambda cp, p: cp.request_input(p, question, fields),
+        requires_input_execution=True,
     )
 
 
@@ -780,7 +825,8 @@ async def _op_chat_needs_action(
     them and refuses with a static reason.
     """
     return await service._invoke(
-        "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {})
+        "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {}),
+        requires_execution=True,
     )
 
 
@@ -1710,6 +1756,15 @@ class CiaoMcpService:
         )
         return self.agent_url, token
 
+    def attachment_for_chat(self, chat: Any, project: Any) -> Any:
+        from ciao.models import ManagedMcpAttachment
+
+        token, principal = self.registry.issue(
+            chat_id=chat.chat_id, project_id=chat.project_id,
+            workspace=project.workspace, provider=chat.provider, audience="mcp", fresh=True,
+        )
+        return ManagedMcpAttachment(self.mcp_url, principal.token_id, token, self.registry)
+
     def usage(self, *, limit: int | None = None) -> dict[str, Any]:
         """Aggregate per-tool call counts from the telemetry log.
 
@@ -1928,6 +1983,8 @@ class CiaoMcpService:
         operation: Callable[[CiaoControlPlane, AgentPrincipal], Any],
         *,
         mutating: bool = False,
+        requires_execution: bool = False,
+        requires_input_execution: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1938,6 +1995,14 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
+            if requires_input_execution and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is None or not self.registry.input_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
+            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is None or not self.registry.mutation_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not verified.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             value = operation(self.control_plane, principal)
