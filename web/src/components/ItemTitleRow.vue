@@ -1,5 +1,5 @@
 <template>
-  <div class="item-title-row" :class="{ 'item-title-row--rail': rail }">
+  <div class="item-title-row" :class="{ 'item-title-row--rail': rail, 'item-title-row--always-close': alwaysClose }">
     <!-- The 18px stroke × in the header's shared .btn-icon box, so it reads as
          one of the header's icons and shares the title's vertical centre. -->
     <button
@@ -37,6 +37,7 @@ withDefaults(defineProps<{
   closeTitle?: string
   /** The title is a rail: the row takes the header's width. */
   rail?: boolean
+  alwaysClose?: boolean
 }>(), { rail: false })
 
 const emit = defineEmits<{ close: [] }>()
@@ -58,5 +59,6 @@ const emit = defineEmits<{ close: [] }>()
 .close-btn:hover { color: var(--fg); }
 @media (max-width: 767px) {
   .close-btn { display: none; }
+  .item-title-row--always-close .close-btn { display: inline-flex; }
 }
 </style>

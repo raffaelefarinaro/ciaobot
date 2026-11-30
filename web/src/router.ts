@@ -110,6 +110,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/automations/drafts/:draftId([0-9a-f]{32})',
+    name: 'schedule-draft',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/schedules/:scheduleId',
     name: 'schedule-detail',
     component: () => import('./components/ChatLayout.vue'),

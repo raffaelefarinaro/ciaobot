@@ -66,6 +66,7 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/chats/{chat_id}/prompt": "agents trigger prompts via ciao create-chat, not curl",
     "/api/chats/{chat_id}/compact": "browser Compact button beside the context meter; agents do not compact their own session",
     "/api/schedules": "agents create/edit schedules via the schedule_* MCP tools, not curl",
+    "/api/schedule-drafts/{draft_id}/create": "only a signed-in browser operator may commit a proposal",
     "/api/schedules/{schedule_id}": "agents edit schedules via the schedule_* MCP tools, not curl",
     "/api/status": "internal status PATCH",
     "/api/settings/keyboard": "user-owned keyboard preferences are managed through Settings",
@@ -118,6 +119,17 @@ def test_pwa_api_documents_all_explicit_app_routes() -> None:
     ]
 
     assert missing == []
+
+
+def test_managed_mcp_route_inventory_describes_denied_aliases() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
+    docs = (repo / "PWA_API.md").read_text(encoding="utf-8")
+    for path in ("/agent/mcp", "/agent/mcp/", "/agent/mcp/{path:path}"):
+        assert f'Route("{path}", ManagedMcpEndpoint())' in source
+        assert path in docs
+    assert "Other methods at the exact path are 405" in docs
+    assert "are 404, not aliases" in docs
 
 
 def test_state_changing_routes_have_agent_recipe_or_allowlist() -> None:

@@ -157,6 +157,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content. The forms and their actions stay in the main column. Keyboard shortcuts uses a single column.
+- A saved automation opened over chat uses the same detail cards, supporting
+  status, links and actions as its routed page, without its navigation rail.
+  The modal owns focus and leaves the conversation and composer in place. Its
+  own pane width controls the page grid; on a narrow phone it fills the viewport
+  and stacks status below the editor rather than squeezing or hiding it.
+  Discard confirmation sits above the sheet, and a revision conflict leaves
+  the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
 - On the engine host, Home’s **At a glance** shows a compact notice for recent engine errors. **Check errors** prepares an editable draft in the primary workspace with manual approval; keep the error text out of the rail and leave sending to the person.
 - Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
@@ -185,6 +192,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - The Memory Map draws the local vault and each shared brain on one free-form canvas. Category colors and local review rings keep their meaning; a distinct citation line joins the actual notes across sources. List names both endpoints of every displayed relationship and separates Settings registration and scan status from note links. Shared notes expose read-only metadata and no file actions.
 - The Map toolbar pairs the Graph/List switch and notes filter at the same height. The unchecked count remains a compact chip alongside the other figures. When the map surface narrows, including beside note details, the counts wrap below the controls within the shared page gutters.
 - **Keep consent explicit.** Selection alone never sends a turn or runs a command. A command offered for review still requires the user to run it. Shared content, care decision drafts and optional first tasks wait for explicit action. Distinguish hiding from ending, stopping from deleting, viewing from marking read, and linking a task from delegating it. Permission copy states the limits of the CLI's actual safeguards.
+- An automation draft is marked **Draft · no runs scheduled** and uses the ordinary creation editor. Opening or discarding it does not activate it; only Create does. A consumed draft links to its saved automation, and discarding local edits leaves the proposal reopenable.
 - Use **Discuss** for an unresolved conflict with no proposed approval. Give the button, keyboard shortcut and swipe the same meaning.
 - **Make recovery plain.** Explain what happened and what the person can do next. Preserve the route, draft and a usable focus target when a write fails; do not steal focus back after the person has moved elsewhere. Back and × take the same save path where both close an editor.
 - **Verify access.** Keep core workflows keyboard-operable, with visible focus and 44×44 CSS px touch targets. Honor zoom, font scale and reduced motion; state and progress stay legible when still. Use [browser QA](web/README.md#testing) for verification. Follow native conventions where clearer: Mac setup keeps the wordmark and form, without terminal instructions or the tour.

@@ -1,13 +1,12 @@
 """Agent control surface for Ciaobot's application control plane.
 
-The Ciaobot MCP adapter was removed in S6; every operation now runs as a
-``ciao <noun> <verb>`` command through the agent dispatcher
-(``ciao/agent_surface.py``). What remains here is the transport-free core the
-dispatcher needs: the operation table, the bearer-token registry, the
-``_invoke`` envelope/plan-mode gate, and telemetry for the agent control plane.
+The CLI and managed MCP transports share this operation table, bearer-token
+registry, ``_invoke`` envelope/plan-mode gate and control-plane telemetry.
 """
 
 from __future__ import annotations
+
+from pydantic import StrictInt
 
 import contextvars
 import functools
@@ -20,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -157,10 +156,14 @@ _SCHEDULE_CREATE_DEFAULTS: dict[str, Any] = {
 }
 
 
-#: Which agent surface produced the current tool call: ``"cli"`` since S6 —
-#: the MCP adapter is gone. Read by ``_record_tool_call`` so
+#: Which agent surface produced the current tool call. Read by ``_record_tool_call`` so
 #: ``mcp_tool_calls.jsonl`` keeps one schema.
 _SURFACE_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("ciao_agent_surface", default="cli")
+
+
+def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
+    """Keep the domain code, never exception messages or untrusted details."""
+    return {"code": code, "message": "Ciaobot could not complete the operation.", "retryable": retryable}
 
 
 @dataclass(slots=True)
@@ -168,6 +171,8 @@ class _Session:
     principal: AgentPrincipal
     token: str = field(repr=False)
     expires_at: int
+    audience: Literal["cli", "mcp"] = "cli"
+    discovered: bool = False
 
 
 AGENT_SESSION_AUTH_POLL_S = 0.25
@@ -179,7 +184,7 @@ class AgentSessionRegistry:
     def __init__(self, ttl_seconds: int = 12 * 60 * 60) -> None:
         self._ttl_seconds = max(60, int(ttl_seconds))
         self._by_token: dict[str, _Session] = {}
-        self._by_key: dict[tuple[str, str], str] = {}
+        self._by_key: dict[tuple[str, str, str], str] = {}
         self._lock = threading.RLock()
 
     def issue(
@@ -189,23 +194,27 @@ class AgentSessionRegistry:
         project_id: str,
         workspace: str,
         provider: str,
+        audience: Literal["cli", "mcp"] = "cli",
     ) -> tuple[str, AgentPrincipal]:
-        key = (chat_id, provider)
+        if audience not in ("cli", "mcp"):
+            raise ValueError("Invalid agent grant audience")
+        key = (chat_id, provider, audience)
         now = int(time.time())
         with self._lock:
+            # A chat's project/workspace scope applies across providers and
+            # audiences. Revoke incompatible grants before any reuse decision.
+            stale = [
+                token for token, item in self._by_token.items()
+                if item.principal.chat_id == chat_id
+                and (item.principal.project_id != project_id or item.principal.workspace != workspace)
+            ]
+            for token in stale:
+                self.revoke(token)
             existing_token = self._by_key.get(key)
             existing = self._by_token.get(existing_token or "")
             if existing is not None and existing.expires_at > now:
-                prior = existing.principal
-                # Reuse only when scope still matches. A moved project or
-                # corrected workspace must not keep minting stale-scoped tools.
-                if (
-                    prior.project_id == project_id
-                    and prior.workspace == workspace
-                ):
-                    return existing.token, existing.principal
-                # revoke() owns the _by_token/_by_key pairing; the lock is an
-                # RLock so re-entering it here is safe.
+                return existing.token, existing.principal
+            elif existing is not None:
                 self.revoke(existing.token)
             token = secrets.token_urlsafe(36)
             principal = AgentPrincipal(
@@ -219,6 +228,7 @@ class AgentSessionRegistry:
                 principal=principal,
                 token=token,
                 expires_at=now + self._ttl_seconds,
+                audience=audience,
             )
             self._by_token[token] = session
             self._by_key[key] = token
@@ -229,26 +239,26 @@ class AgentSessionRegistry:
         now = int(time.time())
         with self._lock:
             if provider:
-                token = self._by_key.get((chat_id, provider), "")
+                token = self._by_key.get((chat_id, provider, "cli"), "")
                 session = self._by_token.get(token)
             else:
                 session = next(
                     (item for item in self._by_token.values()
-                     if item.principal.chat_id == chat_id),
+                     if item.principal.chat_id == chat_id and item.audience == "cli"),
                     None,
                 )
             if session is None or session.expires_at <= now:
                 return None
             return session.principal
 
-    def principal_for_token(self, token: str) -> AgentPrincipal | None:
+    def principal_for_token(self, token: str, *, audience: Literal["cli", "mcp"] = "cli") -> AgentPrincipal | None:
         """The live managed principal for one bearer token, or None."""
         if not token:
             return None
         now = int(time.time())
         with self._lock:
             session = self._by_token.get(token)
-            if session is None or session.expires_at <= now:
+            if session is None or session.expires_at <= now or session.audience != audience:
                 return None
             return session.principal
 
@@ -257,7 +267,9 @@ class AgentSessionRegistry:
             doomed = [token for token, item in self._by_token.items() if item.principal.chat_id == chat_id]
             for token in doomed:
                 item = self._by_token.pop(token)
-                self._by_key.pop((item.principal.chat_id, item.principal.provider), None)
+                key = (item.principal.chat_id, item.principal.provider, item.audience)
+                if self._by_key.get(key) == token:
+                    self._by_key.pop(key, None)
             return len(doomed)
 
     def revoke(self, token: str) -> bool:
@@ -265,12 +277,12 @@ class AgentSessionRegistry:
             item = self._by_token.pop(token, None)
             if item is None:
                 return False
-            key = (item.principal.chat_id, item.principal.provider)
+            key = (item.principal.chat_id, item.principal.provider, item.audience)
             if self._by_key.get(key) == token:
                 self._by_key.pop(key, None)
             return True
 
-    async def verify_token(self, token: str) -> AccessToken | None:
+    async def verify_token(self, token: str, *, audience: Literal["cli", "mcp"] = "cli") -> AccessToken | None:
         now = int(time.time())
         with self._lock:
             item = self._by_token.get(token)
@@ -278,6 +290,8 @@ class AgentSessionRegistry:
                 return None
             if item.expires_at <= now:
                 self.revoke(token)
+                return None
+            if item.audience != audience:
                 return None
             return AccessToken(
                 token=token,
@@ -297,6 +311,19 @@ class AgentSessionRegistry:
                 "providers": sorted({item.principal.provider for item in active}),
                 "chats": sorted({item.principal.chat_id for item in active}),
             }
+
+    def mark_discovered(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is None or item.audience != "mcp" or item.expires_at <= int(time.time()):
+                return False
+            item.discovered = True
+            return True
+
+    def is_discovered(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time()) and item.discovered)
 
 
 # ── Module-level operation table ────────────────────────────────────────────
@@ -325,6 +352,7 @@ class Operation:
     annotations: ToolAnnotations
     description: str
     fn: Callable[..., Awaitable[dict[str, Any]]]
+    cli_exposed: bool = True
 
     def __post_init__(self) -> None:
         # Normalise module-level docstrings (4-space continuation indent) so
@@ -786,6 +814,30 @@ async def _op_schedules_list(service: CiaoMcpService) -> dict[str, Any]:
     return await service._invoke("schedules_list", lambda cp, p: cp.schedules_list(p))
 
 
+async def _op_schedule_draft(
+    service: CiaoMcpService, title: str | None = None, description: str | None = None,
+    prompt: str | None = None, frequency: str | None = None,
+    daily_time: str | None = None, timezone: str | None = None,
+    days_of_week: list[str] | None = None, day_of_month: StrictInt | None = None,
+    run_at_date: str | None = None, interval_minutes: StrictInt | None = None,
+    project_id: str | None = None, provider: str | None = None,
+    model: str | None = None, archive_policy: str | None = None,
+) -> dict[str, Any]:
+    """Offer an inactive editable schedule proposal to the person in this chat.
+
+    Omit unknown fields; no defaults are filled. An optional project_id must
+    name an existing project in this chat's workspace. Returns a stable draft
+    link: show it to the person. Opening or editing it schedules nothing; only
+    their explicit Create in the signed-in browser activates a schedule.
+    Requires a person-typed attended turn, not plan mode. Never use this to
+    execute a command or approve permissions.
+    """
+    fields = {key: value for key, value in locals().items() if key != "service" and value is not None}
+    return await service._invoke(
+        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields), mutating=True
+    )
+
+
 async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None = None,
                        daily_time: str | None = None, timezone: str | None = None,
                        frequency: str | None = None, interval_minutes: int | None = None,
@@ -797,6 +849,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
                        workspace: str | None = None, command: str | None = None,
                        schedule_id: str = "", revision: str | None = None) -> dict[str, Any]:
     """Preview, create, or update a Ciaobot schedule (recurring, one-off, or manual-only).
+
+    For incomplete or unconfirmed requests use schedule_draft instead; it
+    offers an inactive editable proposal for the person to review and create.
 
     action:
         "preview" — validate and compute next_run without saving. Call this
@@ -1533,6 +1588,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_stop", _DESTRUCTIVE, _op_chat_stop.__doc__ or "", _op_chat_stop),
     Operation("schedules_list", _READ, _op_schedules_list.__doc__ or "", _op_schedules_list),
     Operation("schedule", _WRITE, _op_schedule.__doc__ or "", _op_schedule),
+    Operation("schedule_draft", _WRITE, _op_schedule_draft.__doc__ or "", _op_schedule_draft, cli_exposed=False),
     Operation("schedule_action", _DESTRUCTIVE, _op_schedule_action.__doc__ or "", _op_schedule_action),
     Operation("loop_start", _WRITE, _op_loop_start.__doc__ or "", _op_loop_start),
     Operation("loop_list", _READ, _op_loop_list.__doc__ or "", _op_loop_list),
@@ -1600,13 +1656,16 @@ class CiaoMcpService:
         is byte-for-byte the schema the operation defines — the CLI surface
         and any future transport cannot drift apart.
         """
-        return Tool.from_function(
+        tool = Tool.from_function(
             operation.bind(self),
             name=operation.name,
             annotations=operation.annotations,
             description=operation.description,
             structured_output=True,
         )
+        if operation.name == "schedule_draft":
+            tool.parameters["additionalProperties"] = False
+        return tool
 
     def status(self) -> dict[str, Any]:
         """Status of Ciao's agent control plane, not external MCP servers."""
@@ -1624,6 +1683,10 @@ class CiaoMcpService:
     def agent_url(self) -> str:
         """Base URL of the agent CLI transport; the operation name is appended."""
         return f"http://127.0.0.1:{int(self.config.pwa_port)}/agent/v1/"
+
+    @property
+    def mcp_url(self) -> str:
+        return f"http://127.0.0.1:{int(self.config.pwa_port)}/agent/mcp"
 
     def credentials_for_chat(self, chat: Any, project: Any) -> tuple[str, str]:
         token, _principal = self.registry.issue(
@@ -1868,26 +1931,39 @@ class CiaoMcpService:
             if inspect.isawaitable(value):
                 value = await value
             if isinstance(value, dict):
+                if _SURFACE_VAR.get() == "mcp" and value.get("ok") is False:
+                    error = value.get("error")
+                    if isinstance(error, dict):
+                        return {"ok": False, "error": safe_mcp_error(
+                            str(error.get("code") or "internal_error"),
+                            error.get("retryable") is True,
+                        )}
+                    return {"ok": False, "error": safe_mcp_error("internal_error")}
                 return value
             return {"ok": True, "data": value}
         except ControlPlaneError as exc:
             status = "error"
             error_code = exc.code
-            self._last_error = str(exc)
-            return {"ok": False, "error": exc.payload()}
+            self._last_error = exc.code if _SURFACE_VAR.get() == "mcp" else str(exc)
+            error = safe_mcp_error(exc.code, exc.retryable) if _SURFACE_VAR.get() == "mcp" else exc.payload()
+            return {"ok": False, "error": error}
         except (ValueError, KeyError, LookupError) as exc:
             status = "error"
             error_code = "invalid_request"
-            self._last_error = str(exc)
+            self._last_error = error_code if _SURFACE_VAR.get() == "mcp" else str(exc)
             return {
                 "ok": False,
-                "error": {"code": error_code, "message": str(exc), "retryable": False},
+                "error": safe_mcp_error(error_code) if _SURFACE_VAR.get() == "mcp" else
+                    {"code": error_code, "message": str(exc), "retryable": False},
             }
         except Exception as exc:  # noqa: BLE001 - tool boundary must be fail-safe
             status = "error"
             error_code = "internal_error"
-            self._last_error = str(exc)
-            logger.exception("Ciaobot agent operation %s failed internally", name)
+            self._last_error = error_code if _SURFACE_VAR.get() == "mcp" else str(exc)
+            if _SURFACE_VAR.get() == "mcp":
+                logger.error("Ciaobot agent operation %s failed internally", name)
+            else:
+                logger.exception("Ciaobot agent operation %s failed internally", name)
             return {
                 "ok": False,
                 "error": {
