@@ -84,6 +84,40 @@ afterEach(() => {
 })
 
 describe('NeedsYouCard', () => {
+  it('submits a structured answer without continuing generically', async () => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Choose a route', fields: [
+        { id: 'route', label: 'Route', kind: 'single', required: true, choices: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }] },
+        { id: 'note', label: 'Note', kind: 'text', required: false },
+      ] },
+    } as ChatAction })
+    expect(card.text()).toContain('Choose a route')
+    await card.get('input[value="a"]').setValue()
+    await card.get('input[type="text"]').setValue('hello')
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { route: 'a', note: 'hello' } })
+    expect(card.text()).not.toContain('Continue the chat')
+  })
+
+  it('keeps multi-choice answers editable when submission conflicts', async () => {
+    apiPost.mockRejectedValueOnce({ status: 409, payload: { error: 'busy' } })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Select topics', fields: [
+        { id: 'topics', label: 'Topics', kind: 'multi', required: true, min: 1, max: 2, choices: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }] },
+      ] },
+    } as ChatAction })
+    await card.get('input[value="b"]').setValue()
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { topics: ['b'] } })
+    expect(card.get('[role="alert"]').text()).toContain('busy')
+    expect((card.get('input[value="b"]').element as HTMLInputElement).checked).toBe(true)
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeUndefined()
+  })
   it('shows the card copy and the generic controls for an open action', () => {
     const card = mountCard()
     const root = card.get('.needs-you-card')

@@ -387,7 +387,19 @@ export interface ChatPinState {
 }
 
 /** A needs-you kind the engine can raise on a chat. */
-export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit'
+export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input'
+
+export interface InputField {
+  id: string
+  label: string
+  kind: 'single' | 'multi' | 'text'
+  required: boolean
+  choices?: { id: string; label: string }[]
+  min?: number
+  max?: number
+}
+export interface InputRequest { question: string; fields: InputField[] }
+export type InputAnswers = Record<string, string | string[]>
 
 /** Where a needs-you action is in its life. */
 export type ChatActionState = 'open' | 'working' | 'waiting' | 'done' | 'failed'
@@ -405,6 +417,8 @@ export interface ChatAction {
   params: Record<string, string>
   error: string
   created_at: number
+  revision?: string
+  input?: InputRequest
 }
 
 /** The memory pass's step on an archived chat's postprocess record. */

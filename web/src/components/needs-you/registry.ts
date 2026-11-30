@@ -7,6 +7,7 @@ import CommandBody from './CommandBody.vue'
 import PermissionModeBody from './PermissionModeBody.vue'
 import SystemSettingBody from './SystemSettingBody.vue'
 import DeviceCodeBody from './DeviceCodeBody.vue'
+import RequestInputBody from './RequestInputBody.vue'
 
 /** One body per kind; each later child registers its own here. */
 export const NEEDS_YOU_BODIES: Partial<Record<ChatActionKind, Component>> = {
@@ -15,6 +16,7 @@ export const NEEDS_YOU_BODIES: Partial<Record<ChatActionKind, Component>> = {
   system_setting: SystemSettingBody,
   device_code: DeviceCodeBody,
   restart: RestartBody,
+  request_input: RequestInputBody,
 }
 
 /** `command` has no entry on purpose: it shows the default 'activity' icon. */
