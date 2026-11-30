@@ -20,7 +20,7 @@ export async function isolate(page: Page, id: string): Promise<void> {
 export const BOOTED = 'text=alpha first conversation'
 
 /** The chat composer; the readiness signal for a `/chat/...` route. */
-export const COMPOSER = 'textarea.chat-input'
+export const COMPOSER = '.chat-panel textarea.chat-input'
 
 /** Select a copy through the browser composer's visible Attach files action. */
 export async function attachComposerFile(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {

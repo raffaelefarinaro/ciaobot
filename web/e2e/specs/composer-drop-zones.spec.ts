@@ -103,6 +103,10 @@ test('Home uses the chat Attach menu and stages native paths without uploading u
   await installNativeBridge(page)
   await page.setViewportSize({ width: 390, height: 720 })
   const imports: unknown[] = []
+  await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+    chat_id: 'home-attachment-review', project_id: 'alpha-general', title: 'New Chat',
+    provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+  } }))
   await page.route('**/api/desktop-drop', route => {
     imports.push(route.request().postDataJSON())
     return route.fulfill({
@@ -137,7 +141,8 @@ test('Home uses the chat Attach menu and stages native paths without uploading u
   await page.getByRole('menuitem', { name: /Use in place/ }).click()
   await page.locator('#home-intake-prompt').fill('Review this folder')
   await composer.getByRole('button', { name: 'Send', exact: true }).click()
-  await expect(page.locator('.chat-panel').locator(COMPOSER)).toHaveValue('Review this folder')
+  await expect(page).toHaveURL(/\/chat\/home-attachment-review$/)
+  await expect(page.locator(COMPOSER)).toHaveValue('Review this folder')
   await expect(page.locator('.chat-panel .file-chip-tag')).toHaveText('in place')
   expect(imports).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
 })
