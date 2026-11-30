@@ -1,0 +1,441 @@
+"""Security invariants for the managed MCP transport."""
+
+import pytest
+import httpx
+import json
+import asyncio
+import logging
+from types import SimpleNamespace
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
+from contextlib import asynccontextmanager
+
+from ciao.mcp_server import AgentSessionRegistry, Operation, _READ
+from ciao.control_plane import CiaoControlPlane, ControlPlaneError
+from ciao.agent_surface import AgentDispatcher
+from mcp import types
+from ciao.web.app import create_app
+from tests.test_mcp_server import _service
+from tests.test_agent_surface import _task_service
+
+
+@pytest.mark.asyncio
+async def test_grant_audiences_are_independent_and_revocable() -> None:
+    registry = AgentSessionRegistry()
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    cli, _ = registry.issue(**scope)
+    mcp, _ = registry.issue(**scope, audience="mcp")
+
+    assert cli != mcp
+    assert registry.issue(**scope)[0] == cli
+    assert registry.issue(**scope, audience="mcp")[0] == mcp
+    assert await registry.verify_token(cli, audience="cli") is not None
+    assert await registry.verify_token(cli, audience="mcp") is None
+    assert await registry.verify_token(mcp, audience="cli") is None
+    assert await registry.verify_token(mcp, audience="mcp") is not None
+    assert registry.principal_for_token(mcp) is None
+    assert registry.principal_for_token(mcp, audience="mcp") is not None
+    assert registry.revoke(cli)
+    assert await registry.verify_token(mcp, audience="mcp") is not None
+    assert registry.revoke_chat("chat") == 1
+    assert await registry.verify_token(mcp, audience="mcp") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [{"project_id": "new-project"}, {"workspace": "new-workspace"}])
+@pytest.mark.parametrize("audience", ["cli", "mcp"])
+async def test_scope_change_invalidates_all_stale_chat_grants(changed, audience) -> None:
+    registry = AgentSessionRegistry()
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    cli, _ = registry.issue(**scope)
+    mcp, _ = registry.issue(**scope, audience="mcp")
+    other_provider, _ = registry.issue(**{**scope, "provider": "other"}, audience="mcp")
+    unrelated, _ = registry.issue(**{**scope, "chat_id": "other-chat"}, audience="mcp")
+    assert registry.mark_discovered(mcp)
+    assert registry.mark_discovered(other_provider)
+    replacement, _ = registry.issue(**{**scope, **changed}, audience=audience)
+    for token, grant_audience in ((cli, "cli"), (mcp, "mcp"), (other_provider, "mcp")):
+        assert await registry.verify_token(token, audience=grant_audience) is None
+        assert not registry.is_discovered(token)
+    assert await registry.verify_token(unrelated, audience="mcp") is not None
+    assert not registry.is_discovered(replacement)
+    compatible, _ = registry.issue(**{**scope, **changed}, audience="mcp" if audience == "cli" else "cli")
+    assert registry.issue(**{**scope, **changed}, audience=audience)[0] == replacement
+    assert registry.revoke(replacement)
+    assert await registry.verify_token(compatible, audience="mcp" if audience == "cli" else "cli") is not None
+
+
+@pytest.mark.asyncio
+async def test_expired_mcp_grant_cannot_reuse_discovery(monkeypatch) -> None:
+    now = [1000]
+    monkeypatch.setattr("ciao.mcp_server.time.time", lambda: now[0])
+    registry = AgentSessionRegistry(ttl_seconds=60)
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    old, _ = registry.issue(**scope, audience="mcp")
+    assert registry.mark_discovered(old)
+    now[0] += 61
+    new, _ = registry.issue(**scope, audience="mcp")
+    assert new != old
+    assert not registry.is_discovered(new)
+    assert registry.revoke_chat("chat") == 1
+
+
+@pytest.mark.asyncio
+async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    token, _ = service.registry.issue(
+        chat_id="chat", project_id="project", workspace="workspace",
+        provider="provider", audience="mcp",
+    )
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=transport, headers={"Authorization": f"Bearer {token}"},
+        ) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    listed = await session.list_tools()
+                    assert {tool.name for tool in listed.tools} == set(service.operation_table)
+                    for item in listed.tools:
+                        source = service.tool_for(service.operation_table[item.name])
+                        assert item.inputSchema == source.parameters
+                        assert item.description == source.description
+                        assert item.annotations == source.annotations
+                    result = await session.call_tool("context_get", {})
+                    assert result.structuredContent["data"]["workspace"] == "workspace"
+                    changed = await session.call_tool("memory_update", {
+                        "region": "memory", "action": "add", "entry": "sample"
+                    })
+                    assert changed.structuredContent["ok"] is True
+                    refused = await session.call_tool("project", {"action": "not-a-valid-action"})
+                    assert refused.structuredContent["error"]["code"] == "invalid_action"
+                    assert service.registry.is_discovered(token)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("vault_search", {"query": "x", "limit": "SECRET_SENTINEL"})
+                    assert "SECRET_SENTINEL" not in str(error.value)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("SECRET_UNKNOWN_TOOL", {})
+                    assert "SECRET_UNKNOWN_TOOL" not in str(error.value)
+            service.registry.revoke(token)
+            assert not service.registry.is_discovered(token)
+            response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert response.status_code == 401
+    rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
+    assert rows[-1]["surface"] == "mcp"
+    assert "SECRET_SENTINEL" not in json.dumps(rows)
+    assert "SECRET_SENTINEL" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    token, _ = service.registry.issue(**scope, audience="mcp")
+    cli, _ = service.registry.issue(**scope)
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+
+    class NeverRead(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise AssertionError("rejected request read its body")
+            yield b""
+
+    cases = [
+        (("10.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}"), ("x-forwarded-for", "10.0.0.1")]),
+        (("127.0.0.1", 1234), [("host", "localhost:18443"), ("authorization", f"Bearer {token}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("origin", "null"), ("authorization", f"Bearer {token}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}"), ("authorization", f"Bearer {token}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("cookie", "ciao_session=anything")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {cli}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}"), ("content-length", "1048577")]),
+    ]
+    async with app.router.lifespan_context(app):
+        for peer, headers in cases:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=peer)) as client:
+                response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
+                assert response.status_code in (400, 401, 403, 413)
+
+
+@pytest.mark.asyncio
+async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    token, _ = service.registry.issue(
+        chat_id="chat", project_id="project", workspace="workspace",
+        provider="provider", audience="mcp",
+    )
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 5))) as client:
+            body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+            exact = body + b" " * (1_048_576 - len(body))
+            assert (await client.post(service.mcp_url, headers=headers, content=exact)).status_code == 200
+            assert (await client.post(service.mcp_url, headers=headers, content=exact + b" ")).status_code == 413
+            async def chunks():
+                yield exact
+                yield b" "
+            assert (await client.post(service.mcp_url, headers=headers, content=chunks())).status_code == 413
+            assert (await client.post(service.mcp_url, headers=headers, content=b"{")).status_code == 400
+            assert (await client.post(service.mcp_url, headers=headers, content=b"[" * 2000 + b"]" * 2000)).status_code == 400
+            invalid = await client.post(service.mcp_url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": 42, "arguments": "SECRET_PROTOCOL_SENTINEL"},
+            })
+            assert invalid.json()["error"]["code"] == types.INVALID_PARAMS
+            assert "SECRET_PROTOCOL_SENTINEL" not in invalid.text
+            invalid_frame = await client.post(service.mcp_url, headers=headers, json={
+                "jsonrpc": "2.0", "id": {"SECRET_FRAME_SENTINEL": 1}, "method": "ping",
+            })
+            assert "SECRET_FRAME_SENTINEL" not in invalid_frame.text
+            notification = await client.post(service.mcp_url, headers=headers, json={
+                "jsonrpc": "2.0", "method": "notifications/initialized",
+                "params": {"secret": "SECRET_NOTIFICATION_SENTINEL"},
+            })
+            assert notification.status_code == 400
+            assert "SECRET_PROTOCOL_SENTINEL" not in caplog.text
+            assert "SECRET_FRAME_SENTINEL" not in caplog.text
+            assert "SECRET_NOTIFICATION_SENTINEL" not in caplog.text
+            assert token not in caplog.text
+            assert (await client.get(service.mcp_url, headers=headers)).status_code == 405
+            assert (await client.delete(service.mcp_url, headers=headers)).status_code == 405
+            assert (await client.post(service.mcp_url + "/", headers=headers)).status_code == 404
+            assert (await client.get(service.mcp_url + "/other", headers=headers)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_revoke_after_admission_before_dispatch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, control_plane = _service(tmp_path)
+    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                      provider="provider", audience="mcp")
+    verify = service.registry.verify_token
+    async def revoke_after_verify(value, *, audience="cli"):
+        result = await verify(value, audience=audience)
+        service.registry.revoke(value)
+        return result
+    monkeypatch.setattr(service.registry, "verify_token", revoke_after_verify)
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "memory_update", "arguments": {"region": "memory", "action": "add", "entry": "x"}
+    }}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
+            response = await client.post(service.mcp_url, headers=headers, json=body)
+    assert response.json()["error"]["message"] == "Tool request rejected."
+    assert not getattr(control_plane, "memory_updates", [])
+
+
+@pytest.mark.asyncio
+async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                      provider="provider", audience="mcp")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+
+    async def broken_send_app(scope, receive, send):
+        async def broken_send(message):
+            if message["type"] == "http.response.body":
+                raise RuntimeError("disconnected")
+            await send(message)
+        await app(scope, receive, broken_send)
+
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=broken_send_app, client=("127.0.0.1", 1))) as client:
+            with pytest.raises(Exception):
+                await client.post(service.mcp_url, headers=headers, json=body)
+    assert not service.registry.is_discovered(token)
+
+
+@pytest.mark.asyncio
+async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+
+    async def sensitive(service, text: str, kind: str) -> dict[str, object]:
+        if kind == "outside":
+            raise ControlPlaneError("invalid_action", text)
+        def fail(cp, principal):
+            if kind == "domain":
+                raise ControlPlaneError("invalid_action", text)
+            raise ValueError(text)
+        return await service._invoke("sensitive", fail)
+
+    service.operation_table["sensitive"] = Operation("sensitive", _READ, "Test", sensitive)
+    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                      provider="provider", audience="mcp")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    for kind, code in (("domain", "invalid_action"), ("value", "invalid_request"),
+                                       ("outside", "invalid_action")):
+                        result = await session.call_tool("sensitive", {"text": "SENSITIVE_DOMAIN_SENTINEL", "kind": kind})
+                        assert result.structuredContent["error"]["code"] == code
+                        assert result.isError is True
+                        assert "SENSITIVE_DOMAIN_SENTINEL" not in str(result)
+    server_logs = "\n".join(record.getMessage() for record in caplog.records
+                            if not record.name.startswith("mcp.client"))
+    assert "SENSITIVE_DOMAIN_SENTINEL" not in server_logs
+    assert token not in server_logs
+    assert "SENSITIVE_DOMAIN_SENTINEL" not in service._last_error
+    assert "SENSITIVE_DOMAIN_SENTINEL" not in service._telemetry_path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, control_plane = _service(tmp_path)
+    async def broken_callback(service, count: int) -> dict[str, object]:
+        if count == 2:
+            from pydantic import TypeAdapter
+            TypeAdapter(int).validate_python("CALLBACK_VALIDATION_SENTINEL")
+        raise RuntimeError("CALLBACK_SECRET_SENTINEL")
+    service.operation_table["broken_callback"] = Operation("broken_callback", _READ, "Test", broken_callback)
+    control_plane.memory_learn = CiaoControlPlane.memory_learn.__get__(control_plane)
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    cli, _ = service.registry.issue(**scope)
+    token, _ = service.registry.issue(**scope, audience="mcp")
+    status, cli_result = await AgentDispatcher(service).dispatch(cli, "memory_learn", {"text": "example"})
+    assert status == 422 and cli_result["error"]["code"] == "learnings_retired"
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    result = await session.call_tool("memory_learn", {"text": "example"})
+                    assert result.isError
+                    assert result.structuredContent["error"]["code"] == cli_result["error"]["code"]
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
+                    assert error.value.error.code == types.INVALID_PARAMS
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 1})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_SECRET_SENTINEL" not in str(error.value)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 2})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_VALIDATION_SENTINEL" not in str(error.value)
+                    original = service.tool_for
+                    def fail_tool(operation):
+                        if operation.name == "memory_status":
+                            raise RuntimeError("SCHEMA_ERROR_SENTINEL")
+                        return original(operation)
+                    monkeypatch.setattr(service, "tool_for", fail_tool)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("memory_status", {})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "SCHEMA_ERROR_SENTINEL" not in str(error.value)
+    rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
+    callback_rows = [row for row in rows if row["tool"] == "broken_callback"]
+    assert [row["error_code"] for row in callback_rows] == ["invalid_request", "internal_error", "internal_error"]
+    assert "CALLBACK_SECRET_SENTINEL" not in caplog.text
+    assert "INVALID_ARGUMENT_SENTINEL" not in caplog.text
+    assert "CALLBACK_VALIDATION_SENTINEL" not in caplog.text
+    assert "CALLBACK_SECRET_SENTINEL" not in json.dumps(rows)
+    cli_status, cli_error = await AgentDispatcher(service).dispatch(cli, "broken_callback", {"count": 1})
+    assert cli_status == 400 and cli_error["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, control_plane = _service(tmp_path, mode="plan")
+
+    async def synthetic(service) -> dict[str, object]:
+        return await service._invoke("mcp_only", lambda cp, p: {"ok": True, "data": p.workspace})
+
+    service.operation_table["mcp_only"] = Operation(
+        "mcp_only", _READ, "MCP only", synthetic, cli_exposed=False
+    )
+    service.tool_for(service.operation_table["mcp_only"])
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    tokens = [
+        service.registry.issue(chat_id=workspace, project_id="project", workspace=workspace,
+                               provider="provider", audience="mcp")[0]
+        for workspace in ("alpha", "beta")
+    ]
+    cli = service.registry.issue(chat_id="alpha", project_id="project", workspace="alpha", provider="provider")[0]
+
+    async def run(token, workspace):
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    assert "mcp_only" in {item.name for item in (await session.list_tools()).tools}
+                    result = await session.call_tool("mcp_only", {})
+                    assert result.structuredContent == {"ok": True, "data": workspace}
+                    blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "x"})
+                    assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
+    async with app.router.lifespan_context(app):
+        await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
+            from ciao.agent_surface import AgentDispatcher
+            assert "mcp_only" not in AgentDispatcher(service).operations()
+            response = await http.post(service.agent_url + "mcp_only", headers={"Authorization": f"Bearer {cli}"}, json={})
+            assert response.status_code == 404
+    assert not getattr(control_plane, "memory_updates", [])
+    rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
+    assert len(rows) == 4
+    assert {r["chat_id"] for r in rows} == {"alpha", "beta"}
+    assert all(r["surface"] == "mcp" for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service = _task_service(tmp_path)
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+
+    @asynccontextmanager
+    async def connect(workspace):
+        token, _ = service.registry.issue(
+            chat_id=workspace, project_id="project", workspace=workspace,
+            provider="provider", audience="mcp",
+        )
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+        async with httpx.AsyncClient(
+            transport=transport, headers={"Authorization": f"Bearer {token}"}
+        ) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    yield session
+
+    async with app.router.lifespan_context(app):
+        async with connect("personal") as personal, connect("work") as work:
+            created = await personal.call_tool("task_create", {"title": "Example task"})
+            assert not created.isError
+            task_id = created.structuredContent["data"]["id"]
+            denied = await work.call_tool("task_get", {"task_id": task_id})
+            assert denied.isError
+            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            own_task = await personal.call_tool("task_get", {"task_id": task_id})
+            assert own_task.structuredContent["data"]["title"] == "Example task"
