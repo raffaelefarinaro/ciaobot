@@ -1806,3 +1806,18 @@ moment it is exposed.
 
 See `README.md` "Project naming convention" for folder layout, frontmatter, and the auto-created `General` project.
 Onboarding mutations return the full receipt. Revisions are global: a successful change increments once; repeating the current step at the current revision is a no-write success; any other stale mutation returns `409 onboarding_revision_conflict`. Completed targets replay successfully even with an old revision; exempt targets remain closed. Errors use `{error, code}` (`400 invalid_onboarding_request`, `404 onboarding_target_not_found`, `409 onboarding_target_closed` / `onboarding_finish_required`, `503 onboarding_not_initialized`, `500 onboarding_state_unavailable`). Completion records journey progress only: it does not verify provider connection, model readiness, backup or folder state. Deferred provider setup does not block it.
+# Schedule drafts
+
+- `GET /api/schedule-drafts/{draft_id}` returns the inactive draft's workspace
+  and fields, or a created receipt with its `/schedules/{id}` href. Unavailable
+  or expired drafts return 404. Responses are `Cache-Control: no-store`.
+  A pending draft is unavailable if its source chat leaves its original project,
+  even when both projects belong to the same workspace; older records without a
+  source project also fail closed.
+- `POST /api/schedule-drafts/{draft_id}/create` accepts the ordinary browser
+  schedule-create body and explicitly commits the proposal. It returns
+  `{schedule, href}`; retries return the original schedule, regardless of the
+  submitted body. Only a signed-in browser operator can commit; opening or
+  dismissing a draft does not create or dispatch a schedule.
+  Wall-clock cadences require a timezone; manual and interval drafts may omit it
+  and use the ordinary scheduler's timezone default.
