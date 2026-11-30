@@ -204,6 +204,8 @@ class FakeAgent:
             await self.managed_mcp_call(discover=True)
         if self.scenario.get("load_error"):
             raise acp.RequestError(-32002, str(self.scenario["load_error"]))
+        if self.scenario.get("load_hang"):
+            await asyncio.Event().wait()
         for update in self.scenario.get("load_replay", []):
             await self._send_update(session_id, update)
         return LoadSessionResponse.model_validate({"configOptions": self.scenario.get("config_options", [])})

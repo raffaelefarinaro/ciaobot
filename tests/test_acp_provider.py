@@ -140,19 +140,65 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
 
 @pytest.mark.asyncio
 async def test_managed_candidate_missing_discovery_never_prompts(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.01)
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
                                       provider="fake", audience="mcp")
+    other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    assert registry.mark_discovered(other)
     service = ProviderService(config)  # type: ignore[arg-type]
     events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
         "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
     assert isinstance(events[-1], ResultEvent) and events[-1].is_error
     assert _count(calls, "session/prompt") == 0
     assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(other, audience="mcp") is not None
+    assert registry.is_discovered(other)
+    assert "phase=discovery" in caplog.text
+    assert "connection_alive=true" in caplog.text
+    assert token not in caplog.text
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scenario", "outcome"), [
+    ({"load_hang": True}, "timeout"),
+    ({"load_error": "secret-error-detail"}, "error"),
+])
+async def test_managed_load_timeout_has_distinct_sanitized_phase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    scenario: dict[str, Any], outcome: str,
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.2)
+    config, calls = _install(monkeypatch, tmp_path,
+                             initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+                             **scenario)
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    assert registry.mark_discovered(other)
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    assert _count(calls, "session/load") == 1
+    assert _count(calls, "session/prompt") == 0
+    assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(other, audience="mcp") is not None
+    assert registry.is_discovered(other)
+    assert "phase=session_load" in caplog.text
+    assert f"outcome={outcome}" in caplog.text
+    assert "connection_alive=true" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert token not in caplog.text and other not in caplog.text
+    assert "private-session" not in caplog.text and str(tmp_path) not in caplog.text
+    assert "secret-error-detail" not in caplog.text
     await service.disconnect()
 
 
