@@ -195,7 +195,10 @@ test.describe('sidebar shell navigation', () => {
         expect(await page.locator('.sidebar').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
         expect(await context.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
         if (path.includes('settings')) {
+          // Help and resources follow the workspace links in the Settings index.
+          await expect(context.locator('.settings-nav-list a').last()).toBeInViewport()
           const last = context.locator('.settings-nav-item').last()
+          await last.scrollIntoViewIfNeeded()
           await expect(last).toBeInViewport()
           const href = await last.getAttribute('href')
           await last.click()
