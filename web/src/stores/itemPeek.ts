@@ -6,7 +6,7 @@ import { useProjectStore } from './projects'
  * What a peek shows. A union, so a later kind (a schedule, a chat) adds a member
  * and its own surface, not a second overlay.
  */
-export type PeekTarget = { kind: 'task' | 'schedule'; id: string; workspace: string }
+export type PeekTarget = { kind: 'task' | 'schedule' | 'schedule-draft'; id: string; workspace: string }
 
 /**
  * The target a link opened over the current view.
@@ -51,6 +51,7 @@ export const useItemPeekStore = defineStore('itemPeek', () => {
 
   function openTask(id: string) { return open('task', id) }
   function openSchedule(id: string) { return open('schedule', id) }
+  function openScheduleDraft(id: string) { return open('schedule-draft', id) }
   function close(): void {
     target.value = null
   }
@@ -66,6 +67,7 @@ export const useItemPeekStore = defineStore('itemPeek', () => {
     isOpen,
     openTask,
     openSchedule,
+    openScheduleDraft,
     setCloseGuard,
     close,
   }

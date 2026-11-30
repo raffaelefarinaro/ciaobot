@@ -74,6 +74,28 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/chats/{chat_id}/actions/{action_id}/dismiss` | "Not now" on a needs-you card. Removes the card, cancels any sign-in attempt, and remembers its key so later turns do not re-raise it. `{actions}` with the remaining list; 404 unknown chat; 409 `chat_action_conflict` for a stale id. Browser-only |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/continue` | Continue on a `done` needs-you card. Wakes the chat once (origin `chat_action`) and removes the card. `{actions, delivery}` with `delivery` one of `queued`, `deferred` or `started`; 400 `{"error":"invalid_state","action":...}` unless the card is `done`; 404 and 409 as above. Browser-only |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/answer` | Submit a `request_input` answer. Requires a signed session and matching `Origin` header; an agent bearer alone is not sufficient. Body is a closed JSON object `{revision: string, answers: object}`, at most 32 KiB. Returns `{status:"submitted", action_id, revision}` without answer values. Answer content is delivered in the ordinary provider conversation and may appear in its user echo and chat history; it is not kept in action snapshots or receipts. 400 for an invalid body or answer; 403 for a missing or invalid Origin; 404 unknown chat; 409 stale, replaced or temporarily busy request; 413 body too large. Browser-only; an answer supplies information, not consent to another action. |
+
+For a scoped `provider_settings` action, the immutable action id is its revision.
+CLI `/start` accepts exactly `{"step":"authorize_launch"}`, requires a signed
+host-browser session, returns the unchanged action, and never launches a process.
+A non-host request gets 403 `not_on_host`; stale scope gets 409. Hosted settings
+never use `/start`. `/continue` on the open card atomically consumes it and
+requests a read-only connection check in the originating chat; it does not assert
+authentication succeeded. It starts directly rather than queuing or deferring;
+a busy chat or pending retry returns 409. A definite pre-admission failure keeps
+the card retryable; an ambiguous admission consumes it to prevent a duplicate.
+`/dismiss` cancels the pending request, not terminal
+input that has already been delivered.
+
+The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
+in the signed-in browser's normal action snapshot. Its MCP proposal requires an
+active attended execution window. Successful turn completion retains the scoped
+card after grant retirement; failed or stopped turns clear it. The browser edits locally and
+copies plain text with an attachment filename checklist; no file is copied and no
+provider draft is created. `/start` is refused. `/continue` consumes the open
+action once and starts a fixed unsent-status turn, without draft content; busy or
+stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
+edited text or sends mail.
 | POST | `/api/chats/{chat_id}/prompt` | Send a prompt to start a background turn in the chat. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |
@@ -1806,3 +1828,18 @@ moment it is exposed.
 
 See `README.md` "Project naming convention" for folder layout, frontmatter, and the auto-created `General` project.
 Onboarding mutations return the full receipt. Revisions are global: a successful change increments once; repeating the current step at the current revision is a no-write success; any other stale mutation returns `409 onboarding_revision_conflict`. Completed targets replay successfully even with an old revision; exempt targets remain closed. Errors use `{error, code}` (`400 invalid_onboarding_request`, `404 onboarding_target_not_found`, `409 onboarding_target_closed` / `onboarding_finish_required`, `503 onboarding_not_initialized`, `500 onboarding_state_unavailable`). Completion records journey progress only: it does not verify provider connection, model readiness, backup or folder state. Deferred provider setup does not block it.
+# Schedule drafts
+
+- `GET /api/schedule-drafts/{draft_id}` returns the inactive draft's workspace
+  and fields, or a created receipt with its `/schedules/{id}` href. Unavailable
+  or expired drafts return 404. Responses are `Cache-Control: no-store`.
+  A pending draft is unavailable if its source chat leaves its original project,
+  even when both projects belong to the same workspace; older records without a
+  source project also fail closed.
+- `POST /api/schedule-drafts/{draft_id}/create` accepts the ordinary browser
+  schedule-create body and explicitly commits the proposal. It returns
+  `{schedule, href}`; retries return the original schedule, regardless of the
+  submitted body. Only a signed-in browser operator can commit; opening or
+  dismissing a draft does not create or dispatch a schedule.
+  Wall-clock cadences require a timezone; manual and interval drafts may omit it
+  and use the ordinary scheduler's timezone default.

@@ -297,8 +297,42 @@ export const NewSchedule: Story = {
     expect(canvas.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
   },
 }
+const scheduleModelRoute = {
+  method: 'GET' as const,
+  path: '/api/models?workspace=personal',
+  respond: () => json({
+    models: ['story-model'], default: '',
+    providers: [{ id: 'claude', label: 'Claude', short_label: 'Claude Code', capabilities: {} }],
+    provider_models: { claude: ['story-model'] },
+  }),
+}
+
+export const ProposedSchedule: Story = {
+  parameters: { fixture: { routes: [scheduleModelRoute] } },
+  render: () => connectedRender({
+    component: defineComponent({
+      render: () => h(NewScheduleForm, {
+        draft: { draftId: '0123456789abcdef0123456789abcdef', workspace: 'personal', fields: {
+          title: 'Weekly launch check', prompt: 'Review launch readiness and summarise open risks.',
+          frequency: 'weekly', daily_time: '09:00', timezone: 'Europe/Zurich', days_of_week: ['mon'],
+          project_id: 'story-project',
+        } },
+      }),
+    }),
+    seed: pinia => {
+      const projects = useProjectStore(pinia)
+      projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces
+      projects.workspaceRegistryStatus = 'ready'
+      projects.projects = [{ project_id: 'story-project', name: 'General', workspace: 'personal', is_auto: true }] as typeof projects.projects
+    },
+  }),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Draft · no runs scheduled')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Create automation' })).toBeDisabled()
+  },
+}
 export const NewScheduleModelAndArchive: Story = {
-  parameters: { fixture: { routes: [{ method: 'GET', path: '/api/models?workspace=personal', respond: () => json({ models: ['story-model'], default: '', providers: [{ id: 'claude', label: 'Claude', short_label: 'Claude Code', capabilities: {} }], provider_models: { claude: ['story-model'] } }) }] } },
+  parameters: { fixture: { routes: [scheduleModelRoute] } },
   render: () => connectedRender({ component: NewScheduleForm, seed: (pinia) => {
     const projects = useProjectStore(pinia)
     projects.workspaces = [{ name: 'personal' }] as typeof projects.workspaces

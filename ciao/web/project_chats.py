@@ -6629,6 +6629,7 @@ class ProjectChatManager:
             shared_brain_block=shared_block,
             permission_mode=chat.mode,
             core=self._core_for_chat(chat),
+            managed_mcp=self._managed_mcp_candidate,
         )
         if capsule:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
@@ -6642,6 +6643,9 @@ class ProjectChatManager:
         # Non-ACP drivers still send the core as a system prompt; C2b/D2 delete this condition.
         if descriptor is None or not descriptor.acp_spec_path:
             return ""
+        if self._managed_mcp_candidate:
+            from ciao.core_prompt import managed_mcp_core
+            return managed_mcp_core()
         return unified_core()
 
     def _needs_stable_context(self, chat: ChatInfo) -> bool:
@@ -6694,6 +6698,7 @@ class ProjectChatManager:
             linked_repo_line=repo_line,
             shared_brain_block=shared_block,
             core=self._core_for_chat(chat),
+            managed_mcp=self._managed_mcp_candidate,
         )
         if not capsule:
             return ""
@@ -7314,12 +7319,6 @@ class ProjectChatManager:
                     chat.chat_id, managed_mcp.generation, success=success
                 ),
             )
-            if not compact:
-                full_prompt = (
-                    "Use the attached ciaobot MCP tools for Ciaobot operations; "
-                    "the ciao CLI agent credentials are not available in this candidate.\n\n"
-                    + full_prompt
-                )
         elif service is not None and project is not None and not self._managed_mcp_candidate:
             # Every chat is CLI since S6: the token+URL reach the foreground
             # shell so ``ciao <noun> <verb>`` can call the control plane.

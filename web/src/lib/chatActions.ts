@@ -7,9 +7,10 @@
  */
 import { isBridgeMode, PERMISSION_MODE_COPY } from './permissionModes'
 import type { ChatAction, ChatActionKind, ChatActionState } from './types'
+import { cloneMailDraft, isMailDraft } from './mailDraftHandoff'
 
 export const CHAT_ACTION_KINDS: readonly ChatActionKind[] = [
-  'command', 'permission_mode', 'device_code', 'system_setting', 'restart', 'limit', 'request_input',
+  'command', 'permission_mode', 'device_code', 'system_setting', 'restart', 'limit', 'request_input', 'provider_settings', 'mail_draft_handoff',
 ]
 
 export const CHAT_ACTION_STATES: readonly ChatActionState[] = ['open', 'working', 'waiting', 'done', 'failed']
@@ -30,6 +31,13 @@ export function isChatAction(value: unknown): value is ChatAction {
   if (v.origin !== 'engine' && v.origin !== 'agent') return false
   if (typeof v.params !== 'object' || v.params === null || Array.isArray(v.params)) return false
   if (!Object.values(v.params as Record<string, unknown>).every(x => typeof x === 'string')) return false
+  if (v.kind === 'provider_settings') {
+    const p = v.params as Record<string, string>
+    if (!['cli_mcp', 'claude_hosted_connectors'].includes(p.destination) ||
+        !['claude', 'codex', 'opencode'].includes(p.provider) || !p.workspace ||
+        (p.destination === 'claude_hosted_connectors' && p.provider !== 'claude')) return false
+  }
+  if (v.kind === 'mail_draft_handoff' && (typeof v.revision !== 'string' || !v.revision || !isMailDraft(v.draft))) return false
   if (v.kind === 'request_input') {
     if (typeof v.revision !== 'string' || !v.revision || !v.input || typeof v.input !== 'object') return false
     const input = v.input as Record<string, unknown>
@@ -48,7 +56,7 @@ export function isChatAction(value: unknown): value is ChatAction {
 
 export function normalizeChatActions(value: unknown): ChatAction[] {
   return Array.isArray(value)
-    ? value.filter(isChatAction).map(a => ({ ...a, params: { ...a.params } }))
+    ? value.filter(isChatAction).map(a => ({ ...a, params: { ...a.params }, ...(a.draft ? { draft: cloneMailDraft(a.draft) } : {}) }))
     : []
 }
 
@@ -239,6 +247,12 @@ function systemSettingCopy(action: ChatAction): ActionCopy {
 /** The card copy for an action, or null for a kind with no copy yet. */
 export function actionCopy(action: ChatAction): ActionCopy | null {
   switch (action.kind) {
+    case 'mail_draft_handoff':
+      return { title: 'Review your email draft', why: 'Edit and copy this draft into your mail client. Ciaobot will not send it.', primaryLabel: 'Continue chat', meta: 'Unsent draft' }
+    case 'provider_settings':
+      return { title: action.params.destination === 'claude_hosted_connectors' ? 'Open Claude.ai account settings' : 'Open provider MCP settings',
+        why: 'Opening settings does not verify your connection. Return here and check it when ready.',
+        primaryLabel: 'Check connection', meta: 'Provider settings' }
     case 'request_input':
       return { title: action.input?.question ?? 'Input requested', why: 'Your answer supplies information; it does not approve another action.', primaryLabel: '', meta: 'Question' }
     case 'command':

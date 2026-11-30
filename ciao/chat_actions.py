@@ -34,6 +34,8 @@ ActionKind = Literal[
     "restart",
     "limit",
     "request_input",
+    "provider_settings",
+    "mail_draft_handoff",
 ]
 ActionState = Literal["open", "working", "waiting", "done", "failed"]
 ActionOrigin = Literal["engine", "agent"]
@@ -103,6 +105,82 @@ class InputField:
 class InputRequest:
     question: str
     fields: tuple[InputField, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MailDraft:
+    from_account: str
+    to: tuple[str, ...]
+    cc: tuple[str, ...]
+    bcc: tuple[str, ...]
+    subject: str
+    body: str
+    attachments: tuple[str, ...]
+
+
+def _mail_text(value: object, limit: int, *, body: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ChatActionError("invalid_type")
+    try:
+        if len(value.encode("utf-8")) > limit:
+            raise ChatActionError("too_long")
+    except UnicodeEncodeError:
+        raise ChatActionError("invalid_encoding") from None
+    if body:
+        value = value.replace("\r\n", "\n")
+    if any(not c.isprintable() and not (body and c == "\n") for c in value):
+        raise ChatActionError("invalid_characters")
+    if not value.strip():
+        raise ChatActionError("empty")
+    return value
+
+
+_MAILBOX = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+)
+
+
+def validate_mail_draft(raw: object) -> MailDraft:
+    """Validate a closed transient draft; refusals never include draft content."""
+    if not isinstance(raw, dict):
+        raise ChatActionError("invalid_type")
+    if set(raw) - {"from_account", "to", "cc", "bcc", "subject", "body", "attachments"}:
+        raise ChatActionError("unknown_param")
+    if not {"from_account", "to", "subject", "body"} <= set(raw):
+        raise ChatActionError("missing_param")
+
+    def mailbox(value: object) -> str:
+        text = _mail_text(value, 254)
+        if _MAILBOX.fullmatch(text) is None:
+            raise ChatActionError("invalid_param")
+        return text
+
+    def recipients(name: str) -> tuple[str, ...]:
+        values = raw.get(name, [])
+        if not isinstance(values, list):
+            raise ChatActionError("invalid_type")
+        if len(values) > 20:
+            raise ChatActionError("too_long")
+        return tuple(mailbox(value) for value in values)
+
+    sender = mailbox(raw["from_account"])
+    to, cc, bcc = recipients("to"), recipients("cc"), recipients("bcc")
+    if not to:
+        raise ChatActionError("missing_param")
+    if len(to) + len(cc) + len(bcc) > 20:
+        raise ChatActionError("too_long")
+    names = raw.get("attachments", [])
+    if not isinstance(names, list):
+        raise ChatActionError("invalid_type")
+    if len(names) > 10:
+        raise ChatActionError("too_long")
+    attachments = tuple(_mail_text(name, 255) for name in names)
+    if any(name in (".", "..") or "/" in name or "\\" in name for name in attachments):
+        raise ChatActionError("invalid_param")
+    return MailDraft(sender, to, cc, bcc, _mail_text(raw["subject"], 256),
+                     _mail_text(raw["body"], 12000, body=True), attachments)
 
 
 def _input_id(value: object) -> str:
@@ -226,6 +304,7 @@ class ChatAction:
     created_at: float = 0.0
     input_request: InputRequest | None = None
     revision: str = ""
+    mail_draft: MailDraft | None = None
 
 
 def _text(
@@ -510,6 +589,14 @@ def action_payload(action: ChatAction) -> dict[str, object]:
                 item["max"] = field.maximum
             fields.append(item)
         payload["input"] = {"question": action.input_request.question, "fields": fields}
+        payload["revision"] = action.revision
+    if action.mail_draft is not None:
+        draft = action.mail_draft
+        payload["draft"] = {
+            "from_account": draft.from_account, "to": list(draft.to),
+            "cc": list(draft.cc), "bcc": list(draft.bcc), "subject": draft.subject,
+            "body": draft.body, "attachments": list(draft.attachments),
+        }
         payload["revision"] = action.revision
     return payload
 

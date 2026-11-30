@@ -294,6 +294,7 @@ def build_context_capsule(
     shared_brain_block: str = "",
     permission_mode: str = "",
     core: str = "",
+    managed_mcp: bool = False,
 ) -> str:
     """Render the compact context visible to every provider.
 
@@ -343,7 +344,10 @@ def build_context_capsule(
         stable.append(f"project_context={_field(project_context)}")
     if canonical_doc:
         stable.append(f"canonical_doc={_field(canonical_doc, limit=300)}")
-    stable.append(_field(TASK_BOARD_HINT, limit=400))
+    if managed_mcp:
+        stable.append("task_board: Use the discoverable ciaobot MCP tools to fetch the tasks this turn needs, or the one you were delegated; never the whole board. Delegating hands a task to the agent as one ordinary attended chat, and a finished turn waits for the user — only they mark a task done.")
+    else:
+        stable.append(_field(TASK_BOARD_HINT, limit=400))
     stable.append(engine_ciao_line())
     if linked_repo_block:
         stable.append(linked_repo_block)

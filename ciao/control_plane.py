@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from ciao import decision_rules, vault_index
 from ciao.async_reads import keyed_lock, run_read
@@ -54,6 +55,7 @@ from ciao.memory_tool import (
 )
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
+from ciao.provider_service import supported_providers
 from ciao.schedules import (
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_TIMEZONE,
@@ -72,6 +74,9 @@ from ciao.schedules import (
     loop_until_minutes,
     normalize_days_of_week,
     normalize_interval_minutes,
+    normalize_archive_policy,
+    wall_clock_time_value_error,
+    _draft_fields,
     parse_loop_span,
     publish_automations_changed,
     stamp_fallback_project,
@@ -1920,6 +1925,21 @@ class CiaoControlPlane:
         self.pcm.start_stream(chat_id, text, _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
 
+    def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
+        """Offer an unsent, transient draft to the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A mail draft")
+        try:
+            receipt = self.pcm.actions_runtime.propose_mail_draft(principal, draft)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
     def request_input(self, principal: AgentPrincipal, question: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
         """Ask the signed-in user for information in this attended chat."""
         chat_id = principal.chat_id
@@ -1932,6 +1952,21 @@ class CiaoControlPlane:
             self._require_person_typed_turn(principal, "A request for input")
         try:
             receipt = self.pcm.actions_runtime.request_input(principal, question, fields)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
+    def request_provider_settings(self, principal: AgentPrincipal, destination: str) -> dict[str, Any]:
+        """Propose a provider-owned settings handoff in the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A request for provider settings")
+        try:
+            receipt = self.pcm.actions_runtime.request_provider_settings(principal, destination)
         except ChatActionError as exc:
             raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
         return _ok({"status": "pending", **receipt})
@@ -5246,6 +5281,62 @@ class CiaoControlPlane:
                 "schedule → Prompt → Edit → Command.",
             )
         return command
+
+    def schedule_draft(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
+        """Store an inactive, incomplete proposal; only a browser operator can commit it."""
+        self._workspace(principal)
+        chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
+        project = self.pcm.get_project(principal.project_id) if principal.project_id else None
+        if (chat is None or project is None
+                or getattr(chat, "chat_id", None) != principal.chat_id
+                or getattr(chat, "project_id", None) != principal.project_id
+                or getattr(chat, "archived", False) or getattr(project, "archived", False)
+                or getattr(project, "workspace", None) != principal.workspace
+                or getattr(chat, "user_turn_count", 0) < 1
+                or principal.chat_id not in self.pcm.active_stream_chat_ids()
+                or self.pcm.background_stream_active(principal.chat_id)):
+            raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
+        self._require_schedule_operator(principal)
+        self._require_person_typed_turn(principal, "Proposing a schedule")
+        try:
+            fields = _draft_fields(values)
+            if "frequency" in fields and fields["frequency"] not in FREQUENCIES:
+                raise ValueError("invalid frequency")
+            if "daily_time" in fields and wall_clock_time_value_error("daily", str(fields["daily_time"])):
+                raise ValueError("invalid time")
+            if "timezone" in fields:
+                ZoneInfo(str(fields["timezone"]))
+            if "days_of_week" in fields:
+                days = normalize_days_of_week(fields["days_of_week"])
+                if not days:
+                    raise ValueError("invalid days")
+                fields["days_of_week"] = days
+            if "day_of_month" in fields and (
+                not isinstance(fields["day_of_month"], int) or not 1 <= fields["day_of_month"] <= 31
+            ):
+                raise ValueError("invalid day")
+            if "interval_minutes" in fields:
+                normalize_interval_minutes(fields["interval_minutes"])
+            if "run_at_date" in fields:
+                date.fromisoformat(str(fields["run_at_date"]))
+            if "archive_policy" in fields:
+                normalize_archive_policy(str(fields["archive_policy"]))
+            if "provider" in fields and fields["provider"] and fields["provider"] not in supported_providers():
+                raise ValueError("invalid provider")
+            if "project_id" in fields:
+                target = self.pcm.get_project(fields["project_id"])
+                if (target is None or getattr(target, "workspace", None) != principal.workspace
+                        or getattr(target, "archived", False)):
+                    raise ValueError("invalid target")
+            record = self.schedules._store.create_draft(
+                source_chat_id=principal.chat_id, source_project_id=principal.project_id,
+                workspace=principal.workspace, fields=fields,
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ControlPlaneError("invalid_schedule_draft", "The schedule proposal is invalid or capacity is full.") from exc
+        except (ScheduleStoreCorrupt, OSError) as exc:
+            raise ControlPlaneError("schedule_store_unavailable", "The schedule store is unavailable.") from exc
+        return _ok({"draft_id": record["draft_id"], "href": f"/automations/drafts/{record['draft_id']}"})
 
     def schedule_preview(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         """Validate schedule fields and resolve workspace/project targets.

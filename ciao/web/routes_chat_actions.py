@@ -57,6 +57,11 @@ async def chat_action_start(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_body", "action": None}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "invalid_body", "action": None}, status_code=400)
+    action = pcm.get_action(chat_id, action_id)
+    if action is not None and action.kind == "provider_settings" and action.params.get("destination") == "cli_mcp":
+        from ciao.web.routes_api import host_browser_request
+        if not host_browser_request(request):
+            return JSONResponse({"error": "not_on_host"}, status_code=403)
     try:
         payload = await pcm.actions_runtime.start(
             chat_id, action_id, body, is_loopback=is_loopback_client(request)

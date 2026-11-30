@@ -62,6 +62,48 @@ def test_candidate_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> N
     assert "CIAO_AGENT_TOKEN" not in probe.extra_env
 
 
+def test_candidate_core_changes_restored_session_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Ciaobot", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    _as_acp(monkeypatch, chat.provider)
+    _commit_first_turn(manager, chat)
+    assert not manager._needs_stable_context(chat)
+    manager._managed_mcp_candidate = True
+    assert manager._needs_stable_context(chat)
+    prefix = manager._build_prompt_prefix(chat)
+    assert "discoverable ciaobot MCP tools" in prefix
+    assert "<ciaobot_cli_reference>" not in prefix
+    assert "ciao vault search" not in prefix
+    assert "ciao task list" not in prefix
+    assert "only they mark a task done" in prefix
+    assert "Never route around permission checks" in prefix
+    assert manager._stable_context_prefix(chat).find("discoverable ciaobot MCP tools") >= 0
+
+
+def test_candidate_request_keeps_guidance_in_stable_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _make_manager(tmp_path)
+    manager._managed_mcp_candidate = True
+    manager._mcp_service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=18443))
+    project = manager.create_project("Ciaobot", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    _as_acp(monkeypatch, chat.provider)
+    request = manager.build_agent_request(chat, prompt="hello")
+    assert request.prompt.startswith("[CIAO_CONTEXT_BEGIN]")
+    assert "discoverable ciaobot MCP tools" in request.injected_context_prefix
+    assert "do not fall back to the agent CLI" in request.prompt
+    assert "ciao task-rules" in request.prompt
+    assert "<ciaobot_cli_reference>" not in request.prompt
+    _commit_first_turn(manager, chat)
+    second = manager.build_agent_request(chat, prompt="again")
+    assert "discoverable ciaobot MCP tools" not in second.prompt
+    assert "discoverable ciaobot MCP tools" in second.stable_context_prefix
+
+
 def _commit_first_turn(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]
     """Send the first turn's capsule and record it as delivered in ``session_id``."""
     chat.session_id = session_id

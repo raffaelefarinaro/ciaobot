@@ -108,6 +108,7 @@ from ciao.schedules import (
     FREQUENCIES,
     INTERVAL_FREQUENCY,
     ScheduleConflict,
+    ScheduleDraftUnavailable,
     ScheduleEntry,
     ScheduleNotFound,
     ScheduleStoreCorrupt,
@@ -5881,11 +5882,8 @@ def _schedule_target_refusal(
     return ""
 
 
-async def create_schedule(request: Request) -> JSONResponse:
-    sm = request.app.state.schedule_manager
-    pcm = request.app.state.project_chat_manager
-    body = await request.json()
-
+def _schedule_create_values(body, pcm):
+    """Validate the ordinary browser create body and prepare store arguments."""
     if "mode" in body:
         return JSONResponse(_SCHEDULE_MODE_REMOVED, status_code=400)
     web_chat_id = body.get("web_chat_id")
@@ -5974,8 +5972,7 @@ async def create_schedule(request: Request) -> JSONResponse:
             else None
         )
         workspace = getattr(chat_project, "workspace", "") or ""
-    try:
-        entry = sm.create(
+    return dict(
             daily_time_utc=body.get("time") or "",
             prompt=body["prompt"],
             model=model,
@@ -5997,6 +5994,17 @@ async def create_schedule(request: Request) -> JSONResponse:
             description=str(body.get("description", "")).strip(),
             command=command,
         )
+
+
+async def create_schedule(request: Request) -> JSONResponse:
+    sm = request.app.state.schedule_manager
+    pcm = request.app.state.project_chat_manager
+    body = await request.json()
+    values = _schedule_create_values(body, pcm)
+    if isinstance(values, JSONResponse):
+        return values
+    try:
+        entry = sm.create(**values)
     except ScheduleStoreCorrupt:
         return JSONResponse(
             {"error": "schedule store is unreadable; nothing was changed"}, status_code=503
@@ -6011,6 +6019,118 @@ async def create_schedule(request: Request) -> JSONResponse:
     return JSONResponse(
         {**_enrich_schedule(created, pcm), "revision": revision}, status_code=201
     )
+
+
+def _draft_source_live(record, pcm) -> bool:
+    source_project_id = record.get("source_project_id")
+    if not isinstance(source_project_id, str) or not source_project_id:
+        return False
+    chat = pcm.get_chat(record.get("source_chat_id", ""))
+    if chat is None or getattr(chat, "archived", False) or getattr(chat, "project_id", None) != source_project_id:
+        return False
+    project = pcm.get_project(source_project_id)
+    return (
+        project is not None
+        and not getattr(project, "archived", False)
+        and getattr(project, "workspace", None) == record.get("workspace")
+        and record.get("workspace") in _known_workspace_names(pcm)
+    )
+
+
+def _draft_response(data: object, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(data, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+
+async def get_schedule_draft(request: Request) -> JSONResponse:
+    store = request.app.state.schedule_manager._store
+    pcm = request.app.state.project_chat_manager
+    try:
+        record = store.get_draft(request.path_params["draft_id"])
+        if record["state"] == "draft":
+            if not _draft_source_live(record, pcm):
+                raise ScheduleDraftUnavailable()
+            return _draft_response({key: record[key] for key in ("state", "draft_id", "workspace", "fields")})
+        return _draft_response({"state": "created", "draft_id": record["draft_id"],
+                                "href": f"/schedules/{record['schedule_id']}"})
+    except ScheduleDraftUnavailable:
+        return _draft_response({"error": "not found"}, 404)
+    except ScheduleStoreCorrupt:
+        return _draft_response({"error": "schedule store is unreadable"}, 503)
+
+
+class _DraftCreateRefused(Exception):
+    def __init__(self, response: JSONResponse) -> None:
+        self.response = response
+
+
+async def create_schedule_draft(request: Request) -> JSONResponse:
+    sm = request.app.state.schedule_manager
+    pcm = request.app.state.project_chat_manager
+    body = await request.json()
+
+    def prepare(record):
+        if not _draft_source_live(record, pcm):
+            raise ScheduleDraftUnavailable()
+        if not isinstance(body, dict):
+            raise _DraftCreateRefused(_draft_response({"error": "invalid schedule"}, 400))
+        frequency = body.get("frequency")
+        if frequency not in FREQUENCIES or not isinstance(body.get("prompt"), str) or not body["prompt"].strip():
+            raise _DraftCreateRefused(_draft_response({"error": "frequency and prompt are required"}, 400))
+        if (frequency == "weekly" and not body.get("days_of_week")
+                or frequency == "monthly" and not body.get("day_of_month")
+                or frequency == INTERVAL_FREQUENCY and "interval_minutes" not in body):
+            raise _DraftCreateRefused(_draft_response({"error": "schedule timing is incomplete"}, 400))
+        if frequency == "monthly" and (
+            type(body["day_of_month"]) is not int or not 1 <= body["day_of_month"] <= 31
+        ):
+            raise _DraftCreateRefused(_draft_response({"error": "invalid day of month"}, 400))
+        workspace = body.get("workspace")
+        if not isinstance(workspace, str) or workspace not in _known_workspace_names(pcm):
+            raise _DraftCreateRefused(_draft_response({"error": "invalid workspace"}, 400))
+        project_id, chat_id = body.get("web_project_id"), body.get("web_chat_id")
+        if bool(project_id) == bool(chat_id):
+            raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
+        target_chat = pcm.get_chat(chat_id) if chat_id else None
+        target_project = pcm.get_project(project_id) if project_id else (
+            pcm.get_project(target_chat.project_id) if target_chat else None
+        )
+        if (target_project is None or getattr(target_project, "workspace", None) != workspace
+                or getattr(target_project, "archived", False)
+                or (chat_id and (target_chat is None or getattr(target_chat, "archived", False)))):
+            raise _DraftCreateRefused(_draft_response({"error": "target unavailable"}, 400))
+        timezone = body.get("timezone")
+        schedule_body = body
+        if timezone is None and frequency in {"manual", INTERVAL_FREQUENCY}:
+            schedule_body = {**body, "timezone": DEFAULT_TIMEZONE}
+            timezone = DEFAULT_TIMEZONE
+        try:
+            ZoneInfo(timezone)
+        except (KeyError, ValueError, TypeError):
+            raise _DraftCreateRefused(_draft_response({"error": "invalid timezone"}, 400))
+        values = _schedule_create_values(schedule_body, pcm)
+        if isinstance(values, JSONResponse):
+            raise _DraftCreateRefused(values)
+        entry = sm._store.prepare_create(**values)
+        stamp_fallback_project(entry, pcm)
+        return entry
+
+    try:
+        entry, created = sm._store.commit_draft(request.path_params["draft_id"], prepare=prepare)
+    except ScheduleDraftUnavailable:
+        return _draft_response({"error": "not found"}, 404)
+    except _DraftCreateRefused as exc:
+        exc.response.headers["Cache-Control"] = "no-store"
+        return exc.response
+    except (ValueError, TypeError, KeyError):
+        return _draft_response({"error": "invalid schedule"}, 400)
+    except (ScheduleStoreCorrupt, OSError):
+        return _draft_response({"error": "schedule store is unreadable; nothing was changed"}, 503)
+    if created:
+        publish_automations_changed(pcm)
+    current = sm.get_with_revision(entry.schedule_id)
+    saved, revision = current if current is not None else (entry, None)
+    return _draft_response({"schedule": {**_enrich_schedule(saved, pcm), "revision": revision},
+                            "href": f"/schedules/{entry.schedule_id}"}, 201 if created else 200)
 
 
 async def run_schedule_now(request: Request) -> JSONResponse:

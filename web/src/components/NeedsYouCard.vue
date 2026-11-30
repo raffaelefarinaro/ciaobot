@@ -89,7 +89,9 @@ async function continueChat(): Promise<void> {
   try {
     const result = await store.continueChatAction(props.chatId, props.action.id)
     if (disposed) return
-    if (result === 'conflict') notice.value = 'This card changed. The newer state is shown.'
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
+      ? 'The chat may be busy or this request changed. Check the current card before trying again.'
+      : 'This card changed. The newer state is shown.'
   } catch {
     if (disposed) return
     errorMessage.value = 'The chat could not be continued. Try again.'
@@ -137,6 +139,7 @@ onBeforeUnmount(() => {
       <component
         :is="body"
         v-if="body"
+        :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="action"
         :disabled="pending"
@@ -147,10 +150,10 @@ onBeforeUnmount(() => {
 
       <div class="needs-you-card-actions">
         <button
-          v-if="action.state === 'done' && action.kind !== 'request_input'"
+          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="continueChat"
         >{{ copy.primaryLabel }}</button>
         <button
@@ -160,7 +163,7 @@ onBeforeUnmount(() => {
           class="needs-you-btn needs-you-btn--quiet"
           :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.kind === 'request_input' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>
