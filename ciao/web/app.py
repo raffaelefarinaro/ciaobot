@@ -27,6 +27,7 @@ from ciao.web.routes_agent import agent_dispatch_endpoint, agent_status_endpoint
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
+    chat_action_answer,
     chat_action_dismiss,
     chat_action_start,
 )
@@ -441,6 +442,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"]),
         Route("/api/chats/{chat_id}/actions/{action_id}/dismiss", chat_action_dismiss, methods=["POST"]),
         Route("/api/chats/{chat_id}/actions/{action_id}/continue", chat_action_continue, methods=["POST"]),
+        Route("/api/chats/{chat_id}/actions/{action_id}/answer", chat_action_answer, methods=["POST"]),
         Route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"]),
         Route("/api/chats/{chat_id}/compact", chat_compact, methods=["POST"]),
         Route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"]),

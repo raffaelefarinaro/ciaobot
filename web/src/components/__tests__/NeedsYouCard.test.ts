@@ -84,6 +84,83 @@ afterEach(() => {
 })
 
 describe('NeedsYouCard', () => {
+  it('keeps answers editable while streaming and enables submission when the turn finishes', async () => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Answer this', fields: [{ id: 'note', label: 'Note', kind: 'text', required: true }] },
+    } as ChatAction })
+    const store = useProjectStore()
+    store.projectStreaming[CHAT_ID] = true
+    await nextTick()
+    const input = card.get('input[type="text"]')
+    await input.setValue('Draft answer')
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeDefined()
+    expect(card.text()).toContain('You can submit when this turn finishes')
+    await card.get('form').trigger('submit')
+    expect(apiPost).not.toHaveBeenCalled()
+    delete store.projectStreaming[CHAT_ID]
+    await nextTick()
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeUndefined()
+    expect((input.element as HTMLInputElement).value).toBe('Draft answer')
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { note: 'Draft answer' } })
+  })
+  it.each(['single', 'multi', 'text'] as const)('serializes __proto__ field IDs for %s answers', async (kind) => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const field = {
+      id: '__proto__', label: 'Answer', kind, required: true,
+      ...(kind === 'text' ? {} : { choices: [{ id: '__proto__', label: 'Special' }, { id: 'other', label: 'Other' }] }),
+    }
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Answer this', fields: [field] },
+    } as ChatAction })
+    if (kind === 'text') await card.get('input[type="text"]').setValue('hello')
+    else await card.get('input[value="__proto__"]').setValue()
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const serialized = JSON.stringify(apiPost.mock.calls[0]![1])
+    expect(serialized).toBe(kind === 'multi'
+      ? '{"revision":"rev","answers":{"__proto__":["__proto__"]}}'
+      : `{"revision":"rev","answers":{"__proto__":"${kind === 'text' ? 'hello' : '__proto__'}"}}`)
+  })
+  it('submits a structured answer without continuing generically', async () => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Choose a route', fields: [
+        { id: 'route', label: 'Route', kind: 'single', required: true, choices: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }] },
+        { id: 'note', label: 'Note', kind: 'text', required: false },
+      ] },
+    } as ChatAction })
+    expect(card.text()).toContain('Choose a route')
+    await card.get('input[value="a"]').setValue()
+    await card.get('input[type="text"]').setValue('hello')
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { route: 'a', note: 'hello' } })
+    expect(card.text()).not.toContain('Continue the chat')
+  })
+
+  it('keeps multi-choice answers editable when submission conflicts', async () => {
+    apiPost.mockRejectedValueOnce({ status: 409, payload: { error: 'busy' } })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Select topics', fields: [
+        { id: 'topics', label: 'Topics', kind: 'multi', required: true, min: 1, max: 2, choices: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }] },
+      ] },
+    } as ChatAction })
+    await card.get('input[value="b"]').setValue()
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { topics: ['b'] } })
+    expect(card.get('[role="alert"]').text()).toContain('busy')
+    expect((card.get('input[value="b"]').element as HTMLInputElement).checked).toBe(true)
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeUndefined()
+  })
   it('shows the card copy and the generic controls for an open action', () => {
     const card = mountCard()
     const root = card.get('.needs-you-card')

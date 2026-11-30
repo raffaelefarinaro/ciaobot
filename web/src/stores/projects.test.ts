@@ -4192,6 +4192,20 @@ describe('needs-you chat actions', () => {
     expect(store.chatActions['c-1']).toBeUndefined()
   })
 
+  test('request input survives snapshots and live replacement events', () => {
+    const store = useProjectStore()
+    const sock = events(store)
+    const question = action('q1', { kind: 'request_input', params: {}, revision: 'r1', input: {
+      question: 'Choose', fields: [{ id: 'note', label: 'Note', kind: 'text', required: false }],
+    } })
+    sock.onmessage?.(frame(snapshotFrame({ chat_actions: { 'c-1': [question] } })))
+    expect(store.chatActions['c-1']?.[0]?.input?.question).toBe('Choose')
+    sock.onmessage?.(frame(actionsChanged('c-1', [{ ...question, id: 'q2', revision: 'r2' }])))
+    expect(store.chatActions['c-1']?.[0]?.revision).toBe('r2')
+    sock.onmessage?.(frame(actionsChanged('c-1', [])))
+    expect(store.chatActions['c-1']).toBeUndefined()
+  })
+
   test('an archived chat is not given actions by a late event', () => {
     const store = useProjectStore()
     store.chats = [chatInfo('c-1', { archived: true })]

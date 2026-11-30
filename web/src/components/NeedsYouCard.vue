@@ -31,6 +31,7 @@ const dismissEl = ref<HTMLButtonElement | null>(null)
 
 /** A request is out: Not now or Continue is disabled until it answers. */
 const pending = ref(false)
+const bodyPending = ref(false)
 /** A retryable failure, in the user's words. */
 const errorMessage = ref('')
 /** The action changed under the request, so a newer state is on screen. */
@@ -138,13 +139,15 @@ onBeforeUnmount(() => {
         v-if="body"
         :chat-id="chatId"
         :action="action"
+        :disabled="pending"
+        @pending="(value: boolean) => (bodyPending = value)"
         @error="(m: string) => (errorMessage = m)"
         @notice="(m: string) => (notice = m)"
       />
 
       <div class="needs-you-card-actions">
         <button
-          v-if="action.state === 'done'"
+          v-if="action.state === 'done' && action.kind !== 'request_input'"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending"
@@ -155,9 +158,9 @@ onBeforeUnmount(() => {
           ref="dismissEl"
           type="button"
           class="needs-you-btn needs-you-btn--quiet"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>
