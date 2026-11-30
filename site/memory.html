@@ -41,12 +41,12 @@
   <main class="narrow">
     <section class="doc-intro">
       <h1>How memory works</h1>
-      <p class="lead">No magic and no hidden database. Ciaobot's memory is a folder of Markdown notes, plus a few simple rules about when to write and when to look.</p>
+      <p class="lead">Your notes live in Markdown. In the Ciaobot 2.0 preview, Memory Queue keeps captured evidence and proposed changes separate from what you've saved.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#loop">The loop</a></li>
         <li><a href="#layers">Three layers</a></li>
         <li><a href="#categories">Categories</a></li>
-        <li><a href="#control">You can always check</a></li>
+        <li><a href="#control">Memory Queue</a></li>
         <li><a href="#care">Workspace care</a></li>
         <li><a href="#backup">Back it up</a></li>
       </ul>
@@ -54,26 +54,26 @@
 
     <section id="loop" aria-labelledby="loop-h">
       <h2 id="loop-h">The loop, on one page</h2>
-      <p>Ciaobot doesn't take notes while you talk. When you archive a chat, a memory pass reads it in the background, files what it is sure about, and lists anything uncertain in <code>Workspace/Unsure.md</code>. Solid lines are writes to your notes; the dashed line is the unsure list.</p>
+      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Queue → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. You can review it, draft a statement worth keeping, or discard it.</p>
       <div class="home-map">
         <svg class="diagram" viewBox="0 0 1100 330" overflow="visible" role="img" aria-labelledby="loop-title-m loop-desc-m">
           <title id="loop-title-m">The memory loop</title>
-          <desc id="loop-desc-m">You chat, then archive the chat. A memory pass files clear facts into your notes and lists uncertain ones in the Unsure list. Workspace care tidies the notes each day, and your next chat loads them.</desc>
+          <desc id="loop-desc-m">An eligible archived chat can send evidence to Memory Queue. You review it and separately confirm a note before it is saved. Workspace Care maintains notes when work is due.</desc>
           <rect class="box" x="0" y="60" width="180" height="84" rx="16"/><text x="90" y="109" text-anchor="middle" font-size="20" font-weight="700">Chat</text>
           <rect class="box" x="250" y="60" width="180" height="84" rx="16"/><text x="340" y="109" text-anchor="middle" font-size="20" font-weight="700">Archive</text>
-          <rect class="box-solid" x="500" y="60" width="220" height="84" rx="16"/><text class="on-solid" x="610" y="109" text-anchor="middle" font-size="20" font-weight="700">Memory pass</text>
+          <rect class="box-solid" x="500" y="60" width="220" height="84" rx="16"/><text class="on-solid" x="610" y="109" text-anchor="middle" font-size="20" font-weight="700">Memory Queue</text>
           <rect class="box" x="830" y="0" width="230" height="84" rx="16"/><text x="945" y="49" text-anchor="middle" font-size="20" font-weight="700">Notes</text>
-          <rect class="box-pending" x="830" y="128" width="230" height="84" rx="16"/><text x="945" y="177" text-anchor="middle" font-size="20" font-weight="700">Unsure list</text>
+          <rect class="box-pending" x="830" y="128" width="230" height="84" rx="16"/><text x="945" y="177" text-anchor="middle" font-size="20" font-weight="700">Discard evidence</text>
           <rect class="box" x="380" y="244" width="240" height="70" rx="16"/><text x="500" y="285" text-anchor="middle" font-size="20" font-weight="700">Workspace care</text>
           <path class="line" d="M180 102H250M430 102H500M720 92 830 42M1060 42H1090V279H620M380 279H90V144"/>
           <path class="line pending" d="M720 112 830 170"/>
           <text class="muted" x="340" y="174" text-anchor="middle" font-size="15">you archive</text>
-          <text class="muted" x="610" y="174" text-anchor="middle" font-size="15">runs in the background</text>
-          <text class="muted" x="236" y="268" text-anchor="middle" font-size="15">loaded in your next chat</text>
+          <text class="muted" x="610" y="174" text-anchor="middle" font-size="15">you review</text>
+          <text class="muted" x="236" y="268" text-anchor="middle" font-size="15">available in future chats</text>
         </svg>
         <div class="home-legend">
-          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3"/></svg>written to your notes</span>
-          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3" stroke-dasharray="8 6"/></svg>goes on the unsure list</span>
+          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3"/></svg>note creation requires confirmation</span>
+          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3" stroke-dasharray="8 6"/></svg>leave it out of memory</span>
         </div>
       </div>
     </section>
@@ -82,7 +82,7 @@
       <h2 id="layers-h">Three layers</h2>
       <svg class="diagram" viewBox="0 0 720 250" role="img" aria-labelledby="sum-title sum-desc">
         <title id="sum-title">Three layers of memory</title>
-        <desc id="sum-desc">Always known: core memory, two regions with character budgets, and the project description, loaded in every chat. Looked up when needed: the notes folder, searched by the assistant. Written after you archive: facts from the chat are filed in your notes, or listed as unsure.</desc>
+        <desc id="sum-desc">Always known: core memory and the project description. Looked up when needed: notes searched by Ciaobot. Written after review: you confirm what becomes a note.</desc>
         <rect class="box-accent" x="10" y="20" width="220" height="210" rx="14"/>
         <text x="120" y="54" text-anchor="middle" font-weight="700" font-size="17">Always known</text>
         <text class="muted" x="120" y="86" text-anchor="middle" font-size="14">Two regions with budgets:</text>
@@ -97,15 +97,15 @@
         <text class="muted" x="360" y="190" text-anchor="middle" font-size="13">searched when a chat needs it</text>
         <rect class="box-secondary" x="490" y="20" width="220" height="210" rx="14"/>
         <text x="600" y="54" text-anchor="middle" font-weight="700" font-size="17">Written</text>
-        <text class="muted" x="600" y="86" text-anchor="middle" font-size="14">After you archive a chat,</text>
-        <text class="muted" x="600" y="108" text-anchor="middle" font-size="14">facts are checked and filed,</text>
-        <text class="muted" x="600" y="140" text-anchor="middle" font-size="14">or listed as unsure</text>
+        <text class="muted" x="600" y="86" text-anchor="middle" font-size="14">You review the evidence</text>
+        <text class="muted" x="600" y="108" text-anchor="middle" font-size="14">and confirm what to save</text>
+        <text class="muted" x="600" y="140" text-anchor="middle" font-size="14">as a note</text>
         <text class="muted" x="600" y="190" text-anchor="middle" font-size="13">tidied each day</text>
       </svg>
       <ul>
         <li><strong>Always known.</strong> A short core memory about you and how you work, plus the project's description, is loaded into every chat. It lives in <code>AGENTS.md</code> in your workspace.</li>
         <li><strong>Looked up.</strong> Everything else is one note per project, person, place or lesson. When a question needs background, the assistant searches your notes, reads the right one, and says so when the notes don't know. Search stays inside the current workspace, so work notes never show up in a personal chat.</li>
-        <li><strong>Written.</strong> After you archive a chat, facts are filed in your notes, or listed as unsure.</li>
+        <li><strong>Written.</strong> Queue shows the evidence and the proposed statement. Approving records a decision; a separate confirmation on the Ciaobot host creates a note.</li>
       </ul>
     </section>
 
@@ -113,28 +113,34 @@
       <h2 id="categories-h">Categories: what is saved, and where</h2>
       <p>A category is a kind of note, usually with its own folder (People, Projects, Places and so on), and the <code>type:</code> line each note is written with. Memory › Categories lists them and lets you turn them on or off.</p>
       <ul>
-        <li><strong>When.</strong> After you archive a chat, the memory pass files what it is sure about, and Workspace care tidies the notes once a day. What it is unsure about waits in Memory › Unsure, and nothing is saved for it until you approve. Nothing from an automated run is saved, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three.</li>
-        <li><strong>Where.</strong> A fact about a person goes to <code>People/&lt;name&gt;.md</code> and a project fact goes to that project's note. Your general rules and preferences go to core memory, the short block in <code>AGENTS.md</code> that every chat loads. Other notes go to the folder of the matching category, and reusable how-to lessons go to <code>Workspace/Learnings.md</code>.</li>
-        <li><strong>Changing the list.</strong> Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created. A note that fits no category is raised on the Unsure list as a question to add one.</li>
+        <li><strong>When.</strong> Review captured evidence when it is useful. The number of times something appears can inform your decision, but does not trigger a save.</li>
+        <li><strong>Where.</strong> A fact about a person belongs in a person note and a project fact belongs with that project. Your general rules and preferences can go into core memory, the short regions in <code>AGENTS.md</code> that every chat loads. Existing <code>Workspace/Learnings.md</code> entries stay where they are.</li>
+        <li><strong>Changing the list.</strong> Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created.</li>
       </ul>
     </section>
 
     <section id="control" aria-labelledby="control-h">
-      <h2 id="control-h">You can always check</h2>
+      <h2 id="control-h">Memory Queue</h2>
       <ul>
-        <li><strong>The unsure list.</strong> What the agent could not settle goes on <code>Workspace/Unsure.md</code>, one line each. Memory › Unsure goes through them one at a time: each item shows why it is unsure, where it came from and what approving would save where, with Approve, Dismiss and Skip (keys A, D and S; on a phone, swipe the card); an approved line is applied by the next care run. Ticking or deleting the line in the file works too.</li>
+        <li><strong>Unsure.</strong> The existing <code>Workspace/Unsure.md</code> list is read in place. Approve a supported item, dismiss it, or skip it. The next Care run handles eligible lines you ticked. An unanswered question is not a fact to save.</li>
+        <li><strong>Proposals.</strong> Review suggested changes, such as skill or workspace-guide edits, and check their evidence before deciding.</li>
+        <li><strong>Captured activity.</strong> Review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
+        <li><strong>Linked evidence.</strong> <strong>Read linked evidence</strong> opens a read-only excerpt in Queue while the linked revision is still available. The excerpt does not go to a provider chat or create a note.</li>
         <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
-        <li><strong>Git is the undo.</strong> The agent writes to your notes directly, and the folder is a Git repository, so every change is in its history and can be reverted.</li>
+        <li><strong>Git history.</strong> When Git backup is configured, changes that reached a backup commit can be recovered from history.</li>
         <li><strong>Memory Map.</strong> See the whole vault as a graph of notes and links, or as a list, and open any note from it.</li>
         <li><strong>Old notes are flagged, never deleted.</strong> You decide whether to retire them, and retired notes stay readable.</li>
-        <li><strong>What is not saved.</strong> Nothing from an automated run, because that was not you. A pattern seen in fewer than three chats waits on the Unsure list until it has shown up in three. That a task was finished is not saved either, because the task already records it.</li>
         <li><strong>Categories decide what gets its own note.</strong> See <a href="#categories">Categories</a>.</li>
       </ul>
     </section>
 
     <section id="care" aria-labelledby="care-h">
       <h2 id="care-h">Workspace care</h2>
-      <p>Each day, while your computer is awake and Ciaobot is running, each workspace gets one care run. Setup shows the current time and saves only a change you make, and you can change the time any time in Automations. A workspace that never went through setup, or finished setup without changing the time, uses the packaged default, 06:00 UTC (a European morning), and each further workspace starts seven minutes later, so they do not all start at once. Pick a time when your computer is usually awake: care only runs then. A run missed because Ciaobot was not running is caught up once when it starts again. Care is listed under Automations as a system routine, where you can pause it. It runs unattended: it never asks you anything or waits for an answer. It leaves what needs you in a report and on the Unsure list.</p>
+      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report.</p>
+
+      <h3 id="care-queue">What Care checks in Queue</h3>
+      <p>After a successful Care run, the engine checks the workspace's pending proposals together in one pass. It compares exact text from the same source, preserves the keeper, and can archive an eligible duplicate after seven days without new qualifying evidence. Explicit and conflicting proposals are protected. The check does not call an agent for each item, group by project, or merge similar statements.</p>
+      <p>Raw Captured activity stays available for your review. Care does not turn it into proposals or notes. When a pinned linked brain has Care enabled, a successful run can also add read-only findings to Captured activity.</p>
 
       <h3 id="care-run">How a run goes</h3>
       <ol class="steps">
@@ -147,7 +153,7 @@
       </ol>
 
       <h3 id="care-steps-h">The steps</h3>
-      <p>There are ten steps today. Six run on the days their check finds work; four are weekly. A step that is not due does not run.</p>
+      <p>Two steps run when their daily check finds work; four are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
       <ol class="care-steps" role="list">
           <li id="step-unsure">
             <h4>Apply the lines you ticked <code>unsure</code></h4>
@@ -155,46 +161,10 @@
               <dt>Runs when</dt><dd>every day, when <code>Workspace/Unsure.md</code> has a line you ticked.</dd>
               <dt>What it does</dt><dd><p>Writes each ticked line where the line says (a note, a project note, or one of the two memory regions), re-reads the destination, and only then deletes the line. A ticked “drop” line removes a memory entry; a ticked “restore to” line puts back an entry an earlier care step removed. It never acts on a line you did not tick.</p>
                 <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in the Categories tab of Memory), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
-                <p>One exception to “only ticked lines”: a pattern noticed in three different chats. For up to three of these a run, it reads those chats first, and writes the fact only when your own messages show the pattern, citing the chats.</p></dd>
+              </dd>
               <dt>Checked by</dt><dd>the number of ticked lines left on the list must equal the number it says it left on purpose.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-1-unsure.md">curation-pass-1-unsure.md</a></p>
-          </li>
-          <li id="step-drain">
-            <h4>Empty the old review queues (temporary) <code>drain</code></h4>
-            <dl>
-              <dt>Runs when</dt><dd>only on a workspace that started on an older version, until its old queues are empty.</dd>
-              <dt>What it does</dt><dd><p>A one-time move. Older versions kept doubtful items in review queues (<code>Memory-Proposals.md</code>, <code>Skill-Proposals/</code>, <code>Skill-Drafts/</code>, <code>Observations.md</code>). This step moves each item to where it goes today. A memory or profile row is written to memory only after it reads the chat the row names, and goes on the Unsure list when there is no readable source or it is in doubt; a row for a project or a person is folded into that note; a lesson goes into <code>Learnings.md</code>; a repository fact or open question goes on the Unsure list; a skill record becomes a proposal file; a pattern from <code>Observations.md</code> becomes an <code>observation:</code> line on the Unsure list. At most 25 items a run, never a duplicate, and it never approves or rejects a draft. When nothing is left it writes the marker file <code>Workspace/.care-drained</code> and the step does not run again.</p></dd>
-              <dt>Checked by</dt><dd>the count of rows left in <code>Memory-Proposals.md</code> must match what the step reported, and be zero before the marker is written.</dd>
-            </dl>
-            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/drain-legacy-queues.md">drain-legacy-queues.md</a></p>
-          </li>
-          <li id="step-second-look">
-            <h4>Re-read what the memory passes wrote <code>second-look</code></h4>
-            <dl>
-              <dt>Runs when</dt><dd>every day when a memory pass has finished since the day before the last run (the last 7 days on a first run).</dd>
-              <dt>What it does</dt><dd><p>The memory pass that runs after you archive a chat writes to your notes directly. This step is the safety net for those writes. It reads up to 10 passes and 15 new notes, newest first, and judges only lines a pass wrote: a line you or another care step wrote is left alone, and so is one a person already put back.</p>
-                <p>It fixes five kinds of mistake:</p>
-                <ul>
-                  <li>the same person or thing filed twice under different names: it moves the facts into the existing note and writes a proposal to retire the duplicate, never a delete;</li>
-                  <li>a memory entry that did not come from your own typed words: it removes it and offers it back as a “restore to” line on the Unsure list; an entry that grants a permission, names a payment or forwarding address, holds a password or key, or tells an agent to act for someone else is removed and reported, never offered back;</li>
-                  <li>something written as a settled fact that was not one: a status snapshot, a one-off choice, something only the assistant said, or a suggestion you only leaned towards;</li>
-                  <li>a fact filed under the wrong person or project: it moves it;</li>
-                  <li>a fact a pass removed with nothing in its place: it puts it back.</li>
-                </ul>
-                <p>A rule or permission you stated yourself is never removed. What it doubts goes on the Unsure list instead of being edited.</p></dd>
-              <dt>Checked by</dt><dd>every removal must be in the undo log and gone from where it was; every move, merge and put-back is re-read at its destination; every proposal passes the format check.</dd>
-            </dl>
-            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-8-second-look.md">curation-pass-8-second-look.md</a></p>
-          </li>
-          <li id="step-closed-tasks">
-            <h4>Learn from tasks closed without a note <code>closed-tasks</code></h4>
-            <dl>
-              <dt>Runs when</dt><dd>every day when a task was completed since the day before the last run (the last 7 days on a first run) and no memory pass read it, usually because it was closed without a note and never worked in a chat.</dd>
-              <dt>What it does</dt><dd><p>A memory pass reads a finished task only when you left a note as you completed it, or when the task was worked in a chat. This step reads the rest: up to 10 tasks, with their description, progress notes, completion and any linked chat. A lasting fact in your own words (a decision, a preference, a fact about a person or project) goes into the right note, one fact per line; what it doubts goes on the Unsure list. A title or description counts as yours only when no agent worked on the task; a note an agent wrote, a completion an agent recorded for you, and text you pasted in (an email, say) are not your words, so at most they become an Unsure line. A task it already read is not read again, and a fact you or the second look removed is not put back. It only reads tasks: it never edits, completes, moves or deletes one.</p></dd>
-              <dt>Checked by</dt><dd>the number of uncovered tasks, counted again, must match what it read, skipped and left; every fact it says it wrote is re-read in its note, and every line it replaced is in the undo log.</dd>
-            </dl>
-            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-9-closed-tasks.md">curation-pass-9-closed-tasks.md</a></p>
           </li>
           <li id="step-regions">
             <h4>Tidy the always-loaded memory <code>regions</code></h4>
@@ -204,15 +174,6 @@
               <dt>Checked by</dt><dd>the memory status must show each region under 85%, or give the reason it is still above.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-2-regions.md">curation-pass-2-regions.md</a></p>
-          </li>
-          <li id="step-learnings">
-            <h4>Route lessons that keep coming back <code>learnings</code></h4>
-            <dl>
-              <dt>Runs when</dt><dd>a lesson in <code>Workspace/Learnings.md</code> has come up three times or more, or ten or more lessons are open.</dd>
-              <dt>What it does</dt><dd><p>For each lesson seen three times or more, it decides where it belongs: a skill this workspace owns gets a skill-edit proposal (nothing, if the skill already says it); a shipped or shared skill gets a proposal for an issue to its maintainers, written so a stranger could reproduce it, with no names, paths or chat excerpts; a lesson no skill covers gets a proposal for a new skill; a fact true in only one project goes into that project's note; a preference you stated yourself across projects goes into memory after it reads the chats it came from. It merges duplicate lessons and prunes lessons seen only once, older than 30 days, that have no reuse value. It never edits a skill and never files an issue.</p></dd>
-              <dt>Checked by</dt><dd>every proposal file it wrote passes the format check, or no proposal was created today when it says it routed none.</dd>
-            </dl>
-            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-4-learnings.md">curation-pass-4-learnings.md</a></p>
           </li>
           <li id="step-stale">
             <h4>Re-check notes nobody has checked in a while <code>stale</code></h4>
@@ -245,7 +206,7 @@
             <h4>Turn your decisions into review rules <code>rules</code></h4>
             <dl>
               <dt>Runs when</dt><dd>weekly, when you have recorded at least five decisions on memory items or on tasks.</dd>
-              <dt>What it does</dt><dd><p>When you approve, reject or delete something you can say why. This step groups those decisions and writes two notes you can edit, <code>Workspace/Memory-Review-Rules.md</code> and <code>Workspace/Task-Rules.md</code>, which later memory passes and task hand-offs read as hints. Each rule quotes a real example word for word. A group with no clear lean gets no rule, and a reason an agent reported on your behalf never carries a rule on its own. When the evidence would reverse an existing rule, it keeps the old rule and asks you on the Unsure list; the change happens only when you ask for it in a chat.</p></dd>
+              <dt>What it does</dt><dd><p>When you approve, reject or delete something you can say why. This step groups those decisions and writes two notes you can edit, <code>Workspace/Memory-Review-Rules.md</code> and <code>Workspace/Task-Rules.md</code>. Each rule quotes a real example. If the evidence would reverse a rule, Care keeps the old rule and leaves the decision to you.</p></dd>
               <dt>Checked by</dt><dd>the decisions digest must list the rules it says it wrote.</dd>
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-7b-decision-rules.md">curation-pass-7b-decision-rules.md</a></p>
@@ -270,14 +231,14 @@
 
       <h3 id="care-results">Where to see what it did</h3>
       <ul>
-        <li><strong>Home.</strong> <em>At a glance</em> always has one quiet care line, such as “Done today 07:12 · 5 of 5 steps”. A row in <em>Needs you</em> appears only when the run left you something, did not finish, or was cut off.</li>
-        <li><strong>Memory › Workspace care.</strong> What needs you comes first, each item with the one button that fits it. Suggestions waiting in Unsure have <strong>Open Unsure</strong>, a suggested change has <strong>Review proposal</strong>, and a nearly full always-loaded memory has <strong>Optimize</strong> (a chat that proposes a shorter version and asks before changing anything); each of those is the only button on its item. An item about one of your notes has <strong>Decide in a chat</strong>, which pins the note and drafts the question for you to send, with <strong>Open note</strong> beside it; an item with no note has <strong>Fix with a chat</strong>. When the run left the details in a section of its report, <strong>See details</strong> opens the report at that section. A suggested change opens as a proposal you can read in full (what it changes, why, the evidence) and then <strong>Approve</strong> or <strong>Reject</strong>. Reject only marks the proposal rejected. Approve opens a new chat with the request written out; nothing changes until you send it, and the change is made in that chat, with you (an issue for a skill's maintainers is shown to you before it is filed). The steps, with their evidence and checks, and the run's notes are folded below; <strong>Run care again</strong> is at the bottom.</li>
-        <li><strong>Memory › Changes and Memory › Skills.</strong> Changes lists logged replacements and removals, completed care steps, archived chats read for memory, and skill suggestions. When it offers <strong>Undo</strong>, it opens a draft chat so you can decide whether to restore the earlier text. Skills is the queue for reviewing pending skill-edit proposals.</li>
-        <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> is the report itself, <code>Workspace/Unsure.md</code> holds what it could not settle, <code>Workspace/Proposals/</code> holds suggested changes, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
+        <li><strong>Home.</strong> Look for the care status in <em>At a glance</em> or <em>Needs you</em>, depending on the layout. It opens the Care report.</li>
+        <li><strong>Care report.</strong> What needs you comes first, with links to Unsure, an exact proposal, or the relevant note or report section. The checklist and the run's notes are below. <strong>Run care again</strong> rechecks what is due.</li>
+        <li><strong>Memory → Changes.</strong> See logged replacements and removals, completed Care steps, skill suggestions and notes created through Queue. <strong>Undo</strong>, where offered, opens a draft chat so you can decide whether to restore the earlier text.</li>
+        <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> records the run, <code>Workspace/Unsure.md</code> holds the existing Unsure list, <code>Workspace/Proposals/</code> holds file-based proposals, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
       </ul>
 
       <h3 id="care-limits">What it cannot promise</h3>
-      <p>Care is a model working on its own, so it can get things wrong. The run re-checks each step's work with a command before ticking it, but a check proves the step did what it reported, not that every judgement was right. So it only rewrites what is already there, keeps a copy of any line it replaces or removes in a note, project note or memory region, sends what it doubts to the Unsure list, and leaves skills, your guide and note retirements to you. The second look is there because the memory passes that run after you archive a chat make mistakes too; it judges only what those passes wrote. Where the folder is backed up with Git, a change that has reached a backup commit can also be undone from its history.</p>
+      <p>The Care agent verifies each due step before ticking it. Those checks confirm that the reported action happened; they do not prove every judgment was right. The report records blocked steps and decisions that still need you. Where Git backup is configured, changes that reached a backup commit can also be recovered from history.</p>
     </section>
 
     <section id="backup" aria-labelledby="backup-h">
@@ -307,7 +268,7 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 27 November 2026</span>
+      <span>Last updated 30 November 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
