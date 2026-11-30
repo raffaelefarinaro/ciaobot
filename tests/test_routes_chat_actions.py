@@ -18,8 +18,10 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from ciao.chat_actions import ChatActionError
 from ciao.web.auth import SESSION_COOKIE, AuthMiddleware
-from ciao.web.project_chats import ProjectChatManager
+from ciao.web import routes_chat_actions
+from ciao.web.project_chats import ChatActionConflictError, ProjectChatManager
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
     chat_action_dismiss,
@@ -40,6 +42,7 @@ def _client(manager: ProjectChatManager, *, signed_in: bool = True) -> TestClien
             Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"]),
             Route("/api/chats/{chat_id}/actions/{action_id}/dismiss", chat_action_dismiss, methods=["POST"]),
             Route("/api/chats/{chat_id}/actions/{action_id}/continue", chat_action_continue, methods=["POST"]),
+            Route("/api/chats/{chat_id}/actions/{action_id}/answer", routes_chat_actions.chat_action_answer, methods=["POST"]),
         ],
         middleware=[Middleware(AuthMiddleware, serializer=serializer)],
     )
@@ -50,6 +53,106 @@ def _client(manager: ProjectChatManager, *, signed_in: bool = True) -> TestClien
     if signed_in:
         client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
     return client
+
+
+def test_answer_submits_only_closed_payload_and_returns_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        calls: list[Any] = []
+
+        async def answer(chat_id: str, action_id: str, revision: str, answers: dict[str, Any]) -> dict[str, str]:
+            calls.append((chat_id, action_id, revision, answers))
+            return {"status": "submitted", "action_id": action_id, "revision": revision}
+
+        monkeypatch.setattr(manager.actions_runtime, "answer_input", answer, raising=False)
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=_HEADERS,
+            json={"revision": "r1", "answers": {"field": "private"}},
+        )
+    assert response.status_code == 200
+    assert response.json() == {"status": "submitted", "action_id": "a", "revision": "r1"}
+    assert calls == [(cid, "a", "r1", {"field": "private"})]
+    assert "private" not in response.text
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"revision": 1, "answers": {}}, {"revision": "r", "answers": []},
+    {"revision": "r", "answers": {}, "extra": True}, [], None,
+])
+def test_answer_rejects_invalid_envelope(tmp_path: Path, body: Any) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=_HEADERS, json=body,
+        )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_body"
+
+
+@pytest.mark.parametrize("headers", [{}, {"Referer": _ORIGIN + "/"}, {"Origin": "null"},
+                                   {"Origin": "https://evil.example"},
+                                   {"Origin": _ORIGIN + "/path"}])
+def test_answer_requires_valid_origin(tmp_path: Path, headers: dict[str, str]) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=headers,
+            json={"revision": "r", "answers": {}},
+        )
+    assert response.status_code == 403
+
+
+def test_answer_requires_session_even_with_bearer(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    response = _client(manager, signed_in=False).post(
+        "/api/chats/c/actions/a/answer", headers={**_HEADERS, "Authorization": "Bearer agent"},
+        json={"revision": "r", "answers": {}},
+    )
+    assert response.status_code == 401
+
+
+def test_answer_rejects_oversized_body(tmp_path: Path) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=_HEADERS,
+            content=b"x" * (32 * 1024 + 1),
+        )
+    assert response.status_code == 413
+
+
+def test_answer_limits_streamed_bytes_without_content_length(tmp_path: Path) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=_HEADERS,
+            content=iter([b"x" * 16384, b"x" * 16385]),
+        )
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("exc,status,error", [
+    (ChatActionConflictError([]), 409, "chat_action_conflict"),
+    (ChatActionError("invalid_body"), 400, "invalid_body"),
+])
+def test_answer_maps_runtime_refusals_without_echoing_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: Exception, status: int, error: str,
+) -> None:
+    with _live_chat(tmp_path) as (manager, cid):
+        async def answer(*args: Any) -> None:
+            raise exc
+
+        monkeypatch.setattr(manager.actions_runtime, "answer_input", answer, raising=False)
+        response = _client(manager).post(
+            f"/api/chats/{cid}/actions/a/answer", headers=_HEADERS,
+            json={"revision": "r", "answers": {"field": "private"}},
+        )
+    assert response.status_code == status
+    assert response.json()["error"] == error
+    assert "private" not in response.text
+
+
+def test_answer_unknown_chat_is_404(tmp_path: Path) -> None:
+    response = _client(make_manager(tmp_path)).post(
+        "/api/chats/missing/actions/a/answer", headers=_HEADERS,
+        json={"revision": "r", "answers": {}},
+    )
+    assert response.status_code == 404
 
 
 def _raise(manager: ProjectChatManager, chat_id: str, kind: str = "restart") -> dict[str, Any]:

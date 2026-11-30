@@ -9,7 +9,7 @@ import { isBridgeMode, PERMISSION_MODE_COPY } from './permissionModes'
 import type { ChatAction, ChatActionKind, ChatActionState } from './types'
 
 export const CHAT_ACTION_KINDS: readonly ChatActionKind[] = [
-  'command', 'permission_mode', 'device_code', 'system_setting', 'restart', 'limit',
+  'command', 'permission_mode', 'device_code', 'system_setting', 'restart', 'limit', 'request_input',
 ]
 
 export const CHAT_ACTION_STATES: readonly ChatActionState[] = ['open', 'working', 'waiting', 'done', 'failed']
@@ -30,6 +30,19 @@ export function isChatAction(value: unknown): value is ChatAction {
   if (v.origin !== 'engine' && v.origin !== 'agent') return false
   if (typeof v.params !== 'object' || v.params === null || Array.isArray(v.params)) return false
   if (!Object.values(v.params as Record<string, unknown>).every(x => typeof x === 'string')) return false
+  if (v.kind === 'request_input') {
+    if (typeof v.revision !== 'string' || !v.revision || !v.input || typeof v.input !== 'object') return false
+    const input = v.input as Record<string, unknown>
+    if (typeof input.question !== 'string' || !Array.isArray(input.fields)) return false
+    if (!input.fields.every((f: unknown) => {
+      if (!f || typeof f !== 'object') return false
+      const field = f as Record<string, unknown>
+      if (typeof field.id !== 'string' || typeof field.label !== 'string' || typeof field.required !== 'boolean') return false
+      if (field.kind === 'text') return true
+      return (field.kind === 'single' || field.kind === 'multi') && Array.isArray(field.choices) &&
+        field.choices.every((c: unknown) => !!c && typeof c === 'object' && typeof (c as Record<string, unknown>).id === 'string' && typeof (c as Record<string, unknown>).label === 'string')
+    })) return false
+  }
   return typeof v.error === 'string' && typeof v.created_at === 'number'
 }
 
@@ -226,6 +239,8 @@ function systemSettingCopy(action: ChatAction): ActionCopy {
 /** The card copy for an action, or null for a kind with no copy yet. */
 export function actionCopy(action: ChatAction): ActionCopy | null {
   switch (action.kind) {
+    case 'request_input':
+      return { title: action.input?.question ?? 'Input requested', why: 'Your answer supplies information; it does not approve another action.', primaryLabel: '', meta: 'Question' }
     case 'command':
       return commandCopy(action)
     case 'restart':

@@ -2285,8 +2285,24 @@ export const useProjectStore = defineStore('projects', () => {
     return true
   }
 
-  function chatActionPath(chatId: string, actionId: string, verb: 'start' | 'dismiss' | 'continue' | 'turn-off'): string {
+  function chatActionPath(chatId: string, actionId: string, verb: 'start' | 'dismiss' | 'continue' | 'turn-off' | 'answer'): string {
     return `/api/chats/${encodeURIComponent(chatId)}/actions/${encodeURIComponent(actionId)}/${verb}`
+  }
+
+  async function answerChatAction(chatId: string, actionId: string, revision: string, answers: Record<string, string | string[]>): Promise<void> {
+    const readStartedAt = chatReadStart()
+    try {
+      const res = await api.post<{ status: string; action_id: string; revision: string }>(
+        chatActionPath(chatId, actionId, 'answer'), { revision, answers },
+      )
+      if (res.status !== 'submitted' || res.action_id !== actionId || res.revision !== revision) throw new Error('Invalid receipt')
+      if (readStartedAt >= chatActionsWatermark(chatId)) {
+        setChatActions(chatId, (chatActions.value[chatId] ?? []).filter(a => a.id !== actionId || a.revision !== revision))
+      }
+    } catch (e) {
+      adoptChatActionConflict(chatId, e, readStartedAt)
+      throw e
+    }
   }
 
   async function startChatAction(
@@ -7311,7 +7327,7 @@ export const useProjectStore = defineStore('projects', () => {
     fileCommentsFor, removeFileComment, updateFileComment,
     pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
-    startChatAction, dismissChatAction, continueChatAction,
+    startChatAction, dismissChatAction, continueChatAction, answerChatAction,
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, reorderQueued, clearQueued,
     loadMessages,
     loadOlderMessages, expandMessagePart,

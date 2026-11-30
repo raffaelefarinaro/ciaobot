@@ -232,17 +232,19 @@ class AgentSessionRegistry:
             self._by_key[key] = token
             return token, principal
 
-    def principal_for_chat(self, chat_id: str, provider: str = "") -> AgentPrincipal | None:
+    def principal_for_chat(
+        self, chat_id: str, provider: str = "", *, audience: Literal["cli", "mcp"] = "cli"
+    ) -> AgentPrincipal | None:
         """The live managed principal for a chat/provider, or None."""
         now = int(time.time())
         with self._lock:
             if provider:
-                token = self._by_key.get((chat_id, provider, "cli"), "")
+                token = self._by_key.get((chat_id, provider, audience), "")
                 session = self._by_token.get(token)
             else:
                 session = next(
                     (item for item in self._by_token.values()
-                     if item.principal.chat_id == chat_id and item.audience == "cli"),
+                     if item.principal.chat_id == chat_id and item.audience == audience),
                     None,
                 )
             if session is None or session.expires_at <= now:
@@ -720,6 +722,33 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
 async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> dict[str, Any]:
     """Start or queue a user turn in another Ciaobot chat."""
     return await service._invoke("chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt), mutating=True)
+
+
+async def _op_request_input(
+    service: CiaoMcpService, question: str, fields: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Ask for information in the calling attended chat, not consent to an action.
+
+    question is nonempty printable text, trimmed, at most 512 characters.
+    fields is an array of 1–8 closed objects: each has id, label, kind and
+    required (boolean). Kinds are "single", "multi" and "text". Single and
+    multi also require choices, an array of 2–12 closed {id,label} objects.
+    Multi may additionally specify integer min and max: defaults are 1 for
+    required or 0 otherwise, and the number of choices; require
+    0 <= min <= max <= number of choices, and required implies min >= 1.
+    IDs are unique within their field or choice list and contain 1–128 ASCII
+    letters, digits, underscores or hyphens. Labels are nonempty trimmed
+    printable text of at most 256 characters. The complete JSON request must
+    be at most 32 KiB UTF-8. Other properties are refused.
+
+    Returns {status:"pending", action_id, revision} inside data, not an answer.
+    The user may later answer with choice IDs or short text (at most 2,000
+    characters); the answer arrives in a subsequent conversation turn. This
+    operation never authorizes a separate action.
+    """
+    return await service._invoke(
+        "request_input", lambda cp, p: cp.request_input(p, question, fields)
+    )
 
 
 async def _op_chat_needs_action(
@@ -1549,6 +1578,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_create", _WRITE, _op_chat_create.__doc__ or "", _op_chat_create),
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
+    Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input, cli_exposed=False),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),

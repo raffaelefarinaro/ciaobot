@@ -21,21 +21,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 #: card, which is not built yet.
 UNSUPPORTED_KINDS = frozenset({"limit"})
 
-#: Supported kinds the agent may not raise with `ciao chat needs-action`. None today.
-ENGINE_ONLY_KINDS: frozenset[str] = frozenset()
+#: Typed requests use their own proposal, validation and resolution paths.
+TYPED_REQUEST_KINDS = frozenset({"request_input"})
 
 
 
 def test_every_kind_with_a_validator_has_a_handler_and_vice_versa() -> None:
     kinds = set(ACTION_KINDS)
-    assert UNSUPPORTED_KINDS <= kinds
-    assert set(chat_actions._VALIDATORS) == kinds - UNSUPPORTED_KINDS
-    assert set(ACTION_HANDLERS) == kinds - UNSUPPORTED_KINDS
+    assert UNSUPPORTED_KINDS | TYPED_REQUEST_KINDS <= kinds
+    generic = kinds - UNSUPPORTED_KINDS - TYPED_REQUEST_KINDS
+    assert set(chat_actions._VALIDATORS) == generic
+    assert set(ACTION_HANDLERS) == generic
 
 
 def test_agent_kinds_and_per_kind_tables_name_only_supported_kinds() -> None:
     supported = set(ACTION_KINDS) - UNSUPPORTED_KINDS
-    assert chat_actions.AGENT_ACTION_KINDS == supported - ENGINE_ONLY_KINDS
+    assert chat_actions.AGENT_ACTION_KINDS == supported - TYPED_REQUEST_KINDS
     assert set(chat_actions._KEY_PARAMS) <= supported
     assert set(chat_actions.ENGINE_ONLY_PARAMS) <= supported
 
