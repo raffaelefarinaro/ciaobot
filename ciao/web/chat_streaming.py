@@ -1845,6 +1845,12 @@ class ChatStreaming:
             unattended=unattended,
             compact=compact,
         )
+        if active is not None:
+            active.managed_mcp = request.managed_mcp
+            if active.user_stopped and request.managed_mcp is not None:
+                attachment = request.managed_mcp
+                if attachment.registry is not None:
+                    attachment.registry.stop_execution(attachment.bearer)
 
         response_text = ""
         effective_model = chat.model
@@ -1918,6 +1924,12 @@ class ChatStreaming:
                             resume_session=chat.session_id or None,
                             unattended=unattended,
                         )
+                        if active is not None:
+                            active.managed_mcp = request.managed_mcp
+                            if active.user_stopped and request.managed_mcp is not None:
+                                attachment = request.managed_mcp
+                                if attachment.registry is not None:
+                                    attachment.registry.stop_execution(attachment.bearer)
                 elif action in {"picker", "cancel"}:
                     yield SystemStatusEvent(
                         type="system",

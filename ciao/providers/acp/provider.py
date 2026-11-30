@@ -170,10 +170,19 @@ def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[s
 
 @dataclass(slots=True)
 class AcpHandle(ActiveHandle):
-    session: AcpSession
+    session: AcpSession | None
+    attachment: ManagedMcpAttachment | None = None
+
+    def close_execution(self) -> None:
+        """Close this turn's managed window without waiting for the agent."""
+        attachment = self.attachment
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.stop_execution(attachment.bearer)
 
     async def stop(self) -> None:
-        await self.session.cancel()
+        self.close_execution()
+        if self.session is not None:
+            await self.session.cancel()
 
 
 # acp.Client is a Protocol whose optional methods have no body; the SDK runs without them.
@@ -328,6 +337,9 @@ class AcpProvider(BaseProvider):
         managed_started = False
         managed_completed = False
         notified = False
+        handle = AcpHandle(None, attachment)
+        if attachment is not None:
+            register_handle(handle)
         try:
             if attachment is not None:
                 if registry is None or not registry.clear_discovery(attachment.bearer):
@@ -416,7 +428,9 @@ class AcpProvider(BaseProvider):
                 ):
                     raise ManagedMcpError("Managed MCP execution could not start.")
                 managed_started = True
-            register_handle(AcpHandle(session))
+            handle.session = session
+            if attachment is None:
+                register_handle(handle)
             try:
                 async with aclosing(session.prompt(
                     blocks,
@@ -434,7 +448,7 @@ class AcpProvider(BaseProvider):
                             managed_completed = True
                         yield self._seen(event)
             finally:
-                register_handle(None)
+                handle.session = None
         except Exception:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
@@ -447,6 +461,7 @@ class AcpProvider(BaseProvider):
                 type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
             )
         finally:
+            register_handle(None)
             if attachment is not None and registry is not None:
                 if not notified and attachment.on_turn_end is not None:
                     attachment.on_turn_end(False)
