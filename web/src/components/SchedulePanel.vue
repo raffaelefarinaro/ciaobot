@@ -1,7 +1,7 @@
 <template>
   <div ref="panelEl" class="schedule-panel" :class="{ 'schedule-panel--peek': peekTarget }" data-rail-host>
     <PaneHeader
-      v-if="!schedule && !showNew && !peekTarget"
+      v-if="!schedule && !showNew && !peekTarget && !draftId"
       page-tag="Automations"
       @open-sidebar="emit('open-sidebar')"
     />
@@ -39,6 +39,7 @@
               @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
             />
             <span v-else-if="schedule" class="pane-title">{{ scheduleTitle(schedule) }}</span>
+            <span v-else-if="draftId" class="pane-title">Automation draft</span>
             <span v-else-if="showNew" class="pane-title">New automation</span>
             <span v-else class="pane-title">Automation</span>
           </ItemTitleRow>
@@ -115,7 +116,27 @@
 
     <!-- New automation form: the same page grid as the detail view. The
          "what's possible" notes sit at the foot of the preview rail. -->
-    <div v-if="showNew" class="scroll-body">
+    <div v-if="draftId" class="scroll-body">
+      <div v-if="draftLoading" class="schedule-load-state" role="status">Loading draft…</div>
+      <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
+      <div v-else-if="draftHref" class="page-grid page-grid--single">
+        <div class="page-main">
+          <p>Automation created. This draft can no longer create another automation.</p>
+          <a :href="draftHref" @click.prevent="openDraftReceipt">Open saved automation</a>
+        </div>
+      </div>
+      <div v-else-if="draftSeed" class="page-grid schedule-grid">
+        <NewScheduleForm
+          :key="draftId"
+          ref="draftForm"
+          :draft="draftSeed"
+          :commit-draft="store.createScheduleDraft"
+          @created="onDraftCreated"
+          @cancel="closeAfterDraftCancel"
+        />
+      </div>
+    </div>
+    <div v-else-if="showNew" class="scroll-body">
       <div class="page-grid schedule-grid">
         <NewScheduleForm @created="onCreated" @cancel="closeSchedule">
           <template #rail>
@@ -687,8 +708,10 @@ import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
 import { writeClipboard } from '../lib/codeCopy'
 import { effectiveWorkspaceDefaultModel } from '../lib/workspaceOverrides'
+import { api } from '../lib/api'
+import { parseScheduleHref } from '../lib/appLinks'
 
-const props = defineProps<{ showNew?: boolean; peekTarget?: { id: string; workspace: string } }>()
+const props = defineProps<{ showNew?: boolean; peekTarget?: { kind?: string; id: string; workspace: string } }>()
 const emit = defineEmits<{
   (e: 'created'): void
   // The New routine button on the Schedules page: ChatLayout opens the form.
@@ -705,6 +728,70 @@ const router = useRouter()
 const store = useTaskStore()
 const uid = useId()
 const projectStore = useProjectStore()
+const draftId = computed(() => props.peekTarget?.kind === 'schedule-draft'
+  ? props.peekTarget.id : !props.peekTarget && route.name === 'schedule-draft' ? String(route.params.draftId) : '')
+type DraftSeed = NonNullable<InstanceType<typeof NewScheduleForm>['$props']['draft']>
+type DraftRead = { state: 'draft'; draft_id: string; workspace: string; fields: DraftSeed['fields'] }
+  | { state: 'created'; draft_id: string; href: string }
+const draftSeed = ref<DraftSeed | null>(null)
+const draftForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
+const draftLoading = ref(false)
+const draftError = ref('')
+const draftHref = ref('')
+let draftGeneration = 0
+watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => {
+  const generation = ++draftGeneration
+  draftSeed.value = null
+  draftHref.value = ''
+  draftError.value = ''
+  draftLoading.value = !!id
+  if (!id) return
+  try {
+    const result = await api.get<DraftRead>(`/api/schedule-drafts/${id}`)
+    if (generation !== draftGeneration) return
+    if (result.draft_id !== id) throw new Error('Invalid draft response')
+    if (result.state === 'created' && parseScheduleHref(result.href)) {
+      draftHref.value = result.href
+    } else if (result.state === 'draft' && result.fields && result.workspace === workspace) {
+      draftSeed.value = { draftId: id, workspace: result.workspace, fields: result.fields }
+    } else if (result.state === 'draft' && result.workspace !== workspace) {
+      draftError.value = 'This draft belongs to another workspace. Switch to its workspace and reopen the link.'
+    } else throw new Error('Invalid draft response')
+  } catch {
+    if (generation === draftGeneration) draftError.value = 'This draft is unavailable or has expired.'
+  } finally {
+    if (generation === draftGeneration) draftLoading.value = false
+  }
+}, { immediate: true, flush: 'sync' })
+const unregisterDraftRoute = router.beforeEach(async (to, from) => {
+  if (props.peekTarget || from.name !== 'schedule-draft' || to.fullPath === from.fullPath) return true
+  return draftForm.value ? await draftForm.value.requestClose() : true
+})
+const unregisterDraftWorkspace = projectStore.registerWorkspaceSwitchGuard(async () => {
+  if (props.peekTarget || !draftId.value || !draftForm.value) return true
+  return await draftForm.value.requestClose()
+})
+onUnmounted(() => { draftGeneration++; unregisterDraftRoute(); unregisterDraftWorkspace() })
+function onDraftCreated(receipt?: { schedule: Schedule; href: string }) {
+  if (!receipt || parseScheduleHref(receipt.href) !== receipt.schedule?.schedule_id) {
+    draftError.value = 'The automation was created, but its saved address was unavailable. Open Automations to find it.'
+    draftSeed.value = null
+    return
+  }
+  draftSeed.value = null
+  draftHref.value = receipt.href
+  if (!props.peekTarget) void nextTick(() => router.replace(receipt.href))
+}
+function openDraftReceipt() {
+  if (draftHref.value) void router.push(draftHref.value)
+}
+function closeAfterDraftCancel() {
+  if (props.peekTarget) emit('close')
+  else {
+    draftSeed.value = null
+    void nextTick(() => router.push('/schedules'))
+  }
+}
 const systemWorkspacePending = ref(false)
 const systemWorkspaceError = ref('')
 let systemWorkspaceSequence = 0
@@ -806,7 +893,7 @@ onUnmounted(() => {
   document.removeEventListener('keydown', onEditKeydown, true)
 })
 
-const scheduleId = computed(() => props.peekTarget?.id || (route.params.scheduleId as string) || '')
+const scheduleId = computed(() => props.peekTarget?.kind === 'schedule-draft' ? '' : props.peekTarget?.id || (route.params.scheduleId as string) || '')
 const schedule = computed(() =>
   store.schedules.find(s => s.schedule_id === scheduleId.value && (!props.peekTarget
     || workspaceForSchedule(s, projectStore.chats, projectStore.projects) === props.peekTarget.workspace)) || null,
@@ -1695,6 +1782,7 @@ function selectAdjacent(direction: -1 | 1): boolean {
 }
 
 async function requestClose(): Promise<boolean> {
+  if (draftId.value && draftForm.value && !(await draftForm.value.requestClose())) return false
   if (scheduleUpdating.value || systemWorkspacePending.value) return false
   if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return false
   emit('close')
@@ -1703,7 +1791,14 @@ async function requestClose(): Promise<boolean> {
 defineExpose({ onArrow, selectAdjacent, requestClose, hasOpenEditor: () => !!editingCard.value })
 
 function closeSchedule() {
-  if (props.peekTarget) {
+  if (draftId.value && !props.peekTarget) {
+    void (async () => {
+      if (draftForm.value && !(await draftForm.value.requestClose())) return
+      draftSeed.value = null
+      await nextTick()
+      await router.push('/schedules')
+    })()
+  } else if (props.peekTarget) {
     void requestClose()
   } else if (props.showNew) {
     emit('close')

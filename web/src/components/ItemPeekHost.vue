@@ -33,7 +33,7 @@ const router = inject(routerKey, null)
 const surface = ref<{ requestClose: () => Promise<boolean>; hasOpenEditor?: () => boolean } | null>(null)
 const visible = computed(() => peek.target?.kind === 'task')
 const targetId = computed(() => (peek.target?.kind === 'task' ? peek.target.id : ''))
-const scheduleTarget = computed(() => peek.target?.kind === 'schedule' ? peek.target : null)
+const scheduleTarget = computed(() => peek.target?.kind === 'schedule' || peek.target?.kind === 'schedule-draft' ? peek.target : null)
 const portalTarget = document.getElementById('ciao-app') || document.body
 const dialog = ref<HTMLElement | null>(null)
 useModalFocus(dialog, computed(() => !!scheduleTarget.value && !pendingConfirm.value && !pendingPrompt.value), {

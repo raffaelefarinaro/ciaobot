@@ -51,6 +51,10 @@ const SETTINGS_HREFS = [
 
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])
 const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
+const SCHEDULE_DRAFT_HREF = /^\/automations\/drafts\/([0-9a-f]{32})$/
+export function parseScheduleDraftHref(href: string): string | null {
+  return SCHEDULE_DRAFT_HREF.exec(href)?.[1] ?? null
+}
 // A conversation reference. The id is the shape the engine mints: `chat-`
 // plus eight lowercase hex characters (ciao/web/chat_service.py `_uuid8`).
 // The address is exact: no extra path, no query, no fragment.
@@ -79,6 +83,7 @@ export function isAppRouteHref(href: string): boolean {
   return APP_ROUTE_HREFS.has(raw)
     || parseTaskHref(raw) !== null
     || parseScheduleHref(raw) !== null
+    || parseScheduleDraftHref(raw) !== null
     || parseChatHref(raw) !== null
 }
 
@@ -117,6 +122,7 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
     const { router } = await import('../router')
     const taskId = parseTaskHref(href)
     const scheduleId = parseScheduleHref(href)
+    const draftId = parseScheduleDraftHref(href)
     const name = router.currentRoute.value.name
     if (taskId && name !== 'tasks' && name !== 'task-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
@@ -126,6 +132,11 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
     if (scheduleId && name !== 'schedules' && name !== 'schedule-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
       await useItemPeekStore().openSchedule(scheduleId)
+      return
+    }
+    if (draftId && name !== 'schedules' && name !== 'schedule-detail' && name !== 'schedule-draft') {
+      const { useItemPeekStore } = await import('../stores/itemPeek')
+      await useItemPeekStore().openScheduleDraft(draftId)
       return
     }
     await router.push(href)

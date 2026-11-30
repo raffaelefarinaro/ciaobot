@@ -13,6 +13,13 @@ An attended search creation never shares its result with a Home creation: a Home
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+Automation proposals use `/automations/drafts/<32 lowercase hex characters>`.
+An ordinary click over chat opens the shared editor in a focus-trapped peek;
+modified clicks and direct links open the route. Opening or discarding edits
+does not schedule a run. Create is explicit; a consumed link offers the saved
+automation instead. Foreign or unavailable proposals are not displayed in the
+current workspace. Browser coverage exercises desktop and phone viewports.
+
 The Memory Map uses one canvas for the local vault and each shared brain with
 notes. Each source has its own named force layout. Citations are drawn between
 the notes they actually connect when both endpoints are visible. Settings

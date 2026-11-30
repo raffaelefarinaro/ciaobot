@@ -214,7 +214,7 @@
 
     <div class="nsf-foot">
       <p v-if="submitError" role="alert">{{ submitError }}</p>
-      <button type="button" class="nsf-cancel" :disabled="submitting" @click="requestClose">Cancel</button>
+      <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">Cancel</button>
       <button type="submit" class="btn-primary" :disabled="!canSubmit">Create automation</button>
     </div>
   </form>
@@ -239,6 +239,7 @@ import { useTaskStore } from '../stores/tasks'
 import { useProjectStore } from '../stores/projects'
 import type { RuntimeProvider, ScheduleArchivePolicy, Schedule, ModelsResponse } from '../lib/types'
 import { api } from '../lib/api'
+import { askConfirm } from '../lib/confirm'
 import ModelSelector from '../components/ModelSelector.vue'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
 import { contextBindsFixedChat } from '../lib/scheduleBinding'
@@ -620,12 +621,16 @@ function snapshot() {
     destinationWorkspace.value, contextKey.value, model.value, modelChoice.value, selectedProvider.value, archivePolicy.value])
 }
 const initialSnapshot = snapshot()
-function requestClose(): boolean {
+async function requestClose(): Promise<boolean> {
   if (submitting.value) return false
   if (props.draft && snapshot() !== initialSnapshot
-    && !window.confirm('Discard your local edits? The original draft will remain available to reopen.')) return false
-  emit('cancel')
+    && !await askConfirm('Discard your local edits? The original draft will remain available to reopen.', {
+      title: 'Discard local edits', confirmLabel: 'Discard edits', destructive: true,
+    })) return false
   return true
+}
+async function cancel() {
+  if (await requestClose()) emit('cancel')
 }
 defineExpose({ requestClose })
 </script>
