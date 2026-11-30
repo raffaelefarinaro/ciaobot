@@ -76,6 +76,7 @@ the automation. One-off timing can be edited in the same When card.
 
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
+Home model picker loads on first open, rather than with the Home composer. The
 file viewer loads on first open and stays mounted afterward so dialog focus
 restoration and edit state keep their normal lifecycle. The item peek host
 (`ItemPeekHost.vue`, which mounts `TaskWorkspaceSurface.vue` in its overlay
