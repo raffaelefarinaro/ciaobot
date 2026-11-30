@@ -104,6 +104,13 @@ class FakeAgent:
                     if discover:
                         await session.list_tools()
                     else:
+                        if self.scenario.get("request_managed_input"):
+                            result = await session.call_tool("request_input", {
+                                "question": "Choose", "fields": [
+                                    {"id": "a", "label": "Name", "kind": "text", "required": True}
+                                ],
+                            })
+                            self.log("mcp/request_input", {"result": result.structuredContent})
                         result = await session.call_tool("context_get", {})
                         self.log("mcp/context_get", {"result": result.structuredContent})
                         result = await session.call_tool("memory_update", {
@@ -192,6 +199,9 @@ class FakeAgent:
             "additionalDirectories": additional_directories,
             "_meta": self._logged_meta(kwargs),
         })
+        if self.scenario.get("discover_managed_mcp"):
+            self.managed_server = _dump(mcp_servers[0])
+            await self.managed_mcp_call(discover=True)
         if self.scenario.get("load_error"):
             raise acp.RequestError(-32002, str(self.scenario["load_error"]))
         for update in self.scenario.get("load_replay", []):

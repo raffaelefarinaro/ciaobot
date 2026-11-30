@@ -6490,6 +6490,7 @@ class ProjectChatManager:
         return result
 
     def _revoke_mcp_chat(self, chat_id: str) -> None:
+        self.actions_runtime.invalidate_input(chat_id)
         service = self._mcp_service
         registry = getattr(service, "registry", None)
         revoke = getattr(registry, "revoke_chat", None)
@@ -7305,6 +7306,14 @@ class ProjectChatManager:
         managed_mcp = None
         if service is not None and project is not None and self._managed_mcp_candidate and require_mcp:
             managed_mcp = service.attachment_for_chat(chat, project)
+            self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
+            from dataclasses import replace
+            managed_mcp = replace(
+                managed_mcp,
+                on_turn_end=lambda success: self.actions_runtime.finish_input_turn(
+                    chat.chat_id, managed_mcp.generation, success=success
+                ),
+            )
             if not compact:
                 full_prompt = (
                     "Use the attached ciaobot MCP tools for Ciaobot operations; "

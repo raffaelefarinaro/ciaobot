@@ -327,6 +327,7 @@ class AcpProvider(BaseProvider):
         registry = attachment.registry if attachment is not None else None
         managed_started = False
         managed_completed = False
+        notified = False
         try:
             if attachment is not None:
                 if registry is None or not registry.clear_discovery(attachment.bearer):
@@ -428,6 +429,9 @@ class AcpProvider(BaseProvider):
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
+                            if attachment.on_turn_end is not None:
+                                attachment.on_turn_end(not event.is_error and not event.stopped)
+                                notified = True
                             registry.end_execution(attachment.bearer)
                             registry.revoke(attachment.bearer)
                             managed_started = False
@@ -448,6 +452,8 @@ class AcpProvider(BaseProvider):
             )
         finally:
             if attachment is not None and registry is not None:
+                if not notified and attachment.on_turn_end is not None:
+                    attachment.on_turn_end(False)
                 if managed_started:
                     registry.end_execution(attachment.bearer)
                 registry.revoke(attachment.bearer)

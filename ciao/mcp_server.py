@@ -362,6 +362,13 @@ class AgentSessionRegistry:
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
                         and item.execution_active and item.foreground_verified and not item.unattended)
 
+    def input_allowed(self, token: str) -> bool:
+        """An input proposal needs an attended active grant, not foreground attestation."""
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and not item.unattended)
+
 
 # ── Module-level operation table ────────────────────────────────────────────
 # The control-plane operations are defined once here and resolved by the agent
@@ -784,7 +791,8 @@ async def _op_request_input(
     operation never authorizes a separate action.
     """
     return await service._invoke(
-        "request_input", lambda cp, p: cp.request_input(p, question, fields)
+        "request_input", lambda cp, p: cp.request_input(p, question, fields),
+        requires_input_execution=True,
     )
 
 
@@ -1960,6 +1968,7 @@ class CiaoMcpService:
         *,
         mutating: bool = False,
         requires_execution: bool = False,
+        requires_input_execution: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1970,6 +1979,10 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
+            if requires_input_execution and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is None or not self.registry.input_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
                 if access is None or not self.registry.mutation_allowed(access.token):

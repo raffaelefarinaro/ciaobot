@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -132,6 +132,7 @@ class ManagedMcpAttachment:
     generation: str
     bearer: str = field(repr=False)
     registry: AgentSessionRegistry | None = field(default=None, repr=False, compare=False)
+    on_turn_end: Callable[[bool], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

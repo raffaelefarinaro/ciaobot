@@ -111,12 +111,38 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
 
     monkeypatch.setattr(manager, "start_stream", start)
     await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
-    assert manager.actions_runtime.is_input_answer_turn(principal)
-    assert manager.actions_runtime.request_input(principal, "Second", fields)["action_id"] != receipt["action_id"]
+    rotated = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: rotated
+    assert not manager.actions_runtime.is_input_answer_turn(rotated)
+    manager.actions_runtime.bind_input_answer_grant(chat.chat_id, rotated.token_id)
+    assert manager.actions_runtime.is_input_answer_turn(rotated)
+    unrelated = AgentPrincipal("other-token", chat.chat_id, project.project_id, "work", "claude")
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: unrelated
+    assert not manager.actions_runtime.is_input_answer_turn(unrelated)
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: rotated
+    assert manager.actions_runtime.request_input(rotated, "Second", fields)["action_id"] != receipt["action_id"]
     cp = CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
     with pytest.raises(ControlPlaneError) as error:
         cp.task_delete(principal, "task", expected_revision="revision", reason="delete it")
     assert error.value.code == "unattended_forbidden"
+
+
+@pytest.mark.asyncio
+async def test_successful_grant_close_preserves_answer_but_failure_does_not(tmp_path: Path, monkeypatch):
+    manager, chat, receipt = _pending(tmp_path)
+    manager.actions_runtime.finish_input_turn(chat.chat_id, "token", success=True)
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: None
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kwargs: sent.append(prompt))
+    assert (await manager.actions_runtime.answer_input(
+        chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "yes"}
+    ))["status"] == "submitted"
+    assert len(sent) == 1
+
+    other, chat2, receipt2 = _pending(tmp_path / "other")
+    other.actions_runtime.finish_input_turn(chat2.chat_id, "token", success=False)
+    with pytest.raises(ChatActionConflictError):
+        await other.actions_runtime.answer_input(chat2.chat_id, receipt2["action_id"], receipt2["revision"], {"a": "no"})
 
 
 @pytest.mark.asyncio
@@ -153,6 +179,9 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "request_input" in {tool.name for tool in (await session.list_tools()).tools}
+                    denied = (await session.call_tool("request_input", args)).structuredContent
+                    assert denied["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
                     result = (await session.call_tool("request_input", args)).structuredContent
     assert service.registry.principal_for_chat(chat.chat_id, "claude", audience="mcp") == principal
     assert result["ok"] is True
@@ -305,5 +334,31 @@ async def test_new_turn_invalidates_pending_answer(tmp_path, monkeypatch):
     manager, chat, receipt = _pending(tmp_path)
     monkeypatch.setattr(manager._streaming, "start_drive", lambda **kwargs: None)
     manager.start_stream(chat.chat_id, "new typed turn")
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
+
+
+@pytest.mark.asyncio
+async def test_stop_invalidates_completed_question(tmp_path):
+    manager, chat, receipt = _pending(tmp_path)
+    manager.actions_runtime.finish_input_turn(chat.chat_id, "token", success=True)
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: None
+    await manager.stop_chat(chat.chat_id)
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["session", "turn", "project"])
+async def test_completed_question_still_requires_its_exact_origin(tmp_path, change):
+    manager, chat, receipt = _pending(tmp_path)
+    manager.actions_runtime.finish_input_turn(chat.chat_id, "token", success=True)
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: None
+    if change == "session":
+        manager._providers[chat.chat_id].provider.current_session_id = "different"
+    elif change == "turn":
+        chat.user_turn_ids["0"] = "different"
+    else:
+        chat.project_id = "different"
     with pytest.raises(ChatActionConflictError):
         await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})

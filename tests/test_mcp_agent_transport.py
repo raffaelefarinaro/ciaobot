@@ -58,6 +58,7 @@ def test_managed_execution_is_single_use_and_requires_attested_foreground() -> N
     assert registry.mark_discovered(unattended)
     assert registry.begin_execution(unattended, unattended=True, foreground_verified=True)
     assert not registry.mutation_allowed(unattended)
+    assert not registry.input_allowed(unattended)
 
 
 @pytest.mark.asyncio

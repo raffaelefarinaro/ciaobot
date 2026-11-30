@@ -202,6 +202,107 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         listener.close()
 
 
+@pytest.mark.asyncio
+async def test_fake_acp_question_survives_grant_close_and_signed_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+    import uvicorn
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from ciao.control_plane import CiaoControlPlane
+    from ciao.mcp_server import CiaoMcpService
+    from ciao.web.app import create_app
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+    from ciao.web.chat_broker import ChatStream
+    from ciao.web.routes_chat_actions import chat_action_answer
+    from tests.test_context_capsule import _make_manager
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Candidate", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        discover_managed_mcp=True, request_managed_input=True, sessions=["sess-1"],
+        prompts=[_text_turn("done")],
+    )
+    chat.provider = "fake"
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "original"
+    manager._managed_mcp_candidate = True
+    mcp = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=0))
+    mcp.bind(CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace()))
+    manager._mcp_service = mcp
+    provider = ProviderService(config)  # type: ignore[arg-type]
+    manager._providers[chat.chat_id] = provider
+    original_stream = ChatStream(prompt_text="hello")
+    original_stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, original_stream)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    mcp.config.pwa_port = listener.getsockname()[1]
+    app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=mcp)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="critical", lifespan="on"))
+    server_task = asyncio.create_task(server.serve(sockets=[listener]))
+    tasks: list[asyncio.Task[list[StreamEvent]]] = []
+    try:
+        await _until(lambda: server.started)
+        request = manager.build_agent_request(chat, prompt="hello")
+        events = await _turn(provider, request)
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _methods(calls, "mcp/request_input")[0]["result"]["ok"] is True
+        assert request.managed_mcp is not None
+        assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None
+        chat.session_id = "sess-1"
+        original_stream.finish()
+        action = manager.chat_action_payloads(chat.chat_id)[0]
+
+        def start_followup(cid: str, prompt: str, **kwargs: Any) -> ChatStream:
+            chat.user_turn_count = 2
+            chat.user_turn_ids["1"] = "answer"
+            chat.user_turn_origin["1"] = kwargs["origin"]
+            stream = ChatStream(prompt_text=prompt)
+            stream.admitted_turn = chat.turn_reference(1)
+            manager._broker.register(cid, stream)
+            async def run_followup() -> list[StreamEvent]:
+                followup = manager.build_agent_request(chat, prompt=prompt, resume_session="sess-1")
+                return await _turn(provider, followup)
+            tasks.append(asyncio.create_task(run_followup()))
+            return stream
+
+        monkeypatch.setattr(manager, "start_stream", start_followup)
+        serializer = URLSafeTimedSerializer("test-secret")
+        browser = Starlette(
+            routes=[Route("/api/chats/{chat_id}/actions/{action_id}/answer", chat_action_answer, methods=["POST"])],
+            middleware=[Middleware(AuthMiddleware, serializer=serializer)],
+        )
+        browser.state.project_chat_manager = manager
+        browser.state.config = manager._config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=browser), base_url="https://ciao.example",
+                                     cookies={SESSION_COOKIE: serializer.dumps({"user": "owner"})}) as client:
+            url = f"/api/chats/{chat.chat_id}/actions/{action['id']}/answer"
+            body = {"revision": action["revision"], "answers": {"a": "private answer"}}
+            first = await client.post(url, headers={"Origin": "https://ciao.example"}, json=body)
+            again = await client.post(url, headers={"Origin": "https://ciao.example"}, json=body)
+        assert first.status_code == 200 and again.status_code == 409
+        assert "private answer" not in first.text + again.text
+        assert len(tasks) == 1
+        followup_events = await tasks[0]
+        assert isinstance(followup_events[-1], ResultEvent) and not followup_events[-1].is_error
+        assert len(_methods(calls, "session/prompt")) == 2
+        assert _methods(calls, "mcp/request_input")[1]["result"]["ok"] is True
+    finally:
+        await provider.disconnect()
+        server.should_exit = True
+        await server_task
+        listener.close()
+
+
 # -- turns through the host path ------------------------------------------------------
 
 
