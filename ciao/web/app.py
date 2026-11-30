@@ -24,6 +24,7 @@ from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
 from ciao.web.routes_agent import agent_dispatch_endpoint, agent_status_endpoint, mcp_usage_endpoint
+from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
     chat_action_answer,
@@ -683,8 +684,11 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
 
     # The agent CLI loopback is mounted before the SPA catch-all. Its own
     # bearer authentication is independent from the browser's signed session
-    # cookie. The MCP surface was removed in S6.
+    # cookie. The managed MCP transport has its own audience and boundary.
     routes.append(Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]))
+    routes.append(Route("/agent/mcp", ManagedMcpEndpoint()))
+    routes.append(Route("/agent/mcp/", ManagedMcpEndpoint()))
+    routes.append(Route("/agent/mcp/{path:path}", ManagedMcpEndpoint()))
 
     # The webhook ingress receiver (A3). Bearer-authenticated by one trigger's own
     # secret, so it is deliberately outside the PWA session cookie and outside
@@ -758,8 +762,14 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         watchdog = EventLoopWatchdog(in_flight_requests)
         watchdog.start()
         try:
-            yield
+            if _app.state.mcp_service is not None:
+                _app.state.mcp_manager = make_manager(_app.state.mcp_service)
+                async with _app.state.mcp_manager.run():
+                    yield
+            else:
+                yield
         finally:
+            _app.state.mcp_manager = None
             await watchdog.stop()
             # Shutdown runs even if the lifespan exits by raising or
             # cancellation (not just a normal shutdown message), so provider
@@ -797,6 +807,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     # tests that build the app without one; the route 503s in that case.
     app.state.app_settings = app_settings
     app.state.mcp_service = mcp_service
+    app.state.mcp_manager = None
     # Cache the GitHub release lookup so opening Settings repeatedly does not
     # exhaust the API rate limit (especially on shared/NAT egress IPs).
     app.state.package_status_fetcher = make_cached_package_status()

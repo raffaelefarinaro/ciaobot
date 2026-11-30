@@ -123,6 +123,17 @@ def test_pwa_api_documents_all_explicit_app_routes() -> None:
     assert missing == []
 
 
+def test_managed_mcp_route_inventory_describes_denied_aliases() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
+    docs = (repo / "PWA_API.md").read_text(encoding="utf-8")
+    for path in ("/agent/mcp", "/agent/mcp/", "/agent/mcp/{path:path}"):
+        assert f'Route("{path}", ManagedMcpEndpoint())' in source
+        assert path in docs
+    assert "Other methods at the exact path are 405" in docs
+    assert "are 404, not aliases" in docs
+
+
 def test_state_changing_routes_have_agent_recipe_or_allowlist() -> None:
     """Every POST/PATCH/DELETE /api/... route must either appear in
     PWA_API.md → "## Agent recipes" or be allowlisted in

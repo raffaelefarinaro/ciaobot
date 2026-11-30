@@ -49,6 +49,20 @@ carried by the session.
   `/share-target` do not pass through it. Malformed or excessively nested JSON
   is refused as 400 before handler dispatch; application errors are not
   translated as parse failures.
+- `POST /agent/mcp` is a managed-agent Streamable HTTP endpoint on the engine's
+  existing listener, not a browser API or external MCP endpoint. Before reading
+  a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
+  headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
+  or exactly `http://127.0.0.1:<pwa_port>`, and one live MCP-audience bearer
+  with the `ciaobot` scope. Duplicate authority, authorization or length headers
+  are refused. Loopback alone is not authority: a proxy can connect from loopback,
+  and a browser or DNS-rebound page can also be local. A browser session cookie
+  and a CLI-audience grant confer no MCP access. Declared and streamed bodies
+  are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
+  before SDK dispatch. Discovery and calls recheck the live grant. The SDK runs
+  stateless JSON responses in the app lifespan; unsupported methods at the exact
+  endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
+  There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
 - `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,
   accepts no repository or command input, and reads only the registered chat
   checkout. Git runs with isolated metadata and configuration; the endpoint
