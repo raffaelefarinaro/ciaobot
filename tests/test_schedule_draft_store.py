@@ -74,3 +74,17 @@ def test_concurrent_commit_and_receipt_expiry(tmp_path):
     assert store.get_draft(draft["draft_id"], now=NOW + timedelta(days=7))["state"] == "created"
     with pytest.raises(ScheduleDraftUnavailable):
         store.get_draft(draft["draft_id"], now=NOW + timedelta(days=8))
+
+
+def test_capacity_reserves_receipt_space_and_prunes_on_ordinary_write(tmp_path, monkeypatch):
+    import ciao.schedules as schedules
+    monkeypatch.setattr(schedules, "SCHEDULE_DRAFT_MAX_RECORDS", 2)
+    store = ScheduleStore(tmp_path)
+    first = store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    store.commit_draft(first["draft_id"], prepare=lambda _: candidate(), now=NOW)
+    store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    with pytest.raises(ValueError):
+        store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    # Use real wall time on an ordinary write: the old records are pruned.
+    store.create(daily_time_utc="", frequency="manual", prompt="p", model="", chat_id=0)
+    assert store.create_draft(source_chat_id="chat", workspace="work", fields={})

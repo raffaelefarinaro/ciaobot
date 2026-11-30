@@ -1619,6 +1619,8 @@ class ScheduleDraftUnavailable(LookupError):
 
 SCHEDULE_DRAFT_RETENTION = timedelta(days=7)
 SCHEDULE_DRAFT_MAX_PENDING = 24
+# Pending slots reserve receipt space, so committing never fails due to this cap.
+SCHEDULE_DRAFT_MAX_RECORDS = 1024
 _DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
 _DRAFT_FIELDS = frozenset({
     "title", "description", "prompt", "frequency", "daily_time", "timezone",
@@ -1633,6 +1635,10 @@ def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
     limits = {"title": 256, "description": 2000, "prompt": 16384}
     result: dict[str, object] = {}
     for key, value in fields.items():
+        if key in {"day_of_month", "interval_minutes"} and type(value) is not int:
+            raise ValueError("invalid draft field")
+        if key == "days_of_week" and not isinstance(value, list):
+            raise ValueError("invalid draft field")
         if isinstance(value, str):
             value = value.strip()
             if len(value) > limits.get(key, 128):
@@ -1704,8 +1710,10 @@ class ScheduleStore:
         cleaned = _draft_fields(fields)
         current = now or datetime.now(UTC)
         with self._txn():
-            data = self._load_for_write()
+            data = self._load_for_write(now=current)
             drafts = _live_drafts(data, current)
+            if len(drafts) >= SCHEDULE_DRAFT_MAX_RECORDS:
+                raise ValueError("draft capacity reached")
             if sum(d.get("state") == "draft" and d.get("workspace") == workspace
                    for d in drafts.values()) >= SCHEDULE_DRAFT_MAX_PENDING:
                 raise ValueError("draft capacity reached")
@@ -1722,7 +1730,7 @@ class ScheduleStore:
         if not _DRAFT_ID.fullmatch(draft_id):
             raise ScheduleDraftUnavailable()
         with self._lock:
-            data = self._load_for_write()
+            data = self._load_for_write(now=now)
             record = _live_drafts(data, now or datetime.now(UTC)).get(draft_id)
             if not record:
                 raise ScheduleDraftUnavailable()
@@ -1749,7 +1757,7 @@ class ScheduleStore:
             raise ScheduleDraftUnavailable()
         current = now or datetime.now(UTC)
         with self._txn():
-            data = self._load_for_write()
+            data = self._load_for_write(now=current)
             drafts = _live_drafts(data, current)
             record = drafts.get(draft_id)
             if not record:
@@ -2452,7 +2460,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             return {"schedules": []}
 
-    def _load_for_write(self) -> dict:
+    def _load_for_write(self, *, now: datetime | None = None) -> dict:
         """Load for a read-modify-write; refuse a store that cannot be parsed."""
         if not self._path.exists():
             return {"schedules": []}
@@ -2462,6 +2470,8 @@ class ScheduleStore:
             raise ScheduleStoreCorrupt(f"{self._path.name} is unreadable: {exc}") from exc
         if not isinstance(data, dict) or not isinstance(data.get("schedules", []), list):
             raise ScheduleStoreCorrupt(f"{self._path.name} is not a schedule store")
+        if "schedule_drafts" in data:
+            data["schedule_drafts"] = _live_drafts(data, now or datetime.now(UTC))
         return data
 
     def _save(self, payload: dict) -> None:

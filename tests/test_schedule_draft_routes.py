@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import asyncio
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -48,8 +49,16 @@ def test_draft_read_commit_replay_and_source_lifetime(tmp_path):
     assert client.post(url + "/create", json=body).status_code == 404
     assert not store.list_entries()
     chat.archived = False
+    original_get_chat = app.state.project_chat_manager.get_chat
+    def archive_after_validation(chat_id):
+        found = original_get_chat(chat_id)
+        if found:
+            asyncio.get_running_loop().call_soon(setattr, chat, "archived", True)
+        return found
+    app.state.project_chat_manager.get_chat = archive_after_validation
     created = client.post(url + "/create", json=body)
     assert created.status_code == 201, created.text
+    assert chat.archived
     replay = client.post(url + "/create", json={"mode": "forbidden"})
     assert replay.status_code == 200
     assert replay.json()["schedule"]["schedule_id"] == created.json()["schedule"]["schedule_id"]
