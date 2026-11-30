@@ -365,6 +365,7 @@ describe('HomeIntake', () => {
 
     const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
     await trigger.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     expect(document.body.textContent).not.toMatch(/\bdefault\b/i)
     const current = options().find(option => option.dataset.model === 'default')!
@@ -429,6 +430,7 @@ describe('HomeIntake', () => {
     expect(wrapper.get('button[type="submit"]').attributes('aria-label')).toBe('New chat')
 
     await trigger.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     const sonnet = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
       .find(option => option.dataset.model === 'sonnet')

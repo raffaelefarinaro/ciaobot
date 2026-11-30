@@ -55,6 +55,13 @@ const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
 // plus eight lowercase hex characters (ciao/web/chat_service.py `_uuid8`).
 // The address is exact: no extra path, no query, no fragment.
 const CHAT_HREF = /^\/chat\/(chat-[0-9a-f]{8})$/
+const SCHEDULE_HREF = /^\/schedules\/([A-Za-z0-9_-]{1,64})(?:(?:@|%40)([A-Za-z0-9_-]+))?$/
+export function parseScheduleHref(href: string): string | null {
+  const match = SCHEDULE_HREF.exec((href || '').trim())
+  if (!match) return null
+  if (match[2] && (!match[1]!.startsWith('system-') || match[2].length > 64)) return null
+  return match[2] ? `${match[1]}@${match[2]}` : match[1]!
+}
 /** The task id an exact `/tasks/<id>` address names, or null for anything else. */
 export function parseTaskHref(href: string): string | null {
   const match = TASK_HREF.exec((href || '').trim())
@@ -71,6 +78,7 @@ export function isAppRouteHref(href: string): boolean {
   const raw = (href || '').trim()
   return APP_ROUTE_HREFS.has(raw)
     || parseTaskHref(raw) !== null
+    || parseScheduleHref(raw) !== null
     || parseChatHref(raw) !== null
 }
 
@@ -108,10 +116,16 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
     if (before && !(await before())) return
     const { router } = await import('../router')
     const taskId = parseTaskHref(href)
+    const scheduleId = parseScheduleHref(href)
     const name = router.currentRoute.value.name
     if (taskId && name !== 'tasks' && name !== 'task-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
       useItemPeekStore().openTask(taskId)
+      return
+    }
+    if (scheduleId && name !== 'schedules' && name !== 'schedule-detail') {
+      const { useItemPeekStore } = await import('../stores/itemPeek')
+      await useItemPeekStore().openSchedule(scheduleId)
       return
     }
     await router.push(href)

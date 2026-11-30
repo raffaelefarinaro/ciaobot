@@ -152,6 +152,13 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
+- A saved automation opened over chat uses the same detail cards, supporting
+  status, links and actions as its routed page, without its navigation rail.
+  The modal owns focus and leaves the conversation and composer in place. Its
+  own pane width controls the page grid; on a narrow phone it fills the viewport
+  and stacks status below the editor rather than squeezing or hiding it.
+  Discard confirmation sits above the sheet, and a revision conflict leaves
+  the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
 - Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
 
