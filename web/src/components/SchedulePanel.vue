@@ -99,6 +99,7 @@
       </template>
     </PaneHeader>
 
+    <p v-if="deleteError" class="schedule-load-state schedule-load-state--error" role="alert">{{ deleteError }}</p>
     <div
       v-if="store.schedulesLoaded && store.scheduleLoadError"
       class="schedule-stale"
@@ -706,6 +707,8 @@ const store = useTaskStore()
 const uid = useId()
 const projectStore = useProjectStore()
 const systemWorkspacePending = ref(false)
+const deletingSchedule = ref(false)
+const deleteError = ref('')
 const systemWorkspaceError = ref('')
 let systemWorkspaceSequence = 0
 let cardSaveSequence = 0
@@ -847,6 +850,7 @@ function onArrivalEnd(e: AnimationEvent): void {
 watch(scheduleId, () => {
   systemWorkspaceSequence++
   cardSaveSequence++
+  deleteError.value = ''
   cardSaveError.value = ''
   systemWorkspacePending.value = false
   systemWorkspaceError.value = ''
@@ -1656,18 +1660,32 @@ async function onToggleEnabled() {
 }
 
 async function onDelete() {
-  if (!schedule.value) return
+  if (!schedule.value || deletingSchedule.value || scheduleUpdating.value) return
   // Captured before the confirm: whatever is selected when it resolves, the
   // automation deleted is the one the user asked about.
   const id = schedule.value.schedule_id
+  const revision = schedule.value.revision ?? null
   if (!await askConfirm('Delete this automation? It will stop running.', {
     title: 'Delete automation',
     confirmLabel: 'Delete automation',
     destructive: true,
   })) return
+  if (props.peekTarget && !(await canClose())) return
+  if (!schedule.value || schedule.value.schedule_id !== id || deletingSchedule.value || scheduleUpdating.value) return
   const listPage = automationsPagePath(overviewPage.value)
-  await store.deleteSchedule(id)
-  router.push(listPage)
+  deletingSchedule.value = true
+  deleteError.value = ''
+  try {
+    await store.deleteSchedule(id, revision)
+    if (props.peekTarget) emit('close')
+    else router.push(listPage)
+  } catch (error: unknown) {
+    deleteError.value = (error as { status?: number } | null)?.status === 409
+      ? 'This automation changed. Review the updated automation, then choose Delete again to confirm.'
+      : `Could not delete the automation: ${error instanceof Error ? error.message : 'Please try again.'}`
+  } finally {
+    deletingSchedule.value = false
+  }
 }
 
 function onCreated() {
@@ -1694,9 +1712,14 @@ function selectAdjacent(direction: -1 | 1): boolean {
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
 }
 
-async function requestClose(): Promise<boolean> {
-  if (scheduleUpdating.value || systemWorkspacePending.value) return false
+async function canClose(): Promise<boolean> {
+  if (scheduleUpdating.value || systemWorkspacePending.value || deletingSchedule.value) return false
   if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return false
+  return true
+}
+
+async function requestClose(): Promise<boolean> {
+  if (!(await canClose())) return false
   emit('close')
   return true
 }
