@@ -129,6 +129,13 @@ def test_create_schedule_rejects_unknown_archive_policy(tmp_path: Path) -> None:
     assert "archive_policy" in response.json()["error"]
 
 
+def test_ordinary_manual_create_keeps_default_timezone(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    response = client.post("/api/schedules", json={"prompt": "check", "frequency": "manual"})
+    assert response.status_code == 201
+    assert response.json()["timezone_name"] == "Europe/Zurich"
+
+
 def test_patch_schedule_updates_archive_policy(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     created = client.post(
