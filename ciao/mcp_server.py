@@ -25,6 +25,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field
 
 from ciao.control_plane import (
     AgentPrincipal,
@@ -768,6 +769,33 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
 async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> dict[str, Any]:
     """Start or queue a user turn in another Ciaobot chat."""
     return await service._invoke("chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt), mutating=True)
+
+
+class MailDraftProposal(BaseModel):
+    """A proposed message, not a provider draft or delivery request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    from_account: str
+    to: list[str]
+    subject: str
+    body: str
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    attachments: list[str] = Field(default_factory=list)
+
+
+async def _op_propose_mail_draft(service: CiaoMcpService, draft: MailDraftProposal) -> dict[str, Any]:
+    """Offer an unsent draft for the user to edit and copy into their mail client.
+
+    Addresses must be simple ASCII mailboxes; To is required. From is proposed,
+    not verified. Attachments are filename labels only, never file paths or files.
+    This does not send or create a provider draft. The user alone may send in
+    their mail client; never use a connector or shell to send after continuation.
+    """
+    return await service._invoke(
+        "propose_mail_draft", lambda cp, p: cp.propose_mail_draft(p, draft.model_dump()),
+        requires_input_execution=True,
+    )
 
 
 async def _op_request_input(
@@ -1671,6 +1699,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
     Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input, cli_exposed=False),
+    Operation("propose_mail_draft", _READ, _op_propose_mail_draft.__doc__ or "", _op_propose_mail_draft, cli_exposed=False),
     Operation("request_provider_settings", _READ, _op_request_provider_settings.__doc__ or "", _op_request_provider_settings, cli_exposed=False),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),

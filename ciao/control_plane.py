@@ -1925,6 +1925,21 @@ class CiaoControlPlane:
         self.pcm.start_stream(chat_id, text, _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
 
+    def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
+        """Offer an unsent, transient draft to the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A mail draft")
+        try:
+            receipt = self.pcm.actions_runtime.propose_mail_draft(principal, draft)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
     def request_input(self, principal: AgentPrincipal, question: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
         """Ask the signed-in user for information in this attended chat."""
         chat_id = principal.chat_id

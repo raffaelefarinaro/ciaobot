@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ciao.chat_actions import (
     ChatAction, ChatActionError, action_payload, new_action_id,
-    validate_input_answers, validate_input_request,
+    validate_input_answers, validate_input_request, validate_mail_draft,
 )
 from ciao.prompt_fence import fence
 from ciao.provider_registry import get as get_provider_descriptor
@@ -197,6 +197,17 @@ class PermissionModeHandler(ActionHandler):
         )
 
 
+class MailDraftHandoffHandler(ActionHandler):
+    """The browser copies locally; continuing is only an unsent status."""
+
+    start_states = frozenset()
+    poll_states = frozenset()
+    continue_states = frozenset({"open"})
+
+    def wake_prompt(self, action: ChatAction) -> str:
+        return "The user continued without Ciaobot sending a message."
+
+
 class ProviderSettingsHandler(ActionHandler):
     """A handoff is not evidence that authentication succeeded."""
 
@@ -222,6 +233,7 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
     "system_setting": SystemSettingHandler(),
     "device_code": DeviceCodeFlow(),
     "provider_settings": ProviderSettingsHandler(),
+    "mail_draft_handoff": MailDraftHandoffHandler(),
 }
 
 
@@ -372,6 +384,28 @@ class ChatActionsRuntime:
         self._pcm._publish_actions(chat)
         return {"action_id": action.id, "revision": action.id}
 
+    def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, str]:
+        scope = self._request_scope(principal)
+        chat = self._pcm.get_chat(principal.chat_id)
+        assert chat is not None
+        validated = validate_mail_draft(draft)
+        for existing in list(chat.actions):
+            if existing.kind != "mail_draft_handoff":
+                continue
+            if self._input_scopes.get(existing.id) == scope and existing.mail_draft == validated:
+                return {"action_id": existing.id, "revision": existing.revision}
+            if existing.id in self._input_claims:
+                raise self._conflict(chat.chat_id)
+            self._input_scopes.pop(existing.id, None)
+            chat.actions.remove(existing)
+        action = ChatAction(id=new_action_id(), kind="mail_draft_handoff", origin="agent", state="open",
+                            params=MappingProxyType({}), created_at=time.time(),
+                            mail_draft=validated, revision=new_action_id())
+        self._input_scopes[action.id] = scope
+        chat.actions.append(action)
+        self._pcm._publish_actions(chat)
+        return {"action_id": action.id, "revision": action.revision}
+
     def request_input(self, principal: AgentPrincipal, question: object, fields: object) -> dict[str, str]:
         scope = self._request_scope(principal)
         chat = self._pcm.get_chat(principal.chat_id)
@@ -397,7 +431,7 @@ class ChatActionsRuntime:
         self._input_lineage.pop(chat_id, None)
         if chat is None:
             return
-        removed = [a for a in chat.actions if a.kind in ("request_input", "provider_settings") and a.id not in self._input_claims]
+        removed = [a for a in chat.actions if a.kind in ("request_input", "provider_settings", "mail_draft_handoff") and a.id not in self._input_claims]
         for action in removed:
             self._input_scopes.pop(action.id, None)
             chat.actions.remove(action)
@@ -410,7 +444,7 @@ class ChatActionsRuntime:
             return
         removed = [
             action for action in chat.actions
-            if action.kind in ("request_input", "provider_settings") and action.id not in self._input_claims
+            if action.kind in ("request_input", "provider_settings", "mail_draft_handoff") and action.id not in self._input_claims
             and ((scope := self._input_scopes.get(action.id)) is None or not self._scope_valid(chat_id, scope))
         ]
         for action in removed:
@@ -505,7 +539,7 @@ class ChatActionsRuntime:
         action = self._pcm.get_action(chat_id, action_id)
         if action is None:
             raise self._conflict(chat_id)
-        if action.kind == "provider_settings":
+        if action.kind in ("provider_settings", "mail_draft_handoff"):
             scope = self._input_scopes.get(action_id)
             if scope is None or not self._scope_valid(chat_id, scope):
                 raise self._conflict(chat_id)
@@ -527,7 +561,7 @@ class ChatActionsRuntime:
 
     async def dismiss(self, chat_id: str, action_id: str) -> list[dict[str, object]]:
         action = self._pcm.get_action(chat_id, action_id)
-        if action is not None and action.kind in ("request_input", "provider_settings"):
+        if action is not None and action.kind in ("request_input", "provider_settings", "mail_draft_handoff"):
             if action_id in self._input_claims:
                 raise self._conflict(chat_id)
             self._input_scopes.pop(action_id, None)
@@ -555,7 +589,7 @@ class ChatActionsRuntime:
         if action.state not in handler.continue_states:
             raise ChatActionError("invalid_state")
         prompt = handler.wake_prompt(action)
-        if action.kind == "provider_settings":
+        if action.kind in ("provider_settings", "mail_draft_handoff"):
             scope = self._input_scopes.get(action_id)
             if scope is None or not self._scope_valid(chat_id, scope) or action_id in self._input_claims:
                 raise self._conflict(chat_id)

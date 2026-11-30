@@ -387,7 +387,17 @@ export interface ChatPinState {
 }
 
 /** A needs-you kind the engine can raise on a chat. */
-export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings'
+export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings' | 'mail_draft_handoff'
+
+export interface MailDraft {
+  from_account: string
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  body: string
+  attachments: string[]
+}
 
 export interface InputField {
   id: string
@@ -419,6 +429,7 @@ export interface ChatAction {
   created_at: number
   revision?: string
   input?: InputRequest
+  draft?: MailDraft
 }
 
 /** The memory pass's step on an archived chat's postprocess record. */
