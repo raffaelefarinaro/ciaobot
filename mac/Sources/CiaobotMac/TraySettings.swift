@@ -347,15 +347,18 @@ final class DockIconController: DockIconControlling {
     private let preferences: DockIconPreferenceStoring
     private let policy: ActivationPolicyApplying
     private let mainWindowIsOpen: () -> Bool
+    private let menuBarVisible: () -> Bool
 
     init(
         preferences: DockIconPreferenceStoring = UserDefaultsDockIconPreferenceStore(),
         policy: ActivationPolicyApplying? = nil,
-        mainWindowIsOpen: (@MainActor () -> Bool)? = nil
+        mainWindowIsOpen: (@MainActor () -> Bool)? = nil,
+        menuBarVisible: @escaping @MainActor () -> Bool = { true }
     ) {
         self.preferences = preferences
         self.policy = policy ?? ApplicationActivationPolicy()
         self.mainWindowIsOpen = mainWindowIsOpen ?? Self.systemMainWindowIsOpen
+        self.menuBarVisible = menuBarVisible
     }
 
     var hidesDockIcon: Bool { preferences.hidesDockIcon }
@@ -372,10 +375,7 @@ final class DockIconController: DockIconControlling {
     }
 
     func applyPersistedPreference() {
-        guard hidesDockIcon else { return }
-        // The saved choice only hides the Dock while the main window is
-        // closed. An open window stays a regular app so it can be key.
-        policy.setPolicy(mainWindowIsOpen() ? .regular : .accessory)
+        policy.setPolicy(hidesDockIcon && menuBarVisible() && !mainWindowIsOpen() ? .accessory : .regular)
     }
 
     func prepareForWindowPresentation() {
@@ -383,7 +383,7 @@ final class DockIconController: DockIconControlling {
     }
 
     func windowDidClose() {
-        guard hidesDockIcon else { return }
+        guard hidesDockIcon && menuBarVisible() else { return }
         // `willClose` still reports the window as visible, so do not consult
         // `mainWindowIsOpen` here: the window is closing right now.
         policy.setPolicy(.accessory)

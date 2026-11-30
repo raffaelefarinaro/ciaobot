@@ -469,6 +469,27 @@ final class TraySettingsTests: XCTestCase {
         XCTAssertTrue(preferences.hidesDockIcon, "Applying the saved choice must not change it.")
     }
 
+    func testHidingTheMenuBarKeepsTheDockAvailableWithoutChangingItsPreference() {
+        let preferences = FakeDockPreference(true)
+        let policy = FakeActivationPolicy(.accessory)
+        var menuBarVisible = false
+        let dockIcon = DockIconController(
+            preferences: preferences,
+            policy: policy,
+            mainWindowIsOpen: { false },
+            menuBarVisible: { menuBarVisible }
+        )
+
+        dockIcon.applyPersistedPreference()
+        dockIcon.windowDidClose()
+        XCTAssertEqual(policy.setPolicies, [.regular])
+        XCTAssertTrue(preferences.hidesDockIcon)
+
+        menuBarVisible = true
+        dockIcon.applyPersistedPreference()
+        XCTAssertEqual(policy.setPolicies, [.regular, .accessory])
+    }
+
     func testOpeningTheWindowRestoresRegularAndClosingItHidesTheDock() {
         let preferences = FakeDockPreference(true)
         let policy = FakeActivationPolicy(.accessory)
