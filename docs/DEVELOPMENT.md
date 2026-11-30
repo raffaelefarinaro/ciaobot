@@ -1115,8 +1115,10 @@ The adapter must advertise ACP HTTP MCP support and discover the scoped
 fallback. Do not point this experiment at a live workspace.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` without an initial prompt, and inactive
-`schedule_draft` proposals. Existing plan, workspace and runtime guards still
+`task_create`, `chat_create` without an initial prompt, inactive
+`schedule_draft` proposals, and `chat_reload`. A self-reload waits until the
+current turn ends and preserves the provider session; another in-scope chat
+can reload only while idle. Existing plan, workspace and runtime guards still
 apply. Other mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
