@@ -130,7 +130,7 @@
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin />
+        <SettingsEngineLogin :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Open source. The Ciaobot mark on the right appears only while the
              GitHub-star ask is still live (housekeeping detects it via the

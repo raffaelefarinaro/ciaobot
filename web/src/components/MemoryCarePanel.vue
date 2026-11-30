@@ -223,7 +223,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => release())
 
-const report = computed(() => (care.report && care.report.workspace === store.activeWorkspace ? care.report : null))
+const report = computed(() => (care.reviewReport?.workspace === store.activeWorkspace ? care.reviewReport : null))
 const glyph = computed(() => (report.value ? careGlyph(careState(report.value)) : 'open'))
 const summaryTitle = computed(() => (report.value ? careSummaryTitle(report.value) : ''))
 const summaryMeta = computed(() => (report.value ? careSummaryMeta(report.value) : ''))

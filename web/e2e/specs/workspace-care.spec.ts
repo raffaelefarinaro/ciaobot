@@ -6,11 +6,7 @@ import type { CareReport } from '../../src/lib/careReport'
 
 /**
  * Workspace care on Home and its report page. What only a real layout can say:
- * the care signal shows once. With At a glance docked beside the request column
- * it is the rail's actionable line and there is no Needs you row; with the rail
- * dropped below the column (a narrow pane, or a phone) it is the Needs you row,
- * with its primary at the shared width (stretched under the text on a phone),
- * and the rail draws no care line. The report page reads without sideways
+ * the care signal stays in At a glance, docked or stacked. The report page reads without sideways
  * scroll at 390px and its controls meet the 44px floor. The care read is
  * answered here, per state.
  */
@@ -28,6 +24,11 @@ async function answerCare(page: Page, report: CareReport) {
       unsure_path: 'alpha/Workspace/Unsure.md',
     }),
   }))
+  if (report.needs_you.some(item => item.path === 'Workspace/Unsure.md')) {
+    await page.route(/\/api\/memory\/unsure(\?.*)?$/, route => route.fulfill({
+      json: unsureFixtureList('alpha', UNSURE_FIXTURE_ITEMS),
+    }))
+  }
 }
 
 test.describe('Workspace care', () => {
@@ -36,14 +37,12 @@ test.describe('Workspace care', () => {
     await page.setViewportSize(DROPPED)
   })
 
-  test('a run that needs you is one Needs you row when the rail is below the column', async ({ page }) => {
+  test('a run that needs you is one At a glance row when the rail stacks', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)
-    await expect(page.locator('.home-review-item--care')).toHaveCount(0)
-    const section = page.locator('section.needs-you')
-    await expect(section.getByText('Care needs you')).toBeVisible()
-    const row = section.locator('.needs-you-row', { hasText: 'Care needs you' })
-    const open = row.getByRole('button', { name: 'Open report' })
+    await expect(page.locator('.needs-you-row', { hasText: 'Care needs you' })).toHaveCount(0)
+    const open = page.getByRole('region', { name: 'At a glance' }).getByRole('button', { name: /^Care needs you/ })
+    await expect(open).toBeVisible()
     expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
 
 
@@ -52,6 +51,7 @@ test.describe('Workspace care', () => {
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL(/\/memory\/care$/)
     await expect(page.getByRole('heading', { name: 'Done with 4 things for you' })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Memory sections' }).getByText('Workspace care', { exact: true })).toHaveCount(0)
     await expect(page.locator('.page-tag')).toContainText('Workspace care')
     await page.screenshot({ path: 'test-results/workspace-care-report-desktop.png' })
   })
@@ -60,7 +60,24 @@ test.describe('Workspace care', () => {
     await answerCare(page, careReports.complete)
     await boot(page)
     await expect(page.locator('section.needs-you')).toHaveCount(0)
-    await expect(page.locator('.home-review-item--care')).toHaveCount(0)
+    await expect(page.locator('.home-review-item--care')).toContainText('Workspace care')
+  })
+
+  test('Home clears a stale Unsure reminder when the queue is empty', async ({ page }) => {
+    await answerCare(page, {
+      ...careReports.needsYou,
+      needs_you: careReports.needsYou.needs_you.filter(item => item.path === 'Workspace/Unsure.md'),
+    })
+    await page.route(/\/api\/memory\/unsure(\?.*)?$/, route => route.fulfill({
+      json: unsureFixtureList('alpha', []),
+    }))
+    await boot(page)
+    const line = page.locator('.home-review-item--care')
+    await expect(line).toContainText('Workspace care')
+    await expect(line).not.toContainText('needs you')
+    await line.click()
+    await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'What needs you' })).toHaveCount(0)
   })
 
   test('with the rail docked, care is one actionable rail line and no Needs you row', async ({ page }) => {
@@ -112,14 +129,14 @@ test.describe('Workspace care', () => {
     const offset = 1200 - (await paneAt(1200))
     const line = page.locator('.home-review-item--care')
     const row = page.locator('.needs-you-row', { hasText: 'Care did not finish' })
-    for (const [width, docked] of [[940, false], [941, true], [960, true]] as const) {
+    for (const width of [940, 941, 960]) {
       expect(await paneAt(width + offset)).toBe(width)
-      await expect(line).toHaveCount(docked ? 1 : 0)
-      await expect(row).toHaveCount(docked ? 0 : 1)
+      await expect(line).toHaveCount(1)
+      await expect(row).toHaveCount(0)
     }
   })
 
-  test('resizing across the rail drop swaps the one care signal live', async ({ page }) => {
+  test('resizing across the rail drop preserves the one care signal', async ({ page }) => {
     await page.setViewportSize(DOCKED)
     await answerCare(page, careReports.blocked)
     await boot(page)
@@ -128,35 +145,19 @@ test.describe('Workspace care', () => {
     await expect(line).toHaveCount(1)
     await expect(row).toHaveCount(0)
     await page.setViewportSize(DROPPED)
-    await expect(row).toHaveCount(1)
-    await expect(line).toHaveCount(0)
+    await expect(row).toHaveCount(0)
+    await expect(line).toHaveCount(1)
     await page.setViewportSize(DOCKED)
     await expect(line).toHaveCount(1)
-    await expect(row).toHaveCount(0)
-  })
-
-  test('Hide for now hides the row only and the docked rail line stays', async ({ page }) => {
-    await answerCare(page, careReports.blocked)
-    await boot(page)
-    const row = page.locator('.needs-you-row', { hasText: 'Care did not finish' })
-    await row.getByRole('button', { name: 'More actions for Care did not finish' }).click()
-    await page.getByRole('menuitem', { name: 'Hide for now' }).click()
-    await expect(row).toHaveCount(0)
-    await page.setViewportSize(DOCKED)
-    await expect(page.locator('.home-review-item--care')).toContainText('2 blocked')
-    await page.setViewportSize(DROPPED)
     await expect(row).toHaveCount(0)
   })
 
   test('a run that did not finish reads as an error row and lists blocked steps', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
-    const row = page.locator('.needs-you-row', { hasText: 'Care did not finish' })
-    await expect(row).toHaveClass(/needs-you-row--error/)
-    await row.getByRole('button', { name: 'More actions for Care did not finish' }).click()
-    await expect(page.getByRole('menuitem', { name: 'Run care again' })).toBeFocused()
-    await page.keyboard.press('Escape')
-    await page.goto('/memory/care')
+    const row = page.locator('.home-review-item--care')
+    await expect(row).toHaveClass(/home-review-item--care-error/)
+    await row.click()
     await expect(page.getByRole('heading', { name: 'Did not finish: 4 of 6 steps' })).toBeVisible()
     // Nothing needs the person, so the steps are open to show what stopped.
     await expect(page.getByText('Nothing needs your decision. Some steps did not finish; they are below.')).toBeVisible()
@@ -206,7 +207,7 @@ test.describe('Workspace care', () => {
     // The buttons come from each item's path.
     await expect(needs.nth(0).getByRole('button', { name: /^Review proposal: / })).toBeVisible()
     await expect(needs.nth(1).getByRole('button', { name: /^Optimize: / })).toBeVisible()
-    await expect(needs.nth(2).getByRole('button', { name: /^Open Unsure: / })).toBeVisible()
+    await expect(needs.nth(2).getByRole('button', { name: /^Open Unsure · \d+: / })).toBeVisible()
     // A real note is decided in a chat, with Open note and its report section beside it.
     for (const name of [/^Decide in a chat: /, /^Open note: /, /^See details: /]) {
       const control = needs.nth(3).getByRole('button', { name })
@@ -367,21 +368,19 @@ test.describe('Workspace care on a phone', () => {
     await isolate(page, `care-phone-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
-  test('the rail is below the column, so the phone has the row and no rail line', async ({ page }) => {
+  test('the stacked rail keeps Workspace Care on a phone', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page)
-    await expect(page.locator('.needs-you-row', { hasText: 'Care did not finish' })).toHaveCount(1)
-    await expect(page.locator('.home-review-item--care')).toHaveCount(0)
+    await expect(page.locator('.needs-you-row', { hasText: 'Care did not finish' })).toHaveCount(0)
+    await expect(page.locator('.home-review-item--care')).toBeVisible()
   })
 
-  test('the row stacks its primary under the text, full width', async ({ page }) => {
+  test('the Care row is touch-sized without horizontal overflow', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)
-    const row = page.locator('.needs-you-row', { hasText: 'Care needs you' })
-    const text = await row.locator('.needs-you-text').boundingBox()
-    const open = await row.getByRole('button', { name: 'Open report' }).boundingBox()
-    expect(open!.y).toBeGreaterThan(text!.y + text!.height - 1)
-    expect(open!.width).toBeGreaterThan(text!.width * 0.6)
+    const row = page.locator('.home-review-item--care')
+    await expect(row).toBeVisible()
+    const open = await row.boundingBox()
     expect(open!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     const { overflow } = await horizontalOverflow(page)
     expect(overflow).toBeLessThanOrEqual(0)

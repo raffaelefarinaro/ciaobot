@@ -67,7 +67,11 @@
         </div>
         <form v-if="draftId === capture.id" class="managed-queue-form" @submit.prevent="stage(capture)">
           <label :for="`managed-draft-${capture.id}`">Proposal statement</label>
-          <textarea :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy" />
+          <p :id="`managed-draft-hint-${capture.id}`" class="managed-queue-source">Write the fact, decision or preference to remember. Leave unanswered questions as evidence.</p>
+          <textarea
+            :id="`managed-draft-${capture.id}`" v-model="draft" rows="3" :maxlength="MAX_STATEMENT" :disabled="busy"
+            :aria-describedby="`managed-draft-hint-${capture.id}`"
+          />
           <div class="managed-queue-actions">
             <button type="submit" class="btn-small" :disabled="busy || !draft.trim()">Save proposal</button>
             <button type="button" class="btn-small" :disabled="busy" @click="draftId = ''">Cancel</button>
@@ -191,7 +195,7 @@ async function submit(change: Change, success: string) {
 
 function startDraft(capture: Capture) {
   draftId.value = capture.id
-  draft.value = capture.kind !== 'external_care' && capture.evidence.length <= MAX_STATEMENT ? capture.evidence : ''
+  draft.value = ''
 }
 
 function closeLinkedOnCollapse(capture: Capture, event: Event) {

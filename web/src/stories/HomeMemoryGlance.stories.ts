@@ -19,7 +19,7 @@ function mountGlance(host: HTMLElement) {
   })
   return mountConnected(host, {
     component: GlanceWindow,
-    routerRoutes: [destination('/memory/skills'), destination('/memory/changes')],
+    routerRoutes: [destination('/memory/queue'), destination('/memory/changes')],
     seed: pinia => { useProjectStore(pinia).activeWorkspace = 'storybook-alpha' },
   })
 }
@@ -74,7 +74,7 @@ export const Waiting: Story = {
   render: () => renderState('waiting'),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('2 skill suggestions waiting for a decision.')
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('2 waiting in Unsure.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · 2 lines changed · 1 skill suggestion.')
   },
 }
@@ -84,7 +84,7 @@ export const Clear: Story = {
   render: () => renderState('clear'),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('No skill suggestions waiting.')
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Open Unsure, Proposals, or Captured activity.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · No changes found in the records read.')
   },
 }
@@ -94,7 +94,7 @@ export const Checking: Story = {
   render: () => renderState('loading'),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('Checking suggestions.')
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Checking Unsure.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Checking recent changes.')
   },
 }
@@ -104,7 +104,7 @@ export const Failed: Story = {
   render: () => renderState('failed'),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).toContain('Could not read the suggestions.')
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Could not read Unsure.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Could not read recent changes.')
   },
 }
@@ -114,10 +114,8 @@ export const Partial: Story = {
   render: () => renderState('partial'),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas, 2)
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent)
-      .toContain('No waiting suggestions in the files read; 2 proposal files could not be read and the list is truncated.')
+    expect(canvas.getByRole('link', { name: /Memory Queue/ }).textContent).toContain('Open Unsure, Proposals, or Captured activity.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).toContain('Nov 27 · Could not read the undo log.')
-    expect(canvas.getByRole('link', { name: /Skill suggestions/ }).textContent).not.toContain('No skill suggestions waiting.')
     expect(canvas.getByRole('link', { name: /Changes/ }).textContent).not.toContain('No changes found in the records read.')
   },
 }

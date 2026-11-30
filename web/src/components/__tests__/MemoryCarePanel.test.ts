@@ -14,6 +14,7 @@ import { changesFeed } from '../../lib/changesFeedFixture'
 import type { ChangesFeed } from '../../lib/changesFeed'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useProjectStore } from '../../stores/projects'
+import { useUnsureStore } from '../../stores/unsure'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn(async () => ({ chat_id: 'fix-chat' })))
 vi.mock('../../lib/fileDiscussion', () => ({ startFileDiscussion }))
@@ -33,7 +34,7 @@ function unsureList(waiting: number) {
 }
 
 function serve(...reports: CareReport[]) {
-  return serveWith(0, ...reports)
+  return serveWith(4, ...reports)
 }
 
 function serveWith(waiting: number, ...reports: CareReport[]) {
@@ -70,6 +71,24 @@ describe('MemoryCarePanel', () => {
     vi.spyOn(useFileViewerStore(), 'open').mockImplementation(open as never)
     startFileDiscussion.mockClear()
     feedServed = { ...changesFeed, care_run: null }
+  })
+
+  it('clears the Unsure reminder as soon as the live queue is empty', async () => {
+    const report = {
+      ...careReports.needsYou,
+      needs_you: careReports.needsYou.needs_you.filter(item => item.path === 'Workspace/Unsure.md'),
+    }
+    expect(report.needs_you).toHaveLength(1)
+    serveWith(2, report)
+    const wrapper = await mountPanel()
+    expect(wrapper.get('.mc-summary-title').text()).toContain('Done with 1 thing for you')
+    expect(wrapper.get('.mc-need').text()).toContain('Open Unsure · 2')
+
+    useUnsureStore().list = unsureList(0)
+    await flushPromises()
+    expect(wrapper.get('.mc-summary-title').text()).toBe('Done')
+    expect(wrapper.find('.mc-need').exists()).toBe(false)
+    expect(useCareReportStore().report?.needs_you).toEqual(report.needs_you)
   })
 
   it('ends the card with what the run changed and a link to the Changes page', async () => {
@@ -125,7 +144,7 @@ describe('MemoryCarePanel', () => {
     const primaries = wrapper.findAll('.mc-need').map(row => row.findAll('button').map(b => b.text()))
     expect(primaries).toEqual([
       ['Review proposal'], ['Optimize'],
-      ['Open Unsure'], ['Decide in a chat', 'Open note', 'See details'],
+      ['Open Unsure · 4'], ['Decide in a chat', 'Open note', 'See details'],
     ])
     // The decision is the main button; the other two are quiet links.
     const decide = wrapper.findAll('.mc-need')[3].findAll('button')
@@ -168,10 +187,12 @@ describe('MemoryCarePanel', () => {
     expect(wrapper.findAll('.mc-need')[0].get('button').text()).toBe('Review proposal')
   })
 
-  it('adds no number to the Unsure button while the list is empty', async () => {
+  it('hides only the Unsure item while the list is empty', async () => {
     serveWith(0, careReports.needsYou)
     const wrapper = await mountPanel()
-    expect(wrapper.findAll('.mc-need')[2].get('button').text()).toBe('Open Unsure')
+    expect(wrapper.findAll('.mc-need')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('Open Unsure')
+    expect(wrapper.text()).toContain('Review proposal')
   })
 
   it('opens what each item names: the Unsure page, the trim chat for the guide, the report', async () => {
@@ -359,7 +380,7 @@ describe('MemoryCarePanel', () => {
     const wrapper = await mountPanel()
     const rows = wrapper.findAll('.mc-need').map(row => row.findAll('button').map(b => b.text()))
     expect(rows).toEqual([
-      ['Open Unsure'], ['Review proposal'], ['Optimize'],
+      ['Open Unsure · 4'], ['Review proposal'], ['Optimize'],
       ['Decide in a chat', 'Open note'], ['Fix with a chat'],
       ['Fix with a chat', 'See details'], ['Fix with a chat', 'See details'],
     ])

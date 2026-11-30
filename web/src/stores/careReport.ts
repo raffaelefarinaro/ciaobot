@@ -1,17 +1,16 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api'
-import type { CareReport } from '../lib/careReport'
+import { needAction, type CareReport } from '../lib/careReport'
 import { useTaskStore } from './tasks'
+import { useUnsureStore } from './unsure'
 
-/** How long Home waits for the first read before drawing Needs you without it. */
-export const CARE_LOAD_GATE_MS = 3000
 /** While a run is in progress the report is re-read this often, so the step moves. */
 export const CARE_RUNNING_POLL_MS = 15_000
 
 /**
  * The active workspace's Workspace care report (`GET /api/care-report`), shared
- * by Home's Needs you row, the At a glance line and Memory → Workspace care.
+ * by Home's At a glance line and the Workspace care report page.
  *
  * Read-only apart from "Run care again", which is the care schedule's ordinary
  * run-now (`POST /api/schedule-run/<id>`): the run rebuilds its checklist from
@@ -21,12 +20,19 @@ export const CARE_RUNNING_POLL_MS = 15_000
  */
 export const useCareReportStore = defineStore('careReport', () => {
   const tasks = useTaskStore()
+  const unsure = useUnsureStore()
   const report = ref<CareReport | null>(null)
   const workspace = ref('')
-  /** The first read for `workspace` has answered, failed or outlived the gate. */
-  const settled = ref(false)
   const error = ref('')
   const starting = ref(false)
+  // The report is historical. Its Unsure reminder is actionable only until
+  // the same workspace's live Queue confirms nothing is waiting.
+  const reviewReport = computed(() => {
+    const current = report.value
+    const list = unsure.list
+    if (!current || !list || list.workspace !== current.workspace || unsure.error || list.counts?.waiting !== 0) return current
+    return { ...current, needs_you: current.needs_you.filter(item => needAction(item) !== 'unsure') }
+  })
   let seq = 0
   let users = 0
   let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -53,7 +59,6 @@ export const useCareReportStore = defineStore('careReport', () => {
       error.value = cause instanceof Error ? cause.message : String(cause)
     } finally {
       if (mine === seq && ws === workspace.value) {
-        settled.value = true
         schedulePoll()
       }
     }
@@ -64,10 +69,8 @@ export const useCareReportStore = defineStore('careReport', () => {
     if (!ws || ws === workspace.value) return
     workspace.value = ws
     report.value = null
-    settled.value = false
     error.value = ''
-    const gate = setTimeout(() => { if (workspace.value === ws) settled.value = true }, CARE_LOAD_GATE_MS)
-    void load(ws).finally(() => clearTimeout(gate))
+    void load(ws)
   }
 
   async function refresh(): Promise<void> {
@@ -128,5 +131,5 @@ export const useCareReportStore = defineStore('careReport', () => {
     }
   }
 
-  return { report, workspace, settled, error, starting, show, refresh, attach, runAgain }
+  return { report, reviewReport, workspace, error, starting, show, refresh, attach, runAgain }
 })

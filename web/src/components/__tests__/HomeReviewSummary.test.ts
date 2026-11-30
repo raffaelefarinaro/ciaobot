@@ -7,12 +7,12 @@ import { nextTick } from 'vue'
 import HomeReviewSummary from '../HomeReviewSummary.vue'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
+import { useUnsureStore } from '../../stores/unsure'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { api } from '../../lib/api'
 import type { Schedule, Task } from '../../lib/types'
 import type { CareReport } from '../../lib/careReport'
 import { careReports } from '../../lib/careReportFixture'
-import { setHomeRailBeside } from '../../composables/useHomeRail'
 
 const router = {
   push: vi.fn(() => Promise.resolve()),
@@ -56,7 +56,6 @@ describe('HomeReviewSummary', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     // The rail is docked beside the request column unless a test drops it.
-    setHomeRailBeside(true)
     router.push.mockClear()
     get.mockReset()
     get.mockImplementation(() => Promise.resolve({}))
@@ -101,15 +100,15 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('says so when nothing needs review', () => {
+  it('omits the review group without making an all-clear claim', () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
-    expect(wrapper.findAll('.home-review-item')).toHaveLength(0)
-    expect(wrapper.get('.home-review-clear').text()).toBe('Nothing to review.')
+    expect(wrapper.find('.home-review-list').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Nothing to review.')
     wrapper.unmount()
   })
 
-  it('is one window: a title bar, then the queues, then Today even when nothing needs review', () => {
+  it('keeps Memory and Today in the same window when there are no review rows', () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     // The shared docked window (DockedWindow.vue): a title bar and no close.
@@ -119,11 +118,9 @@ describe('HomeReviewSummary', () => {
     expect(title.text()).toBe('At a glance')
     expect(title.classes()).toContain('rail-title')
     expect(root.find('.docked-window-head button').exists()).toBe(false)
-    expect(root.get('.home-review-clear').text()).toBe('Nothing to review.')
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
-    expect(html.indexOf('home-review-clear')).toBeLessThan(html.indexOf('home-memory'))
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
     wrapper.unmount()
   })
@@ -154,7 +151,7 @@ describe('HomeReviewSummary', () => {
     await flushPromises()
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/care-report?workspace=personal',
-      '/api/memory/skill-proposals?workspace=personal',
+      '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
     ])
     wrapper.unmount()
@@ -193,8 +190,6 @@ describe('HomeReviewSummary', () => {
       // Warning tone for needs you and cut off, error tone for did not finish, none otherwise.
       expect(line.classes().includes('home-review-item--care-attention')).toBe(['needsYou', 'interrupted'].includes(state))
       expect(line.classes().includes('home-review-item--care-error')).toBe(state === 'blocked')
-      // The care line stands in for "Nothing to review.".
-      expect(wrapper.find('.home-review-clear').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -204,6 +199,29 @@ describe('HomeReviewSummary', () => {
       await flushPromises()
       await wrapper.get('.home-review-item--care').trigger('click')
       expect(router.push).toHaveBeenCalledWith('/memory/care')
+      wrapper.unmount()
+    })
+
+    it('clears the care attention signal when Unsure is empty in this workspace', async () => {
+      const report = {
+        ...careReports.needsYou,
+        needs_you: careReports.needsYou.needs_you.filter(item => item.path === 'Workspace/Unsure.md'),
+      }
+      serveCare(report)
+      const wrapper = mountSummary()
+      await flushPromises()
+      const line = wrapper.get('.home-review-item--care')
+      expect(line.text()).toContain('1 thing needs you')
+      const empty = { workspace: 'work', path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting: 0, ticked: 0 } }
+      const unsure = useUnsureStore()
+      unsure.list = empty
+      await nextTick()
+      expect(line.text()).toContain('1 thing needs you')
+      unsure.list = { ...empty, workspace: 'personal' }
+      await nextTick()
+      expect(line.text()).toContain('Workspace care')
+      expect(line.text()).not.toContain('needs you')
+      expect(line.classes()).not.toContain('home-review-item--care-attention')
       wrapper.unmount()
     })
 
@@ -225,22 +243,13 @@ describe('HomeReviewSummary', () => {
       wrapper.unmount()
     })
 
-    it('draws no care line when the rail has dropped below the column', async () => {
-      setHomeRailBeside(false)
+    it('keeps a single Care row alongside the Memory links', async () => {
       serveCare(careReports.blocked)
       useTaskStore().schedules = []
       const wrapper = mountSummary()
       await flushPromises()
-      expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('Workspace care')
-      expect(wrapper.text()).toContain('Nothing to review.')
-      // Following the layout live: docking the rail brings the line back.
-      setHomeRailBeside(true)
-      await nextTick()
-      expect(wrapper.find('.home-review-item--care').exists()).toBe(true)
-      setHomeRailBeside(false)
-      await nextTick()
-      expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
+      expect(wrapper.findAll('.home-review-item--care')).toHaveLength(1)
+      expect(wrapper.find('[data-glance="queue"]').exists()).toBe(true)
       wrapper.unmount()
     })
 
@@ -250,7 +259,7 @@ describe('HomeReviewSummary', () => {
       const wrapper = mountSummary()
       await flushPromises()
       expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
-      expect(wrapper.text()).toContain('Nothing to review.')
+      expect(wrapper.find('.home-review-list').exists()).toBe(false)
       wrapper.unmount()
     })
   })
@@ -312,7 +321,7 @@ describe('HomeReviewSummary', () => {
         schedule('once', 'personal', { frequency: 'once', missed: true }),
       ])
       expect(wrapper.findAll('.home-review-item')).toHaveLength(0)
-      expect(wrapper.get('.home-review-clear').text()).toBe('Nothing to review.')
+      expect(wrapper.find('.home-review-list').exists()).toBe(false)
       wrapper.unmount()
     })
 
