@@ -86,6 +86,14 @@ a busy chat or pending retry returns 409. A definite pre-admission failure keeps
 the card retryable; an ambiguous admission consumes it to prevent a duplicate.
 `/dismiss` cancels the pending request, not terminal
 input that has already been delivered.
+
+The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
+in the signed-in browser's normal action snapshot. The browser edits locally and
+copies plain text with an attachment filename checklist; no file is copied and no
+provider draft is created. `/start` is refused. `/continue` consumes the open
+action once and starts a fixed unsent-status turn, without draft content; busy or
+stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
+edited text or sends mail.
 | POST | `/api/chats/{chat_id}/prompt` | Send a prompt to start a background turn in the chat. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |

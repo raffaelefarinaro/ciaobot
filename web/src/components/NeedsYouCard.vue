@@ -89,7 +89,7 @@ async function continueChat(): Promise<void> {
   try {
     const result = await store.continueChatAction(props.chatId, props.action.id)
     if (disposed) return
-    if (result === 'conflict') notice.value = props.action.kind === 'provider_settings'
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
       ? 'The chat may be busy or this request changed. Check the current card before trying again.'
       : 'This card changed. The newer state is shown.'
   } catch {
@@ -139,6 +139,7 @@ onBeforeUnmount(() => {
       <component
         :is="body"
         v-if="body"
+        :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="action"
         :disabled="pending"
@@ -149,7 +150,7 @@ onBeforeUnmount(() => {
 
       <div class="needs-you-card-actions">
         <button
-          v-if="(action.state === 'done' && action.kind !== 'request_input') || (action.kind === 'provider_settings' && action.state === 'open')"
+          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending || bodyPending"
