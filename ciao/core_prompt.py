@@ -57,6 +57,39 @@ def unified_core() -> str:
     return _system_instructions()
 
 
+def managed_mcp_core() -> str:
+    """Render the shared core for the private MCP candidate, not the CLI catalog."""
+    replacements = {
+        "- Use `ciao` for managed Ciaobot operations:": "- Use the discoverable ciaobot MCP tools for managed Ciaobot operations. They enforce workspace scope, plan mode and unattended checks. Never route around permission checks or refusals through UI APIs or state-file edits. Authorized edits to ordinary note content and workspace files still use native file tools; follow the installed `ciao-capabilities` reference for memory and vault writes.",
+        "- For recall, run `ciao vault search": "- For recall, search the vault with the discoverable ciaobot MCP tools, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches when identity or conflicting evidence remains unresolved. For weak or empty lexical results, try two or three reformulations using names, synonyms or distinctive nouns. If evidence is still missing, abstain rather than invent an answer.",
+        "- Create vault notes through `ciao note create`": "- Create vault notes with the discoverable ciaobot MCP tools; preserve frontmatter on edits and re-stamp only after re-checking against sources.",
+        "- Run `ciao file surface": "- Surface substantial or iterative deliverables with the discoverable ciaobot MCP tools; writing a file alone does not open its preview.",
+        "- Use `ciao schedule`": "- Use the discoverable ciaobot MCP tools for routines in a project, and confirm the target project. To check something every N minutes until a time, or for N runs, inside this chat, use the chat loop tools: they wake this same chat and end on their own. Provider-native recurring automations (CronCreate, ScheduleWakeup, /loop) are outside Ciaobot's schedule list and approvals, so the user cannot manage them there; never use them.",
+        "- After MCP, plugin or skill changes": "- After MCP, plugin or skill changes, or when redeployed tools are missing, use the discoverable chat reload tool. Native provider TUI terminal slash commands are not available here.",
+        "- When diagnosing Ciaobot itself": "- When diagnosing Ciaobot itself, use scoped evidence if available; omitted logs are not a clean bill of health. Public GitHub issues need approval: they are public and permanent.",
+    }
+    core = _system_instructions()
+    lines = core.splitlines()
+    for prefix, replacement in replacements.items():
+        matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        if len(matches) != 1:
+            raise ValueError(f"Missing or ambiguous core prompt boundary: {prefix}")
+        lines[matches[0]] = replacement
+    core = "\n".join(lines)
+    start = core.index("<ciaobot_cli_reference>")
+    end = core.index("</ciaobot_cli_reference>", start) + len("</ciaobot_cli_reference>")
+    guidance = (
+        "<ciaobot_managed_tools>\n"
+        "- Discover the attached ciaobot MCP tools and use their definitions for operations and arguments. "
+        "If an operation is unavailable, report the blocker; do not fall back to the agent CLI.\n"
+        "- Tasks are the user's board, not an agent todo tool. Only complete a task when the user says it is done; "
+        "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
+        "Before filing, run `ciao task-rules` (hints, not orders).\n"
+        "</ciaobot_managed_tools>"
+    )
+    return core[:start] + guidance + core[end:]
+
+
 def system_prompt_payload(
     memory_block: str,
     *,
