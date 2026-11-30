@@ -1518,10 +1518,11 @@ are written through the existing signed-session, origin-gated
   can close stale state rather than keep showing a pin the engine dropped.
 - **Agent surfacing**: the `file_surface` MCP tool records the intent itself
   (`ProjectChatManager.surface_chat_file`) once its scoped existence/type checks
-  pass, with zero viewers or not; it respects a dismissal for that exact path,
-  and a principal with no chat id validates only and mutates no chat. Ordinary
-  file touches never pin. Archiving a chat does not clear its pin; a fork or new
-  chat starts without one.
+  pass, even with zero viewers. Managed MCP calls require an active attended
+  execution, including in plan mode; operator CLI behavior is unchanged. The
+  tool respects dismissal for the exact path. A principal with no chat ID can
+  only validate the path. Ordinary file touches never pin. Archiving a chat
+  does not clear its pin; a fork or new chat starts without one.
 
 **Chat actions (needs-you cards)**
 
