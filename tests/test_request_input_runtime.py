@@ -4,10 +4,14 @@ from pathlib import Path
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.chat_actions import ChatActionError
+from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
 from tests.test_chat_actions_runtime import make_manager
@@ -22,7 +26,7 @@ async def test_request_answer_is_scoped_and_delivered_only_once(tmp_path: Path, 
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_: principal))
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     provider = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     manager._providers[chat.chat_id] = provider
     stream = ChatStream(prompt_text="question")
@@ -56,7 +60,7 @@ async def test_busy_dismiss_and_replaced_provider_do_not_deliver(tmp_path: Path,
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_: principal))
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     stream = ChatStream(prompt_text="question")
     stream.admitted_turn = chat.turn_reference(0)
@@ -87,7 +91,7 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "one"
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_: principal))
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     stream = ChatStream(prompt_text="question")
     stream.admitted_turn = chat.turn_reference(0)
@@ -115,13 +119,17 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
     assert error.value.code == "unattended_forbidden"
 
 
-def test_control_plane_registration_requires_real_live_turn(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path, monkeypatch):
     from ciao.mcp_server import OPERATIONS_BY_NAME
 
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
-    token = _offer_token(service, chat, project)
-    principal = service.registry.principal_for_token(token)
+    cli_token = _offer_token(service, chat, project)
+    token, principal = service.registry.issue(
+        chat_id=chat.chat_id, project_id=project.project_id, workspace="personal",
+        provider="claude", audience="mcp",
+    )
     manager._mcp_service = service
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
@@ -132,11 +140,21 @@ def test_control_plane_registration_requires_real_live_turn(tmp_path: Path):
     assert "request_input" in OPERATIONS_BY_NAME
     description = OPERATIONS_BY_NAME["request_input"].description
     assert all(word in description for word in ("single", "multi", "text", "choices", "required", "min", "max"))
+    args = {"question": "Choose", "fields": [{"id": "a", "label": "Name", "kind": "text", "required": True}]}
     with _client(service) as client:
-        response = _post(client, token, "request_input", {"question": "Choose", "fields": [
-            {"id": "a", "label": "Name", "kind": "text", "required": True}
-        ]})
-    result = response.json()
+        assert _post(client, cli_token, "request_input", args).status_code == 404
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    assert "request_input" in {tool.name for tool in (await session.list_tools()).tools}
+                    result = (await session.call_tool("request_input", args)).structuredContent
+    assert service.registry.principal_for_chat(chat.chat_id, "claude", audience="mcp") == principal
     assert result["ok"] is True
     assert result["data"]["status"] == "pending"
     assert result["data"]["action_id"] == manager.chat_action_payloads(chat.chat_id)[0]["id"]
@@ -150,7 +168,7 @@ async def test_registered_stream_without_driver_is_not_success(tmp_path: Path, m
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_: principal))
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     origin = ChatStream(prompt_text="question")
     origin.admitted_turn = chat.turn_reference(0)
@@ -181,7 +199,7 @@ def _pending(tmp_path):
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_: principal))
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     stream = ChatStream(prompt_text="question")
     stream.admitted_turn = chat.turn_reference(0)

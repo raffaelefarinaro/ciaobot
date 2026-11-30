@@ -232,17 +232,19 @@ class AgentSessionRegistry:
             self._by_key[key] = token
             return token, principal
 
-    def principal_for_chat(self, chat_id: str, provider: str = "") -> AgentPrincipal | None:
+    def principal_for_chat(
+        self, chat_id: str, provider: str = "", *, audience: Literal["cli", "mcp"] = "cli"
+    ) -> AgentPrincipal | None:
         """The live managed principal for a chat/provider, or None."""
         now = int(time.time())
         with self._lock:
             if provider:
-                token = self._by_key.get((chat_id, provider, "cli"), "")
+                token = self._by_key.get((chat_id, provider, audience), "")
                 session = self._by_token.get(token)
             else:
                 session = next(
                     (item for item in self._by_token.values()
-                     if item.principal.chat_id == chat_id and item.audience == "cli"),
+                     if item.principal.chat_id == chat_id and item.audience == audience),
                     None,
                 )
             if session is None or session.expires_at <= now:
@@ -1576,7 +1578,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_create", _WRITE, _op_chat_create.__doc__ or "", _op_chat_create),
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
-    Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input),
+    Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input, cli_exposed=False),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),
