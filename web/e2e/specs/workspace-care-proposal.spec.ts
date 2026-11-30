@@ -102,6 +102,90 @@ test.describe('Proposal review', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
   })
 
+  test('long synthetic queue and detail scroll independently inside the available height', async ({ page }) => {
+    await answer(page)
+    await page.route(/\/api\/memory\/proposals\?/, route => {
+      const items = Array.from({ length: 30 }, (_, n) => ({
+        path: `Workspace/Proposals/item-${n}.md`, open_path: `alpha/Workspace/Proposals/item-${n}.md`,
+        revision: 'a'.repeat(64), identity: '1:2', withheld: false, type: 'guide-edit',
+        target: 'AGENTS.md', title: `Synthetic proposal ${n}`, summary: 'Synthetic summary',
+        rationale: 'Long synthetic detail. '.repeat(300), proposed_change: 'Change', evidence: [],
+        created: '2026-11-26', status: 'draft', body: '', problems: [],
+      }))
+      return route.fulfill({ json: { workspace: 'alpha', found: true, folder_state: 'available', items, counts: { waiting: items.length }, skipped: 0, truncated: false } })
+    })
+    await boot(page, '/memory/queue?section=skills', '[data-skills-row]')
+    const metrics = await page.evaluate(() => {
+      const list = document.querySelector('.rq-list')!
+      const detail = document.querySelector('.rq-detail')!
+      const wrap = document.querySelector('.mm-review-wrap')!
+      return { listHeight: list.clientHeight, listScroll: list.scrollHeight, detailHeight: detail.clientHeight, detailScroll: detail.scrollHeight, wrapHeight: wrap.clientHeight, wrapScroll: wrap.scrollHeight }
+    })
+    expect(metrics.listScroll).toBeGreaterThan(metrics.listHeight)
+    expect(metrics.detailScroll).toBeGreaterThan(metrics.detailHeight)
+    expect(metrics.wrapScroll).toBeLessThanOrEqual(metrics.wrapHeight + 2)
+    expect(metrics.listHeight).toBeGreaterThan(400)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    const list = page.locator('.rq-list')
+    const detail = page.locator('.rq-detail')
+    await list.hover()
+    await page.mouse.wheel(0, 350)
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect(await detail.evaluate(el => el.scrollTop)).toBe(0)
+    await detail.focus()
+    await page.keyboard.press('PageDown')
+    await expect.poll(() => detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await expect(page.locator('.page-tag')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Approve in a chat: Synthetic proposal 0' })).toBeAttached()
+    await page.evaluate(() => { document.body.style.zoom = '1.5' })
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('wheel at either split pane boundary does not scroll its parent', async ({ page }) => {
+    await answer(page)
+    await page.route(/\/api\/memory\/proposals\?/, route => {
+      const items = Array.from({ length: 30 }, (_, n) => ({
+        path: `Workspace/Proposals/boundary-${n}.md`, open_path: `alpha/Workspace/Proposals/boundary-${n}.md`,
+        revision: 'a'.repeat(64), identity: '1:2', withheld: false, type: 'guide-edit',
+        target: 'AGENTS.md', title: `Boundary proposal ${n}`, summary: 'Synthetic summary',
+        rationale: 'Synthetic detail. '.repeat(300), proposed_change: 'Change', evidence: [],
+        created: '2026-11-26', status: 'draft', body: '', problems: [],
+      }))
+      return route.fulfill({ json: { workspace: 'alpha', found: true, folder_state: 'available', items, counts: { waiting: items.length }, skipped: 0, truncated: false } })
+    })
+    await boot(page, '/memory/queue?section=skills', '[data-skills-row]')
+    const wrap = page.locator('.mm-review-wrap')
+    // Supply scrollable space outside the real split, so chaining is observable
+    // in either direction even when the normal page happens to fit exactly.
+    await wrap.evaluate(el => {
+      el.style.position = 'relative'
+      const spacer = document.createElement('div')
+      Object.assign(spacer.style, { position: 'absolute', top: '2000px', height: '1px', width: '1px' })
+      el.appendChild(spacer)
+    })
+    for (const selector of ['.rq-list', '.rq-detail']) {
+      const pane = page.locator(selector)
+      for (const direction of [-1, 1]) {
+        await pane.hover()
+        await wrap.evaluate(el => { el.scrollTop = 100 })
+        await pane.evaluate((el, dir) => { el.scrollTop = dir < 0 ? 0 : el.scrollHeight }, direction)
+        await page.mouse.wheel(0, direction * 300)
+        await page.waitForTimeout(150)
+        expect(await wrap.evaluate(el => el.scrollTop), `${selector} direction ${direction}`).toBe(100)
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 500 })
+    for (const selector of ['.rq-list', '.rq-detail']) {
+      expect(await page.locator(selector).evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('auto')
+    }
+    const list = page.locator('.rq-list')
+    await list.hover()
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const before = await wrap.evaluate(el => el.scrollTop)
+    await page.mouse.wheel(0, 300)
+    await expect.poll(() => wrap.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  })
+
   test('Review proposal selects the exact Queue item and guarded Reject can be undone', async ({ page }) => {
     const saves = await answer(page, 'draft', true)
     await boot(page, '/memory/care', '.mc-need')
