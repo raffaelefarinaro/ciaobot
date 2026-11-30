@@ -303,10 +303,16 @@ async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.asyncio
-async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) -> None:
+async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, caplog) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, control_plane = _service(tmp_path)
+    async def broken_callback(service, count: int) -> dict[str, object]:
+        if count == 2:
+            from pydantic import TypeAdapter
+            TypeAdapter(int).validate_python("CALLBACK_VALIDATION_SENTINEL")
+        raise RuntimeError("CALLBACK_SECRET_SENTINEL")
+    service.operation_table["broken_callback"] = Operation("broken_callback", _READ, "Test", broken_callback)
     control_plane.memory_learn = CiaoControlPlane.memory_learn.__get__(control_plane)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
     cli, _ = service.registry.issue(**scope)
@@ -323,6 +329,17 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) ->
                     result = await session.call_tool("memory_learn", {"text": "example"})
                     assert result.isError
                     assert result.structuredContent["error"]["code"] == cli_result["error"]["code"]
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
+                    assert error.value.error.code == types.INVALID_PARAMS
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 1})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_SECRET_SENTINEL" not in str(error.value)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 2})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_VALIDATION_SENTINEL" not in str(error.value)
                     original = service.tool_for
                     def fail_tool(operation):
                         if operation.name == "memory_status":
@@ -333,6 +350,15 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) ->
                         await session.call_tool("memory_status", {})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "SCHEMA_ERROR_SENTINEL" not in str(error.value)
+    rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
+    callback_rows = [row for row in rows if row["tool"] == "broken_callback"]
+    assert [row["error_code"] for row in callback_rows] == ["invalid_request", "internal_error", "internal_error"]
+    assert "CALLBACK_SECRET_SENTINEL" not in caplog.text
+    assert "INVALID_ARGUMENT_SENTINEL" not in caplog.text
+    assert "CALLBACK_VALIDATION_SENTINEL" not in caplog.text
+    assert "CALLBACK_SECRET_SENTINEL" not in json.dumps(rows)
+    cli_status, cli_error = await AgentDispatcher(service).dispatch(cli, "broken_callback", {"count": 1})
+    assert cli_status == 400 and cli_error["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
