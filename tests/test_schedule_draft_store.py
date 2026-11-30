@@ -16,7 +16,7 @@ def candidate():
 
 def test_draft_is_inert_and_commit_is_durable_and_idempotent(tmp_path):
     store = ScheduleStore(tmp_path)
-    draft = store.create_draft(source_chat_id="chat", workspace="work",
+    draft = store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work",
                                fields={"title": "Draft"}, now=NOW)
     assert store.list_entries() == []
     assert ScheduleStore(tmp_path).get_draft(draft["draft_id"], now=NOW)["fields"] == {"title": "Draft"}
@@ -33,10 +33,10 @@ def test_draft_is_inert_and_commit_is_durable_and_idempotent(tmp_path):
 
 def test_expiry_capacity_and_failed_write_are_closed(tmp_path, monkeypatch):
     store = ScheduleStore(tmp_path)
-    drafts = [store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    drafts = [store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
               for _ in range(24)]
     with pytest.raises(ValueError):
-        store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+        store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     with pytest.raises(ScheduleDraftUnavailable):
         store.get_draft(drafts[0]["draft_id"], now=NOW + timedelta(days=7))
     original = store._save
@@ -52,7 +52,7 @@ def test_expiry_capacity_and_failed_write_are_closed(tmp_path, monkeypatch):
 
 def test_prepare_refusal_does_not_consume_draft(tmp_path):
     store = ScheduleStore(tmp_path)
-    draft = store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    draft = store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     def refuse(_):
         raise ValueError("source or target unavailable")
     with pytest.raises(ValueError):
@@ -63,7 +63,7 @@ def test_prepare_refusal_does_not_consume_draft(tmp_path):
 
 def test_concurrent_commit_and_receipt_expiry(tmp_path):
     store = ScheduleStore(tmp_path)
-    draft = store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    draft = store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     def commit():
         return ScheduleStore(tmp_path).commit_draft(
             draft["draft_id"], prepare=lambda _: candidate(), now=NOW + timedelta(days=1))
@@ -80,11 +80,11 @@ def test_capacity_reserves_receipt_space_and_prunes_on_ordinary_write(tmp_path, 
     import ciao.schedules as schedules
     monkeypatch.setattr(schedules, "SCHEDULE_DRAFT_MAX_RECORDS", 2)
     store = ScheduleStore(tmp_path)
-    first = store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    first = store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     store.commit_draft(first["draft_id"], prepare=lambda _: candidate(), now=NOW)
-    store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+    store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     with pytest.raises(ValueError):
-        store.create_draft(source_chat_id="chat", workspace="work", fields={}, now=NOW)
+        store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={}, now=NOW)
     # Use real wall time on an ordinary write: the old records are pruned.
     store.create(daily_time_utc="", frequency="manual", prompt="p", model="", chat_id=0)
-    assert store.create_draft(source_chat_id="chat", workspace="work", fields={})
+    assert store.create_draft(source_chat_id="chat", source_project_id="project", workspace="work", fields={})

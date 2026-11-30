@@ -59,6 +59,7 @@ for (const width of [1280, 390]) {
     await dialog.getByRole('button', { name: 'Create automation' }).click()
     await expect(dialog.getByRole('link', { name: 'Open saved automation' })).toBeVisible()
     expect(writes).toHaveLength(1)
+    expect(writes[0]).not.toHaveProperty('timezone')
     await page.screenshot({ path: testInfo.outputPath(`receipt-${width}.png`) })
     await dialog.getByRole('button', { name: 'Close automation' }).click()
     await page.getByRole('link', { name: 'Review draft' }).click()

@@ -1701,11 +1701,12 @@ class ScheduleStore:
         self._txn = root.hold
 
     def create_draft(
-        self, *, source_chat_id: str, workspace: str, fields: Mapping[str, object],
+        self, *, source_chat_id: str, source_project_id: str, workspace: str, fields: Mapping[str, object],
         now: datetime | None = None,
     ) -> dict:
         """Persist an inert proposal. The caller validates the live source and target."""
-        if not source_chat_id or not workspace or len(source_chat_id) > 128 or len(workspace) > 128:
+        if (not source_chat_id or not source_project_id or not workspace
+                or len(source_chat_id) > 128 or len(source_project_id) > 128 or len(workspace) > 128):
             raise ValueError("invalid draft binding")
         cleaned = _draft_fields(fields)
         current = now or datetime.now(UTC)
@@ -1719,6 +1720,7 @@ class ScheduleStore:
                 raise ValueError("draft capacity reached")
             draft_id = uuid.uuid4().hex
             record = {"state": "draft", "draft_id": draft_id, "source_chat_id": source_chat_id,
+                      "source_project_id": source_project_id,
                       "workspace": workspace, "fields": cleaned, "stored_at": _utc_stamp(current)}
             drafts[draft_id] = record
             data["schedule_drafts"] = drafts

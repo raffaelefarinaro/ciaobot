@@ -566,7 +566,7 @@ async function submit() {
     command: command.value,
     frequency: frequency.value,
     time: needsTimeOfDay.value ? time.value : '',
-    timezone: timezone.value,
+    timezone: timezone.value || undefined,
     daysOfWeek:
       frequency.value === 'weekly' && selectedDays.value.length > 0
         ? selectedDays.value

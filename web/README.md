@@ -19,6 +19,8 @@ modified clicks and direct links open the route. Opening or discarding edits
 does not schedule a run. Create is explicit; a consumed link offers the saved
 automation instead. Foreign or unavailable proposals are not displayed in the
 current workspace. Browser coverage exercises desktop and phone viewports.
+Manual and interval proposals do not require a timezone; wall-clock proposals
+require an explicit timezone before creation.
 
 The Memory Map uses one canvas for the local vault and each shared brain with
 notes. Each source has its own named force layout. Citations are drawn between

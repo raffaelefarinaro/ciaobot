@@ -1810,8 +1810,13 @@ Onboarding mutations return the full receipt. Revisions are global: a successful
 - `GET /api/schedule-drafts/{draft_id}` returns the inactive draft's workspace
   and fields, or a created receipt with its `/schedules/{id}` href. Unavailable
   or expired drafts return 404. Responses are `Cache-Control: no-store`.
+  A pending draft is unavailable if its source chat leaves its original project,
+  even when both projects belong to the same workspace; older records without a
+  source project also fail closed.
 - `POST /api/schedule-drafts/{draft_id}/create` accepts the ordinary browser
   schedule-create body and explicitly commits the proposal. It returns
   `{schedule, href}`; retries return the original schedule, regardless of the
   submitted body. Only a signed-in browser operator can commit; opening or
   dismissing a draft does not create or dispatch a schedule.
+  Wall-clock cadences require a timezone; manual and interval drafts may omit it
+  and use the ordinary scheduler's timezone default.

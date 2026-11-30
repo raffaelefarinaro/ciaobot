@@ -1001,6 +1001,7 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
                                   project_id="project-2")["data"]
     record = schedules._store.get_draft(result["draft_id"])
     assert result["href"] == f"/automations/drafts/{result['draft_id']}"
+    assert record["source_project_id"] == "project-1"
     assert record["fields"] == {"title": "Launch", "project_id": "project-2"}
     assert schedules.list_entries() == []
     with pytest.raises(ControlPlaneError):

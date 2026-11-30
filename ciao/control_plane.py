@@ -5283,7 +5283,8 @@ class CiaoControlPlane:
                         or getattr(target, "archived", False)):
                     raise ValueError("invalid target")
             record = self.schedules._store.create_draft(
-                source_chat_id=principal.chat_id, workspace=principal.workspace, fields=fields,
+                source_chat_id=principal.chat_id, source_project_id=principal.project_id,
+                workspace=principal.workspace, fields=fields,
             )
         except (ValueError, TypeError, KeyError) as exc:
             raise ControlPlaneError("invalid_schedule_draft", "The schedule proposal is invalid or capacity is full.") from exc

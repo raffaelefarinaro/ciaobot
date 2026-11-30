@@ -6022,10 +6022,13 @@ async def create_schedule(request: Request) -> JSONResponse:
 
 
 def _draft_source_live(record, pcm) -> bool:
-    chat = pcm.get_chat(record.get("source_chat_id", ""))
-    if chat is None or getattr(chat, "archived", False):
+    source_project_id = record.get("source_project_id")
+    if not isinstance(source_project_id, str) or not source_project_id:
         return False
-    project = pcm.get_project(getattr(chat, "project_id", ""))
+    chat = pcm.get_chat(record.get("source_chat_id", ""))
+    if chat is None or getattr(chat, "archived", False) or getattr(chat, "project_id", None) != source_project_id:
+        return False
+    project = pcm.get_project(source_project_id)
     return (
         project is not None
         and not getattr(project, "archived", False)
@@ -6095,11 +6098,16 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
                 or getattr(target_project, "archived", False)
                 or (chat_id and (target_chat is None or getattr(target_chat, "archived", False)))):
             raise _DraftCreateRefused(_draft_response({"error": "target unavailable"}, 400))
+        timezone = body.get("timezone")
+        schedule_body = body
+        if timezone is None and frequency in {"manual", INTERVAL_FREQUENCY}:
+            schedule_body = {**body, "timezone": DEFAULT_TIMEZONE}
+            timezone = DEFAULT_TIMEZONE
         try:
-            ZoneInfo(body.get("timezone", ""))
+            ZoneInfo(timezone)
         except (KeyError, ValueError, TypeError):
             raise _DraftCreateRefused(_draft_response({"error": "invalid timezone"}, 400))
-        values = _schedule_create_values(body, pcm)
+        values = _schedule_create_values(schedule_body, pcm)
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)

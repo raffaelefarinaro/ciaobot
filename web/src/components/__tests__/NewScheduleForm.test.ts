@@ -184,4 +184,23 @@ describe('NewScheduleForm', () => {
     expect(wrapper.emitted('created')?.[0]).toEqual([receipt])
     expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({ prompt: 'Edited', workspace: 'work', webProjectId: 'proj-1' }))
   })
+
+  it.each(['manual', 'interval'])('omits an unresolved timezone for a %s draft', async (frequency) => {
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Check', frequency, project_id: 'proj-1', ...(frequency === 'interval' ? { interval_minutes: 10 } : {}),
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    expect(wrapper.find('[aria-label="Timezone"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({ timezone: undefined }))
+  })
 })
