@@ -32,6 +32,7 @@ from ciao.provider_registry import ProviderDescriptor
 from ciao.provider_service import ProviderService
 from ciao.mcp_server import AgentSessionRegistry
 from ciao.providers.acp.provider import AcpProvider
+from ciao.providers.acp.connection import AcpConnection
 from ciao.providers.acp.session import AcpSession, SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
 from tests.acp_helpers import read_calls, write_scenario
@@ -159,7 +160,36 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     assert await registry.verify_token(other, audience="mcp") is not None
     assert registry.is_discovered(other)
     assert "phase=discovery" in caplog.text
+    assert "outcome=timeout" in caplog.text
     assert "connection_alive=true" in caplog.text
+    assert token not in caplog.text
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_discovery_disconnected_is_distinct(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+
+    async def disconnected(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        monkeypatch.setattr(AcpConnection, "alive", property(lambda self: False))
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(disconnected))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    assert _count(calls, "session/prompt") == 0
+    assert await registry.verify_token(token, audience="mcp") is None
+    assert "phase=discovery outcome=disconnected" in caplog.text
+    assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
     await service.disconnect()
 
@@ -1006,7 +1036,9 @@ async def test_late_update_after_close_is_not_routed_to_closed_session(
 
 
 @pytest.mark.asyncio
-async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                        caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="ciao.providers.acp.provider")
     config, calls = _install(monkeypatch, tmp_path, sessions=["a"], initialize={"loadSession": True})
     service = ProviderService(config)  # type: ignore[arg-type]
     first_meta = {"claudeCode": {"options": {"disallowedTools": ["CronCreate"]}}}
@@ -1024,6 +1056,41 @@ async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.Mon
     assert loads[0]["sessionId"] == "a"
     assert loads[0]["_meta"] == second_meta
     assert service.current_session_id == "a"
+    assert "Reloading fake session a: options changed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_managed_meta_reload_does_not_log_session_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ciao.providers.acp.provider")
+    config, calls = _install(monkeypatch, tmp_path, sessions=["private-session"],
+                             initialize={"loadSession": True, "mcpCapabilities": {"http": True}})
+    service = ProviderService(config)  # type: ignore[arg-type]
+    registry = AgentSessionRegistry()
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    first, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", "generation", first, registry)))
+    FakeAcpProvider.meta = {"changed": True}
+    token, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    caplog.clear()
+    events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", "generation", token, registry)))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+    assert _count(calls, "session/load") == 1
+    assert "options changed" in caplog.text
+    assert "private-session" not in caplog.text and token not in caplog.text
+    await service.disconnect()
 
 
 @pytest.mark.asyncio

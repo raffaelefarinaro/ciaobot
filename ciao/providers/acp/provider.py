@@ -334,6 +334,7 @@ class AcpProvider(BaseProvider):
         managed_completed = False
         notified = False
         phase = "grant"
+        discovery_outcome: str | None = None
         started_at = time.monotonic()
 
         def set_phase(value: str) -> None:
@@ -406,7 +407,11 @@ class AcpProvider(BaseProvider):
                 phase = "discovery"
                 assert registry is not None
                 while not registry.is_discovered(attachment.bearer):
-                    if not connection.alive or asyncio.get_running_loop().time() >= deadline:
+                    if not connection.alive:
+                        discovery_outcome = "disconnected"
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    if asyncio.get_running_loop().time() >= deadline:
+                        discovery_outcome = "timeout"
                         raise ManagedMcpError("Managed MCP discovery failed.")
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
@@ -467,7 +472,8 @@ class AcpProvider(BaseProvider):
             if attachment is not None:
                 logger.warning(
                     "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
-                    self.spec.id, phase, "timeout" if isinstance(exc, TimeoutError) else "error",
+                    self.spec.id, phase,
+                    discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
                     int((time.monotonic() - started_at) * 1000),
                     str(self._connection is not None and self._connection.alive).lower(),
                 )
@@ -529,7 +535,10 @@ class AcpProvider(BaseProvider):
                 return session, False
             if session.late_turn_open:
                 return session, False
-            logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
+            if request.managed_mcp is not None:
+                logger.info("Reloading %s managed MCP session: options changed", self.spec.id)
+            else:
+                logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
         broker = PermissionBroker(lambda _event: None)
         self._client.broker = broker
