@@ -206,6 +206,8 @@ class FakeAgent:
             raise acp.RequestError(-32002, str(self.scenario["load_error"]))
         if self.scenario.get("load_hang"):
             await asyncio.Event().wait()
+        if self.scenario.get("load_delay"):
+            await asyncio.sleep(self.scenario["load_delay"])
         for update in self.scenario.get("load_replay", []):
             await self._send_update(session_id, update)
         return LoadSessionResponse.model_validate({"configOptions": self.scenario.get("config_options", [])})

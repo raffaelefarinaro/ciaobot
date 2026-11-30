@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 _CATALOG_TTL_S = 300.0
 _CATALOG_PROBE_TIMEOUT_S = 25.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
+_MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 # Successful probes only: a failed probe is retried on the next call.
@@ -394,18 +395,18 @@ class AcpProvider(BaseProvider):
                     return
             connection = self._connection
             assert connection is not None
-            deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
             phase = "session_open"
             if attachment is None:
                 session, replaced = await self._session_for(connection, request)
             else:
                 session, replaced = await asyncio.wait_for(
                     self._session_for(connection, request, phase_changed=set_phase),
-                    timeout=_MANAGED_MCP_DISCOVERY_TIMEOUT_S
+                    timeout=_MANAGED_MCP_SESSION_TIMEOUT_S
                 )
             if attachment is not None:
                 phase = "discovery"
                 assert registry is not None
+                deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 while not registry.is_discovered(attachment.bearer):
                     if not connection.alive:
                         discovery_outcome = "disconnected"
