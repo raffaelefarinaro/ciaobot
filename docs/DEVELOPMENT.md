@@ -1106,6 +1106,21 @@ OpenCode chat runs as `opencode acp` (`ciao/providers/acp/agents.py`) on OpenCod
 under `tests/fixtures/acp/` and run one tiny real turn against the installed
 `opencode acp` in a disposable workspace. Keep the retired chat HTTP transport
 and V1 route fallbacks retired; provider inventory has a separate probe.
+
+The private managed-MCP candidate is invoked only in an isolated disposable
+engine with `python -c 'from ciao.main import main; main(managed_mcp_candidate=True)'`.
+It uses the normal listener and chat path, not a CLI flag or persisted setting.
+The adapter must advertise ACP HTTP MCP support and discover the scoped
+`ciaobot` server within ten seconds; failure stops the turn without a CLI
+fallback. Do not point this experiment at a live workspace.
+
+This candidate is **not workflow-parity ready**: ACP does not currently attest
+which foreground or background task made an MCP call. All MCP mutations are
+therefore refused, including during a prompt, and a subsequent turn is refused
+while known background work is outstanding. Each turn's MCP grant is revoked
+on completion. Do not enable writes or claim background parity until the real
+adapters provide verifiable caller provenance and settlement, and their
+native permission policies and discovery behavior have been tested.
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit

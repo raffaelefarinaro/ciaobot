@@ -9,9 +9,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ciao import provider_registry
+
+if TYPE_CHECKING:
+    from ciao.mcp_server import AgentSessionRegistry
 
 BridgeMode = Literal["normal", "plan", "auto", "bypass"]
 MessagePhase = Literal["commentary", "final_answer"]
@@ -128,6 +131,7 @@ class ManagedMcpAttachment:
     url: str
     generation: str
     bearer: str = field(repr=False)
+    registry: AgentSessionRegistry | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)
