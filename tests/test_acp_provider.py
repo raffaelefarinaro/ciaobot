@@ -240,7 +240,7 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         events = await _turn(provider, request)
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _methods(calls, "mcp/context_get")[0]["result"]["data"]["chat_id"] == chat.chat_id
-        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "execution_unverified"
+        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "managed_write_forbidden"
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
         assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None

@@ -164,7 +164,11 @@ _SURFACE_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("ciao_agent_s
 
 def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
     """Keep the domain code, never exception messages or untrusted details."""
-    return {"code": code, "message": "Ciaobot could not complete the operation.", "retryable": retryable}
+    message = {
+        "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
+        "execution_unverified": "Start an attended chat turn before using this managed MCP operation.",
+    }.get(code, "Ciaobot could not complete the operation.")
+    return {"code": code, "message": message, "retryable": retryable}
 
 
 @dataclass(slots=True)
@@ -742,6 +746,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
             prompt=prompt,
         ),
         mutating=True,
+        managed_write=not (prompt or "").strip(),
     )
 
 
@@ -954,7 +959,7 @@ async def _op_schedule_draft(
     fields = {key: value for key, value in locals().items() if key != "service" and value is not None}
     return await service._invoke(
         "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields),
-        mutating=True, requires_input_execution=True,
+        mutating=True, managed_write=True,
     )
 
 
@@ -1260,6 +1265,8 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
                           project_id: str | None = None, due: str | None = None) -> dict[str, Any]:
     """File a task in this workspace.
 
+    Show the returned `href` as a link to the task editor over the current chat.
+
     Args:
         title: 1-200 characters after trimming.
         body: Markdown description, links and acceptance criteria.
@@ -1268,13 +1275,18 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
             project. A project in another workspace is refused.
         due: Calendar date `YYYY-MM-DD`, or omit for no due date.
     """
-    return await service._invoke(
+    result = await service._invoke(
         "task_create",
         lambda cp, p: cp.task_create(
             p, title=title, body=body, project_id=project_id, due=due
         ),
         mutating=True,
+        managed_write=True,
     )
+    if result.get("ok") and _SURFACE_VAR.get() == "mcp":
+        task = result["data"]
+        task["href"] = f"/tasks/{task['id']}"
+    return result
 
 
 async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revision: str,
@@ -2049,6 +2061,8 @@ class CiaoMcpService:
         mutating: bool = False,
         requires_execution: bool = False,
         requires_input_execution: bool = False,
+        # Opt in only after validating the call's effect, never from model input.
+        managed_write: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -2059,14 +2073,15 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
-            if requires_input_execution and _SURFACE_VAR.get() == "mcp":
+            if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
                 if access is None or not self.registry.input_allowed(access.token):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
-            if (requires_execution or (mutating and name != "schedule_draft")) and _SURFACE_VAR.get() == "mcp":
-                raise ControlPlaneError("execution_unverified", "Managed MCP mutations are not enabled.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
+            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+                if not managed_write or requires_execution:
+                    raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
             value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):
                 value = await value
