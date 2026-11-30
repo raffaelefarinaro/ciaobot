@@ -84,6 +84,7 @@ class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
+        self._managed_mcp_candidate = False
         self.vault_root_calls: list[str | None] = []
         self._config = cast(
             CiaoConfig,
@@ -2099,7 +2100,7 @@ async def test_a_loop_owned_run_does_not_wait(
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now: "wake")
+    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now, managed_mcp: "wake")
     entry = dataclasses.replace(_entry(), owner_chat_id="chat-1")
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await asyncio.wait_for(

@@ -261,6 +261,7 @@ class ScheduleDispatchHost(Protocol):
     _projects: dict[str, ProjectInfo]
     _providers: dict[str, ProviderService]
     _broker: ChatStreamBroker
+    _managed_mcp_candidate: bool
     schedule_store: ScheduleStore | None
 
     @property
@@ -1020,7 +1021,9 @@ class ScheduleDispatcher:
 
         stream_origin = "schedule"
         if loop_owned:
-            prompt = loop_wake.loop_wake_prompt(entry, now=datetime.now(UTC))
+            prompt = loop_wake.loop_wake_prompt(
+                entry, now=datetime.now(UTC), managed_mcp=self._host._managed_mcp_candidate,
+            )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is
         # announced: only while it is do its own turns stay quiet
