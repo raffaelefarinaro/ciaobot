@@ -6,18 +6,21 @@ import type { ChatAction, InputAnswers } from '../../lib/types'
 const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
 const emit = defineEmits<{ error: [string]; notice: [string]; pending: [boolean] }>()
 const store = useProjectStore()
-const answers = ref<InputAnswers>({})
+const answers = ref<InputAnswers>(Object.create(null))
 const pending = ref(false)
 const formEl = ref<HTMLFormElement | null>(null)
 const submitEl = ref<HTMLButtonElement | null>(null)
 watch(() => props.action.revision, () => {
-  answers.value = Object.fromEntries((props.action.input?.fields ?? [])
-    .filter(field => field.kind === 'multi').map(field => [field.id, []]))
+  const initial: InputAnswers = Object.create(null)
+  for (const field of props.action.input?.fields ?? []) {
+    if (field.kind === 'multi') initial[field.id] = []
+  }
+  answers.value = initial
 }, { immediate: true })
 
 async function submit() {
   if (pending.value || props.disabled || !props.action.input || !props.action.revision) return
-  const normalized: InputAnswers = {}
+  const normalized: InputAnswers = Object.create(null)
   for (const field of props.action.input.fields) {
     const value = answers.value[field.id]
     if (field.kind === 'multi') {

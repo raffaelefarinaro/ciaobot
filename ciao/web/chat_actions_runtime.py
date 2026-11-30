@@ -335,9 +335,28 @@ class ChatActionsRuntime:
             try:
                 stream = self._pcm.start_stream(chat_id, prompt, origin="chat_action")
             except Exception:
-                stream = self._pcm._broker.get(chat_id)
-                if stream is None or stream is scope.stream:
+                candidate = self._pcm._broker.get(chat_id)
+                current_chat = self._pcm.get_chat(chat_id)
+                owned = (
+                    candidate is not None and candidate is not scope.stream
+                    and current_chat is not None and current_chat.user_turn_count == scope.turn_count + 1
+                    and candidate.admitted_turn == current_chat.turn_reference(scope.turn_count)
+                    and candidate.prompt_text == prompt
+                    and self._pcm._streaming.drive_task(chat_id, candidate) is not None
+                )
+                if not owned or candidate is None:
+                    # Restore only a definitively unchanged originating scope.
+                    # An ambiguous admission must not be retried.
+                    definitely_not_started = (
+                        candidate is None
+                        and self._pcm._streaming.drive_task(chat_id) is None
+                        and self._scope_valid(chat_id, scope)
+                    )
+                    if not definitely_not_started:
+                        self._input_scopes.pop(action_id, None)
+                        self._pcm.remove_action(chat_id, action_id)
                     raise self._conflict(chat_id) from None
+                stream = candidate
             self._input_lineage[chat_id] = (stream, scope.principal.token_id)
             self._input_scopes.pop(action_id, None)
             self._pcm.remove_action(chat_id, action_id)

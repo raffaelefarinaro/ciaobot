@@ -699,7 +699,25 @@ async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> d
 async def _op_request_input(
     service: CiaoMcpService, question: str, fields: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Ask for information in the calling attended chat; returns a pending request, not an answer."""
+    """Ask for information in the calling attended chat, not consent to an action.
+
+    question is nonempty printable text, trimmed, at most 512 characters.
+    fields is an array of 1–8 closed objects: each has id, label, kind and
+    required (boolean). Kinds are "single", "multi" and "text". Single and
+    multi also require choices, an array of 2–12 closed {id,label} objects.
+    Multi may additionally specify integer min and max: defaults are 1 for
+    required or 0 otherwise, and the number of choices; require
+    0 <= min <= max <= number of choices, and required implies min >= 1.
+    IDs are unique within their field or choice list and contain 1–128 ASCII
+    letters, digits, underscores or hyphens. Labels are nonempty trimmed
+    printable text of at most 256 characters. The complete JSON request must
+    be at most 32 KiB UTF-8. Other properties are refused.
+
+    Returns {status:"pending", action_id, revision} inside data, not an answer.
+    The user may later answer with choice IDs or short text (at most 2,000
+    characters); the answer arrives in a subsequent conversation turn. This
+    operation never authorizes a separate action.
+    """
     return await service._invoke(
         "request_input", lambda cp, p: cp.request_input(p, question, fields)
     )

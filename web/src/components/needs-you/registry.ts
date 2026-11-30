@@ -25,4 +25,5 @@ export const NEEDS_YOU_ICONS: Partial<Record<ChatActionKind, AppIconName>> = {
   system_setting: 'shield',
   device_code: 'shield',
   restart: 'spark',
+  request_input: 'question',
 }

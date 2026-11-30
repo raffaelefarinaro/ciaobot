@@ -84,6 +84,26 @@ afterEach(() => {
 })
 
 describe('NeedsYouCard', () => {
+  it.each(['single', 'multi', 'text'] as const)('serializes __proto__ field IDs for %s answers', async (kind) => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const field = {
+      id: '__proto__', label: 'Answer', kind, required: true,
+      ...(kind === 'text' ? {} : { choices: [{ id: '__proto__', label: 'Special' }, { id: 'other', label: 'Other' }] }),
+    }
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Answer this', fields: [field] },
+    } as ChatAction })
+    if (kind === 'text') await card.get('input[type="text"]').setValue('hello')
+    else await card.get('input[value="__proto__"]').setValue()
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const serialized = JSON.stringify(apiPost.mock.calls[0]![1])
+    expect(serialized).toBe(kind === 'multi'
+      ? '{"revision":"rev","answers":{"__proto__":["__proto__"]}}'
+      : `{"revision":"rev","answers":{"__proto__":"${kind === 'text' ? 'hello' : '__proto__'}"}}`)
+  })
   it('submits a structured answer without continuing generically', async () => {
     apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
     const card = mountCard({ action: {
