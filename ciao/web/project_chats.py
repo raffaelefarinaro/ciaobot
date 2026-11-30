@@ -11025,10 +11025,6 @@ class ProjectChatManager:
             attachment = stream.managed_mcp
             if attachment.registry is not None:
                 attachment.registry.stop_execution(attachment.bearer)
-        if provider is not None:
-            handle = provider.active_handle()
-            if handle is not None:
-                handle.close_execution()
         if stream is not None:
             stream.stop_publish_turn()
             if stream.background:

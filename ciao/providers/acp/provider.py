@@ -173,14 +173,10 @@ class AcpHandle(ActiveHandle):
     session: AcpSession | None
     attachment: ManagedMcpAttachment | None = None
 
-    def close_execution(self) -> None:
-        """Close this turn's managed window without waiting for the agent."""
+    async def stop(self) -> None:
         attachment = self.attachment
         if attachment is not None and attachment.registry is not None:
             attachment.registry.stop_execution(attachment.bearer)
-
-    async def stop(self) -> None:
-        self.close_execution()
         if self.session is not None:
             await self.session.cancel()
 

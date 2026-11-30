@@ -29,9 +29,6 @@ BACKGROUND_WORK_MAX_S = 24 * 3600
 class ActiveHandle:
     """Base handle for an active provider operation."""
 
-    def close_execution(self) -> None:
-        """Synchronously fence any turn-bound execution before stopping."""
-
     async def stop(self) -> None:
         """Stop the active operation."""
 

@@ -92,6 +92,7 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
 
     pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
     stream = pcm.start_stream(chat.chat_id, "hello")
+    stream.managed_mcp = attachment
     await _wait_for(lambda: stream.turn_task is not None)
     stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
     observed = asyncio.get_running_loop().create_future()
