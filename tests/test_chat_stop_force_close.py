@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ciao.config import CiaoConfig
-from ciao.models import AssistantTextDelta, ResultEvent
+from ciao.models import AssistantTextDelta, ManagedMcpAttachment, ResultEvent
+from ciao.mcp_server import AgentSessionRegistry
+from ciao.providers.acp.provider import AcpHandle
+from ciao.providers.base import ActiveHandle
 from ciao.sessions import ChatContext, StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
@@ -53,7 +57,7 @@ async def _wait_for(predicate, timeout: float = 30.0, step: float = 0.01) -> Non
     raise AssertionError(f"timed out waiting for predicate {predicate!r}")
 
 
-class _HangingHandle:
+class _HangingHandle(ActiveHandle):
     """A provider handle whose stop() never gets acked (wedged CLI)."""
 
     def __init__(self, acked: asyncio.Event) -> None:
@@ -61,6 +65,52 @@ class _HangingHandle:
 
     async def stop(self) -> None:
         await self._acked.wait()
+
+
+async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("stop-mcp", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="stop-mcp")
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="fake", audience="mcp")
+    assert registry.mark_discovered(token)
+    assert registry.begin_execution(token, unattended=False)
+    attachment = ManagedMcpAttachment("http://127.0.0.1/mcp", principal.token_id, token, registry)
+    entered, release, turn_release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def cancel() -> None:
+        entered.set()
+        await release.wait()
+
+    handle = AcpHandle(SimpleNamespace(cancel=cancel), attachment)
+    pcm._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: handle)  # type: ignore[assignment]
+
+    async def fake_stream_chat(chat_id, prompt, **kwargs):
+        await turn_release.wait()
+        yield ResultEvent(type="result", result="done", is_error=False)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    stream = pcm.start_stream(chat.chat_id, "hello")
+    stream.managed_mcp = attachment
+    await _wait_for(lambda: stream.turn_task is not None)
+    stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
+    observed = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_soon(lambda: observed.set_result(registry.input_allowed(token)))
+    try:
+        assert not await observed
+        await asyncio.wait_for(entered.wait(), 2)
+        assert not registry.input_allowed(token)
+        newer, _ = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                  workspace="work", provider="fake", audience="mcp", fresh=True)
+        assert registry.mark_discovered(newer)
+        assert registry.begin_execution(newer, unattended=False)
+        turn_release.set()
+        assert await asyncio.wait_for(stop, 2)
+        assert registry.input_allowed(newer)
+    finally:
+        release.set()
+        turn_release.set()
 
 
 def _fake_provider_service(acked: asyncio.Event, disconnects: list[int]):
@@ -410,7 +460,7 @@ async def test_stop_reaches_both_providers(tmp_path: Path, provider: str) -> Non
 
     stop_calls: list[str] = []
 
-    class _EndingHandle:
+    class _EndingHandle(ActiveHandle):
         async def stop(self) -> None:
             stop_calls.append(chat.chat_id)
             # The provider "acks" but the turn still never ends on its own,
@@ -620,7 +670,7 @@ async def test_stop_that_raises_still_publishes_a_terminal_result(
     consumer.cancel()
 
 
-class _CleanStopHandle:
+class _CleanStopHandle(ActiveHandle):
     """Provider handle whose stop() releases the clean empty-error terminal."""
 
     def __init__(self, release: asyncio.Event) -> None:

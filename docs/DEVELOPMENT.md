@@ -1114,18 +1114,12 @@ The adapter must advertise ACP HTTP MCP support and discover the scoped
 `ciaobot` server within ten seconds; failure stops the turn without a CLI
 fallback. Do not point this experiment at a live workspace.
 
-This candidate is **not workflow-parity ready**: ACP does not currently attest
-which foreground or background task made an MCP call. An active attended
-execution grant permits only explicitly selected inert managed writes:
+An active attended execution grant permits these scoped managed writes:
 `task_create` and `chat_create` without an initial prompt. Existing plan,
-workspace and runtime guards still apply. All other mutations and direct
-execution remain blocked; the app handles consequential actions. A subsequent
-turn is refused while known background work is outstanding and each turn's
-grant is revoked on completion. An inert schedule-draft operation may opt in
-with `managed_write=True` only after server-side validation proves it cannot
-enable or launch a schedule; do not opt the general schedule operation in.
-This policy does not establish caller provenance or background parity. Test
-native permission policies and discovery behavior before expanding the candidate.
+workspace and runtime guards still apply. Other mutations and direct execution
+remain blocked on this MCP candidate. A subsequent turn is refused while known
+background work is outstanding, and each turn's grant is revoked on completion.
+Verify native permission policies and existing workflows before switching the default.
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit

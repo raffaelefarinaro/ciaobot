@@ -42,6 +42,9 @@ def _cancels(calls: Path) -> list[dict]:
 
 
 class _ContinuingProvider:
+    def active_handle(self):
+        return None
+
     """A provider whose own continuation claims shell notices; it has no turn to stop here."""
 
     continues_after_shell = True

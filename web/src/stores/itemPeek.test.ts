@@ -44,6 +44,15 @@ beforeEach(() => {
 })
 
 describe('itemPeek store', () => {
+  it('keeps the current schedule when replacement is refused', async () => {
+    const peek = useItemPeekStore()
+    await peek.openSchedule('one')
+    const first = peek.target
+    peek.setCloseGuard(async () => false)
+    await peek.openSchedule('one')
+    await peek.openSchedule('two')
+    expect(peek.target).toBe(first)
+  })
   it('records the target and the workspace it opened in', () => {
     const peek = useItemPeekStore()
     expect(peek.isOpen).toBe(false)

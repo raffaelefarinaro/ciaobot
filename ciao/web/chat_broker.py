@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.models import (
+    ManagedMcpAttachment,
     AssistantTextDelta,
     ChildRoundEvent,
     ContextCompactedEvent,
@@ -782,6 +783,7 @@ class ChatStream:
         "care_dispatch_token",
         "admitted_turn",
         "execution",
+        "managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
         # turn ends. `stop_chat` cancels it after the provider-level stop
@@ -807,6 +809,7 @@ class ChatStream:
     )
 
     def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
+        self.managed_mcp: ManagedMcpAttachment | None = None
         self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()

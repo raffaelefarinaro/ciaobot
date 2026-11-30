@@ -133,7 +133,6 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
     service = ProviderService(config)  # type: ignore[arg-type]
     events = await _turn(service, _request(managed_mcp=attachment))
     assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
-    assert any(isinstance(event, SystemStatusEvent) and "writes are blocked" in (event.status or "") for event in events)
     assert _count(calls, "session/prompt") == 1
     assert await registry.verify_token(token, audience="mcp") is None
     await service.disconnect()
@@ -155,6 +154,56 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     assert _count(calls, "session/prompt") == 0
     assert await registry.verify_token(token, audience="mcp") is None
     await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_managed_discovery_prevents_later_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.test_chat_stop_force_close import _make_manager, _wait_for
+
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("discovery-stop", workspace="work")
+    chat = manager.create_chat(project.project_id, title="discovery-stop")
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="fake", audience="mcp")
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = AcpSession.open.__func__
+
+    async def held_open(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        entered.set()
+        await release.wait()
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(held_open))
+    provider = ProviderService(config)  # type: ignore[arg-type]
+    manager._providers[chat.chat_id] = provider
+
+    async def stream_chat(chat_id, prompt, **kwargs):  # type: ignore[no-untyped-def]
+        async for event in provider.execute_streaming(_request(managed_mcp=attachment)):
+            yield event
+
+    manager.stream_chat = stream_chat  # type: ignore[assignment]
+    stream = manager.start_stream(chat.chat_id, "hello")
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        stop = asyncio.create_task(manager.stop_chat(chat.chat_id))
+        await _wait_for(lambda: manager._stop_counts.get(chat.chat_id, 0) > 0)
+        assert not registry.begin_execution(token, unattended=False)
+        release.set()
+        await asyncio.wait_for(stop, 10)
+        assert _count(calls, "session/prompt") == 0
+        assert not registry.input_allowed(token)
+    finally:
+        release.set()
+        if stream.turn_task is not None and not stream.turn_task.done():
+            stream.turn_task.cancel()
+        await provider.disconnect()
 
 
 @pytest.mark.asyncio

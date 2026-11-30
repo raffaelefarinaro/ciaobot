@@ -11017,10 +11017,15 @@ class ProjectChatManager:
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
         self.actions_runtime.invalidate_input(chat_id)
+        provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)
         if chat is not None and chat.retry_status == "pending":
             self.stop_chat_retry(chat_id)
         stream = self._broker.get(chat_id)
+        if stream is not None and stream.managed_mcp is not None:
+            attachment = stream.managed_mcp
+            if attachment.registry is not None:
+                attachment.registry.stop_execution(attachment.bearer)
         if stream is not None:
             stream.stop_publish_turn()
             if stream.background:
@@ -11045,7 +11050,6 @@ class ProjectChatManager:
             # Between turns no drain holds a late turn, so the chat's held notices
             # are dropped here, before the provider is asked to stop.
             self._drop_held_shell_state(chat_id)
-        provider = self._providers.get(chat_id)
         turn_task = stream.turn_task if stream is not None else None
         drive_task = self._streaming.drive_task(chat_id, stream)
         if provider is None:

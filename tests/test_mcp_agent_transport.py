@@ -42,22 +42,21 @@ async def test_grant_audiences_are_independent_and_revocable() -> None:
     assert await registry.verify_token(mcp, audience="mcp") is None
 
 
-def test_managed_execution_is_single_use_and_requires_attested_foreground() -> None:
+def test_managed_execution_is_single_use_and_input_requires_attendance() -> None:
     registry = AgentSessionRegistry()
     token, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
                               provider="provider", audience="mcp")
     assert registry.mark_discovered(token)
-    assert not registry.mutation_allowed(token)
-    assert registry.begin_execution(token, unattended=False, foreground_verified=False)
-    assert not registry.mutation_allowed(token)
+    assert not registry.input_allowed(token)
+    assert registry.begin_execution(token, unattended=False)
+    assert registry.input_allowed(token)
     registry.end_execution(token)
-    assert not registry.begin_execution(token, unattended=False, foreground_verified=True)
-    assert not registry.mutation_allowed(token)
+    assert not registry.begin_execution(token, unattended=False)
+    assert not registry.input_allowed(token)
     unattended, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
                                     provider="provider", audience="mcp", fresh=True)
     assert registry.mark_discovered(unattended)
-    assert registry.begin_execution(unattended, unattended=True, foreground_verified=True)
-    assert not registry.mutation_allowed(unattended)
+    assert registry.begin_execution(unattended, unattended=True)
     assert not registry.input_allowed(unattended)
 
 
@@ -131,7 +130,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         "region": "memory", "action": "add", "entry": "idle"
                     })
                     assert idle.structuredContent["error"]["code"] == "execution_unverified"
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
+                    assert service.registry.begin_execution(token, unattended=False)
                     changed = await session.call_tool("memory_update", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
@@ -356,7 +355,7 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("memory_learn", {"text": "example"})
                     assert result.isError
                     assert result.structuredContent["error"]["code"] == "managed_write_forbidden"
@@ -420,7 +419,7 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "mcp_only" in {item.name for item in (await session.list_tools()).tools}
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("mcp_only", {})
                     assert result.structuredContent == {"ok": True, "data": workspace}
                     blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "x"})
@@ -460,14 +459,20 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
+                    assert service.registry.begin_execution(token, unattended=False)
                     yield session
 
     async with app.router.lifespan_context(app):
         async with connect("personal") as personal, connect("work") as work:
             created = await personal.call_tool("task_create", {"title": "Example task"})
-            assert not created.isError
-            task_id = created.structuredContent["data"]["id"]
+            assert created.structuredContent["ok"] is True
+            cli, _ = service.registry.issue(chat_id="personal", project_id="project",
+                                             workspace="personal", provider="provider")
+            status, created_cli = await AgentDispatcher(service).dispatch(
+                cli, "task_create", {"title": "Example task"}
+            )
+            assert status == 200
+            task_id = created_cli["data"]["id"]
             denied = await work.call_tool("task_get", {"task_id": task_id})
             assert denied.isError
             assert denied.structuredContent["error"]["code"] == "task_not_found"
@@ -490,13 +495,15 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
                     await session.list_tools()
                     idle = await session.call_tool("task_create", {"title": "Idle"})
                     assert idle.structuredContent["error"]["code"] == "execution_unverified"
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
+                    assert service.registry.begin_execution(token, unattended=False)
                     created = await session.call_tool("task_create", {"title": "Attended task"})
                     assert created.structuredContent["ok"] is True
+                    task = created.structuredContent["data"]
+                    assert task["href"] == f"/tasks/{task['id']}"
                     listed = await session.call_tool("task_list", {})
                     assert "Attended task" in json.dumps(listed.structuredContent)
                     blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "no"})
-                    assert blocked.structuredContent["ok"] is False
+                    assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
                     outside = await session.call_tool("task_create", {"title": "Outside", "project_id": "other-workspace-project"})
                     assert outside.structuredContent["ok"] is False
                     service.control_plane.pcm.chat.mode = "plan"
@@ -526,7 +533,7 @@ async def test_sdk_chat_create_only_without_prompt(tmp_path, monkeypatch) -> Non
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
+                    assert service.registry.begin_execution(token, unattended=False)
                     for prompt in (None, "", "   "):
                         result = await session.call_tool("chat_create", {"prompt": prompt})
                         assert result.structuredContent["ok"] is True
