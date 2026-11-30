@@ -75,7 +75,7 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
     token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
                                       workspace="work", provider="fake", audience="mcp")
     assert registry.mark_discovered(token)
-    assert registry.begin_execution(token, unattended=False, foreground_verified=False)
+    assert registry.begin_execution(token, unattended=False)
     attachment = ManagedMcpAttachment("http://127.0.0.1/mcp", principal.token_id, token, registry)
     entered, release, turn_release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -104,7 +104,7 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
         newer, _ = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
                                   workspace="work", provider="fake", audience="mcp", fresh=True)
         assert registry.mark_discovered(newer)
-        assert registry.begin_execution(newer, unattended=False, foreground_verified=False)
+        assert registry.begin_execution(newer, unattended=False)
         turn_release.set()
         assert await asyncio.wait_for(stop, 2)
         assert registry.input_allowed(newer)

@@ -417,10 +417,8 @@ class AcpProvider(BaseProvider):
             blocks = self._blocks(connection, request)
             if attachment is not None:
                 assert registry is not None
-                # ACP does not distinguish foreground callers from descendants.
-                # The engine permits only operations explicitly safe for this grant.
                 if not registry.begin_execution(
-                    attachment.bearer, unattended=request.unattended, foreground_verified=False
+                    attachment.bearer, unattended=request.unattended
                 ):
                     raise ManagedMcpError("Managed MCP execution could not start.")
                 managed_started = True

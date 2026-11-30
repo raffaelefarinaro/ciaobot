@@ -180,7 +180,6 @@ class _Session:
     discovered: bool = False
     execution_started: bool = False
     execution_active: bool = False
-    foreground_verified: bool = False
     unattended: bool = True
 
 
@@ -345,8 +344,8 @@ class AgentSessionRegistry:
             item.discovered = False
             return True
 
-    def begin_execution(self, token: str, *, unattended: bool, foreground_verified: bool) -> bool:
-        """Open at most one window per grant; provenance must be host-attested."""
+    def begin_execution(self, token: str, *, unattended: bool) -> bool:
+        """Open at most one execution window per discovered grant."""
         with self._lock:
             item = self._by_token.get(token)
             if (item is None or item.audience != "mcp" or item.expires_at <= int(time.time())
@@ -354,7 +353,6 @@ class AgentSessionRegistry:
                 return False
             item.execution_started = item.execution_active = True
             item.unattended = unattended
-            item.foreground_verified = foreground_verified
             return True
 
     def end_execution(self, token: str) -> None:
@@ -371,14 +369,8 @@ class AgentSessionRegistry:
                 item.execution_started = True
                 item.execution_active = False
 
-    def mutation_allowed(self, token: str) -> bool:
-        with self._lock:
-            item = self._by_token.get(token)
-            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
-                        and item.execution_active and item.foreground_verified and not item.unattended)
-
     def input_allowed(self, token: str) -> bool:
-        """An input proposal needs an attended active grant, not foreground attestation."""
+        """An input proposal needs an attended active grant."""
         with self._lock:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())

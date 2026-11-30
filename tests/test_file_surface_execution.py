@@ -41,7 +41,7 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
                     assert "file_surface" in {tool.name for tool in (await session.list_tools()).tools}
                     if phase != "before":
                         assert service.registry.begin_execution(
-                            token, unattended=phase == "unattended", foreground_verified=False
+                            token, unattended=phase == "unattended"
                         )
                     if phase == "after":
                         service.registry.end_execution(token)

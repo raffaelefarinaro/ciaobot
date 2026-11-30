@@ -181,7 +181,7 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
                     assert "request_input" in {tool.name for tool in (await session.list_tools()).tools}
                     denied = (await session.call_tool("request_input", args)).structuredContent
                     assert denied["error"]["code"] == "execution_unverified"
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = (await session.call_tool("request_input", args)).structuredContent
     assert service.registry.principal_for_chat(chat.chat_id, "claude", audience="mcp") == principal
     assert result["ok"] is True

@@ -194,7 +194,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
         await asyncio.wait_for(entered.wait(), 10)
         stop = asyncio.create_task(manager.stop_chat(chat.chat_id))
         await _wait_for(lambda: manager._stop_counts.get(chat.chat_id, 0) > 0)
-        assert not registry.begin_execution(token, unattended=False, foreground_verified=False)
+        assert not registry.begin_execution(token, unattended=False)
         release.set()
         await asyncio.wait_for(stop, 10)
         assert _count(calls, "session/prompt") == 0

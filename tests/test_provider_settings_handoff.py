@@ -55,7 +55,7 @@ async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path
                     assert "request_provider_settings" in {tool.name for tool in (await session.list_tools()).tools}
                     if phase != "before":
                         assert service.registry.begin_execution(
-                            token, unattended=phase == "unattended", foreground_verified=False
+                            token, unattended=phase == "unattended"
                         )
                     if phase == "after":
                         service.registry.end_execution(token)
