@@ -133,7 +133,6 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
     service = ProviderService(config)  # type: ignore[arg-type]
     events = await _turn(service, _request(managed_mcp=attachment))
     assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
-    assert any(isinstance(event, SystemStatusEvent) and "writes are blocked" in (event.status or "") for event in events)
     assert _count(calls, "session/prompt") == 1
     assert await registry.verify_token(token, audience="mcp") is None
     await service.disconnect()

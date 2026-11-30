@@ -175,7 +175,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     service, _ = _service(tmp_path)
     service.bind(plane)
     scope = dict(chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode")
-    token, _ = service.registry.issue(**scope, audience="mcp", requires_execution=True)
+    token, _ = service.registry.issue(**scope, audience="mcp")
     cli, _ = service.registry.issue(**scope)
     status, _ = await AgentDispatcher(service).dispatch(cli, "schedule_draft", {})
     assert status == 404

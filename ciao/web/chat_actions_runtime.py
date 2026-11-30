@@ -24,6 +24,7 @@ from ciao.chat_actions import (
     validate_input_answers, validate_input_request, validate_mail_draft,
 )
 from ciao.prompt_fence import fence
+from ciao.provider_registry import get as get_provider_descriptor
 from ciao.provider_service import ProviderImpl
 from ciao.web.chat_actions_base import ActionContext, ActionHandler
 from ciao.web.device_code_auth import DeviceCodeFlow
@@ -358,9 +359,10 @@ class ChatActionsRuntime:
     def request_provider_settings(self, principal: AgentPrincipal, destination: str) -> dict[str, str]:
         if destination not in ("cli_mcp", "claude_hosted_connectors"):
             raise ChatActionError("invalid_param")
-        if principal.provider not in ("claude", "codex", "opencode"):
+        descriptor = get_provider_descriptor(principal.provider)
+        if descriptor is None:
             raise ChatActionError("invalid_param")
-        if destination == "claude_hosted_connectors" and principal.provider != "claude":
+        if destination == "claude_hosted_connectors" and not descriptor.claude_ai_connectors_toggle:
             raise ChatActionError("invalid_param")
         scope = self._request_scope(principal)
         chat = self._pcm.get_chat(principal.chat_id)
