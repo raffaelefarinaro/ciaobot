@@ -36,7 +36,7 @@ small browser fixture; asset readiness alone does not measure Home's data wait.
 
 Every Linux host and every installer-managed macOS install restart the engine
 from Settings through `POST /api/admin/restart`; a deployable macOS source
-checkout (the running one, or the one set in Settings → General → Engine maintenance → Diagnostics)
+checkout (the running one, or the one set in Settings → General → Engine maintenance → Source checkout)
 retains the source deploy workflow.
 
 ```bash

@@ -179,8 +179,11 @@ carried by the session.
   retarget during the report build withholds it rather than hand workspace A's
   failures to workspace B. A user schedule's `{{ERROR_LOG}}` becomes an
   omission notice, and a clean user run never clears the engine error log.
-  The trusted exceptions are startup triage and packaged `scope=system` routines: they may read engine-wide
-  evidence and clear the consumed error log after a clean run. An
+  Packaged `scope=system` routines may read engine-wide evidence and clear
+  the consumed error log after a clean run. Home’s `/api/runtime-issues` uses the
+  signed session plus the host-browser check, and returns only an error count
+  unless the host operator asks for the bounded, redacted draft. Home opens that
+  draft in the primary workspace and does not send it. An
   agent-created schedule is always `scope=user`; the control plane exposes no
   field that creates a system one.
 - The welcome card's `GET /api/welcome/password` and `POST /api/welcome/open-folder`

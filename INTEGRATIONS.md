@@ -115,7 +115,8 @@ Retired variables: when one of these is still in `.env`, the `legacy-env-ignored
 tile asks you to remove it.
 
 - `PWA_HOST`: imported once into Settings → Access & devices → Network access.
-- `CIAO_LOG_LEVEL` and `CIAO_APP_REPO`: imported once into Settings → General → Engine maintenance → Diagnostics.
+- `CIAO_APP_REPO`: imported once into Settings → General → Engine maintenance → Source checkout.
+- `CIAO_LOG_LEVEL` and `CIAO_DEV_MODE` are retired and have no effect.
 - `CIAO_WORKSPACES`: its workspaces were imported once into `.runtime/workspaces.json`; workspaces are managed in Settings.
 - `PWA_AUTH_REQUIRED`: ignored; password protection is always on (the `true` that setup used to write raises no tile).
 - `CIAO_DEV_MODE`: ignored; developer mode no longer exists.

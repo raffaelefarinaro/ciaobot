@@ -10,9 +10,9 @@ config object so call sites keep reading ``config.*`` and PATCHes take
 effect without a restart. Empty string means "no override, use the
 config/env default".
 
-The server fields (bind address, log level and the source checkout) used to be workspace `.env` variables. `CiaoConfig.from_env` reads
-them from this file at startup with :func:`read_app_settings`, because the bind
-address and the log level are needed before the server exists; a value found
+The server fields (bind address and source checkout) used to be workspace
+`.env` variables. `CiaoConfig.from_env` reads them at startup with
+:func:`read_app_settings`; a value found
 in an older `.env` is imported once (:meth:`AppSettingsStore.import_legacy_env`)
 and ignored after that.
 
@@ -106,14 +106,11 @@ _SPARSE_BOOLEANS = {"font_scale_migrated", "legacy_env_imported"}
 # reachable over LAN and Tailscale. The password and the login rate limit are
 # the access control. Loopback-only is "127.0.0.1".
 DEFAULT_PWA_HOST = "0.0.0.0"
-LOG_LEVELS = ("debug", "info", "warning", "error")
-DEFAULT_LOG_LEVEL = "info"
 
 # Retired workspace `.env` variables and the setting each one became. Imported
 # once by `import_legacy_env`, then no longer read.
 LEGACY_ENV_SETTINGS: dict[str, str] = {
     "PWA_HOST": "pwa_host",
-    "CIAO_LOG_LEVEL": "log_level",
     "CIAO_APP_REPO": "app_repo",
 }
 _HOSTNAME_RE = re.compile(
@@ -129,19 +126,6 @@ def _valid_host(value: str) -> bool:
         return bool(_HOSTNAME_RE.match(value))
     return True
 
-
-def _normalize_log_level(raw: str) -> str:
-    """A stored log level name, or "" when ``raw`` names none we accept.
-
-    Numeric values are accepted for the standard levels, because the retired
-    ``CIAO_LOG_LEVEL`` accepted them too.
-    """
-    value = raw.strip().lower()
-    if value.isdigit():
-        value = str(logging.getLevelName(int(value))).lower()
-    if value == "warn":
-        value = "warning"
-    return value if value in LOG_LEVELS else ""
 
 # Apple's on-device model used to be an insights option. It is gone, so a
 # stored sentinel reads as Automatic instead of reaching a provider as a
@@ -244,9 +228,6 @@ class AppSettings:
     # The server's bind address; "" = DEFAULT_PWA_HOST. Read at startup only,
     # so a change takes effect after a restart. Was PWA_HOST.
     pwa_host: str = ""
-    # Root log level name; "" = DEFAULT_LOG_LEVEL. "debug" also writes
-    # .runtime/server_debug.log. Read at startup. Was CIAO_LOG_LEVEL.
-    log_level: str = ""
     # Absolute path of the Ciaobot source checkout that Restart redeploys from; "" = the checkout the running engine lives in, if any. Was
     # CIAO_APP_REPO.
     app_repo: str = ""
@@ -356,7 +337,6 @@ def _parse_settings(raw: object) -> AppSettings:
     if settings.pwa_host and not _valid_host(settings.pwa_host):
         logger.warning("Ignoring invalid pwa_host %r in app settings", settings.pwa_host)
         settings.pwa_host = ""
-    settings.log_level = _normalize_log_level(settings.log_level)
     _drop_retired_models(settings)
     return settings
 
@@ -581,10 +561,6 @@ class AppSettingsStore:
             value = value.strip()
             if key == "pwa_host" and value and not _valid_host(value):
                 raise ValueError("pwa_host must be an IP address or a host name")
-            if key == "log_level" and value:
-                if _normalize_log_level(value) != value.lower():
-                    raise ValueError(f"log_level must be one of {', '.join(LOG_LEVELS)}")
-                value = value.lower()
             if key == "app_repo" and value and not Path(value).expanduser().is_absolute():
                 raise ValueError("app_repo must be an absolute path")
             setattr(updated, key, value)
@@ -649,13 +625,7 @@ class AppSettingsStore:
             raw = str(legacy.get(name, "") or "").strip()
             if not raw:
                 continue
-            if key == "log_level":
-                level = _normalize_log_level(raw)
-                if not level:
-                    logger.warning("Not importing unrecognized CIAO_LOG_LEVEL %r", raw)
-                    continue
-                self.settings.log_level = level
-            elif key == "pwa_host":
+            if key == "pwa_host":
                 if not _valid_host(raw):
                     logger.warning("Not importing invalid PWA_HOST %r", raw)
                     continue
@@ -684,12 +654,11 @@ class AppSettingsStore:
         instead of keeping a stale override.
         """
         if self._defaults is None:
-            # The bind address and the log level are startup-only: overlaid on
+            # The bind address is startup-only: overlaid on
             # the first call (server startup, after any legacy import), and
             # left alone by later PATCHes so the config keeps saying what the
             # running server actually uses.
             config.pwa_host = self.settings.pwa_host or DEFAULT_PWA_HOST
-            config.log_level = self.settings.log_level or DEFAULT_LOG_LEVEL
             self._defaults = {}
             for descriptor in provider_registry.descriptors():
                 # A config object that predates this provider (or a duck-typed

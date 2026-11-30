@@ -23,8 +23,8 @@ const workspace = { name: WORKSPACE, vault_root: '/storybook/alpha', default_pro
 const workspaces = read('/api/workspaces', { workspaces: [workspace], primary: WORKSPACE })
 const routines = read('/api/settings/routines', {
   model_options: { anthropic: [] },
-  server_defaults: { pwa_host: '127.0.0.1', log_level: 'info', log_levels: ['info', 'debug'] },
-  server_running: { pwa_host: '0.0.0.0', log_level: 'info' },
+  server_defaults: { pwa_host: '127.0.0.1' },
+  server_running: { pwa_host: '0.0.0.0' },
   workspace_context: { workspace_root: '/storybook', vault_root: workspace.vault_root },
 })
 const providers = read('/api/settings/providers', { connections: {

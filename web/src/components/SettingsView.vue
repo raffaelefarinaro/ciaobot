@@ -332,8 +332,8 @@
         <SettingsEngineLogin v-if="desktopClient && packageStatus && packageStatus.mode !== 'bundled_app'" />
 
         <SettingsServer
-          section="diagnostics"
-          :source-checkout="canSyncProgram || packageStatus?.mode === 'editable'"
+          v-if="canSyncProgram || packageStatus?.mode === 'editable'"
+          section="source-checkout"
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
@@ -1732,7 +1732,7 @@ watch(
     if (tab !== 'home') maintenanceOpen.value = false
     if (!TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
-      const target = document.getElementById(hash.slice(1))
+      const target = document.getElementById(hash === '#settings-diagnostics' ? 'engine-maintenance' : hash.slice(1))
       target?.scrollIntoView?.({ block: 'start' })
       if (hash === '#workspace-health') target?.focus({ preventScroll: true })
     })

@@ -63,7 +63,8 @@ test('the General summary stays read-only and follows pane width', async ({ page
   await expect(maintenance).not.toHaveAttribute('open')
   await maintenance.locator('summary').focus()
   await page.keyboard.press('Enter')
-  await expect(maintenance.getByRole('heading', { name: 'Diagnostics' })).toBeVisible()
+  await expect(maintenance.getByRole('heading', { name: 'This host' })).toBeVisible()
+  await expect(maintenance.getByText('Log level')).toHaveCount(0)
 
   // Only the pane crosses the breakpoint; the viewport stays desktop-sized.
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -108,6 +109,38 @@ test('the workspace health signal opens and focuses the shared report', async ({
   await expect(page).toHaveURL(/\/settings\/workspace#workspace-health$/)
   await expect(health).toBeFocused()
   await expect(health).toContainText('Asset links need repair')
+})
+
+test('Home opens an unsent troubleshooting draft only after Check errors', async ({ page }) => {
+  let reportReads = 0
+  let chatCreates = 0
+  await page.route('**/api/runtime-issues*', route => {
+    const withReport = new URL(route.request().url()).searchParams.has('report')
+    if (withReport) reportReads += 1
+    return route.fulfill({
+      json: { workspace: 'alpha', count: 1, ...(withReport ? { draft: 'Investigate the synthetic engine error.' } : {}) },
+    })
+  })
+  await page.route('**/api/projects/alpha-general/chats', route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    chatCreates += 1
+    expect(route.request().postDataJSON()).toEqual({ title: 'Check Ciaobot errors', mode: 'manual' })
+    return route.fulfill({ json: {
+      chat_id: 'engine-error-draft', project_id: 'alpha-general', title: 'Check Ciaobot errors',
+      provider: 'claude', model: 'synthetic-model', mode: 'manual', session_id: '', created_at: '', archived: false,
+    } })
+  })
+  await boot(page, '/', '.home-review-summary')
+  const rail = page.locator('.home-rail')
+  await expect(rail.getByText('1 engine error')).toBeVisible()
+  expect(reportReads).toBe(0)
+  expect(chatCreates).toBe(0)
+  await expect(page).toHaveURL(/\/$/)
+  await rail.getByRole('button', { name: 'Check errors' }).click()
+  await expect(page).toHaveURL(/\/chat\/[^/]+$/)
+  await expect(page.locator('.chat-panel textarea.chat-input')).toHaveValue('Investigate the synthetic engine error.')
+  expect(reportReads).toBe(1)
+  expect(chatCreates).toBe(1)
 })
 
 test('a keyboard-activated provider link focuses the card after it loads', async ({ page }) => {

@@ -906,7 +906,7 @@ class ScheduleDispatcher:
         # inside the wake text below. Placeholders are not filled into it.
         loop_owned = bool(getattr(entry, "owner_chat_id", ""))
         # Placeholder inputs differ by schedule scope. A trusted system routine
-        # (startup triage, memory care) may see the engine-wide report; a user
+        # may see the engine-wide report; a user
         # schedule may see only the workspace it dispatches into, and its
         # {{ERROR_LOG}} is an omission notice rather than another workspace's
         # log text. Engine-wide inputs taint the run, so it records no
@@ -938,19 +938,15 @@ class ScheduleDispatcher:
             from ciao.debug_report import (
                 build_issue_report,
                 build_workspace_issue_report,
+                fence_safe_report,
             )
-            from ciao.startup_triage import TRIAGE_SCHEDULE_ID, fill_triage_prompt
 
             if system_scope:
-                # Exclude the triage's own past runs so a triage prompt built
-                # from {{ISSUE_REPORT}} never re-triages its own recorded
-                # summary.
                 issue_report = await asyncio.to_thread(
                     build_issue_report,
                     self._host._config.workspace_root,
-                    exclude_schedule_ids={TRIAGE_SCHEDULE_ID},
                 )
-                prompt = fill_triage_prompt(prompt, issue_report["report_text"])
+                prompt = prompt.replace("{{ISSUE_REPORT}}", fence_safe_report(issue_report["report_text"]))
             else:
                 # Scope is the target captured before prompt processing.
                 # Unknown is empty, and the builder then yields no jobs; it
@@ -997,9 +993,9 @@ class ScheduleDispatcher:
             from ciao.debug_report import (
                 SCOPED_REPORT_FENCE_LABEL,
                 SCOPED_REPORT_OMISSION_NOTICE,
+                fence_safe_report,
             )
             from ciao.prompt_fence import commonmark_fence
-            from ciao.startup_triage import fence_safe_report
 
             if (
                 _sched_prompt_workspace

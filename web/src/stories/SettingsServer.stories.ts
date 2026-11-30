@@ -5,7 +5,7 @@ import type { RoutineSettings } from '../lib/types'
 
 /**
  * SettingsServer (the `components-settings-settings-server` inventory row,
- * #3307): the Network access and Developer cards, selected by `section`. It
+ * #3307): the Network access and Source checkout cards, selected by `section`. It
  * takes props only, so these stories render the production component with
  * synthetic routine settings and a spy in place of persistence.
  */
@@ -13,14 +13,11 @@ import type { RoutineSettings } from '../lib/types'
 const baseRoutines: RoutineSettings = {
   model_options: { anthropic: [] },
   pwa_host: '',
-  log_level: '',
   app_repo: '',
   server_defaults: {
     pwa_host: '0.0.0.0',
-    log_level: 'info',
-    log_levels: ['debug', 'info', 'warning', 'error'],
   },
-  server_running: { pwa_host: '0.0.0.0', log_level: 'info' },
+  server_running: { pwa_host: '0.0.0.0' },
 }
 
 const meta = {
@@ -76,7 +73,7 @@ export const NetworkCustomHost: Story = {
     routines: {
       ...baseRoutines,
       pwa_host: '192.0.2.44',
-      server_running: { pwa_host: '192.0.2.44', log_level: 'info' },
+      server_running: { pwa_host: '192.0.2.44' },
     },
   },
   play: async ({ canvasElement }) => {
@@ -94,8 +91,8 @@ export const NetworkUnloaded: Story = {
   },
 }
 
-export const DiagnosticsSourceCheckout: Story = {
-  args: { section: 'diagnostics', sourceCheckout: true, saveRoutines: fn() },
+export const SourceCheckout: Story = {
+  args: { section: 'source-checkout', saveRoutines: fn() },
   play: async ({ args, canvasElement, userEvent }) => {
     expect(canvasElement.querySelector('[role="switch"]')).toBeNull()
     const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
@@ -107,23 +104,10 @@ export const DiagnosticsSourceCheckout: Story = {
   },
 }
 
-export const DiagnosticsLogLevelPending: Story = {
-  args: {
-    section: 'diagnostics',
-    saveRoutines: fn(),
-    routines: { ...baseRoutines, log_level: 'debug' },
-  },
-  play: async ({ canvasElement }) => {
-    await waitFor(() => expect(canvasElement.querySelector('[role="status"]')?.textContent)
-      .toContain('Restart Ciaobot to log at debug'))
-  },
-}
-
-export const DiagnosticsSaving: Story = {
-  args: { section: 'diagnostics', sourceCheckout: true, saveRoutines: fn(), routinesSaving: true },
+export const SourceCheckoutSaving: Story = {
+  args: { section: 'source-checkout', saveRoutines: fn(), routinesSaving: true },
   play: async ({ args, canvasElement }) => {
-    const select = cardSelect(canvasElement)
-    expect(select.disabled).toBe(true)
+    expect(canvasElement.querySelector('input')?.disabled).toBe(true)
     const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
     expect(save.disabled).toBe(true)
     save.click()

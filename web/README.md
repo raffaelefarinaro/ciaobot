@@ -933,7 +933,7 @@ heading bars and project indentation as the loaded sidebar.
   `ciao-appearance` as paint caches only. Access & devices holds the PWA password, Other
   devices (`#other-devices` lives on `/settings/access`) and Network access.
   Engine maintenance in General contains standalone restart, the Ciaobot
-  folder and diagnostics. Workspace Overview shows the install-wide health
+  folder and source checkout (on source installs). Workspace Overview shows the install-wide health
   report and memory backup. Keyboard shortcuts (`/settings/keyboard`) groups
   bindings behind disclosures and lets the reader preview Mac or Windows/Linux
   key labels without changing a binding.

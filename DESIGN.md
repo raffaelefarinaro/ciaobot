@@ -158,6 +158,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content. The forms and their actions stay in the main column. Keyboard shortcuts uses a single column.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
+- On the engine host, Home’s **At a glance** shows a compact notice for recent engine errors. **Check errors** prepares an editable draft in the primary workspace with manual approval; keep the error text out of the rail and leave sending to the person.
 - Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
 
 ## Elevation & Depth

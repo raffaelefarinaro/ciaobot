@@ -100,6 +100,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | DELETE | `/api/terminal/sessions/{session_id}` | End a session: the shell is closed and the record removed; 200 {ok:true}. 400 bad_request (not a session id), 404 not_found, 409 closed. |
 | POST | `/api/host/terminal` | Open a terminal on the engine's machine: {"action": <id>} runs one allowlisted command, {"open":"folder", chat_id?\|project_id?} opens the chat's code-mode worktree, the project repo or the workspace agent root; 200 {ok, platform, launched}; 403 not_on_host; 409 unavailable_headless / no_terminal_found / unsupported_platform / folder_missing / not_applicable (an update action when the provider is not older than the tested version); 400 unknown_action |
 | GET | `/api/welcome` | Is the one-time welcome card pending: {pending:false}, or {pending:true, workspace_root, provider, provider_label, on_host, platform}; never carries the password; `Cache-Control: no-store` |
+| GET | `/api/runtime-issues` | Home’s engine error notice: `{workspace, count}` for recent errors, capped at 200 records. `?report=1` adds a bounded, redacted, unsent chat draft when errors are present. Signed session and host-browser check required; 403 otherwise. `Cache-Control: no-store`. |
 | GET | `/api/welcome/password` | {password} while the welcome marker exists and this is a host browser (loopback peer, local `Host`, exact same-origin `Origin`); 403 {reason:"not_on_host"} otherwise, 404 when nothing is pending; `Cache-Control: no-store` |
 | POST | `/api/welcome/open-folder` | Open the workspace root in Finder/Explorer on the engine's machine; takes no body path; 200 {ok}; 403 not_on_host; 404 folder not found; 500 opener failed |
 | POST | `/api/welcome/dismiss` | Delete the welcome marker for every device; idempotent; 200 {ok} |
@@ -1113,7 +1114,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/sched
 
 # Deploy: snapshot, pull, build, restart. Don't call from inside the live PWA session
 # (AGENTS.md "Never restart the ciao service yourself"); ask the operator to hit Deploy.
-# Steps run against the source checkout setting (Settings → General → Engine maintenance → Diagnostics)
+# Steps run against the source checkout setting (Settings → General → Engine maintenance → Source checkout)
 # when set, else the directory holding the running
 # ciao package; a non-checkout returns 400 with a "locate checkout" step. An
 # installer-managed engine is refused up front: re-run install.sh to update it.
@@ -1127,13 +1128,12 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/
 # thinking / Session insights maps. provider_insights_models is keyed by the chat's provider; a missing
 # entry means that provider's default chat model reads the session.
 # Also the server settings that used to be .env variables, as stored ("" =
-# default): pwa_host (bind address), log_level, app_repo (source
-# checkout), with server_defaults and server_running (what the running engine
-# bound and logs at; pwa_host and log_level change only at the next start).
+# default): pwa_host (bind address), app_repo (source checkout), with
+# server_defaults and server_running. pwa_host changes at the next start.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routines"
 
 # PATCH accepts only provider_default_models, provider_default_modes,
-# provider_default_thinking, provider_insights_models, pwa_host, log_level,
+# provider_default_thinking, provider_insights_models, pwa_host,
 # and app_repo.
 # The retired insights_enabled and verify_vault_answers keys are still accepted but
 # ignored; any other key (including response-only fields) returns 400. Updates
@@ -1144,7 +1144,7 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routi
 # as a literal model id. Per-provider defaults use the nested maps:
 # provider_default_models, provider_default_thinking, provider_insights_models.
 # pwa_host must be an IP address or host name ("127.0.0.1" = this computer
-# only), log_level one of debug/info/warning/error, app_repo an absolute path;
+# only), app_repo an absolute path;
 # anything else is a 400.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/routines" \
   -H 'content-type: application/json' \

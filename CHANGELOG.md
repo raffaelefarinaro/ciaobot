@@ -1276,6 +1276,7 @@ Ciaobot 1.0 is a single terminal-installed engine that you use from the browser:
 ## Unreleased
 
 ### Added
+- **Home:** On the engine host, recent errors appear in **At a glance**. **Check errors** opens an unsent troubleshooting draft. The debug switch, configurable log level and automatic startup triage are retired.
 - **Settings:** General shows the connected engine and this device’s preferences. On macOS, start at sign-in and menu bar visibility can be changed independently. Keyboard shortcuts has its own page, and workspace health and memory backup are under Workspace Overview.
 - feat(chat): mark a chat unread on purpose ("come back to this") from the sidebar menu; clears the read stamp on every device via `POST /api/chats/{id}/unread` and a `chat_unread` event
 - feat(settings): dedicated `/settings/notifications` tab so push notifications can be enabled from a deep link, not only the home card

@@ -39,7 +39,7 @@ describe('router', () => {
     ['', '/settings', '#engine-maintenance'],
     ['#restart-host', '/settings', '#restart-host'],
     ['#settings-ciaobot-folder', '/settings', '#settings-ciaobot-folder'],
-    ['#settings-developer', '/settings', '#settings-diagnostics'],
+    ['#settings-developer', '/settings', '#engine-maintenance'],
     ['#settings-workspace-health', '/settings/workspace', '#workspace-health'],
     ['#settings-memory-backup', '/settings/workspace', '#settings-memory-backup'],
   ])('routes the old Advanced link %s to its new owner', async (hash, path, nextHash) => {

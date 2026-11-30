@@ -952,21 +952,17 @@ export interface RoutineSettings {
   provider_insights_models?: Record<string, string>
 
   // Server settings that used to be workspace .env variables, as stored
-  // ("" = default). The bind address and log level apply at the next start.
+  // ("" = default). The bind address applies at the next start.
   pwa_host?: string
-  log_level?: string
   app_repo?: string
   // Settings → General: a chat whose turn a restart or crash cut off gets one
   // "Continue after restart" turn at the next start. Missing = on.
   server_defaults?: {
     pwa_host: string
-    log_level: string
-    log_levels: string[]
   }
-  // What the running engine bound and logs at.
+  // Where the running engine bound.
   server_running?: {
     pwa_host: string
-    log_level: string
   }
   model_options: {
     anthropic: string[]

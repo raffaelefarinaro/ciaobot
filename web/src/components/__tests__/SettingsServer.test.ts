@@ -6,8 +6,8 @@ import SettingsServer from '../settings/SettingsServer.vue'
 import type { RoutineSettings } from '../../lib/types'
 
 const DEFAULTS = {
-  server_defaults: { pwa_host: '0.0.0.0', log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
-  server_running: { pwa_host: '0.0.0.0', log_level: 'info' },
+  server_defaults: { pwa_host: '0.0.0.0' },
+  server_running: { pwa_host: '0.0.0.0' },
 }
 
 function mountCard(extra: Partial<RoutineSettings> | null, saveRoutines = vi.fn(() => Promise.resolve())) {
@@ -15,8 +15,8 @@ function mountCard(extra: Partial<RoutineSettings> | null, saveRoutines = vi.fn(
   // The page shows the two cards on different tabs; most cases here exercise
   // both, so they render side by side.
   const wrapper = mount(
-    () => h('div', (['network', 'diagnostics'] as const).map(section =>
-      h(SettingsServer, { section, routines, routinesSaving: false, saveRoutines, sourceCheckout: true }))),
+    () => h('div', (['network', 'source-checkout'] as const).map(section =>
+      h(SettingsServer, { section, routines, routinesSaving: false, saveRoutines }))),
   )
   return { wrapper, saveRoutines }
 }
@@ -39,21 +39,19 @@ describe('SettingsServer', () => {
   it('keeps a custom address imported from .env selectable', () => {
     const { wrapper } = mountCard({
       pwa_host: '100.64.0.7',
-      server_running: { pwa_host: '100.64.0.7', log_level: 'info' },
+      server_running: { pwa_host: '100.64.0.7' },
     })
     const select = wrapper.findAll('select')[0].element as HTMLSelectElement
     expect(select.value).toBe('100.64.0.7')
     expect(wrapper.text()).not.toContain('Restart Ciaobot to listen')
   })
 
-  it('saves the source checkout and the log level', async () => {
+  it('saves the source checkout', async () => {
     const { wrapper, saveRoutines } = mountCard({ app_repo: '' })
     await wrapper.get('input[type="text"]').setValue('/src/ciaobot')
     await wrapper.get('.checkout-row button').trigger('click')
     expect(saveRoutines).toHaveBeenCalledWith({ app_repo: '/src/ciaobot' })
 
-    await wrapper.findAll('select')[1].setValue('debug')
-    expect(saveRoutines).toHaveBeenCalledWith({ log_level: 'debug' })
   })
 
   it('is disabled until the settings have loaded', () => {
@@ -66,11 +64,10 @@ describe('SettingsServer', () => {
     const props = { routines: null, routinesSaving: false, saveRoutines: vi.fn(() => Promise.resolve()) }
     const network = mount(SettingsServer, { props: { section: 'network', ...props } })
     expect(network.text()).toContain('Network access')
-    expect(network.text()).not.toContain('Diagnostics')
-    const diagnostics = mount(SettingsServer, { props: { section: 'diagnostics', ...props } })
-    expect(diagnostics.text()).toContain('Diagnostics')
-    expect(diagnostics.text()).toContain('Log level')
-    expect(diagnostics.text()).not.toContain('Source checkout')
-    expect(diagnostics.text()).not.toContain('Network access')
+    expect(network.text()).not.toContain('Source checkout')
+    const checkout = mount(SettingsServer, { props: { section: 'source-checkout', ...props } })
+    expect(checkout.text()).toContain('Source checkout')
+    expect(checkout.text()).not.toContain('Network access')
+    expect(checkout.text()).not.toContain('Log level')
   })
 })

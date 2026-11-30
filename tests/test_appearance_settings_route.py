@@ -110,7 +110,6 @@ def test_unrelated_settings_keys_are_refused(tmp_path):
     )
     assert response.status_code == 400
     assert "log_level" in response.json()["error"] and "pwa_host" in response.json()["error"]
-    assert store.settings.log_level == ""
     assert store.settings.text_contrast == ""
 
 

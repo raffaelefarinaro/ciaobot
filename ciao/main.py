@@ -31,7 +31,7 @@ from ciao.signals import RestartRequested
 from ciao.transcripts import TranscriptStore
 from ciao.upgrade import update_skills
 from ciao.web.app import create_app
-from ciao.error_log import install_asyncio_noise_filter, setup_error_logging
+from ciao.error_log import cap_service_logs, install_asyncio_noise_filter, setup_error_logging
 from ciao.os_support.limits import raise_file_descriptor_limit
 from ciao.port_in_use import (
     BIND_PHASE,
@@ -273,8 +273,7 @@ def _uvicorn_config_kwargs(config: Any) -> dict[str, Any]:
 
     uvicorn always runs at "info": it hands ``uvicorn.error`` to the websockets
     protocol, which at DEBUG logs every handshake header, session cookie
-    included. Ciaobot's own debug records reach ``server_debug.log`` through
-    ``setup_debug_logging`` regardless.
+    included.
     """
     return {
         "host": config.pwa_host,
@@ -773,9 +772,8 @@ async def _run_server_locked(
 
     # Runtime-mutable settings overlay (PWA Settings). Applied on top of the
     # env-backed config so PATCHes take effect without a restart and survive
-    # one via .runtime/app_settings.json. Loaded first: the log level and the
-    # bind address below come from it, and the one-time import of their
-    # retired `.env` variables has to land before either is used.
+    # one via .runtime/app_settings.json. Import the retired .env variables
+    # before using the configured bind address.
     from ciao.app_settings import AppSettingsStore
 
     app_settings = AppSettingsStore(config.state_path.parent / "app_settings.json")
@@ -791,19 +789,7 @@ async def _run_server_locked(
     # covers `ciao run`/`ciao supervise` and an upgrade that did not rewrite
     # the unit. Best-effort: the engine must still start if the call fails.
     raise_file_descriptor_limit()
-    # At the debug log level (Settings), also capture DEBUG+ records into a
-    # rotating server_debug.log so verbose runtime detail is inspectable after
-    # the fact (surfaced through the debug issue report). No-op at INFO.
-    from ciao.error_log import (
-        quiet_third_party_debug_loggers,
-        resolve_log_level,
-        setup_debug_logging,
-    )
-
-    log_level = resolve_log_level(config.log_level)
-    logging.getLogger().setLevel(log_level)
-    setup_debug_logging(config.workspace_root, level=log_level)
-    quiet_third_party_debug_loggers()
+    logging.getLogger().setLevel(logging.INFO)
     # Keep the SDK's benign closed-transport control-task errors out of the
     # error log (asyncio would otherwise log them at ERROR). See issue #163.
     install_asyncio_noise_filter()
@@ -1457,22 +1443,8 @@ async def _run_server_locked(
 
     _start_workspace_move_verify(app, config, tracker, request_restart)
 
-    # ── Startup error triage ─────────────────────────────────
-    # Cap the append-only launchd service logs, then — when the error log
-    # or recent job runs contain failures — dispatch a triage chat through
-    # the schedule pipeline ({{ISSUE_REPORT}} substitution clears the error
-    # log after a clean run). Errors found at boot become a fix-it chat
-    # instead of silently accumulating.
-    async def _startup_error_triage() -> None:
-        try:
-            from ciao.startup_triage import cap_service_logs, run_startup_triage
-
-            await asyncio.to_thread(cap_service_logs, config.state_path.parent)
-            await run_startup_triage(pcm, config, _resolve_schedule_target)
-        except Exception:
-            logger.exception("Startup error triage failed")
-
-    asyncio.create_task(_startup_error_triage())
+    # launchd's append-only stdout/stderr still need size maintenance.
+    asyncio.create_task(asyncio.to_thread(cap_service_logs, config.state_path.parent))
 
     # ── Stale-install self-heal ──────────────────────────────
     # Production updates replace the complete app bundle atomically and then
@@ -1596,8 +1568,6 @@ def main(
     app_engine_ready_fd: int | None = None,
 ) -> None:
     """CLI entrypoint."""
-    # INFO until the workspace's own log level (Settings) is known, which
-    # `_run_server_locked` applies.
     logging.basicConfig(level=logging.INFO)
     from ciao.instance_lock import WorkspaceAlreadyRunningError
 

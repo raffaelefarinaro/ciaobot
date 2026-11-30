@@ -131,7 +131,8 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => {
       const redirects: Record<string, string> = {
         '#settings-workspace-health': '#workspace-health',
-        '#settings-developer': '#settings-diagnostics',
+        '#settings-developer': '#engine-maintenance',
+        '#settings-diagnostics': '#engine-maintenance',
       }
       const hash = redirects[to.hash] || to.hash
       const workspace = hash === '#workspace-health' || hash === '#settings-memory-backup'

@@ -25,7 +25,7 @@ backup anchors. The sidebar groups Ciaobot pages, workspace pages and help.
 
 `/settings` (General) carries Updates, device settings, browser app install
 and the collapsed Engine maintenance section (This host, Ciaobot folder and
-Diagnostics). `/settings/workspace` (Overview) has workspace settings plus
+Source checkout where applicable). `/settings/workspace` (Overview) has workspace settings plus
 the engine’s workspace health report and memory backup. `/settings/access` carries the PWA password card,
 Other devices and Network access. `/settings/appearance` is the Appearance card
 alone. Watch for:

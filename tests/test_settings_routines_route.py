@@ -228,25 +228,27 @@ def test_routines_no_longer_reports_the_on_device_model(tmp_path):
 
 
 def test_server_settings_patch_keeps_the_running_values(monkeypatch, tmp_path):
-    """The bind address and log level are saved now and used at the next start."""
+    """The bind address is saved for the next start; old logging keys are refused."""
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, config = _make_client(tmp_path)
 
     before = client.get("/api/settings/routines").json()
-    assert before["pwa_host"] == "" and before["log_level"] == ""
-    assert before["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
-    assert before["server_defaults"]["log_levels"] == ["debug", "info", "warning", "error"]
+    assert before["pwa_host"] == ""
+    assert before["server_running"] == {"pwa_host": "0.0.0.0"}
+    assert "log_level" not in before
 
-    res = client.patch(
+    assert client.patch(
         "/api/settings/routines",
-        json={"pwa_host": "127.0.0.1", "log_level": "debug"},
-    )
+        json={"log_level": "debug"},
+    ).status_code == 400
+    res = client.patch("/api/settings/routines", json={"pwa_host": "127.0.0.1"})
 
     assert res.status_code == 200
     data = res.json()
-    assert (data["pwa_host"], data["log_level"]) == ("127.0.0.1", "debug")
+    assert data["pwa_host"] == "127.0.0.1"
+    assert "log_level" not in data
     assert "dev_mode" not in data
-    assert data["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
+    assert data["server_running"] == {"pwa_host": "0.0.0.0"}
     assert config.pwa_host == "0.0.0.0"
 
 

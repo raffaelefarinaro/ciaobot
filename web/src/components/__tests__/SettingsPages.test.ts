@@ -119,7 +119,8 @@ describe('Settings pages', () => {
     const withFolder = await mountSettings('/settings#engine-maintenance', ROUTINES)
     try {
       const t = titles(withFolder.wrapper)
-      expect(t).toEqual(expect.arrayContaining(['This host', 'Ciaobot folder', 'Diagnostics']))
+      expect(t).toEqual(expect.arrayContaining(['This host', 'Ciaobot folder']))
+      expect(withFolder.wrapper.text()).not.toContain('Log level')
       expect(t).not.toContain('Developer')
     } finally {
       withFolder.wrapper.unmount()

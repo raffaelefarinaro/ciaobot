@@ -18,7 +18,7 @@ const router = {
   push: vi.fn(() => Promise.resolve()),
 }
 
-vi.mock('vue-router', () => ({ useRouter: () => router }))
+vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ fullPath: '/' }) }))
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
@@ -146,13 +146,14 @@ describe('HomeReviewSummary', () => {
     loading.unmount()
   })
 
-  it('reads only the three sources it shows, for the active workspace', async () => {
+  it('reads engine error status and the three workspace-scoped sources it shows', async () => {
     const wrapper = mountSummary()
     await flushPromises()
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/care-report?workspace=personal',
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
+      '/api/runtime-issues',
     ])
     wrapper.unmount()
   })

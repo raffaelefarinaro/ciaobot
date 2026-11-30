@@ -922,8 +922,6 @@ class CiaoConfig:
     # access control. Settings → Access & devices → Network access sets "127.0.0.1"
     # for loopback-only (`app_settings.DEFAULT_PWA_HOST` is this default).
     pwa_host: str = "0.0.0.0"
-    # Root log level name (Settings → General → Engine maintenance → Diagnostics).
-    log_level: str = "info"
     # Per-provider default model for new chats, set from the PWA Settings →
     # Models tab. Empty means the provider's own default applies.
     opencode: OpencodeSettings = field(default_factory=OpencodeSettings)
@@ -1869,12 +1867,11 @@ class CiaoConfig:
 
         workspaces = _parse_workspaces_json(workspaces_json, generation=generation) or _bootstrap_registry(workspace_root, vault_root)
 
-        # Settings the server needs before it exists (bind address, log level),
+        # Settings the server needs before it exists (bind address),
         # read from the runtime root like the registry above. Read-only: the
         # one-time import of their retired `.env` variables happens at server
         # startup, which then overlays the result (`apply_to_config`).
         from ciao.app_settings import (
-            DEFAULT_LOG_LEVEL,
             DEFAULT_PWA_HOST,
             LEGACY_ENV_SETTINGS,
             read_app_settings,
@@ -1899,7 +1896,6 @@ class CiaoConfig:
             claude_mode="auto",
             pwa_port=int(source.get("PWA_PORT", "8443")),
             pwa_host=stored.pwa_host or DEFAULT_PWA_HOST,
-            log_level=stored.log_level or DEFAULT_LOG_LEVEL,
             legacy_env_settings=legacy_env_settings,
             workspaces=workspaces,
             _workspace_registry_bytes=registry_bytes,
