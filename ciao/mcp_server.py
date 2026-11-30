@@ -837,7 +837,8 @@ async def _op_request_provider_settings(
     or configured in the CLI first. No URL, command, or provider is accepted.
     """
     return await service._invoke(
-        "request_provider_settings", lambda cp, p: cp.request_provider_settings(p, destination)
+        "request_provider_settings", lambda cp, p: cp.request_provider_settings(p, destination),
+        requires_input_execution=True,
     )
 
 
