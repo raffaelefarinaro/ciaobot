@@ -152,6 +152,42 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
 })
 
+for (const action of ['escape', 'focus', 'outside'] as const) {
+  test(`pending Home model picker cancels on ${action}`, async ({ page }, testInfo) => {
+    await isolate(page, `model-pending-${action}-${testInfo.workerIndex}`)
+    let release!: () => void
+    let requested!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const requestStarted = new Promise<void>(resolve => { requested = resolve })
+    await page.route(/\/assets\/ModelSelector-.*\.js$/, async route => {
+      requested()
+      await gate
+      await route.continue()
+    })
+    try {
+      await boot(page)
+      const trigger = page.getByRole('button', { name: /Model for the new chat/ })
+      const prompt = page.locator('#home-intake-prompt')
+      await trigger.click()
+      await requestStarted
+      if (action === 'escape') await page.keyboard.press('Escape')
+      else if (action === 'focus') await prompt.focus()
+      else await prompt.click()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      const response = page.waitForResponse(/\/assets\/ModelSelector-.*\.js$/)
+      release()
+      await response
+      await expect(page.getByRole('listbox')).toHaveCount(0)
+      if (action !== 'escape') await expect(prompt).toBeFocused()
+      else await expect(trigger).toBeFocused()
+      await trigger.click()
+      await expect(page.getByRole('listbox')).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}
+
 test('a slow or failed Settings navigation chunk offers confirmed reload', async ({ page }, testInfo) => {
   await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)
   let release!: () => void
