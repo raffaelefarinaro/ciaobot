@@ -161,7 +161,11 @@ _SURFACE_VAR: contextvars.ContextVar[str] = contextvars.ContextVar("ciao_agent_s
 
 def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
     """Keep the domain code, never exception messages or untrusted details."""
-    return {"code": code, "message": "Ciaobot could not complete the operation.", "retryable": retryable}
+    message = {
+        "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
+        "execution_unverified": "Start an attended chat turn before using this managed MCP operation.",
+    }.get(code, "Ciaobot could not complete the operation.")
+    return {"code": code, "message": message, "retryable": retryable}
 
 
 @dataclass(slots=True)
@@ -739,6 +743,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
             prompt=prompt,
         ),
         mutating=True,
+        managed_write=not (prompt or "").strip(),
     )
 
 
@@ -1200,6 +1205,7 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
             p, title=title, body=body, project_id=project_id, due=due
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1969,6 +1975,8 @@ class CiaoMcpService:
         mutating: bool = False,
         requires_execution: bool = False,
         requires_input_execution: bool = False,
+        # Opt in only after validating the call's effect, never from model input.
+        managed_write: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1985,10 +1993,13 @@ class CiaoMcpService:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
-                if access is None or not self.registry.mutation_allowed(access.token):
-                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not verified.")
+                if access is None or not self.registry.input_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
+            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+                if not managed_write or requires_execution:
+                    raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
             value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):
                 value = await value

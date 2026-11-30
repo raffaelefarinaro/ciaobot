@@ -1115,12 +1115,17 @@ The adapter must advertise ACP HTTP MCP support and discover the scoped
 fallback. Do not point this experiment at a live workspace.
 
 This candidate is **not workflow-parity ready**: ACP does not currently attest
-which foreground or background task made an MCP call. All MCP mutations are
-therefore refused, including during a prompt, and a subsequent turn is refused
-while known background work is outstanding. Each turn's MCP grant is revoked
-on completion. Do not enable writes or claim background parity until the real
-adapters provide verifiable caller provenance and settlement, and their
-native permission policies and discovery behavior have been tested.
+which foreground or background task made an MCP call. An active attended
+execution grant permits only explicitly selected inert managed writes:
+`task_create` and `chat_create` without an initial prompt. Existing plan,
+workspace and runtime guards still apply. All other mutations and direct
+execution remain blocked; the app handles consequential actions. A subsequent
+turn is refused while known background work is outstanding and each turn's
+grant is revoked on completion. An inert schedule-draft operation may opt in
+with `managed_write=True` only after server-side validation proves it cannot
+enable or launch a schedule; do not opt the general schedule operation in.
+This policy does not establish caller provenance or background parity. Test
+native permission policies and discovery behavior before expanding the candidate.
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit
