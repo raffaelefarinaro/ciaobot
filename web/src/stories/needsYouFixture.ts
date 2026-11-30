@@ -10,6 +10,7 @@ import type { ChatAction, ChatActionKind, ChatActionState } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { hold } from './terminalFixtures'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
+import { useProjectStore } from '../stores/projects'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -112,7 +113,15 @@ export function renderBody(component: Component, props: Record<string, unknown>,
       onMounted(() => {
         restore = stubBrowser(options)
         try {
-          fixture.value = mountConnected(host.value!, { component: route, routerRoutes: options.routerRoutes })
+          fixture.value = mountConnected(host.value!, {
+            component: route, routerRoutes: options.routerRoutes,
+            seed: (pinia) => {
+              const action = props.action as ChatAction | undefined
+              if (action?.kind === 'provider_settings' && typeof props.chatId === 'string') {
+                useProjectStore(pinia).chatActions[props.chatId] = [action]
+              }
+            },
+          })
         } catch (cause) {
           failure.value = String(cause)
         }

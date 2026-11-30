@@ -3,7 +3,7 @@ import { useTerminalStore } from '../stores/terminal'
 import { useProjectStore } from '../stores/projects'
 import { writeClipboard } from '../lib/codeCopy'
 
-export type RunInTerminalResult = 'typed' | 'copied' | 'copied_multiline' | 'failed'
+export type RunInTerminalResult = 'typed' | 'copied' | 'copied_multiline' | 'failed' | 'stale'
 
 export interface RunInTerminalOptions {
   enter?: boolean
@@ -11,6 +11,8 @@ export interface RunInTerminalOptions {
   paste?: boolean
   /** Typed as a separate line after the command's program has started (not in paste mode). */
   followUp?: string
+  workspace?: string
+  isCurrent?: () => boolean
 }
 
 const LIVE_TIMEOUT_MS = 8000
@@ -135,60 +137,72 @@ export function useRunInTerminal(
     if (busy.value) return 'failed'
     busy.value = true
     try {
+      const current = () => opts?.isCurrent?.() ?? true
+      const copyIfCurrent = () => current() ? copy(command) : Promise.resolve('stale' as const)
+      if (!current()) return 'stale'
       // A chat gets its own remembered session, apart from the project's.
       const chatId = opts?.chatId
       let key: string
-      let target: { chatId: string } | { projectId: string }
-      if (chatId) {
+      let target: { chatId: string } | { projectId: string } | { workspace: string }
+      if (opts?.workspace) {
+        key = `workspace:${opts.workspace}`
+        target = { workspace: opts.workspace }
+      } else if (chatId) {
         key = `chat:${chatId}`
         target = { chatId }
       } else {
         const projectId = projectStore.activeProject?.project_id
           || projectStore.workspaceProjects[0]?.project_id
           || projectStore.projects[0]?.project_id
-        if (!projectId) return await copy(command)
+        if (!projectId) return await copyIfCurrent()
         key = projectId
         target = { projectId }
       }
       await store.open(target)
-      if (store.phase === 'locked' || store.phase === 'error') return await copy(command)
-      const remembered = ownSessions.get(key)
+      if (!current()) return 'stale'
+      if (store.phase === 'locked' || store.phase === 'error') return await copyIfCurrent()
+      const remembered = opts?.workspace ? undefined : ownSessions.get(key)
       const own = remembered ? store.sessions.find(entry => entry.session_id === remembered) : undefined
       let ownId: string
       if (own && !own.exited) {
         // sendInput writes to the active session's socket, so make ours active.
-        if (!store.selectSession(own.session_id)) return await copy(command)
+        if (!store.selectSession(own.session_id)) return await copyIfCurrent()
         ownId = own.session_id
       } else {
         const before = new Set(store.sessions.map(entry => entry.session_id))
-        if (!(await store.createSession())) return await copy(command)
+        if (!(await store.createSession())) return await copyIfCurrent()
+        if (!current()) return 'stale'
         const created = store.sessions.find(entry => !before.has(entry.session_id))
-        if (!created || store.activeSession?.session_id !== created.session_id) return await copy(command)
+        if (!created || store.activeSession?.session_id !== created.session_id) return await copyIfCurrent()
         ownId = created.session_id
-        ownSessions.set(key, ownId)
+        if (!opts?.workspace) ownSessions.set(key, ownId)
       }
-      if (!(await waitLive(ownId))) return await copy(command)
+      if (!(await waitLive(ownId))) return await copyIfCurrent()
+      if (!current()) return 'stale'
       // The user may have switched tabs between the last check and now.
-      if (store.activeSession?.session_id !== ownId) return await copy(command)
+      if (store.activeSession?.session_id !== ownId) return await copyIfCurrent()
       let text: string
       if (opts?.paste) {
         if (await waitBracketedPaste(ownId)) {
           text = PASTE_START + command.replace(/\r?\n/g, '\r') + PASTE_END
         } else if (/[\r\n]/.test(command)) {
           // Each newline would run a line in a shell without bracketed paste.
+          if (!current()) return 'stale'
           return (await writeClipboard(command)) ? 'copied_multiline' : 'failed'
         } else {
           text = command
         }
-        if (store.activeSession?.session_id !== ownId) return await copy(command)
+        if (!current()) return 'stale'
+        if (store.activeSession?.session_id !== ownId) return await copyIfCurrent()
       } else {
         text = command + (opts?.enter === false ? '' : '\r')
       }
       const bytes = new TextEncoder().encode(text)
-      if (!store.sendInput(bytes)) return await copy(command)
+      if (!current()) return 'stale'
+      if (!store.sendInput(bytes)) return await copyIfCurrent()
       if (opts?.followUp && !opts.paste && await waitCliStarted(ownId)) {
         // Only into the session that was launched, and only while it is still the one on screen.
-        if (store.activeSession?.session_id === ownId) {
+        if (current() && store.activeSession?.session_id === ownId) {
           store.sendInput(new TextEncoder().encode(opts.followUp + '\r'))
         }
       }
