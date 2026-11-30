@@ -30,4 +30,6 @@ export const NEEDS_YOU_ICONS: Partial<Record<ChatActionKind, AppIconName>> = {
   device_code: 'shield',
   restart: 'spark',
   request_input: 'question',
+  provider_settings: 'plug',
+  mail_draft_handoff: 'file',
 }
