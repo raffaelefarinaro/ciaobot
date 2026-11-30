@@ -16,10 +16,11 @@ from starlette.testclient import TestClient
 
 from ciao.control_plane import AgentPrincipal
 from ciao.chat_actions import ChatActionError
+from ciao.mcp_server import AgentSessionRegistry
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
-from ciao.web.routes_chat_actions import chat_action_start
+from ciao.web.routes_chat_actions import chat_action_continue, chat_action_start
 from tests.test_chat_actions_runtime import make_manager
 
 
@@ -44,7 +45,10 @@ def pending(tmp_path, destination="cli_mcp", provider="claude"):
 def route_client(manager, peer="127.0.0.1", signed=True):
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
-        routes=[Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"])],
+        routes=[
+            Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"]),
+            Route("/api/chats/{chat_id}/actions/{action_id}/continue", chat_action_continue, methods=["POST"]),
+        ],
         middleware=[Middleware(AuthMiddleware, serializer=serializer)],
     )
     app.state.serializer = serializer
@@ -54,6 +58,68 @@ def route_client(manager, peer="127.0.0.1", signed=True):
     if signed:
         client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
     return client
+
+
+def pending_with_real_grant(tmp_path, destination):
+    manager = make_manager(tmp_path)
+    project = manager.create_project("P", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="claude", audience="mcp")
+    manager._mcp_service = SimpleNamespace(registry=registry)
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    receipt = manager.actions_runtime.request_provider_settings(principal, destination)
+    return manager, chat, receipt, registry, token, principal, stream
+
+
+@pytest.mark.parametrize("destination", ["cli_mcp", "claude_hosted_connectors"])
+def test_retired_successful_grant_keeps_provider_card_for_browser(tmp_path, monkeypatch, destination):
+    manager, chat, receipt, registry, token, principal, stream = pending_with_real_grant(tmp_path, destination)
+    # ACP calls this callback before revoking the short-lived managed bearer.
+    manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=True)
+    assert registry.revoke(token)
+    assert registry.principal_for_token(token, audience="mcp") is None
+    stream.finish()
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))
+    client = route_client(manager)
+    url = f"/api/chats/{chat.chat_id}/actions/{receipt['action_id']}"
+    headers = {"Origin": "http://localhost:8443"}
+    if destination == "cli_mcp":
+        opened = client.post(url + "/start", headers=headers, json={"step": "authorize_launch"})
+        assert opened.status_code == 200 and opened.json()["action"]["state"] == "open"
+    check = client.post(url + "/continue", headers=headers, json={})
+    assert check.status_code == 200 and check.json()["delivery"] == "started"
+    assert client.post(url + "/continue", headers=headers, json={}).status_code == 409
+    assert len(sent) == 1 and "do not assume sign-in succeeded" in sent[0].lower()
+
+
+@pytest.mark.parametrize("cause", ["failed_turn", "explicit_revocation", "revoked_before_completion"])
+def test_failed_or_explicitly_revoked_grant_invalidates_provider_card(tmp_path, monkeypatch, cause):
+    manager, chat, receipt, registry, token, principal, stream = pending_with_real_grant(tmp_path, "cli_mcp")
+    if cause == "failed_turn":
+        manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=False)
+        assert registry.revoke(token)
+    elif cause == "explicit_revocation":
+        manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=True)
+        assert registry.revoke(token)
+        manager._revoke_mcp_chat(chat.chat_id)
+    else:
+        assert registry.revoke(token)
+        manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=True)
+    stream.finish()
+    monkeypatch.setattr(manager, "start_stream", lambda *a, **kw: pytest.fail("revoked action woke chat"))
+    client = route_client(manager)
+    url = f"/api/chats/{chat.chat_id}/actions/{receipt['action_id']}"
+    headers = {"Origin": "http://localhost:8443"}
+    assert client.post(url + "/start", headers=headers, json={"step": "authorize_launch"}).status_code == 409
+    assert client.post(url + "/continue", headers=headers, json={}).status_code == 409
 
 
 @pytest.mark.parametrize("peer,headers,signed,status", [

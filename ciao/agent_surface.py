@@ -48,6 +48,7 @@ class AgentDispatcher:
         # imports this module for the env constants, and the CLI must stay light.
         from mcp.server.auth.middleware.auth_context import auth_context_var
         from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+        from pydantic import ValidationError
 
         from ciao.control_plane import AgentPrincipal, ControlPlaneError
         from ciao.mcp_server import safe_mcp_error
@@ -88,6 +89,22 @@ class AgentDispatcher:
                 else:
                     logger.exception("agent surface: failed to build tool for %s", op)
                 return 500, _envelope_error("internal_error", "Ciaobot could not build the operation.")
+            if surface == "mcp":
+                # Validate separately so a callback's own ValidationError is
+                # not confused with the SDK's argument-model validation.
+                try:
+                    prepared = tool.fn_metadata.pre_parse_json(arguments)
+                    tool.fn_metadata.arg_model.model_validate(prepared)
+                except Exception as exc:  # noqa: BLE001 - schema boundary
+                    code = "invalid_request" if isinstance(exc, ValidationError) else "internal_error"
+                    service._record_tool_call(
+                        name=op, principal=AgentPrincipal.from_claims(access.claims or {}),
+                        status="error", error_code=code,
+                        duration_ms=int((time.perf_counter() - started) * 1000),
+                    )
+                    if code == "invalid_request":
+                        return 400, _envelope_error(code, "Invalid operation arguments.")
+                    return 500, _envelope_error(code, "Ciaobot could not validate the operation.")
             try:
                 result = await tool.run(arguments)
             except Exception as exc:  # noqa: BLE001 - argument validation is the tool boundary
@@ -100,6 +117,13 @@ class AgentDispatcher:
                         duration_ms=int((time.perf_counter() - started) * 1000),
                     )
                     return 422, {"ok": False, "error": safe_mcp_error(cause.code, cause.retryable)}
+                if surface == "mcp":
+                    service._record_tool_call(
+                        name=op, principal=principal, status="error", error_code="internal_error",
+                        duration_ms=int((time.perf_counter() - started) * 1000),
+                    )
+                    logger.error("agent surface: %s failed during execution", op)
+                    return 500, _envelope_error("internal_error", "Ciaobot could not complete the operation.")
                 service._record_tool_call(
                     name=op,
                     principal=principal,

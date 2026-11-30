@@ -27,6 +27,7 @@ from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
 from ciao.models import (
     COMPACT_COMMAND,
     AgentRequest,
+    ManagedMcpAttachment,
     ResultEvent,
     StreamEvent,
     SystemStatusEvent,
@@ -39,7 +40,7 @@ from ciao.cli_envelopes import CONTEXT_URI
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
-from ciao.providers.acp.session import AcpSession, ModeNotApplied, SessionJournal, journal_file
+from ciao.providers.acp.session import AcpSession, ManagedMcpError, ModeNotApplied, SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
 from ciao.providers.base import (
@@ -57,6 +58,8 @@ logger = logging.getLogger(__name__)
 _CATALOG_TTL_S = 300.0
 _CATALOG_PROBE_TIMEOUT_S = 25.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
+_MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
+_MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 # Successful probes only: a failed probe is retried on the next call.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _catalog_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -276,6 +279,7 @@ class AcpProvider(BaseProvider):
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
         self._key: tuple[str, str, str] | None = None
+        self._managed_attachment: ManagedMcpAttachment | None = None
         self._last_activity: float | None = None
         # Watches the agent process: when it exits, the running-shell count (now 0) is reported.
         self._exit_watch: asyncio.Task[None] | None = None
@@ -319,9 +323,25 @@ class AcpProvider(BaseProvider):
         register_handle: Callable[[ActiveHandle | None], None],
     ) -> AsyncGenerator[StreamEvent, None]:
         key = (provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
+        attachment = request.managed_mcp
+        registry = attachment.registry if attachment is not None else None
+        managed_started = False
+        managed_completed = False
+        notified = False
         try:
+            if attachment is not None:
+                if registry is None or not registry.clear_discovery(attachment.bearer):
+                    raise ManagedMcpError("Managed MCP grant is unavailable.")
+                if self.background_work_outstanding:
+                    yield ResultEvent(
+                        type="result", is_error=True,
+                        result="Managed MCP cannot start another turn while background work is outstanding.",
+                    )
+                    return
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
+            if attachment is not None:
+                self._managed_attachment = attachment
             if self._connection is None:
                 if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
                     adapter_install.install_in_progress, self.spec.binary
@@ -340,10 +360,13 @@ class AcpProvider(BaseProvider):
                     # The adapter's error text and stderr stay in the log (stderr keyword-redacted);
                     # the PWA gets a fixed sentence built from the agent id only, plus the adapter
                     # installer's own sentence (written to be shown) when the adapter is not ready.
-                    logger.warning(
-                        "%s agent did not start: %s\n%s",
-                        self.spec.id, redact_text(str(exc)), redact_text(exc.stderr_tail),
-                    )
+                    if attachment is not None:
+                        logger.warning("%s managed MCP agent did not start.", self.spec.id)
+                    else:
+                        logger.warning(
+                            "%s agent did not start: %s\n%s",
+                            self.spec.id, redact_text(str(exc)), redact_text(exc.stderr_tail),
+                        )
                     result = f"{self.spec.id} agent did not start."
                     if isinstance(exc.__cause__, AdapterNotReady):
                         result = f"{self.spec.id} agent did not start: {exc.__cause__}"
@@ -351,7 +374,19 @@ class AcpProvider(BaseProvider):
                     return
             connection = self._connection
             assert connection is not None
-            session, replaced = await self._session_for(connection, request)
+            deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
+            if attachment is None:
+                session, replaced = await self._session_for(connection, request)
+            else:
+                session, replaced = await asyncio.wait_for(
+                    self._session_for(connection, request), timeout=_MANAGED_MCP_DISCOVERY_TIMEOUT_S
+                )
+            if attachment is not None:
+                assert registry is not None
+                while not registry.is_discovered(attachment.bearer):
+                    if not connection.alive or asyncio.get_running_loop().time() >= deadline:
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
                 prepend_stable_context(request)
             try:
@@ -372,6 +407,19 @@ class AcpProvider(BaseProvider):
             for event in applied:
                 yield self._seen(event)
             blocks = self._blocks(connection, request)
+            if attachment is not None:
+                assert registry is not None
+                # ACP does not attest whether an MCP caller is foreground or a background
+                # descendant. The window is real, but mutations remain blocked until it can.
+                if not registry.begin_execution(
+                    attachment.bearer, unattended=request.unattended, foreground_verified=False
+                ):
+                    raise ManagedMcpError("Managed MCP execution could not start.")
+                managed_started = True
+                yield SystemStatusEvent(
+                    type="system",
+                    status="Managed MCP writes are blocked: foreground call provenance is not verified.",
+                )
             register_handle(AcpHandle(session))
             try:
                 async with aclosing(session.prompt(
@@ -380,16 +428,40 @@ class AcpProvider(BaseProvider):
                     unattended=request.unattended,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
+                            if attachment.on_turn_end is not None:
+                                attachment.on_turn_end(not event.is_error and not event.stopped)
+                                notified = True
+                            registry.end_execution(attachment.bearer)
+                            registry.revoke(attachment.bearer)
+                            managed_started = False
+                            managed_completed = True
                         yield self._seen(event)
             finally:
                 register_handle(None)
         except Exception:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
-            logger.exception("%s turn failed", self.spec.id)
+            if attachment is not None:
+                logger.warning("%s managed MCP turn failed.", self.spec.id)
+                await self.disconnect()
+            else:
+                logger.exception("%s turn failed", self.spec.id)
             yield ResultEvent(
                 type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
             )
+        finally:
+            if attachment is not None and registry is not None:
+                if not notified and attachment.on_turn_end is not None:
+                    attachment.on_turn_end(False)
+                if managed_started:
+                    registry.end_execution(attachment.bearer)
+                registry.revoke(attachment.bearer)
+                if self._managed_attachment is attachment:
+                    if managed_completed:
+                        self._managed_attachment = None
+                    else:
+                        await self.disconnect()
 
     def _seen(self, event: StreamEvent) -> StreamEvent:
         self._last_activity = time.monotonic()
@@ -443,6 +515,7 @@ class AcpProvider(BaseProvider):
                 journal_dir=_runtime_dir(self.config),
                 broker=broker,
                 session_meta=meta,
+                managed_mcp=request.managed_mcp,
             )
         except BaseException:
             # The old session is already closed; unwire the broker so the client does
@@ -599,6 +672,10 @@ class AcpProvider(BaseProvider):
                 await session.close()
 
     async def disconnect(self) -> None:
+        attachment, self._managed_attachment = self._managed_attachment, None
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.end_execution(attachment.bearer)
+            attachment.registry.revoke(attachment.bearer)
         watch, self._exit_watch = self._exit_watch, None
         if watch is not None:
             watch.cancel()

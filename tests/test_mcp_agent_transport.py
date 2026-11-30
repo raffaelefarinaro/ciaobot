@@ -42,6 +42,25 @@ async def test_grant_audiences_are_independent_and_revocable() -> None:
     assert await registry.verify_token(mcp, audience="mcp") is None
 
 
+def test_managed_execution_is_single_use_and_requires_attested_foreground() -> None:
+    registry = AgentSessionRegistry()
+    token, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                              provider="provider", audience="mcp")
+    assert registry.mark_discovered(token)
+    assert not registry.mutation_allowed(token)
+    assert registry.begin_execution(token, unattended=False, foreground_verified=False)
+    assert not registry.mutation_allowed(token)
+    registry.end_execution(token)
+    assert not registry.begin_execution(token, unattended=False, foreground_verified=True)
+    assert not registry.mutation_allowed(token)
+    unattended, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                    provider="provider", audience="mcp", fresh=True)
+    assert registry.mark_discovered(unattended)
+    assert registry.begin_execution(unattended, unattended=True, foreground_verified=True)
+    assert not registry.mutation_allowed(unattended)
+    assert not registry.input_allowed(unattended)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [{"project_id": "new-project"}, {"workspace": "new-workspace"}])
 @pytest.mark.parametrize("audience", ["cli", "mcp"])
@@ -108,10 +127,20 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         assert item.annotations == source.annotations
                     result = await session.call_tool("context_get", {})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
+                    idle = await session.call_tool("memory_update", {
+                        "region": "memory", "action": "add", "entry": "idle"
+                    })
+                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
                     changed = await session.call_tool("memory_update", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
                     assert changed.structuredContent["ok"] is True
+                    service.registry.end_execution(token)
+                    late = await session.call_tool("memory_update", {
+                        "region": "memory", "action": "add", "entry": "late"
+                    })
+                    assert late.structuredContent["error"]["code"] == "execution_unverified"
                     refused = await session.call_tool("project", {"action": "not-a-valid-action"})
                     assert refused.structuredContent["error"]["code"] == "invalid_action"
                     assert service.registry.is_discovered(token)
@@ -303,10 +332,16 @@ async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.asyncio
-async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) -> None:
+async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, caplog) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, control_plane = _service(tmp_path)
+    async def broken_callback(service, count: int) -> dict[str, object]:
+        if count == 2:
+            from pydantic import TypeAdapter
+            TypeAdapter(int).validate_python("CALLBACK_VALIDATION_SENTINEL")
+        raise RuntimeError("CALLBACK_SECRET_SENTINEL")
+    service.operation_table["broken_callback"] = Operation("broken_callback", _READ, "Test", broken_callback)
     control_plane.memory_learn = CiaoControlPlane.memory_learn.__get__(control_plane)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
     cli, _ = service.registry.issue(**scope)
@@ -320,9 +355,22 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) ->
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
                     result = await session.call_tool("memory_learn", {"text": "example"})
                     assert result.isError
                     assert result.structuredContent["error"]["code"] == cli_result["error"]["code"]
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
+                    assert error.value.error.code == types.INVALID_PARAMS
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 1})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_SECRET_SENTINEL" not in str(error.value)
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("broken_callback", {"count": 2})
+                    assert error.value.error.code == types.INTERNAL_ERROR
+                    assert "CALLBACK_VALIDATION_SENTINEL" not in str(error.value)
                     original = service.tool_for
                     def fail_tool(operation):
                         if operation.name == "memory_status":
@@ -333,6 +381,15 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch) ->
                         await session.call_tool("memory_status", {})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "SCHEMA_ERROR_SENTINEL" not in str(error.value)
+    rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
+    callback_rows = [row for row in rows if row["tool"] == "broken_callback"]
+    assert [row["error_code"] for row in callback_rows] == ["invalid_request", "internal_error", "internal_error"]
+    assert "CALLBACK_SECRET_SENTINEL" not in caplog.text
+    assert "INVALID_ARGUMENT_SENTINEL" not in caplog.text
+    assert "CALLBACK_VALIDATION_SENTINEL" not in caplog.text
+    assert "CALLBACK_SECRET_SENTINEL" not in json.dumps(rows)
+    cli_status, cli_error = await AgentDispatcher(service).dispatch(cli, "broken_callback", {"count": 1})
+    assert cli_status == 400 and cli_error["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
@@ -363,6 +420,7 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "mcp_only" in {item.name for item in (await session.list_tools()).tools}
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
                     result = await session.call_tool("mcp_only", {})
                     assert result.structuredContent == {"ok": True, "data": workspace}
                     blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "x"})
@@ -401,6 +459,8 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=True)
                     yield session
 
     async with app.router.lifespan_context(app):
