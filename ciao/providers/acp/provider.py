@@ -409,17 +409,13 @@ class AcpProvider(BaseProvider):
             blocks = self._blocks(connection, request)
             if attachment is not None:
                 assert registry is not None
-                # ACP does not attest whether an MCP caller is foreground or a background
-                # descendant. The window is real, but mutations remain blocked until it can.
+                # ACP does not distinguish foreground callers from descendants.
+                # The engine permits only operations explicitly safe for this grant.
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended, foreground_verified=False
                 ):
                     raise ManagedMcpError("Managed MCP execution could not start.")
                 managed_started = True
-                yield SystemStatusEvent(
-                    type="system",
-                    status="Managed MCP writes are blocked: foreground call provenance is not verified.",
-                )
             register_handle(AcpHandle(session))
             try:
                 async with aclosing(session.prompt(
