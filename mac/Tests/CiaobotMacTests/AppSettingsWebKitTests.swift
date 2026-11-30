@@ -11,6 +11,14 @@ final class AppSettingsWebKitTests: XCTestCase {
     private static var retained: [AnyObject] = []
     private let origin = Origin("https://example.com")!
 
+    @MainActor
+    private final class LoginItem: LoginItemControlling {
+        var state: LoginItemState = .notRegistered
+        func refresh() {}
+        func register() throws { state = .enabled }
+        func unregister() throws { state = .notRegistered }
+    }
+
     private struct Harness {
         let coordinator: WebWindow.Coordinator
         let webView: WKWebView
@@ -22,7 +30,8 @@ final class AppSettingsWebKitTests: XCTestCase {
     private func makeHarness(
         withBridge: Bool = true,
         state: ChatNotificationState = .off,
-        updates: AppSettingsFakeUpdates? = nil
+        updates: AppSettingsFakeUpdates? = nil,
+        deviceSettings: MenuBarController? = nil
     ) throws -> Harness {
         let updates = updates ?? AppSettingsFakeUpdates()
         let fake = AppSettingsFakeNotifications(state)
@@ -31,6 +40,7 @@ final class AppSettingsWebKitTests: XCTestCase {
         if withBridge {
             let bridge = AppSettingsBridge()
             bridge.bind(notifications: fake, systemSettings: settings, updates: updates)
+            if let deviceSettings { bridge.bindDeviceSettings(deviceSettings) }
             representable.appSettings = bridge
         }
         let coordinator = representable.makeCoordinator()
@@ -367,6 +377,48 @@ final class AppSettingsWebKitTests: XCTestCase {
         click(h)
         XCTAssertNotNil(try post(h.webView, "{op: 'setAutomaticUpdates', on: false}")["ok"])
         XCTAssertEqual(h.updates.automaticSets, [false])
+    }
+
+    func testDeviceSwitchesUseNativeStateThroughWebKit() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let factory = FakeStatusItemFactory()
+        let login = LoginItem()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: factory, image: nil,
+            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults
+        )
+        controller.start()
+        defer { controller.stop() }
+        let h = try makeHarness(deviceSettings: controller)
+        try load(h)
+
+        assertRefused(try post(h.webView, "{op: 'setStartAtSignIn', on: true}"))
+        click(h)
+        assertRefused(try post(h.webView, "{op: 'setStartAtSignIn', on: 1}"))
+        let enabled = try XCTUnwrap(try post(h.webView, "{op: 'setStartAtSignIn', on: true}")["ok"] as? [String: Any])
+        XCTAssertEqual((enabled["startAtSignIn"] as? [String: Any])?["enabled"] as? Bool, true)
+        XCTAssertEqual(login.state, .enabled)
+        assertRefused(try post(h.webView, "{op: 'setShowInMenuBar', on: false}"))
+
+        _ = js(h.webView, """
+        window.addEventListener('ciaobot-app-settings-changed', async () => {
+            const next = await window.webkit.messageHandlers.ciaobotAppSettings.postMessage({op: 'get'});
+            window.__trayChange = next.showInMenuBar;
+        });
+        """)
+        controller.toggleMenuBarVisibility(nil)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, js(h.webView, "window.__trayChange") as? Bool != false {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(js(h.webView, "window.__trayChange") as? Bool, false)
+        XCTAssertFalse(try XCTUnwrap(factory.items.last).isVisible)
+
+        click(h)
+        let shown = try XCTUnwrap(try post(h.webView, "{op: 'setShowInMenuBar', on: true}")["ok"] as? [String: Any])
+        XCTAssertEqual(shown["showInMenuBar"] as? Bool, true)
+        XCTAssertTrue(try XCTUnwrap(factory.items.last).isVisible)
+        XCTAssertEqual(login.state, .enabled)
     }
 
     func testIframeCallIsRefusedEvenWithAGesture() throws {

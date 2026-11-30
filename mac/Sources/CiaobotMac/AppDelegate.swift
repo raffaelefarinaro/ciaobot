@@ -167,7 +167,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var notificationPermission: SystemNotificationPermissionClient?
 
     override convenience init() {
-        let dockIcon = DockIconController()
+        let dockIcon = DockIconController(
+            menuBarVisible: { !UserDefaults.standard.bool(forKey: MenuBarController.hideMenuBarKey) }
+        )
         let presenter = MainWindowPresenter(
             prepareActivation: { dockIcon.prepareForWindowPresentation() },
             restoreActivationOnFailure: { dockIcon.applyPersistedPreference() },
@@ -516,7 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 localEngineAvailable: localEngineAvailable,
                 ownPorts: ownPorts
             )
-            controller = MenuBarController(
+            let nativeMenu = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
@@ -526,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 notifications: notifications,
                 loginItem: loginItem,
                 dockIcon: dockIcon,
+                menuBarDefaults: .standard,
                 systemSettings: systemSettings,
                 changeHost: ConnectionMenuActions.changeConnectedHost(present: present),
                 updates: updater,
@@ -536,6 +539,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ownPorts: ownPorts,
                 serverSwitch: ConnectionMenuActions.switchServer(present: present)
             )
+            appSettings.bindDeviceSettings(nativeMenu)
+            controller = nativeMenu
         }
         controller.start()
         menuBar = controller
@@ -565,6 +570,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presenter.present()
         }
         return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        (menuBar as? MenuBarController)?.refreshLoginItem()
     }
 
     // MARK: Quit (S6)
