@@ -150,6 +150,24 @@ def test_create_interval_needs_no_time_of_day(client: TestClient) -> None:
     assert entry["last_expected_run"] is None
 
 
+def test_patch_validates_changed_one_off_timing(client: TestClient) -> None:
+    entry = _create_interval(client)
+    url = f"/api/schedules/{entry['schedule_id']}"
+    assert client.patch(url, json={"frequency": "once", "time": "09:00"}).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2000-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2999-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 200
+    stored = client.app.state.schedule_manager._store.get(entry["schedule_id"])
+    stored.run_at_date = "2000-01-01"
+    client.app.state.schedule_manager.replace(stored)
+    assert client.patch(url, json={"title": "New title"}).status_code == 200
+
+
 def test_create_interval_validates_cadence_and_target(client: TestClient) -> None:
     for bad in (0, -1, "x"):
         resp = client.post("/api/schedules", json={

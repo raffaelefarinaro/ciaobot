@@ -80,7 +80,7 @@ function card(wrapper: VueWrapper, name: string) {
 // keep reacting to key events fired by later tests.
 const mounted: VueWrapper[] = []
 
-async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
+async function mountPanel(schedule = makeSchedule(), peek = false): Promise<VueWrapper> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -105,6 +105,7 @@ async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
 
   const { default: SchedulePanel } = await import('../SchedulePanel.vue')
   const wrapper = mount(SchedulePanel, {
+    props: peek ? { peekTarget: { id: schedule.schedule_id, workspace: 'work' } } : {},
     global: { plugins: [router], stubs: { ModelSelector: ModelSelectorStub, PaneHeader: false } },
   })
   await flushPromises()
@@ -121,6 +122,74 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('uses the revision at edit start even after a refresh', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }))
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    useTaskStore().schedules = [makeSchedule({ revision: 'r2' })]
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ revision: 'r1' }))
+  })
+
+  it('edits a one-off date in the When card', async () => {
+    const wrapper = await mountPanel()
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('select').setValue('once')
+    await card(wrapper, 'When').find('input[type="date"]').setValue('2999-01-01')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ frequency: 'once', run_at_date: '2999-01-01' }))
+  })
+
+  it('keeps a conflicting draft and requires restarting the edit', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce({ status: 409 })
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(wrapper.text()).toContain('This automation changed')
+    expect(card(wrapper, 'When').find('.btn-primary').attributes('disabled')).toBeDefined()
+  })
+
+  it('refuses to close a dirty peek and does not switch workspaces for a foreign row', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    confirmMock.mockResolvedValueOnce(false)
+    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(useProjectStore().activeWorkspace).toBe('work')
+    useTaskStore().schedules = [makeSchedule({ workspace: 'other' })]
+    await flushPromises()
+    expect(wrapper.text()).toContain('unavailable in this workspace')
+    expect(useProjectStore().activeWorkspace).toBe('work')
+  })
+
+  it('moves delivery from a peek without switching the chat workspace', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1', model: '', provider: '' }), true)
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(makeSchedule({ workspace: 'personal', revision: 'r2' }))
+    await card(wrapper, 'Where it runs').find('.card-edit').trigger('click')
+    await card(wrapper, 'Where it runs').find('select').setValue('personal')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(projects.activeWorkspace).toBe('work')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(store.updateSchedule).toHaveBeenLastCalledWith('sched-1', expect.objectContaining({ workspace: 'personal', revision: 'r1' }), expect.any(Symbol))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(projects.activeWorkspace).toBe('work')
   })
 
   it('shows the schedule command in the read view', async () => {
