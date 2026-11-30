@@ -1,5 +1,7 @@
 # Step stale: re-check stale notes against their sources
 
+In Managed MCP Care, use ciaobot MCP `note_related` with the same vault-relative `path` in place of the CLI related-note lookup below. The memory audit and proposal check are local CLI utilities.
+
 ## Inputs
 - `ciao memory-audit --with-vault --json`: `stale_notes.stale_notes` lists the stale notes, each with a `path` such as `memory-vault/<workspace>/People/Rae.md`. The audit scans the whole vault root: skip any path outside this workspace, and strip the leading `memory-vault/<this workspace>/` (V's own folder) from the rest, since `ciao note related` wants `People/Rae.md`. A note is listed while its frontmatter `updated:` (else its file date) is 30 or more days old.
 - "Writing entity notes" in `../guide.md` (one fact per bullet, `[verified: YYYY-MM-DD]` stamps, when `updated:` may change).

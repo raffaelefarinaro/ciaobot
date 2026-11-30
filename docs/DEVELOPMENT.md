@@ -1122,6 +1122,15 @@ apply. Other mutations and direct execution remain blocked. This candidate is
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
+
+The candidate's packaged Workspace Care prompt preflights the scoped
+`memory_status`, `note_related`, `vault_search` and `memory_update` tools.
+Only the status read is called during preflight. Active Care steps use those
+tools for managed operations; audits, index rebuilds, decision-rule utilities
+and proposal checks still use the local CLI. The parent runs and verifies the
+same checklist inline in the initial dispatch, where the existing Care write
+grant applies. Native child MCP support has not been verified.
+
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit
