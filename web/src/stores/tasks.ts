@@ -344,8 +344,10 @@ export const useTaskStore = defineStore('tasks', () => {
     }
   }
 
-  async function deleteSchedule(scheduleId: string) {
-    const known = schedules.value.find(x => x.schedule_id === scheduleId)?.revision
+  async function deleteSchedule(scheduleId: string, revision?: string | null) {
+    const known = revision === undefined
+      ? schedules.value.find(x => x.schedule_id === scheduleId)?.revision
+      : revision
     try {
       await api.del(`/api/schedules/${scheduleId}${known ? `?revision=${encodeURIComponent(known)}` : ''}`)
     } catch (error) {
