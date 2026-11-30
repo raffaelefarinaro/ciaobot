@@ -103,6 +103,9 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                     assert "propose_mail_draft" in tools
+                    denied = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
+                    assert denied["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
                     result = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
                     assert result["ok"] is True
                     assert set(result["data"]) == {"status", "action_id", "revision"}
@@ -113,6 +116,9 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
                     with pytest.raises(Exception) as exc:
                         await session.call_tool("propose_mail_draft", {"draft": {**DRAFT, "send": "SECRET"}})
                     assert "SECRET" not in str(exc.value)
+                    service.registry.end_execution(token)
+                    denied = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
+                    assert denied["error"]["code"] == "execution_unverified"
     assert manager.chat_action_payloads(chat.chat_id)[0]["id"] == result["data"]["action_id"]
 
 
@@ -133,3 +139,55 @@ def test_unattended_and_legacy_action_refuse_mail(tmp_path):
         cp.propose_mail_draft(principal, DRAFT)
     assert "propose_mail_draft" in OPERATIONS_BY_NAME
     assert not OPERATIONS_BY_NAME["propose_mail_draft"].cli_exposed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "failed", "stopped", "revoked_first"])
+async def test_retired_grant_retains_only_successful_mail(tmp_path, monkeypatch, outcome):
+    from ciao.mcp_server import AgentSessionRegistry
+    manager = make_manager(tmp_path)
+    project = manager.create_project("P", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    chat.provider = "claude"
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="claude", audience="mcp")
+    manager._mcp_service = SimpleNamespace(registry=registry)
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    receipt = manager.actions_runtime.propose_mail_draft(principal, DRAFT)
+    if outcome == "revoked_first":
+        registry.revoke(token)
+    manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=outcome in ("completed", "revoked_first"))
+    registry.revoke(token)
+    stream.finish()
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))
+    if outcome == "completed":
+        assert manager.chat_action_payloads(chat.chat_id)[0]["id"] == receipt["action_id"]
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+        assert sent == ["The user continued without Ciaobot sending a message."]
+    else:
+        assert manager.chat_action_payloads(chat.chat_id) == []
+        with pytest.raises(ChatActionConflictError):
+            await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+        assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_unattended_execution_cannot_propose_mail_over_mcp(tmp_path):
+    from ciao.agent_surface import AgentDispatcher
+    service, manager, _ = _offer_service(tmp_path)
+    project, chat = _offer_chat(manager)
+    token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="personal", provider="claude", audience="mcp")
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=True, foreground_verified=True)
+    status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT}, surface="mcp")
+    assert status == 422
+    assert result["error"]["code"] == "execution_unverified"
+    assert manager.chat_action_payloads(chat.chat_id) == []

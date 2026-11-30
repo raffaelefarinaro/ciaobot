@@ -791,7 +791,8 @@ async def _op_propose_mail_draft(service: CiaoMcpService, draft: MailDraftPropos
     their mail client; never use a connector or shell to send after continuation.
     """
     return await service._invoke(
-        "propose_mail_draft", lambda cp, p: cp.propose_mail_draft(p, draft.model_dump())
+        "propose_mail_draft", lambda cp, p: cp.propose_mail_draft(p, draft.model_dump()),
+        requires_input_execution=True,
     )
 
 

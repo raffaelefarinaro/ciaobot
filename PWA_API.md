@@ -88,7 +88,9 @@ the card retryable; an ambiguous admission consumes it to prevent a duplicate.
 input that has already been delivered.
 
 The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
-in the signed-in browser's normal action snapshot. The browser edits locally and
+in the signed-in browser's normal action snapshot. Its MCP proposal requires an
+active attended execution window. Successful turn completion retains the scoped
+card after grant retirement; failed or stopped turns clear it. The browser edits locally and
 copies plain text with an attachment filename checklist; no file is copied and no
 provider draft is created. `/start` is refused. `/continue` consumes the open
 action once and starts a fixed unsent-status turn, without draft content; busy or

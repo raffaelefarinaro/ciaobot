@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 UNSUPPORTED_KINDS = frozenset({"limit"})
 
 #: Typed requests use their own proposal, validation and resolution paths.
-TYPED_REQUEST_KINDS = frozenset({"request_input", "provider_settings"})
+TYPED_REQUEST_KINDS = frozenset({"request_input", "provider_settings", "mail_draft_handoff"})
 
 
 
@@ -31,7 +31,7 @@ def test_every_kind_with_a_validator_has_a_handler_and_vice_versa() -> None:
     assert UNSUPPORTED_KINDS | TYPED_REQUEST_KINDS <= kinds
     generic = kinds - UNSUPPORTED_KINDS - TYPED_REQUEST_KINDS
     assert set(chat_actions._VALIDATORS) == generic
-    assert set(ACTION_HANDLERS) == generic | {"provider_settings"}
+    assert set(ACTION_HANDLERS) == generic | {"provider_settings", "mail_draft_handoff"}
 
 
 def test_agent_kinds_and_per_kind_tables_name_only_supported_kinds() -> None:
