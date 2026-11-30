@@ -896,6 +896,12 @@ class _ChatCreatePcm:
     def list_projects(self, workspace: str | None = None):
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
 
+    def active_stream_chat_ids(self):
+        return ["chat-1"]
+
+    def background_stream_active(self, chat_id):
+        return False
+
     def get_chat(self, chat_id: str):
         if chat_id == "chat-1":
             return SimpleNamespace(
@@ -982,6 +988,89 @@ def _chat_create_principal(**overrides) -> McpPrincipal:
     )
     defaults.update(overrides)
     return McpPrincipal(**defaults)
+
+
+def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    result = plane.schedule_draft(_chat_create_principal(), title="Launch",
+                                  project_id="project-2")["data"]
+    record = schedules._store.get_draft(result["draft_id"])
+    assert result["href"] == f"/automations/drafts/{result['draft_id']}"
+    assert record["source_project_id"] == "project-1"
+    assert record["fields"] == {"title": "Launch", "project_id": "project-2"}
+    assert schedules.list_entries() == []
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), project_id="project-work")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), command="rm")
+    chat.archived = True
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    chat.archived = False
+    chat.project_id = "project-2"
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="Moved")
+
+
+def test_schedule_draft_operation_is_mcp_only() -> None:
+    operation = next(op for op in mcp_server.OPERATIONS if op.name == "schedule_draft")
+    assert operation.cli_exposed is False
+
+
+@pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
+def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="plan" if change == "plan" else "auto", user_turn_count=1,
+                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""},
+                           user_turn_unattended={"0": change == "unattended"}, helper={})
+    pcm.get_chat = lambda chat_id: None if change == "missing" else chat
+    if change == "idle":
+        pcm.active_stream_chat_ids = lambda: []
+    if change == "background":
+        pcm.background_stream_active = lambda _: True
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    assert schedules.list_entries() == []
+    assert not (tmp_path / "schedules.json").exists()
+
+
+def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    fields = {"title": "t" * 256, "description": "d" * 2000,
+              "prompt": "p" * 16384, "model": "m" * 128}
+    result = plane.schedule_draft(_chat_create_principal(), **fields)["data"]
+    assert schedules._store.get_draft(result["draft_id"])["fields"] == fields
+
+
+@pytest.mark.parametrize("fields", [
+    {"title": "x" * 257}, {"description": "x" * 2001}, {"prompt": "x" * 16385},
+    {"model": "x" * 129}, {"title": "bad\nline"}, {"prompt": "\ud800"},
+    {"frequency": "someday"}, {"daily_time": "25:00"}, {"timezone": "not-a-zone"},
+    {"days_of_week": ["noday"]}, {"day_of_month": 32}, {"interval_minutes": 0},
+    {"run_at_date": "not-a-date"}, {"workspace": "work"},
+])
+def test_schedule_draft_rejects_invalid_fields(tmp_path: Path, fields: dict) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, _ = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), **fields)
+    assert not (tmp_path / "schedules.json").exists()
 
 
 def test_chat_create_defaults_to_callers_current_project() -> None:

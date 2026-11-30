@@ -1114,7 +1114,8 @@ The adapter must advertise ACP HTTP MCP support and discover the scoped
 `ciaobot` server within ten seconds; failure stops the turn without a CLI
 fallback. Do not point this experiment at a live workspace.
 
-This candidate is **not workflow-parity ready**: all MCP mutations are refused,
+This candidate is **not workflow-parity ready**: MCP mutations other than
+proposing inactive schedule drafts are refused,
 including during a prompt, and a subsequent turn is refused while known
 background work is outstanding. Each turn's MCP grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
