@@ -1808,6 +1808,31 @@ class ScheduleStore:
         return None
 
     def create(
+        self, *, daily_time_utc: str, prompt: str, model: str, chat_id: int,
+        timezone_name: str = DEFAULT_TIMEZONE, days_of_week: list[str] | None = None,
+        thread_id: int | None = None, frequency: str = "weekly", interval_minutes: int = 0,
+        day_of_month: int | None = None, run_at_date: str | None = None,
+        web_chat_id: str | None = None, web_project_id: str | None = None,
+        web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
+        workspace: str = "", title: str = "", description: str = "", command: str = "",
+    ) -> ScheduleEntry:
+        entry = self.prepare_create(
+            daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
+            timezone_name=timezone_name, days_of_week=days_of_week, thread_id=thread_id,
+            frequency=frequency, interval_minutes=interval_minutes, day_of_month=day_of_month,
+            run_at_date=run_at_date, web_chat_id=web_chat_id, web_project_id=web_project_id,
+            web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
+            workspace=workspace, title=title, description=description, command=command,
+        )
+        with self._txn():
+            data = self._load_for_write()
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            data.setdefault("schedules", []).append(row)
+            self._save(data)
+        return entry
+
+    def prepare_create(
         self,
         *,
         daily_time_utc: str,
@@ -1862,13 +1887,7 @@ class ScheduleStore:
             description=description or "",
             command=normalize_schedule_command(command),
         )
-        with self._txn():
-            data = self._load_for_write()
-            normalize_auto_archive(entry)
-            row = self._serialize_entry(entry)
-            row[_REV_KEY] = 0
-            data.setdefault("schedules", []).append(row)
-            self._save(data)
+        normalize_auto_archive(entry)
         return entry
 
     def create_owned_loop(

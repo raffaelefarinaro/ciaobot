@@ -93,6 +93,8 @@ from ciao.web.routes_api import (
     create_project,
     create_project_chat,
     create_schedule,
+    create_schedule_draft,
+    get_schedule_draft,
     desktop_drop_import,
     handover_merge,
     image_blob,
@@ -501,6 +503,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # Schedules
         Route("/api/schedules", list_schedules, methods=["GET"]),
         Route("/api/schedules", create_schedule, methods=["POST"]),
+        Route("/api/schedule-drafts/{draft_id}", get_schedule_draft, methods=["GET"]),
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
         Route("/api/schedule-run/{schedule_id}", run_schedule_now, methods=["POST"]),
         Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH", "DELETE"]),
         # Workspace task board (B3). Every route names a *workspace*, never a

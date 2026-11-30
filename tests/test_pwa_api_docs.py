@@ -66,6 +66,7 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/chats/{chat_id}/prompt": "agents trigger prompts via ciao create-chat, not curl",
     "/api/chats/{chat_id}/compact": "browser Compact button beside the context meter; agents do not compact their own session",
     "/api/schedules": "agents create/edit schedules via the schedule_* MCP tools, not curl",
+    "/api/schedule-drafts/{draft_id}/create": "only a signed-in browser operator may commit a proposal",
     "/api/schedules/{schedule_id}": "agents edit schedules via the schedule_* MCP tools, not curl",
     "/api/status": "internal status PATCH",
     "/api/settings/keyboard": "user-owned keyboard preferences are managed through Settings",
