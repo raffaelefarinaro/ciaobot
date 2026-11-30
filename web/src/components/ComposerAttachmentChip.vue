@@ -10,6 +10,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
+import './composerAttachments.css'
 
 const props = defineProps<{ name: string; inPlace?: boolean; outside?: boolean; removingDisabled?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()

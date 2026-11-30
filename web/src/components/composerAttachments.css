@@ -1,0 +1,91 @@
+.composer-surface .pending-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 12px 0;
+  flex-shrink: 0;
+  max-height: 25vh;
+  overflow-y: auto;
+}
+.composer-surface .comment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(50% - var(--space-2) / 2);
+  min-height: 32px;
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent2) 12%, transparent);
+  color: var(--fg);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  box-sizing: border-box;
+}
+.composer-surface .image-preview { padding-left: 3px; }
+.composer-surface .image-preview-thumb {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 5px;
+  background: var(--bg);
+}
+.composer-surface .comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
+.composer-surface .comment-chip-body {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.composer-surface .comment-chip-body > * { min-width: 0; }
+.composer-surface .comment-chip-note {
+  flex: 0 1 auto;
+  min-width: min(6ch, 100%);
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-surface .comment-chip-body:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; border-radius: 4px; }
+.composer-surface .file-chip-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.composer-surface .comment-chip-remove {
+  position: relative;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.composer-surface .comment-chip-remove:hover:not(:disabled) { background: var(--bg3); color: var(--fg); }
+.composer-surface .comment-chip-remove:disabled { opacity: 0.4; cursor: not-allowed; }
+.composer-surface .comment-chip-remove:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
+
+@media (pointer: coarse) {
+  .composer-surface .comment-chip-remove::after { content: ''; position: absolute; inset: -10px; }
+  .composer-surface .comment-chip { min-height: var(--touch); }
+}

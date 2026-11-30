@@ -37,7 +37,7 @@
       <!-- Staged attachments. Nothing is uploaded until the chat exists:
            uploads belong to a chat, so they go out right after it is created
            and ride the first message. -->
-      <ComposerUploadProgress :uploads="uploads" />
+      <ComposerUploadProgress v-if="uploads.length" :uploads="uploads" />
       <div v-if="staged.length" class="pending-attachments" role="group" aria-label="Attachments">
         <ComposerImageChip
           v-for="(item, index) in stagedImages"
@@ -175,7 +175,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
@@ -186,30 +186,36 @@ import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
-import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments } from '../lib/chatAttachments'
+import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { useChatComposer } from '../composables/useChatComposer'
+import { resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
 import SlashCommandPicker from './SlashCommandPicker.vue'
-import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
-import ComposerDropOverlay from './ComposerDropOverlay.vue'
-import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
-import ComposerUploadProgress from './ComposerUploadProgress.vue'
+
+// Home opens with an empty composer. Fetch the attachment tray and drag UI
+// the first time the user needs them, as chat's lazy panel does.
+const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
+const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
+const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
+const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
 
 const store = useProjectStore()
-const composer = useChatComposer({
-  draftChatId: null,
-  chatId: '',
+const composer = useComposerFileInputs({
+  files: stageFiles,
+  native: stageNative,
+  error: store.pushErrorToast,
   workspace: () => store.activeWorkspace,
-  store,
-  deferAttachments: { files: stageFiles, native: stageNative },
 })
-const { draft: prompt, input: promptEl, dragOver, hoverZone, uploads } = composer
+const { dragOver, hoverZone } = composer
+const { uploads, trackUpload } = useComposerUploads()
+const prompt = ref('')
+const promptEl = ref<HTMLTextAreaElement>()
+watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
 const slash = useSlashCommands({ draft: prompt, input: promptEl })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
@@ -429,7 +435,7 @@ onMounted(() => {
   // catalog knows, so read it now: the chip then reads the same open or
   // closed instead of growing on the first open.
   if (tasks.modelWorkspaceEligible && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
-  composer.autoResize()
+  resizeComposerInput(promptEl.value)
   window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
   window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
@@ -496,9 +502,9 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   const files = items.flatMap(item => item.file && !item.image ? [item.file] : [])
   const grants = items.flatMap(item => item.grantId ? [item] : [])
   let ok = true
-  const trackFiles = <T,>(batch: File[], run: Parameters<typeof composer.trackUpload<T>>[2]) => {
+  const trackFiles = <T,>(batch: File[], run: (onProgress: UploadProgressHandler) => Promise<T>) => {
     const label = batch.length === 1 ? batch[0].name : `${batch.length} files`
-    return composer.trackUpload(label, batch.reduce((total, file) => total + file.size, 0), run)
+    return trackUpload(label, batch.reduce((total, file) => total + file.size, 0), run)
   }
   const report = (failures: { filename: string; error: string }[]) => {
     if (failures.length) ok = false
@@ -530,7 +536,7 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   }
   for (const grant of grants) {
     try {
-      const result = await composer.trackUpload(grant.name, 0,
+      const result = await trackUpload(grant.name, 0,
         () => importDesktopDrop(grant.grantId, { chatId, projectId }, undefined, grant.mode))
       report(result.failures)
       for (const notice of result.notices) store.pushUploadNotice(notice)

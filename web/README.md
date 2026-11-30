@@ -753,11 +753,12 @@ heading bars and project indentation as the loaded sidebar.
 - **`ChatPanel.vue` ownership boundary.** The panel is being split in
   behaviour-preserving steps; put new work on the right side of the line.
   `composables/useChatComposer.ts` owns the composer — the draft and its
-  synchronous persistence, prompt-history recall, textarea auto-sizing, caret
-  insertion, and every attachment path (paste, drop, the native desktop drop
+  synchronous persistence, prompt-history recall, caret insertion and chat
+  uploads. `composables/useComposerInputs.ts` shares textarea auto-sizing,
+  progress tracking and attachment inputs with Home (paste, drop, the native desktop drop
   grant, the file picker, and *Use in place*: `lib/nativeDrop.ts` reads the
   host from the Mac app's `ciaobotNativeDrop` handler, asks it for a grant
-  and picks the drop zone from the drop's coordinates). It deliberately imports no store and registers no
+  and picks the drop zone from the drop's coordinates). These composables import no store and register no
   lifecycle hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting

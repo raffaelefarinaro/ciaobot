@@ -11,6 +11,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
+import './composerAttachments.css'
 
 const props = defineProps<{ source: string | File; label: string; title?: string; chatId?: string; removingDisabled?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()

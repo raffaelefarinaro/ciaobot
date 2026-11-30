@@ -70,7 +70,7 @@ describe('HomeIntake', () => {
     await wrapper.get('.home-intake-share button').trigger('click')
     await flushPromises()
     expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Notes\n\nRead this\n\nhttps://example.org')
-    expect(wrapper.get('.file-chip-name').text()).toBe('notes.txt')
+    await vi.waitFor(() => expect(wrapper.get('.file-chip-name').text()).toBe('notes.txt'))
     expect(shared.remove).toHaveBeenCalledWith('share-1')
     expect(window.location.search).toBe('')
     expect(send).not.toHaveBeenCalled()
@@ -480,9 +480,10 @@ describe('HomeIntake', () => {
     const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
     const shot = new File(['y'], 'shot.png', { type: 'image/png' })
     await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [doc, shot] } })
-    const chips = wrapper.findAll('.file-chip-name').map(chip => chip.text())
-    expect(chips).toEqual(['brief.pdf'])
-    expect(wrapper.get('.image-preview').attributes('title')).toBe('shot.png')
+    await vi.waitFor(() => {
+      expect(wrapper.get('.file-chip-name').text()).toBe('brief.pdf')
+      expect(wrapper.get('.image-preview').attributes('title')).toBe('shot.png')
+    })
     // Nothing is uploaded before the chat exists.
     expect(xhrUrls).toHaveLength(0)
 

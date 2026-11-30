@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ComposerUploadProgress from '../ComposerUploadProgress.vue'
-import type { ComposerUpload } from '../../composables/useChatComposer'
+import type { ComposerUpload } from '../../composables/useComposerInputs'
 
 describe('ComposerUploadProgress', () => {
   it('renders nothing with no uploads', () => {
