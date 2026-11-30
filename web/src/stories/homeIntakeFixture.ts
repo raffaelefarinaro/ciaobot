@@ -186,11 +186,11 @@ export async function openModelPicker(canvas: Canvas): Promise<void> {
   await userEvent.click(await canvas.findByRole('button', { name: /Model for the new chat/ }))
 }
 
-/** A typed draft, then the attachment list's remove control, used by every attachments state. */
+/** Stage a file, then remove it through the shared attachment chip. */
 export async function expectAttachmentRoundTrip(canvas: Canvas, container: HTMLElement): Promise<void> {
   stageSyntheticFile(container, 'storybook-alpha-notes.txt')
-  const list = await canvas.findByRole('list', { name: 'Attachments' })
-  expect(list.textContent).toContain('storybook-alpha-notes.txt')
-  await userEvent.click(canvas.getByRole('button', { name: 'Remove storybook-alpha-notes.txt' }))
-  await waitFor(() => expect(canvas.queryByRole('list', { name: 'Attachments' })).toBeNull())
+  const remove = await canvas.findByRole('button', { name: 'Remove storybook-alpha-notes.txt' })
+  expect(canvas.getByRole('group', { name: 'Attachments' }).textContent).toContain('storybook-alpha-notes.txt')
+  await userEvent.click(remove)
+  await waitFor(() => expect(canvas.queryByRole('group', { name: 'Attachments' })).toBeNull())
 }

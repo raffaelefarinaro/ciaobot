@@ -14,9 +14,10 @@ it('stages captured evidence and approves it without claiming application', asyn
   setActivePinia(pinia)
   useProjectStore().activeWorkspace = 'work'
   const id = 'a'.repeat(64)
-  const source = { id, kind: 'task_completion', evidence: 'Check the checksum.' }
+  const source = { id, kind: 'task_completion', evidence: 'Was the release checksum verified?' }
+  const statement = 'Verify the release checksum before publishing.'
   const proposal = {
-    id: `${id}:0`, group_id: 'source-group', kind: source.kind, statement: source.evidence,
+    id: `${id}:0`, group_id: 'source-group', kind: source.kind, statement,
     revision: 1, status: 'pending', evidence_ids: [id],
   }
   const path = '/api/memory/managed-queue?workspace=work'
@@ -35,10 +36,13 @@ it('stages captured evidence and approves it without claiming application', asyn
     await button!.trigger('click')
   }
   await click('Draft proposal')
-  expect(wrapper.get('textarea').element.value).toBe(source.evidence)
+  expect(wrapper.get('textarea').element.value).toBe('')
+  await wrapper.get('form').trigger('submit')
+  expect(api.post).not.toHaveBeenCalled()
+  await wrapper.get('textarea').setValue(statement)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(api.post).toHaveBeenNthCalledWith(1, path, { action: 'stage', capture_id: id, statement: source.evidence })
+  expect(api.post).toHaveBeenNthCalledWith(1, path, { action: 'stage', capture_id: id, statement })
   expect(wrapper.text()).toContain('Needs review')
   await click('Approve')
   await flushPromises()

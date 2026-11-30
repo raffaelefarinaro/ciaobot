@@ -281,6 +281,10 @@ test.describe('sidebar shell navigation', () => {
   }
 
   test('Home intake and the supported new-chat chord remain available from Settings', async ({ page }) => {
+    await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+      chat_id: 'home-new-chat', project_id: 'alpha-general', title: 'New Chat',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+    } }))
     await boot(page, '/settings/general', '.settings-nav-list')
     await page.locator('.nav-links a[href="/"]').click()
     await expect(page.locator('.home-intake-form')).toBeVisible()
@@ -290,6 +294,7 @@ test.describe('sidebar shell navigation', () => {
     const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
     await page.locator('.home-intake').getByRole('button', { name: 'New chat', exact: true }).click()
     await created
+    await expect(page).toHaveURL(/\/chat\/home-new-chat$/)
     await expect(page.locator(COMPOSER)).toBeVisible()
     await page.keyboard.press('Alt+n')
     await expect(page.getByRole('dialog', { name: 'New chat' })).toBeVisible()

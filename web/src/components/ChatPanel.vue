@@ -1,25 +1,6 @@
 <template>
   <div ref="panelEl" class="chat-panel" data-rail-host :class="{ 'chat-panel--rail': railShown, 'chat-rise': riseOwned }" @dragover.prevent="onPanelDragOver" @dragleave="onPanelDragLeave" @drop.prevent="onPanelDrop" @click="handlePanelClick">
-    <!-- The drop overlay. On the Mac app's own engine it offers two zones:
-         attach a copy (today's upload) or use the file where it is (its path,
-         granted natively). A browser tab on the engine's machine says plainly
-         why it can only attach a copy; anywhere else the overlay is one line.
-         The overlay takes no pointer events: the zone is read from the drop's
-         coordinates, and a drop outside both zones attaches a copy. -->
-    <div v-if="dragOver" class="drop-overlay" :class="{ 'drop-overlay--zones': dropHostKind !== 'remote' }">
-      <template v-if="dropHostKind === 'remote'">Drop files to attach a copy to the project</template>
-      <div v-else class="drop-zones">
-        <div ref="copyZoneEl" class="drop-zone" :class="{ 'drop-zone--active': hoverZone !== 'in-place' }">
-          <span class="drop-zone__title">Attach a copy</span>
-          <span class="drop-zone__text">Copies the file into the project and attaches it. Images go in as images.</span>
-        </div>
-        <div v-if="dropHostKind === 'native'" ref="inPlaceZoneEl" class="drop-zone" :class="{ 'drop-zone--active': hoverZone === 'in-place' }">
-          <span class="drop-zone__title">Use in place</span>
-          <span class="drop-zone__text">Nothing is copied. The agent gets the path of the file or folder on this Mac and reads it there.</span>
-        </div>
-        <p v-else class="drop-zone__note">To use a file where it is, drop it in the Ciaobot app. A browser tab cannot see where a file lives, so it can only attach a copy.</p>
-      </div>
-    </div>
+    <ComposerDropOverlay v-if="dragOver" ref="dropOverlay" :host="dropHostKind" :hover="hoverZone" />
 
     <!-- Header. No page tag: the project context control below and the chat
          title already name this surface, so a "chat" marker beside them would
@@ -1070,7 +1051,7 @@
         <!-- The command surface: staged attachments, the prompt, then one bar
              with the model, attach and the forward action. Same
              shape as Home's composer so the two read as one control. -->
-        <div class="composer-surface" :class="{ 'composer-surface--question': questionCardVisible }">
+        <ComposerSurface :class="{ 'composer-surface--question': questionCardVisible }">
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1080,28 +1061,23 @@
             v-if="view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
-            <span v-for="(ref, i) in view.pendingImages" :key="`img-${ref}`" class="comment-chip image-preview">
-              <img :src="`/api/images/${ref}`" alt="" aria-hidden="true" class="image-preview-thumb" @click="openMessageImage(ref)" />
-              <button
-                type="button"
-                class="comment-chip-body image-ref-chip"
-                @click.stop.prevent="openMessageImage(ref)"
-                :aria-label="`Open image ${i + 1}`"
-                title="Open image"
-              ><span class="comment-chip-note">Image {{ i + 1 }}</span></button>
-              <button type="button" class="comment-chip-remove image-preview-remove" :aria-label="`Remove image ${i + 1}`" title="Remove" @click="removePendingImage(i)">&times;</button>
-            </span>
-            <span
+            <ComposerImageChip
+              v-for="(ref, i) in view.pendingImages"
+              :key="`img-${ref}`"
+              :source="`/api/images/${ref}`"
+              :label="`Image ${i + 1}`"
+              :title="ref"
+              :chat-id="chat.chat_id"
+              @remove="removePendingImage(i)"
+            />
+            <ComposerAttachmentChip
               v-for="(f, i) in view.pendingFiles"
               :key="`file-${f.ref}`"
-              class="comment-chip file-chip"
-              :title="f.inPlace ? `${f.name}: used in place, nothing copied${f.outside ? ' (outside this chat\'s folders)' : ''}` : f.name"
-            >
-              <AppIcon class="comment-chip-icon" name="doc" :size="14" />
-              <span class="file-chip-name">{{ f.name }}</span>
-              <span v-if="f.inPlace" class="file-chip-tag">in place</span>
-              <button type="button" class="comment-chip-remove" :aria-label="`Remove ${f.name}`" title="Remove" @click="removePendingFile(i)">&times;</button>
-            </span>
+              :name="f.name"
+              :in-place="f.inPlace"
+              :outside="f.outside"
+              @remove="removePendingFile(i)"
+            />
             <span
               v-for="c in view.pendingChatComments"
               :key="`cc-${c.id}`"
@@ -1288,7 +1264,7 @@
               <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
             </button>
           </div>
-        </div>
+        </ComposerSurface>
       </template>
     </div>
     </div>
@@ -1479,7 +1455,7 @@ import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
 import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
-import { dragHasFiles, dropZoneAt, type DropZone } from '../lib/nativeDrop'
+import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
 import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
@@ -1491,6 +1467,10 @@ import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
+import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
+import ComposerDropOverlay from './ComposerDropOverlay.vue'
+import ComposerImageChip from './ComposerImageChip.vue'
+import ComposerSurface from './ComposerSurface.vue'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -1698,13 +1678,9 @@ const dragOver = composer.dragOver
 const uploads = composer.uploads
 const dropHostKind = composer.dropHost
 const hoverZone = composer.hoverZone
-const copyZoneEl = ref<HTMLElement | null>(null)
-const inPlaceZoneEl = ref<HTMLElement | null>(null)
+const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 function dropZoneUnder(e: DragEvent): DropZone | null {
-  return dropZoneAt(e.clientX, e.clientY, [
-    { zone: 'in-place', rect: inPlaceZoneEl.value?.getBoundingClientRect() },
-    { zone: 'copy', rect: copyZoneEl.value?.getBoundingClientRect() },
-  ])
+  return dropOverlay.value?.zoneAt(e) ?? null
 }
 function onPanelDragOver(e: DragEvent): void {
   // Only a drag that carries files shows the zones; a dragged chat row or
@@ -5854,78 +5830,6 @@ onMounted(() => {
 }
 
 
-.drop-overlay {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border: 2px dashed var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  font-size: 18px;
-  z-index: 10;
-  pointer-events: none;
-}
-/* With zones, the overlay lays them over the composer area at the bottom. */
-.drop-overlay--zones {
-  align-items: flex-end;
-  padding: 16px 16px 24px;
-  font-size: inherit;
-}
-.drop-zones {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  width: 100%;
-  max-width: 760px;
-  padding: 12px;
-  border-radius: var(--radius-lg);
-  background: var(--bg);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-}
-.drop-zone {
-  flex: 1 1 240px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 88px;
-  padding: 14px 16px;
-  border: 2px dashed var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--bg2);
-  color: var(--fg2);
-}
-.drop-zone--active {
-  border: 2px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg2));
-  color: var(--fg);
-}
-.drop-zone__title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--fg);
-}
-.drop-zone__text,
-.drop-zone__note {
-  font-size: 13px;
-  line-height: 1.4;
-}
-.drop-zone__note {
-  flex: 1 1 240px;
-  margin: 0;
-  align-self: center;
-  color: var(--fg2);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .drop-zone { transition: background 120ms var(--ease), border-color 120ms var(--ease); }
-}
-.file-chip-tag {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--fg3);
-}
-
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar
    (which ends at the top of the composer) so bottom:12px stays 12px
    above the composer even when the textarea expands. Previously it was
@@ -6957,77 +6861,11 @@ details[open] > .activity-summary::before {
   background: var(--bg);
 }
 
-/* Pending attachments row: images, chat comments and file comments all stage
-   here above the input. The drawers hold the full text. */
-.pending-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  /* Same inset as the textarea's text, so a chip's left edge lines up with the
-     words typed under it. */
-  padding: var(--space-1) 12px 0;
-  flex-shrink: 0;
-  /* Comments wrap onto new rows, so cap the row before a long comment session
-     pushes the input off screen. */
-  max-height: 25vh;
-  overflow-y: auto;
-}
-
-/* An image is a chip like the others: a small thumbnail where the icon goes,
-   its "Image N" reference (inserted into the prompt on upload; click opens
-   the image in the viewer), then remove. */
-.image-preview { padding-left: 3px; }
-.image-preview-thumb, .image-ref-chip { cursor: zoom-in; }
-.image-preview-thumb {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  object-fit: cover;
-  border-radius: 5px;
-  background: var(--bg);
-}
-
-.comment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex: 0 1 auto;
-  min-width: 0;
-  /* Half the row less half the gap: at least two chips always share a row. */
-  max-width: calc(50% - var(--space-2) / 2);
-  min-height: 32px;
-  padding: 0 var(--space-1) 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent2) 12%, transparent);
-  color: var(--fg);
-  font-size: var(--text-xs);
-  line-height: 1.35;
-  box-sizing: border-box;
-}
 /* The chip whose edit popover is open. */
 .comment-chip.is-editing {
   border-color: var(--accent2);
   background: color-mix(in srgb, var(--accent2) 20%, transparent);
 }
-.comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
-.comment-chip-body {
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.comment-chip-body > * { min-width: 0; }
 .comment-chip-file {
   /* Yields width before the note: the note is what the user wrote. */
   flex: 0 4 auto;
@@ -7046,37 +6884,6 @@ details[open] > .activity-summary::before {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.comment-chip-note {
-  flex: 0 1 auto;
-  /* A short note stays whole; the quote gives way first. */
-  min-width: min(6ch, 100%);
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.file-chip-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
-.comment-chip-remove {
-  position: relative;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fg2);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-.comment-chip-remove:hover { background: var(--bg3); color: var(--fg); }
-.image-ref-chip:hover .comment-chip-note { color: var(--accent2); }
-.comment-chip-body:focus-visible, .comment-chip-remove:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; border-radius: 4px; }
-@media (pointer: coarse) {
-  .comment-chip-remove::after { content: ''; position: absolute; inset: -10px; }
-  .comment-chip { min-height: var(--touch); }
 }
 
 
@@ -7175,216 +6982,6 @@ details[open] > .activity-summary::before {
 
 
 
-/* Buttons sit in a row at the bottom by default; once the textarea grows
-   tall enough they stack vertically. */
-.input-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.composer-spacer {
-  flex: 1;
-  min-width: 0;
-}
-
-
-
-
-
-.chat-input {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  height: auto;
-  min-height: 56px;
-  max-height: 200px;
-  padding: 10px 12px 6px;
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: calc(15px * var(--font-scale));
-  line-height: 1.45;
-}
-
-/* iOS auto-zoom floor at every width. The composer follows the body token
-   (so typed and sent text agree) and must still never drop under 16px, which
-   is the size Safari zooms below on focus. A wide touch device (an iPhone in
-   landscape, an iPad) has no phone rule to fall back on. */
-@media (pointer: coarse) {
-  .chat-input { font-size: max(16px, var(--text-base)); }
-}
-
-/* The command surface (same shape as Home's HomeIntake): attachments,
-   the prompt, then one bar of controls under a hairline. */
-.composer-surface {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 7px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-composer);
-  background: var(--bg2);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 12%);
-  transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
-}
-
-.composer-surface:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  box-shadow: 0 12px 40px rgb(0 0 0 / 12%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.composer-surface .chat-input:focus {
-  outline: none;
-  box-shadow: none;
-}
-
-.composer-surface .chat-input::placeholder {
-  color: var(--fg3);
-}
-
-.composer-bar {
-  container: chat-composer / inline-size;
-  min-width: 0;
-  padding: 6px 2px 0 2px;
-  border-top: 1px solid var(--border);
-}
-
-.composer-bar:focus { outline: none; }
-.composer-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.composer-kbd {
-  margin-right: 6px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
-/* A real keycap: readable glyphs at body size, bordered, so the chord is
-   legible next to the send button rather than a faint mono smudge. It follows
-   the body font (--font), so Serif or Mono in Settings > Appearance changes it. */
-.composer-kbd kbd {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-family: var(--font);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.composer-model {
-  min-width: 0;
-  height: auto;
-}
-
-.composer-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease);
-}
-
-.composer-chip:hover,
-.composer-chip[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
-
-.composer-chip svg { flex: none; }
-
-.composer-chip-provider {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The separator carries its own spaces (so the chip's text reads
-   "Claude Code · Opus"); the negative margin cancels the flex gap. */
-.composer-chip-sep {
-  flex: none;
-  margin: 0 -6px;
-  white-space: pre;
-}
-
-/* A phone shows the model alone; the provider stays in the chip's accessible
-   name and tooltip. With no model named yet the provider still shows. */
-@media (max-width: 520px) {
-  .composer-chip--named .composer-chip-provider,
-  .composer-chip--named .composer-chip-sep {
-    display: none;
-  }
-
-  /* The model part never shrinks to nothing; a minimum only where the row is
-     tight, so a wide screen does not pad short names. */
-  .composer-chip--named .composer-chip-label {
-    min-width: min(8ch, 100%);
-  }
-}
-
-.composer-chip-label {
-  min-width: 0;
-  max-width: 30ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-model-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-}
-
-/* Touch layouts keep full 44px targets for every composer control. */
-@media (pointer: coarse), (max-width: 700px) {
-  .composer-chip { min-height: var(--touch); }
-  .image-btn,
-  .send-btn { width: var(--touch); height: var(--touch); }
-}
-
-@media (max-width: 700px) {
-  .composer-kbd { display: none; }
-  .composer-chip-label { max-width: 16ch; }
-}
-
-/* A pin and the sidebar can leave a narrow composer in a desktop window.
-   Keep the actual controls before the shortcut reminder. */
-@container chat-composer (max-width: 320px) {
-  .composer-kbd { display: none; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer-surface { transition: none; }
-}
-
 .archived-notice {
   flex: 1;
   min-width: 0;
@@ -7420,43 +7017,6 @@ details[open] > .activity-summary::before {
   .archived-notice-actions .btn-small { flex: 1 1 auto; }
 }
 
-.image-btn {
-  flex-shrink: 0;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  color: var(--fg2);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
-}
-.image-btn:hover { background: var(--bg3); color: var(--fg); }
-.image-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.send-btn {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: none;
-  border-radius: 9px;
-  cursor: pointer;
-  transition: background 120ms var(--ease), transform 120ms var(--ease);
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.send-btn:hover { background: var(--accent-strong); }
-.send-btn:active { transform: scale(0.96); }
-.send-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
-.send-btn.is-stop {
-  background: var(--bg3);
-  color: var(--fg);
-}
-.send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
 .send-glyph {
   font-size: 20px;
   font-weight: 700;
@@ -8371,10 +7931,6 @@ details[open] > .activity-summary::before {
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }
-  /* The field keeps the coarse-pointer floor and size from the shared rules;
-     a phone only tightens its padding and leading. The placeholder inherits
-     the field's size, so typing never moves the text. */
-  .chat-input { padding: 12px 12px; line-height: 1.25; }
   /* Keep every composer action at the shared touch-target minimum. The footer
      lock is the 61px minimum. The bottom padding matches the 16px side gutter,
      plus the platform's safe inset where it reports one (an installed app
@@ -8387,22 +7943,6 @@ details[open] > .activity-summary::before {
   /* The last transcript row sits 16px above the composer surface: this 8px
      plus the bar's 8px top padding. */
   .messages { padding-bottom: 8px; }
-  .chat-input { height: var(--touch); min-height: var(--touch); }
-  .input-actions .send-btn {
-    min-width: var(--touch);
-    min-height: var(--touch);
-    width: var(--touch);
-    height: var(--touch);
-    padding: 0;
-  }
-  .image-btn { min-height: var(--touch); min-width: var(--touch); }
-}
-/* Touch phones: the surface is rounder (--radius-composer), so the controls
-   on its bottom edge become pills and circles to stay concentric with it. */
-@media (max-width: 768px) and (pointer: coarse) {
-  .composer-surface .composer-chip,
-  .composer-surface .image-btn,
-  .composer-surface .send-btn { border-radius: 999px; }
 }
 
 /* Chat comment selection trigger + composer */

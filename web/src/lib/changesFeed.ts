@@ -296,19 +296,20 @@ export function weekRows(week: ChangeCounts): { label: string; value: number }[]
  */
 export function changesDayWords(feed: ChangesFeed): string {
   const day = feedDayLabel(feed.today.date)
+  const datePrefix = day ? `${day} · ` : ''
   const parts: string[] = []
   if (feed.today.lines_changed) parts.push(plural(feed.today.lines_changed, 'line changed', 'lines changed'))
   if (feed.today.skill_suggestions) parts.push(plural(feed.today.skill_suggestions, 'skill suggestion'))
   if (feed.today.chats_processed) parts.push(plural(feed.today.chats_processed, 'chat read for memory', 'chats read for memory'))
   if (!parts.length) {
-    if (feed.undo_log === 'unreadable') return `${day} · Could not read the undo log.`
-    if (feed.undo_log === 'tail') return `${day} · No changes in the newest log entries.`
-    return `${day} · No changes found in the records read.`
+    if (feed.undo_log === 'unreadable') return `${datePrefix}Could not read the undo log.`
+    if (feed.undo_log === 'tail') return `${datePrefix}No changes in the newest log entries.`
+    return `${datePrefix}No changes found in the records read.`
   }
   const notes: string[] = []
   if (feed.undo_log === 'unreadable') notes.push('undo log unreadable')
   if (feed.undo_log === 'tail') notes.push('newest log entries only')
-  return `${day} · ${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}.`
+  return `${datePrefix}${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}.`
 }
 
 /**

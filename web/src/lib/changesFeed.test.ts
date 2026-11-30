@@ -105,6 +105,7 @@ describe('counts', () => {
   it('does not confirm a zero when the undo log could not be read or is only a tail', () => {
     const emptyToday = { date: '2026-11-27', lines_changed: 0, skill_suggestions: 0, chats_processed: 0 }
     expect(changesDayWords({ ...emptyChangesFeed, today: emptyToday })).toBe('Nov 27 · No changes found in the records read.')
+    expect(changesDayWords({ ...emptyChangesFeed, today: { ...emptyToday, date: '' } })).toBe('No changes found in the records read.')
     expect(changesDayWords({ ...emptyChangesFeed, undo_log: 'unreadable', today: emptyToday }))
       .toBe('Nov 27 · Could not read the undo log.')
     expect(changesDayWords({ ...emptyChangesFeed, undo_log: 'tail', today: emptyToday }))

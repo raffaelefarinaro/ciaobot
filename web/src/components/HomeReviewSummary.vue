@@ -4,10 +4,7 @@
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
          out instead of holding a row that says "nothing here". -->
     <div v-if="visibleItems.length || careLine" class="home-review-list">
-      <!-- Workspace care: one line once its report is read, only while this
-           rail sits beside the request column. There it is the single care
-           signal and opens the report; when the rail has dropped below the
-           column, the Needs you row carries it and this line is not drawn. -->
+      <!-- Workspace care stays with At a glance when the rail stacks. -->
       <button
         v-if="careLine"
         type="button"
@@ -39,7 +36,6 @@
         <span class="docked-row-detail home-review-detail">{{ item.detail }}</span>
       </button>
     </div>
-    <p v-else class="home-review-clear">Nothing to review.</p>
     <HomeMemoryGlance />
     <HomeTodayStats />
   </DockedWindow>
@@ -58,7 +54,6 @@ import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
-import { useHomeRail } from '../composables/useHomeRail'
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
 
@@ -162,11 +157,21 @@ let releaseCare: () => void = () => {}
 onMounted(() => { releaseCare = care.attach() })
 onBeforeUnmount(() => releaseCare())
 
-const homeRail = useHomeRail()
 const careLine = computed(() => {
-  const report = care.report
-  if (!homeRail.beside.value) return null
-  if (!report || report.workspace !== projects.activeWorkspace) return null
+  const workspace = projects.activeWorkspace
+  if (!workspace || care.workspace !== workspace) return null
+  const report = care.reviewReport
+  if (!report || report.workspace !== workspace) {
+    if (!care.error) return null
+    return {
+      glyph: 'blocked' as const,
+      title: 'Workspace care',
+      detail: 'Could not read the care report.',
+      label: 'Workspace care. Could not read the care report. Open the care report.',
+      running: false,
+      tone: 'error' as const,
+    }
+  }
   const state = careState(report)
   const tone = careRailTone(report)
   return {
@@ -239,12 +244,4 @@ function openItem(key: ReviewItem['key']) {
   color: var(--fg2);
 }
 
-.home-review-clear {
-  margin: 0;
-  padding: 13px 0;
-  border-top: 0;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
 </style>

@@ -149,7 +149,8 @@ test.describe('Proposal review', () => {
   test('an applied proposal is no longer an item, and its review says so', async ({ page }) => {
     await answer(page, 'applied')
     await boot(page, '/memory/care', '.mc-need')
-    await expect(page.locator('.mc-need')).toHaveCount(3)
+    // The applied proposal and the confirmed-empty Unsure list both drop out.
+    await expect(page.locator('.mc-need')).toHaveCount(2)
     await page.goto(`/memory/queue?section=skills&proposal=${CARE_PROPOSAL_PATH}`)
     await expect(page.getByText('This proposal was applied. It is read-only.')).toBeVisible()
     await expect(page.getByRole('button', { name: /Approve in a chat/ })).toHaveCount(0)

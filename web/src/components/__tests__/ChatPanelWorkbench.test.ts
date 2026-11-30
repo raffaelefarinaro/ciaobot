@@ -119,6 +119,7 @@ async function mountPanel(messages: ChatMessage[] = [], chatOverrides: Partial<C
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,

@@ -33,6 +33,8 @@ describe('HomeIntake', () => {
     shared.read.mockReset()
     shared.remove.mockReset().mockResolvedValue(undefined)
     vi.restoreAllMocks()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     window.history.replaceState({}, '', '/')
   })
 
@@ -68,7 +70,7 @@ describe('HomeIntake', () => {
     await wrapper.get('.home-intake-share button').trigger('click')
     await flushPromises()
     expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Notes\n\nRead this\n\nhttps://example.org')
-    expect(wrapper.get('.home-intake-attachment-name').text()).toBe('notes.txt')
+    await vi.waitFor(() => expect(wrapper.get('.file-chip-name').text()).toBe('notes.txt'))
     expect(shared.remove).toHaveBeenCalledWith('share-1')
     expect(window.location.search).toBe('')
     expect(send).not.toHaveBeenCalled()
@@ -454,7 +456,7 @@ describe('HomeIntake', () => {
       { project_id: 'general', name: 'General', workspace: 'personal', order: 0, vault_folder: 'Projects/General' },
     ] as unknown as typeof store.projects
     store.activeWorkspace = 'personal'
-    vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'fresh' } as ChatInfo)
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'fresh', project_id: 'general' })
     const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(['img_1'])
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const xhrUrls: string[] = []
@@ -478,8 +480,10 @@ describe('HomeIntake', () => {
     const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
     const shot = new File(['y'], 'shot.png', { type: 'image/png' })
     await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [doc, shot] } })
-    const chips = wrapper.findAll('.home-intake-attachment-name').map(chip => chip.text())
-    expect(chips).toEqual(['brief.pdf', 'shot.png'])
+    await vi.waitFor(() => {
+      expect(wrapper.get('.file-chip-name').text()).toBe('brief.pdf')
+      expect(wrapper.get('.image-preview').attributes('title')).toBe('shot.png')
+    })
     // Nothing is uploaded before the chat exists.
     expect(xhrUrls).toHaveLength(0)
 
@@ -487,7 +491,7 @@ describe('HomeIntake', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(uploadImages).toHaveBeenCalledWith('fresh', [shot])
+    expect(uploadImages).toHaveBeenCalledWith('fresh', [shot], expect.any(Function))
     expect(xhrUrls[0]).toContain('/api/chats/fresh/attachments')
     expect(send).toHaveBeenCalledWith('fresh', 'Summarise these')
     expect(store.pendingFilesFor('fresh')).toEqual([{ ref: 'drop_' + 'a'.repeat(32), name: 'brief.pdf' }])
@@ -521,9 +525,32 @@ describe('HomeIntake', () => {
     finish({ chat_id: 'search', project_id: 'general', title: 'Find saved chats' })
     await search
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith('home', 'Home message'))
-    expect(upload).toHaveBeenCalledWith('home', [shot])
+    expect(upload).toHaveBeenCalledWith('home', [shot], expect.any(Function))
     expect(readChatDraft('search')).toBe('search draft')
     expect(post.mock.calls.filter(([url]) => url === '/api/projects/general/chats')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('opens the new chat with unsent text when a staged image does not land', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'attachment-recovery', project_id: 'general' })
+    vi.spyOn(store, 'uploadImages').mockResolvedValue([])
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const switchChat = vi.spyOn(store, 'switchChat').mockImplementation(async chatId => {
+      expect(readChatDraft(chatId)).toBe('Read this screenshot')
+    })
+    const wrapper = mount(HomeIntake)
+    const shot = new File(['image'], 'shot.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [shot] } })
+    await wrapper.get('#home-intake-prompt').setValue('Read this screenshot')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(switchChat).toHaveBeenCalledWith('attachment-recovery', expect.objectContaining({ skipHistory: true }))
+    expect(readChatDraft('attachment-recovery')).toBe('Read this screenshot')
     wrapper.unmount()
   })
 

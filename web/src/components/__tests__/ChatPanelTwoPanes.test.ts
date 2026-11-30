@@ -70,6 +70,9 @@ function mountTwoPanes(onStore?: (store: ReturnType<typeof useProjectStore>) => 
     return Promise.resolve([]) as never
   })
   const stubs = {
+    ComposerSurface: false as const,
+    ComposerAttachmentChip: false as const,
+    ComposerImageChip: false as const,
     PaneHeader: PaneHeaderStub, RouterLink: ChildStub,
     ChatCommentPopover: ChatCommentPopoverStub, CommentComposePopover: ChildStub,
   }

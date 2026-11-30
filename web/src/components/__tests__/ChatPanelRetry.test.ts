@@ -181,6 +181,7 @@ async function mountPanel(options: MountOptions = {}): Promise<{
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ModelSelectorStub,
         ChatCommentPopover: ChatCommentPopoverStub,

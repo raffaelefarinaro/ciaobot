@@ -1,4 +1,4 @@
-import type { SkillProposalList } from '../lib/skillProposals'
+import type { UnsureList } from '../lib/unsureList'
 import { changesFeed, emptyChangesFeed } from '../lib/changesFeedFixture'
 import type { FixtureRoute } from './fixtureBoundary'
 import { held, json } from './homeWindowsFixture'
@@ -9,16 +9,12 @@ export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed' | 'partial'
 /** Synthetic workspaces only: no real workspace names, paths or tokens. */
 export const glanceWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
 
-function suggestions(waiting: number, workspace: string): SkillProposalList {
-  return { workspace, found: true, items: [], counts: { waiting }, skipped: 0, truncated: false }
-}
-
-function respondSuggestions(state: GlanceState, workspace: string): Response | Promise<never> {
+function respondUnsure(state: GlanceState, workspace: string): Response | Promise<never> {
   if (state === 'loading') return held()
-  if (state === 'failed') return json({ error: 'Synthetic skill suggestions unavailable' }, 503)
-  if (state === 'partial') return json({ ...suggestions(0, workspace), skipped: 2, truncated: true })
-  const waiting = state === 'clear' || workspace === glanceWorkspaces[1] ? 0 : 2
-  return json(suggestions(waiting, workspace))
+  if (state === 'failed') return json({ error: 'Synthetic Unsure list unavailable' }, 503)
+  const waiting = state === 'waiting' && workspace === glanceWorkspaces[0] ? 2 : 0
+  const list: UnsureList = { workspace, path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting, ticked: 0 } }
+  return json(list)
 }
 
 function respondChanges(state: GlanceState, workspace: string): Response | Promise<never> {
@@ -30,7 +26,7 @@ function respondChanges(state: GlanceState, workspace: string): Response | Promi
 }
 
 /**
- * Exact declared reads: the Skills proposals and Changes feed for each
+ * Exact declared reads: the Unsure list and Changes feed for each
  * synthetic workspace. The second workspace is empty, so the switcher shows a
  * real zero state without inventing a response.
  */
@@ -38,8 +34,8 @@ export function glanceRoutes(state: GlanceState): FixtureRoute[] {
   return glanceWorkspaces.flatMap(workspace => [
     {
       method: 'GET' as const,
-      path: `/api/memory/skill-proposals?workspace=${workspace}`,
-      respond: () => respondSuggestions(state, workspace),
+      path: `/api/memory/unsure?workspace=${workspace}`,
+      respond: () => respondUnsure(state, workspace),
     },
     {
       method: 'GET' as const,

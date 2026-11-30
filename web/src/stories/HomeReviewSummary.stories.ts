@@ -10,7 +10,6 @@ import { assertFenceQuiet } from './homeWindowsFixture'
 import { renderSeeded } from './homeIntakeFixture'
 import type { CareReport } from '../lib/careReport'
 import { careReports, careRoute } from './careFixture'
-import { setHomeRailBeside } from '../composables/useHomeRail'
 
 /** Synthetic workspace only: no real names, paths or tokens. */
 const WORKSPACE = 'storybook-alpha'
@@ -48,7 +47,6 @@ const meta = {
   component: HomeReviewSummary,
   tags: ['!autodocs'],
   // The rail is docked beside the request column unless a story drops it.
-  beforeEach: () => { setHomeRailBeside(true); return () => setHomeRailBeside(false) },
   parameters: {
     docs: { disable: true, story: { inline: false } },
     controls: { disable: true },
@@ -82,9 +80,7 @@ export const Current: Story = {
   }),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas)
-    // The care line takes the place of "Nothing to review.".
     await waitFor(() => expect(canvas.getByRole('button', { name: /Workspace care/ })).toBeTruthy())
-    expect(canvas.queryByText('Nothing to review.')).toBeNull()
     expect(canvas.queryByRole('button', { name: /memory/i })).toBeNull()
   },
 }
@@ -166,18 +162,16 @@ export const CareRunning: Story = careStory(careReports.running, /Running now ·
 export const CareRunningStale: Story = careStory(careReports.runningStale, /Running now/, 'running', 'Care is running')
 export const CareNeverRun: Story = careStory(careReports.never, /Not run yet\. It runs every day\./, 'open')
 
-// The rail dropped below the request column: Needs you carries care, so this
-// rail draws no care line.
-export const CareRailDropped: Story = {
-  beforeEach: () => { setHomeRailBeside(false) },
+export const CareWithQueue: Story = {
   parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.blocked)] } },
   render: () => renderSeeded(HomeReviewSummary, {
-    label: 'Synthetic review summary below the request column',
+    label: 'Synthetic review summary with Workspace Care and Memory Queue',
     seed: seedReview({ automations: { loaded: true } }),
   }),
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas)
-    await waitFor(() => expect(canvas.getByText('Nothing to review.')).toBeTruthy())
-    expect(canvas.queryByRole('button', { name: /Workspace care|Care did not finish/ })).toBeNull()
+    await waitFor(() => expect(canvas.getByRole('link', { name: /Memory Queue.*waiting in Unsure/i })).toBeTruthy())
+    expect(canvas.queryByText('Nothing to review.')).toBeNull()
+    expect(await canvas.findByRole('button', { name: /^Care did not finish/ })).toBeTruthy()
   },
 }

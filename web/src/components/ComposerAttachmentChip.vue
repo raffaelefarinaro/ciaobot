@@ -1,0 +1,24 @@
+<template>
+  <span class="comment-chip file-chip" :title="tooltip">
+    <AppIcon class="comment-chip-icon" name="doc" :size="14" />
+    <span class="file-chip-name">{{ name }}</span>
+    <span v-if="inPlace" class="file-chip-tag">in place</span>
+    <button type="button" class="comment-chip-remove" :disabled="removingDisabled" :aria-label="`Remove ${name}`" title="Remove" @click="emit('remove')">&times;</button>
+  </span>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import AppIcon from './AppIcon.vue'
+import './composerAttachments.css'
+
+const props = defineProps<{ name: string; inPlace?: boolean; outside?: boolean; removingDisabled?: boolean }>()
+const emit = defineEmits<{ remove: [] }>()
+const tooltip = computed(() => props.inPlace
+  ? `${props.name}: used in place, nothing copied${props.outside ? " (outside this chat's folders)" : ''}`
+  : props.name)
+</script>
+
+<style scoped>
+.file-chip-tag { flex-shrink: 0; font-size: 11px; color: var(--fg3); }
+</style>

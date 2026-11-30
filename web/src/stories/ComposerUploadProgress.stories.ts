@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import ComposerUploadProgress from '../components/ComposerUploadProgress.vue'
-import type { ComposerUpload } from '../composables/useChatComposer'
+import type { ComposerUpload } from '../composables/useComposerInputs'
 
 /**
  * ComposerUploadProgress (the `components-composer-upload-progress`

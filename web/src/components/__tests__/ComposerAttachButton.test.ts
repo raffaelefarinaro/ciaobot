@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -36,8 +36,8 @@ afterEach(() => {
 describe('ComposerAttachButton', () => {
   it('opens one Attach control with a copy and a path choice in the app', async () => {
     const w = mountButton(true)
+    await vi.waitFor(() => expect(trigger().getAttribute('aria-haspopup')).toBe('menu'))
     expect(trigger().getAttribute('aria-label')).toBe('Attach')
-    expect(trigger().getAttribute('aria-haspopup')).toBe('menu')
 
     await openMenu()
 
@@ -70,6 +70,7 @@ describe('ComposerAttachButton', () => {
 
   it('closes on Escape', async () => {
     mountButton(true)
+    await vi.waitFor(() => expect(trigger().getAttribute('aria-haspopup')).toBe('menu'))
     await openMenu()
     expect(items()).toHaveLength(2)
 

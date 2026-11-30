@@ -218,6 +218,19 @@ it.each([
 
 const OVERLAY_ANSWER = { mode: 'editable', current_version: '0.19.0', update_available: true, latest_version: '0.20.0' }
 
+it('uses the bundled host’s menu bar for login even in a browser', async () => {
+  const { wrapper } = await mountCard(
+    { mode: 'bundled_app', current_version: '2.0.0', update_available: false, latest_version: '2.0.0' },
+  )
+  try {
+    const heading = wrapper.findAll('h2').find(item => item.text() === 'Start at sign-in')
+    expect(heading?.element.closest('.card')?.textContent).toContain('Settings → Start at Login')
+    expect(heading?.element.closest('.card')?.querySelector('code, button')).toBeNull()
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('makes the progress overlay a modal dialog: focus inside, background inert, Escape claimed', async () => {
   const { wrapper, post } = await mountCard(OVERLAY_ANSWER, { attach: true })
   try {

@@ -2903,21 +2903,21 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
     if (pending) {
       if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
-      if (isolatedChatCreations.has(projectId)) {
+      if (options?.deferOpen || isolatedChatCreations.has(projectId)) {
         await pending.catch(() => undefined)
         return createChat(projectId, title, seedDraft, runtime, options)
       }
       return pending
     }
 
-    if (options?.requireNew || options?.shouldOpen) isolatedChatCreations.add(projectId)
+    if (options?.requireNew || options?.shouldOpen || options?.deferOpen) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
@@ -2983,6 +2983,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (partial) unsavedAttendedChats.delete(attendedDraftKey)
         }
         // A retried shell may have changed elsewhere; reload its history.
+        if (options?.deferOpen) return c
         if (options?.shouldOpen) {
           await switchChat(c.chat_id, { skipHistory: !partial, shouldOpen: options.shouldOpen })
         } else {

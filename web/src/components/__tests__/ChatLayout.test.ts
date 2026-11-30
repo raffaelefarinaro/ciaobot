@@ -2808,7 +2808,7 @@ describe('ChatLayout home arrow navigation', () => {
   it('has no global new-chat buttons', async () => {
     const wrapper = await mountHome()
     expect(wrapper.find('.empty-actions').exists()).toBe(false)
-    expect(wrapper.find('.home-intake-new').exists()).toBe(true)
+    expect(wrapper.find('.home-intake .send-btn').exists()).toBe(true)
     wrapper.unmount()
   })
 

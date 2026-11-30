@@ -148,7 +148,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. On a narrow pane, move an actual care signal into Home's Needs you instead of duplicating it or dropping it.
+- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
 
 ## Elevation & Depth
 
@@ -161,6 +161,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 ## Components
 
 - Reuse the closest shared pattern, component, primitive or token. Extend shared primitives with a named variant rather than restyling them per container. Use `AppIcon.vue` for icons and one shared component for a shared fact or action. Keep destructive actions distinct and clearly named; confirm irreversible consequences where appropriate.
+- Home and chat use the same composer surface and attachment controls. Home's additional project chip names where the first message will go; attaching something there does not send it.
 - Use density to express priority: card for a decision, quiet row for supporting information, disclosure for optional detail. Use real counts for queues and aggregates, not a digit for a binary unread mark. Keep working transient at its source, and a pending decision visible where it can be resolved. Name a memory insight for its source conversation; do not count internal memory work as ordinary unread chat. Metadata marks such as task, code or clock do not stand in for live state.
 - Background-run completion notices omit the collapsed verdict badge; details retain known outcomes and diagnostics.
 - A chat with tracked background work and no foreground stream has a quiet background-work line, without implying the composer is blocked. Home and sidebar activity reflect the same live-session subagent count. Keep named calls from the current foreground trace in the composer; history cards alone are not liveness evidence.
