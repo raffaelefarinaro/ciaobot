@@ -1467,8 +1467,10 @@ class ProjectChatManager:
         transcript_store: TranscriptStore,
         path: Path | None = None,
         schedule_store: ScheduleStore | None = None,
+        managed_mcp_candidate: bool = False,
     ) -> None:
         self._config = config
+        self._managed_mcp_candidate = managed_mcp_candidate
         self._state = state_store
         self._transcripts = transcript_store
         self._path = path
@@ -6488,6 +6490,7 @@ class ProjectChatManager:
         return result
 
     def _revoke_mcp_chat(self, chat_id: str) -> None:
+        self.actions_runtime.invalidate_input(chat_id)
         service = self._mcp_service
         registry = getattr(service, "registry", None)
         revoke = getattr(registry, "revoke_chat", None)
@@ -7300,7 +7303,24 @@ class ProjectChatManager:
             agent_url = str(getattr(service, "agent_url", "") or "")
 
         extra_env = self._build_extra_env(chat)
-        if service is not None and project is not None:
+        managed_mcp = None
+        if service is not None and project is not None and self._managed_mcp_candidate and require_mcp:
+            managed_mcp = service.attachment_for_chat(chat, project)
+            self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
+            from dataclasses import replace
+            managed_mcp = replace(
+                managed_mcp,
+                on_turn_end=lambda success: self.actions_runtime.finish_input_turn(
+                    chat.chat_id, managed_mcp.generation, success=success
+                ),
+            )
+            if not compact:
+                full_prompt = (
+                    "Use the attached ciaobot MCP tools for Ciaobot operations; "
+                    "the ciao CLI agent credentials are not available in this candidate.\n\n"
+                    + full_prompt
+                )
+        elif service is not None and project is not None and not self._managed_mcp_candidate:
             # Every chat is CLI since S6: the token+URL reach the foreground
             # shell so ``ciao <noun> <verb>`` can call the control plane.
             _url, token = service.credentials_for_chat(chat, project)
@@ -7316,6 +7336,7 @@ class ProjectChatManager:
             resume_session=resume_session,
             images=images or [],
             extra_env=extra_env,
+            managed_mcp=managed_mcp,
             disallowed_tools=self.disallowed_tools_for_chat(chat),
             claude_settings=self.claude_settings_for_chat(chat),
             linked_repo=self.linked_repo_for_chat(chat),
@@ -10996,10 +11017,15 @@ class ProjectChatManager:
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
         self.actions_runtime.invalidate_input(chat_id)
+        provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)
         if chat is not None and chat.retry_status == "pending":
             self.stop_chat_retry(chat_id)
         stream = self._broker.get(chat_id)
+        if stream is not None and stream.managed_mcp is not None:
+            attachment = stream.managed_mcp
+            if attachment.registry is not None:
+                attachment.registry.stop_execution(attachment.bearer)
         if stream is not None:
             stream.stop_publish_turn()
             if stream.background:
@@ -11024,7 +11050,6 @@ class ProjectChatManager:
             # Between turns no drain holds a late turn, so the chat's held notices
             # are dropped here, before the provider is asked to stop.
             self._drop_held_shell_state(chat_id)
-        provider = self._providers.get(chat_id)
         turn_task = stream.turn_task if stream is not None else None
         drive_task = self._streaming.drive_task(chat_id, stream)
         if provider is None:

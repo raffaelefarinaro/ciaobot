@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ciao import provider_registry
+
+if TYPE_CHECKING:
+    from ciao.mcp_server import AgentSessionRegistry
 
 BridgeMode = Literal["normal", "plan", "auto", "bypass"]
 MessagePhase = Literal["commentary", "final_answer"]
@@ -121,6 +124,17 @@ def verified_prompt_parts(parts: object, prompt: str) -> PromptParts:
     return tuple(result) if "\n\n".join(text for _, text in result) == prompt else ()
 
 
+@dataclass(frozen=True, slots=True)
+class ManagedMcpAttachment:
+    """Engine-issued MCP endpoint and credential; generation changes on rotation."""
+
+    url: str
+    generation: str
+    bearer: str = field(repr=False)
+    registry: AgentSessionRegistry | None = field(default=None, repr=False, compare=False)
+    on_turn_end: Callable[[bool], None] | None = field(default=None, repr=False, compare=False)
+
+
 @dataclass(slots=True)
 class AgentRequest:
     """Provider request payload."""
@@ -141,6 +155,7 @@ class AgentRequest:
     fork_session: bool = False
     images: list[ImageAttachment] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
+    managed_mcp: ManagedMcpAttachment | None = None
     # Tools the spawned CLI must refuse to call. Forwarded to the Claude adapter as
     # ``_meta.claudeCode.options.disallowedTools``. Lets per-workspace policy
     # (the trim catalog denies plus workspace extras, e.g. ``Bash``) reach the subprocess
@@ -224,7 +239,8 @@ def provider_reuse_key(request: object) -> str:
     ``new_session``, handover) must respawn the process. Empty when the turn
     carries no capability at all.
     """
-    return agent_control_token(request)
+    attachment = getattr(request, "managed_mcp", None)
+    return attachment.generation if attachment is not None else agent_control_token(request)
 
 
 @dataclass(slots=True)

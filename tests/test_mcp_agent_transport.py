@@ -42,6 +42,24 @@ async def test_grant_audiences_are_independent_and_revocable() -> None:
     assert await registry.verify_token(mcp, audience="mcp") is None
 
 
+def test_managed_execution_is_single_use_and_input_requires_attendance() -> None:
+    registry = AgentSessionRegistry()
+    token, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                              provider="provider", audience="mcp")
+    assert registry.mark_discovered(token)
+    assert not registry.input_allowed(token)
+    assert registry.begin_execution(token, unattended=False)
+    assert registry.input_allowed(token)
+    registry.end_execution(token)
+    assert not registry.begin_execution(token, unattended=False)
+    assert not registry.input_allowed(token)
+    unattended, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                    provider="provider", audience="mcp", fresh=True)
+    assert registry.mark_discovered(unattended)
+    assert registry.begin_execution(unattended, unattended=True)
+    assert not registry.input_allowed(unattended)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [{"project_id": "new-project"}, {"workspace": "new-workspace"}])
 @pytest.mark.parametrize("audience", ["cli", "mcp"])
@@ -108,10 +126,20 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         assert item.annotations == source.annotations
                     result = await session.call_tool("context_get", {})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
+                    idle = await session.call_tool("memory_update", {
+                        "region": "memory", "action": "add", "entry": "idle"
+                    })
+                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False)
                     changed = await session.call_tool("memory_update", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
-                    assert changed.structuredContent["ok"] is True
+                    assert changed.structuredContent["error"]["code"] == "execution_unverified"
+                    service.registry.end_execution(token)
+                    late = await session.call_tool("memory_update", {
+                        "region": "memory", "action": "add", "entry": "late"
+                    })
+                    assert late.structuredContent["error"]["code"] == "execution_unverified"
                     refused = await session.call_tool("project", {"action": "not-a-valid-action"})
                     assert refused.structuredContent["error"]["code"] == "invalid_action"
                     assert service.registry.is_discovered(token)
@@ -161,6 +189,13 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
                     assert "command" not in tool.inputSchema["properties"]
+                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    assert refused.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False)
+                    chat.mode = "plan"
+                    refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    assert refused.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    chat.mode = "auto"
                     result = await session.call_tool("schedule_draft", {"title": "Proposal"})
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]
@@ -365,9 +400,11 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("memory_learn", {"text": "example"})
                     assert result.isError
-                    assert result.structuredContent["error"]["code"] == cli_result["error"]["code"]
+                    assert result.structuredContent["error"]["code"] == "execution_unverified"
                     with pytest.raises(McpError) as error:
                         await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
                     assert error.value.error.code == types.INVALID_PARAMS
@@ -428,10 +465,11 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "mcp_only" in {item.name for item in (await session.list_tools()).tools}
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("mcp_only", {})
                     assert result.structuredContent == {"ok": True, "data": workspace}
                     blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "x"})
-                    assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert blocked.structuredContent["error"]["code"] == "execution_unverified"
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
@@ -466,13 +504,21 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=False)
                     yield session
 
     async with app.router.lifespan_context(app):
         async with connect("personal") as personal, connect("work") as work:
             created = await personal.call_tool("task_create", {"title": "Example task"})
-            assert not created.isError
-            task_id = created.structuredContent["data"]["id"]
+            assert created.structuredContent["error"]["code"] == "execution_unverified"
+            cli, _ = service.registry.issue(chat_id="personal", project_id="project",
+                                             workspace="personal", provider="provider")
+            status, created_cli = await AgentDispatcher(service).dispatch(
+                cli, "task_create", {"title": "Example task"}
+            )
+            assert status == 200
+            task_id = created_cli["data"]["id"]
             denied = await work.call_tool("task_get", {"task_id": task_id})
             assert denied.isError
             assert denied.structuredContent["error"]["code"] == "task_not_found"

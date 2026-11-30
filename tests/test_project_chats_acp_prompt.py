@@ -16,6 +16,7 @@ import pytest
 from ciao import provider_registry
 from ciao.core_prompt import unified_core
 from ciao.models import ContextCompactedEvent, ResultEvent
+from ciao.mcp_server import CiaoMcpService
 from ciao.web.chat_broker import ChatStream
 from ciao.web.chat_streaming import ChatStreaming, ChatStreamingHost, StreamOutcome
 from tests.test_chat_streaming_boundary import _DriveHost
@@ -33,6 +34,32 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
         return descriptor
 
     monkeypatch.setattr(provider_registry, "get", fake_get)
+
+
+def test_candidate_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    manager._managed_mcp_candidate = True
+    manager._mcp_service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=18443))
+    project = manager.create_project("Ciaobot", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    request = manager.build_agent_request(chat, prompt="hello")
+    assert request.managed_mcp is not None
+    assert request.managed_mcp.url == "http://127.0.0.1:18443/agent/mcp"
+    assert "CIAO_AGENT_TOKEN" not in request.extra_env
+    assert "CIAO_AGENT_URL" not in request.extra_env
+    assert manager._mcp_service.registry.principal_for_token(
+        request.managed_mcp.bearer, audience="mcp"
+    ).chat_id == chat.chat_id
+    next_request = manager.build_agent_request(chat, prompt="again")
+    assert next_request.managed_mcp is not None
+    assert next_request.managed_mcp.generation != request.managed_mcp.generation
+    assert manager._mcp_service.registry.revoke(request.managed_mcp.bearer)
+    assert manager._mcp_service.registry.principal_for_token(
+        next_request.managed_mcp.bearer, audience="mcp"
+    ) is not None
+    probe = manager.build_agent_request(chat, prompt="probe", require_mcp=False)
+    assert probe.managed_mcp is None
+    assert "CIAO_AGENT_TOKEN" not in probe.extra_env
 
 
 def _commit_first_turn(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]
