@@ -1116,8 +1116,9 @@ fallback. Do not point this experiment at a live workspace.
 
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
-`schedule_draft` proposals, and `task_report` from the chat that owns the live
-task attempt. Existing plan, workspace and runtime guards still
+`schedule_draft` proposals, `task_report` from the chat that owns the live
+task attempt, and `task_add_update` with a current revision and live-attempt
+or linked-chat authority. Existing plan, workspace and runtime guards still
 apply. Other mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
