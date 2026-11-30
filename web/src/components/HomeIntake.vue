@@ -185,7 +185,6 @@ import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import ModelSelector from './ModelSelector.vue'
 import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
@@ -200,6 +199,7 @@ import ComposerSurface from './ComposerSurface.vue'
 // Home opens with an empty composer. Fetch the attachment tray and drag UI
 // the first time the user needs them, as chat's lazy panel does.
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
+const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))

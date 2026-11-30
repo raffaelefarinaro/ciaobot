@@ -109,7 +109,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -135,6 +135,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // silence a regression.
   expect(compressedHomeBytes).toBeLessThan(280_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
+
+  await page.getByRole('button', { name: /Model for the new chat/ }).click()
+  await expect(page.getByRole('listbox')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/ModelSelector-'))).toBe(true)
+  await page.keyboard.press('Escape')
 
   await page.getByRole('link', { name: 'settings', exact: true }).click()
   await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
