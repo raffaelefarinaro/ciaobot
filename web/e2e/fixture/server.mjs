@@ -593,6 +593,9 @@ function chatActionRoute(state, chatId, actionId, verb, body) {
   const list = actionsFor(state, chatId)
   const action = list.find(a => a.id === actionId)
   if (!action) return { status: 409, body: { error: 'chat_action_conflict', actions: list } }
+  if (verb === 'answer' && (action.kind !== 'request_input' || body?.revision !== action.revision)) {
+    return { status: 409, body: { error: 'chat_action_conflict', actions: list } }
+  }
   if (verb === 'start') {
     let next
     if (body?.step === 'typed') next = { ...action, state: 'working' }
@@ -603,6 +606,7 @@ function chatActionRoute(state, chatId, actionId, verb, body) {
   }
   const remaining = list.filter(a => a.id !== actionId)
   setChatActionList(state, chatId, remaining)
+  if (verb === 'answer') return { status: 200, body: { status: 'submitted', action_id: actionId, revision: action.revision } }
   if (verb === 'continue') return { status: 200, body: { actions: remaining, delivery: 'started' } }
   return { status: 200, body: { actions: remaining } }
 }
@@ -1305,6 +1309,7 @@ const server = http.createServer(async (req, res) => {
         params,
         error: '',
         created_at: Date.now() / 1000,
+        ...(kind === 'request_input' ? { revision: body.revision, input: body.input } : {}),
       }
       setChatActionList(state, chatId, actionsFor(state, chatId).filter(a => a.kind !== kind).concat(action))
       return sendJson(res, { ok: true, action })
@@ -1369,7 +1374,7 @@ const server = http.createServer(async (req, res) => {
     }
     // A needs-you action's start, dismiss or continue.
     const actionRoute = req.method === 'POST'
-      ? /^\/api\/chats\/([^/]+)\/actions\/([^/]+)\/(start|dismiss|continue)$/.exec(pathname)
+      ? /^\/api\/chats\/([^/]+)\/actions\/([^/]+)\/(start|dismiss|continue|answer)$/.exec(pathname)
       : null
     if (actionRoute) {
       const answer = chatActionRoute(
