@@ -5044,6 +5044,7 @@ class ProjectChatManager:
         return action_payload(action)
 
     def get_action(self, chat_id: str, action_id: str) -> ChatAction | None:
+        self.actions_runtime.prune_stale_input(chat_id)
         chat = self._chats.get(chat_id)
         if chat is None:
             return None
@@ -5051,6 +5052,7 @@ class ProjectChatManager:
         return found[1] if found is not None else None
 
     def chat_action_payloads(self, chat_id: str) -> list[dict[str, object]]:
+        self.actions_runtime.prune_stale_input(chat_id)
         chat = self._chats.get(chat_id)
         if chat is None:
             return []
@@ -5065,6 +5067,7 @@ class ProjectChatManager:
         """
         states: dict[str, list[dict[str, object]]] = {}
         for cid, chat in self._chats.items():
+            self.actions_runtime.prune_stale_input(cid)
             if chat.actions:
                 states[cid] = [action_payload(a) for a in chat.actions]
         return states
@@ -6034,6 +6037,7 @@ class ProjectChatManager:
         Disconnecting is still the caller's job — some do it inline, some hand
         it to ``_schedule_provider_cleanup``.
         """
+        self.actions_runtime.invalidate_input(chat_id)
         self._provider_last_used.pop(chat_id, None)
         self._provider_disconnect_failures.pop(chat_id, None)
         self._provider_kind.pop(chat_id, None)
@@ -9265,6 +9269,7 @@ class ProjectChatManager:
         if existing is not None and existing.background:
             self._cancel_between_turns_drain(chat_id)
             self._broker.clear(chat_id, existing)
+        self.actions_runtime.invalidate_input(chat_id)
         self._broker.register(chat_id, stream)
         if chat_meta is not None:
             stream.waiting = lambda: chat_meta.pending_queue
@@ -9346,7 +9351,8 @@ class ProjectChatManager:
         # with both sides of the exchange and overwrites the early title if it
         # disagrees, so the assistant's framing can still win on the rare cases
         # where it matters.
-        if chat_meta and chat_meta.title == "New Chat" and prompt.strip() and not compact:
+        if (chat_meta and chat_meta.title == "New Chat" and prompt.strip() and not compact
+                and not self.actions_runtime.input_handoff_in_progress(chat_id)):
             try:
                 chat_meta.title_status = "pending"
                 self._events.publish({
@@ -10989,6 +10995,7 @@ class ProjectChatManager:
         # back to "") and permanently refuse the archive-proposal helper and the
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
+        self.actions_runtime.invalidate_input(chat_id)
         chat = self._chats.get(chat_id)
         if chat is not None and chat.retry_status == "pending":
             self.stop_chat_retry(chat_id)

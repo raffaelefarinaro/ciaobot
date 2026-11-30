@@ -696,6 +696,15 @@ async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> d
     return await service._invoke("chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt), mutating=True)
 
 
+async def _op_request_input(
+    service: CiaoMcpService, question: str, fields: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Ask for information in the calling attended chat; returns a pending request, not an answer."""
+    return await service._invoke(
+        "request_input", lambda cp, p: cp.request_input(p, question, fields)
+    )
+
+
 async def _op_chat_needs_action(
     service: CiaoMcpService, kind: str, params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1523,6 +1532,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_create", _WRITE, _op_chat_create.__doc__ or "", _op_chat_create),
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
+    Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),
