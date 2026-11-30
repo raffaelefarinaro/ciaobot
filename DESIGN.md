@@ -116,6 +116,11 @@ Captured activity sections. Unsure and Proposals stay mounted to retain undo;
 only the visible section handles review shortcuts. Old Unsure, Skills and proposal
 bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
 proposal links have a separate read-only view.
+On wide panes the Unsure and Proposals lists and their named detail regions
+scroll independently within the available height. At short or stacked layouts
+the page can scroll to keep controls reachable. Credential-shaped proposals
+remain withheld and cannot be approved; explain how their owner can edit the
+file and refresh rather than showing generic approval instructions.
 Captured activity offers an editable, unsent draft in an ordinary chat in the
 same workspace. The engine attaches the selected evidence separately when
 the person sends. They save any suggested statement through the Queue. Chat

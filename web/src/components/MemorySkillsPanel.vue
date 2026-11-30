@@ -88,7 +88,7 @@
             </div>
           </ReviewDeck>
           <p class="rq-swipe-hint" aria-hidden="true">
-            <span>← swipe left to reject</span><span>swipe right to approve →</span>
+            <span>← swipe left to reject</span><span v-if="!selected.withheld">swipe right to approve →</span>
           </p>
           <div class="rq-deck-actions">
             <button
@@ -106,7 +106,7 @@
               @click="fling('approve')"
             ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>Approve</button>
           </div>
-          <p class="msk-how">{{ HOW }}</p>
+          <p v-if="!selected.withheld" class="msk-how">{{ HOW }}</p>
           <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">Open the file</button>
           <div v-if="notice && noticeAt === 'deck'" class="rq-notice" data-skills-notice>
             <span class="rq-notice-text">{{ notice.text }}</span>
@@ -151,7 +151,7 @@
           </ul>
         </div>
 
-        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region">
+        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
           <div :key="selected.path" class="rq-detail-body">
             <ProposalDetail
               v-if="!selected.withheld"
@@ -199,7 +199,7 @@
               >Skip <kbd aria-hidden="true">S</kbd></button>
               <span class="rq-hint" aria-hidden="true">↑ ↓ move · acting moves to the next</span>
             </div>
-            <p class="msk-how">{{ HOW }}</p>
+            <p v-if="!selected.withheld" class="msk-how">{{ HOW }}</p>
           </div>
           <button
             type="button"
@@ -259,7 +259,7 @@ const route = useRoute()
 const router = useRouter()
 
 const HOW = 'Approve opens a chat with the request drafted; the change is made there, with you. An upstream issue is filed only after you confirm. Reject only marks the proposal rejected.'
-const WITHHELD = 'This proposal holds text shaped like a credential, so the app does not show it. Open the file to read it, or reject it.'
+const WITHHELD = 'This proposal holds text shaped like a credential, so the app does not show it and approval is blocked. The workspace owner can open the file, remove the secret value or rewrite a false-positive example as a placeholder, then refresh the proposals list. You can also reject it.'
 
 const mountedOnWorkspace = skills.workspace === store.activeWorkspace
 let workspaceEpoch = 0
