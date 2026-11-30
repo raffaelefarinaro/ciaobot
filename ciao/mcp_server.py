@@ -1176,10 +1176,20 @@ async def _op_loop_start(
     skipped rather than waiting for one. Only a turn the user typed starts a
     loop, and a plan-mode chat cannot.
     """
+    def start(cp: CiaoControlPlane, principal: AgentPrincipal) -> dict[str, Any]:
+        if _SURFACE_VAR.get() == "mcp":
+            chat, project = cp._chat_scope(principal)
+            if (chat.chat_id != principal.chat_id or project.project_id != principal.project_id
+                    or project.workspace != principal.workspace
+                    or getattr(chat, "archived", False)):
+                raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
+        return cp.loop_start(principal, every=every, prompt=prompt, until=until, max_runs=max_runs)
+
     return await service._invoke(
         "loop_start",
-        lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
+        start,
         mutating=True,
+        managed_write=True,
     )
 
 
