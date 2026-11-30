@@ -6,6 +6,8 @@ registry, ``_invoke`` envelope/plan-mode gate and control-plane telemetry.
 
 from __future__ import annotations
 
+from pydantic import StrictInt
+
 import contextvars
 import functools
 import inspect
@@ -887,6 +889,30 @@ async def _op_schedules_list(service: CiaoMcpService) -> dict[str, Any]:
     return await service._invoke("schedules_list", lambda cp, p: cp.schedules_list(p))
 
 
+async def _op_schedule_draft(
+    service: CiaoMcpService, title: str | None = None, description: str | None = None,
+    prompt: str | None = None, frequency: str | None = None,
+    daily_time: str | None = None, timezone: str | None = None,
+    days_of_week: list[str] | None = None, day_of_month: StrictInt | None = None,
+    run_at_date: str | None = None, interval_minutes: StrictInt | None = None,
+    project_id: str | None = None, provider: str | None = None,
+    model: str | None = None, archive_policy: str | None = None,
+) -> dict[str, Any]:
+    """Offer an inactive editable schedule proposal to the person in this chat.
+
+    Omit unknown fields; no defaults are filled. An optional project_id must
+    name an existing project in this chat's workspace. Returns a stable draft
+    link: show it to the person. Opening or editing it schedules nothing; only
+    their explicit Create in the signed-in browser activates a schedule.
+    Requires a person-typed attended turn, not plan mode. Never use this to
+    execute a command or approve permissions.
+    """
+    fields = {key: value for key, value in locals().items() if key != "service" and value is not None}
+    return await service._invoke(
+        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields), mutating=True
+    )
+
+
 async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None = None,
                        daily_time: str | None = None, timezone: str | None = None,
                        frequency: str | None = None, interval_minutes: int | None = None,
@@ -898,6 +924,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
                        workspace: str | None = None, command: str | None = None,
                        schedule_id: str = "", revision: str | None = None) -> dict[str, Any]:
     """Preview, create, or update a Ciaobot schedule (recurring, one-off, or manual-only).
+
+    For incomplete or unconfirmed requests use schedule_draft instead; it
+    offers an inactive editable proposal for the person to review and create.
 
     action:
         "preview" — validate and compute next_run without saving. Call this
@@ -1635,6 +1664,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_stop", _DESTRUCTIVE, _op_chat_stop.__doc__ or "", _op_chat_stop),
     Operation("schedules_list", _READ, _op_schedules_list.__doc__ or "", _op_schedules_list),
     Operation("schedule", _WRITE, _op_schedule.__doc__ or "", _op_schedule),
+    Operation("schedule_draft", _WRITE, _op_schedule_draft.__doc__ or "", _op_schedule_draft, cli_exposed=False),
     Operation("schedule_action", _DESTRUCTIVE, _op_schedule_action.__doc__ or "", _op_schedule_action),
     Operation("loop_start", _WRITE, _op_loop_start.__doc__ or "", _op_loop_start),
     Operation("loop_list", _READ, _op_loop_list.__doc__ or "", _op_loop_list),
@@ -1702,13 +1732,16 @@ class CiaoMcpService:
         is byte-for-byte the schema the operation defines — the CLI surface
         and any future transport cannot drift apart.
         """
-        return Tool.from_function(
+        tool = Tool.from_function(
             operation.bind(self),
             name=operation.name,
             annotations=operation.annotations,
             description=operation.description,
             structured_output=True,
         )
+        if operation.name == "schedule_draft":
+            tool.parameters["additionalProperties"] = False
+        return tool
 
     def status(self) -> dict[str, Any]:
         """Status of Ciao's agent control plane, not external MCP servers."""

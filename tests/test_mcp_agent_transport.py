@@ -160,6 +160,45 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
 
 
 @pytest.mark.asyncio
+async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> None:
+    from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    service, _ = _service(tmp_path)
+    service.bind(plane)
+    scope = dict(chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode")
+    token, _ = service.registry.issue(**scope, audience="mcp")
+    cli, _ = service.registry.issue(**scope)
+    status, _ = await AgentDispatcher(service).dispatch(cli, "schedule_draft", {})
+    assert status == 404
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    tools = await session.list_tools()
+                    tool = next(item for item in tools.tools if item.name == "schedule_draft")
+                    assert tool.inputSchema["additionalProperties"] is False
+                    assert "command" not in tool.inputSchema["properties"]
+                    result = await session.call_tool("schedule_draft", {"title": "Proposal"})
+                    assert result.structuredContent["ok"]
+                    draft_id = result.structuredContent["data"]["draft_id"]
+                    assert schedules._store.get_draft(draft_id)["fields"] == {"title": "Proposal"}
+                    with pytest.raises(McpError):
+                        await session.call_tool("schedule_draft", {"command": "bad"})
+    assert schedules.list_entries() == []
+
+
+@pytest.mark.asyncio
 async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")

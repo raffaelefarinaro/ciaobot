@@ -12,6 +12,27 @@ import type {
   ScheduleArchivePolicy,
 } from '../lib/types'
 
+export interface ScheduleCreateInput {
+  title?: string
+  description?: string
+  prompt: string
+  frequency: string
+  time?: string
+  timezone?: string
+  daysOfWeek?: string[]
+  dayOfMonth?: number | null
+  runAtDate?: string | null
+  intervalMinutes?: number
+  webChatId?: string | null
+  webProjectId?: string | null
+  chatId?: number
+  threadId?: number | null
+  model?: string
+  provider?: RuntimeProvider
+  archivePolicy?: ScheduleArchivePolicy
+  command?: string
+}
+
 /**
  * Fields accepted by `PATCH /api/schedules/{id}`.
  *
@@ -239,25 +260,7 @@ export const useTaskStore = defineStore('tasks', () => {
    * it would have meant threading another `undefined` through the middle of
    * every call. One object, named at the call site instead.
    */
-  async function createSchedule(input: {
-    prompt: string
-    frequency: string
-    time?: string
-    timezone?: string
-    daysOfWeek?: string[]
-    dayOfMonth?: number | null
-    runAtDate?: string | null
-    // Required when frequency is 'interval'; ignored otherwise.
-    intervalMinutes?: number
-    webChatId?: string | null
-    webProjectId?: string | null
-    chatId?: number
-    threadId?: number | null
-    model?: string
-    provider?: RuntimeProvider
-    archivePolicy?: ScheduleArchivePolicy
-    command?: string
-  }) {
+  function scheduleCreateBody(input: ScheduleCreateInput) {
     const body: Record<string, unknown> = {
       time: input.time || '',
       prompt: input.prompt,
@@ -266,6 +269,8 @@ export const useTaskStore = defineStore('tasks', () => {
       frequency: input.frequency,
       day_of_month: input.dayOfMonth,
     }
+    if (input.title) body.title = input.title
+    if (input.description) body.description = input.description
     if (input.frequency === 'interval') body.interval_minutes = input.intervalMinutes
     if (input.archivePolicy) body.archive_policy = input.archivePolicy
     if (input.command) body.command = input.command
@@ -282,9 +287,22 @@ export const useTaskStore = defineStore('tasks', () => {
       if (input.chatId !== undefined) body.chat_id = input.chatId
       if (input.threadId !== undefined) body.thread_id = input.threadId
     }
-    const s = await api.post<Schedule>('/api/schedules', body)
+    return body
+  }
+
+  async function createSchedule(input: ScheduleCreateInput) {
+    const s = await api.post<Schedule>('/api/schedules', scheduleCreateBody(input))
     schedules.value.push(s)
     return s
+  }
+
+  async function createScheduleDraft(draftId: string, input: ScheduleCreateInput & { workspace: string }) {
+    const receipt = await api.post<{ schedule: Schedule; href: string }>(
+      `/api/schedule-drafts/${encodeURIComponent(draftId)}/create`,
+      { ...scheduleCreateBody(input), workspace: input.workspace },
+    )
+    if (!schedules.value.some(s => s.schedule_id === receipt.schedule.schedule_id)) schedules.value.push(receipt.schedule)
+    return receipt
   }
 
   async function runScheduleNow(
@@ -344,6 +362,6 @@ export const useTaskStore = defineStore('tasks', () => {
     scheduleLoading, scheduleLoadError, schedulesLoaded,
     fetchSchedules, fetchStatus, fetchModels, fetchAll,
     markModelCatalogUncertain, clearModelCatalogUncertainty,
-    createSchedule, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,
+    createSchedule, createScheduleDraft, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,
   }
 })

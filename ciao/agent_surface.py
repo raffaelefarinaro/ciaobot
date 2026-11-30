@@ -93,6 +93,9 @@ class AgentDispatcher:
                 # Validate separately so a callback's own ValidationError is
                 # not confused with the SDK's argument-model validation.
                 try:
+                    if (tool.parameters.get("additionalProperties") is False
+                            and arguments.keys() - tool.parameters.get("properties", {}).keys()):
+                        return 400, _envelope_error("invalid_request", "Invalid operation arguments.")
                     prepared = tool.fn_metadata.pre_parse_json(arguments)
                     tool.fn_metadata.arg_model.model_validate(prepared)
                 except Exception as exc:  # noqa: BLE001 - schema boundary
