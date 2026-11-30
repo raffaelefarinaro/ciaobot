@@ -43,6 +43,7 @@ class ActionHandler:
 
     start_states: ClassVar[frozenset[str]] = frozenset({"open", "failed"})
     poll_states: ClassVar[frozenset[str]] = frozenset({"waiting"})
+    continue_states: ClassVar[frozenset[str]] = frozenset({"done"})
 
     async def start(self, ctx: ActionContext, action: ChatAction, body: Mapping[str, object]) -> None:
         raise NotImplementedError

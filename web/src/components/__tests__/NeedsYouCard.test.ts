@@ -84,6 +84,37 @@ afterEach(() => {
 })
 
 describe('NeedsYouCard', () => {
+  it('offers the fixed hosted destination and only checks on explicit click', async () => {
+    const card = mountCard({ action: action({
+      kind: 'provider_settings', origin: 'agent',
+      params: { destination: 'claude_hosted_connectors', provider: 'claude', workspace: 'work' },
+    }) })
+    const link = card.get('a')
+    expect(link.attributes('href')).toBe('https://claude.ai/settings/connectors')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    expect(apiPost).not.toHaveBeenCalled()
+    apiPost.mockResolvedValueOnce({ actions: [], delivery: 'sent' })
+    await button(card, 'Check connection').trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(apiPost.mock.calls[0][0]).toContain('/continue')
+  })
+
+  it('does not offer a CLI launch to a remote browser', async () => {
+    apiGet.mockImplementation((url: string) => Promise.resolve(url === '/api/host/terminal'
+      ? { available: false, reason: 'not_on_host' }
+      : { connections: { claude: { mcp_command: 'claude' } } }))
+    const card = mountCard({ action: action({
+      kind: 'provider_settings', origin: 'agent',
+      params: { destination: 'cli_mcp', provider: 'claude', workspace: 'work' },
+    }) })
+    await flushPromises()
+    expect(card.text()).toContain('Continue on the computer running Ciaobot')
+    expect(card.findAll('button').some(b => b.text().includes('Open MCP'))).toBe(false)
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it.each(['single', 'multi', 'text'] as const)('serializes __proto__ field IDs for %s answers', async (kind) => {
     apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
     const field = {

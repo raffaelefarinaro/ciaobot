@@ -34,6 +34,7 @@ ActionKind = Literal[
     "restart",
     "limit",
     "request_input",
+    "provider_settings",
 ]
 ActionState = Literal["open", "working", "waiting", "done", "failed"]
 ActionOrigin = Literal["engine", "agent"]

@@ -1,0 +1,306 @@
+"""Scoped provider settings handoffs never infer authentication."""
+from types import SimpleNamespace
+import asyncio
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from itsdangerous import URLSafeTimedSerializer
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from ciao.control_plane import AgentPrincipal
+from ciao.chat_actions import ChatActionError
+from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+from ciao.web.chat_broker import ChatStream
+from ciao.web.project_chats import ChatActionConflictError
+from ciao.web.routes_chat_actions import chat_action_start
+from tests.test_chat_actions_runtime import make_manager
+
+
+def pending(tmp_path, destination="cli_mcp", provider="claude"):
+    manager = make_manager(tmp_path)
+    project = manager.create_project("P", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    chat.provider = provider
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", provider)
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    receipt = manager.actions_runtime.request_provider_settings(principal, destination)
+    stream.finish()
+    return manager, chat, receipt
+
+
+def route_client(manager, peer="127.0.0.1", signed=True):
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(
+        routes=[Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"])],
+        middleware=[Middleware(AuthMiddleware, serializer=serializer)],
+    )
+    app.state.serializer = serializer
+    app.state.config = manager._config
+    app.state.project_chat_manager = manager
+    client = TestClient(app, base_url="http://localhost:8443", client=(peer, 50000))
+    if signed:
+        client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+    return client
+
+
+@pytest.mark.parametrize("peer,headers,signed,status", [
+    ("127.0.0.1", {"Origin": "http://localhost:8443"}, True, 200),
+    ("192.0.2.10", {"Origin": "http://localhost:8443"}, True, 403),
+    ("127.0.0.1", {"Origin": "http://localhost:8443", "X-Forwarded-Host": "localhost:8443"}, True, 403),
+    ("127.0.0.1", {"Origin": "http://localhost:8444"}, True, 403),
+    ("127.0.0.1", {"Origin": "http://localhost:8443"}, False, 401),
+    ("127.0.0.1", {"Origin": "http://localhost:8443", "Authorization": "Bearer agent"}, False, 401),
+])
+def test_start_requires_signed_host_browser(tmp_path, monkeypatch, peer, headers, signed, status):
+    manager, chat, receipt = pending(tmp_path)
+    monkeypatch.setattr("ciao.host_terminal.launch", lambda *a, **kw: pytest.fail("route launched terminal"))
+    url = f"/api/chats/{chat.chat_id}/actions/{receipt['action_id']}/start"
+    response = route_client(manager, peer, signed).post(url, headers=headers, json={"step": "authorize_launch"})
+    assert response.status_code == status
+    assert manager.get_action(chat.chat_id, receipt["action_id"]).state == "open"
+
+
+def test_start_rejects_stale_and_hosted(tmp_path):
+    manager, chat, receipt = pending(tmp_path, "claude_hosted_connectors")
+    client = route_client(manager)
+    url = f"/api/chats/{chat.chat_id}/actions/{receipt['action_id']}/start"
+    assert client.post(url, headers={"Origin": "http://localhost:8443"}, json={"step": "authorize_launch"}).status_code == 400
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="changed"))
+    assert client.post(url, headers={"Origin": "http://localhost:8443"}, json={"step": "authorize_launch"}).status_code == 409
+
+
+def test_start_over_tcp_rejects_proxy_and_requires_session(tmp_path):
+    manager, chat, receipt = pending(tmp_path)
+    app = route_client(manager).app
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert server.started
+        base = f"http://127.0.0.1:{port}"
+        url = f"{base}/api/chats/{chat.chat_id}/actions/{receipt['action_id']}/start"
+        cookie = app.state.serializer.dumps({"user": "owner"})
+        headers = {"Origin": base}
+        body = {"step": "authorize_launch"}
+        with httpx.Client(trust_env=False, timeout=5) as client:
+            assert client.post(url, headers=headers, json=body).status_code == 401
+            client.cookies.set(SESSION_COOKIE, cookie)
+            assert client.post(url, headers=headers, json=body).status_code == 200
+            assert client.post(url, headers={**headers, "X-Forwarded-Host": f"127.0.0.1:{port}"}, json=body).status_code == 403
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        sock.close()
+    assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["check", "dismiss"])
+async def test_check_and_dismiss_have_one_winner(tmp_path, monkeypatch, first):
+    manager, chat, receipt = pending(tmp_path)
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))
+    check = lambda: manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    dismiss = lambda: manager.actions_runtime.dismiss(chat.chat_id, receipt["action_id"])
+    results = await asyncio.gather(*(f() for f in ([check, dismiss] if first == "check" else [dismiss, check])), return_exceptions=True)
+    assert len(sent) == (1 if first == "check" else 0)
+    if first == "dismiss":
+        assert any(isinstance(result, ChatActionConflictError) for result in results)
+    with pytest.raises(ChatActionConflictError):
+        await check()
+    assert all("verify" in prompt.lower() and "do not assume" in prompt.lower() for prompt in sent)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_checks_wake_once(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))
+    results = await asyncio.gather(
+        *(manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"]) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert len(sent) == 1
+    assert sum(isinstance(result, ChatActionConflictError) for result in results) == 1
+
+
+@pytest.mark.asyncio
+async def test_check_definite_start_failure_remains_retryable(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    def refuse(*args, **kwargs):
+        raise RuntimeError("before admission")
+    monkeypatch.setattr(manager, "start_stream", refuse)
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert manager.get_action(chat.chat_id, receipt["action_id"]) is not None
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kwargs: sent.append(prompt))
+    _, delivery = await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert delivery == "started"
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_check_ambiguous_admission_is_not_retryable(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    def ambiguous(cid, prompt, **kwargs):
+        chat.user_turn_count = 2
+        chat.user_turn_ids["1"] = "new"
+        stream = ChatStream(prompt_text=prompt)
+        stream.admitted_turn = chat.turn_reference(1)
+        manager._broker.register(cid, stream)
+        raise RuntimeError("after possible admission")
+    monkeypatch.setattr(manager, "start_stream", ambiguous)
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert manager.get_action(chat.chat_id, receipt["action_id"]) is None
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+
+
+@pytest.mark.asyncio
+async def test_check_does_not_defer_or_queue_when_busy(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda *args, **kw: sent.append(args))
+    chat.retry_status = "pending"
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert manager.get_action(chat.chat_id, receipt["action_id"]) is not None
+    assert not sent
+
+
+@pytest.mark.asyncio
+async def test_check_owned_driver_after_exception_is_admitted_once(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    tasks = []
+    async def driver():
+        await asyncio.Event().wait()
+    def admitted(cid, prompt, **kwargs):
+        chat.user_turn_count = 2
+        chat.user_turn_ids["1"] = "new"
+        stream = ChatStream(prompt_text=prompt)
+        stream.admitted_turn = chat.turn_reference(1)
+        manager._broker.register(cid, stream)
+        task = asyncio.create_task(driver())
+        tasks.append(task)
+        manager._streaming._drive_tasks[cid] = (stream, task)
+        raise RuntimeError("after admitted driver")
+    monkeypatch.setattr(manager, "start_stream", admitted)
+    try:
+        _, delivery = await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+        assert delivery == "started"
+        with pytest.raises(ChatActionConflictError):
+            await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_check_busy_stream_stays_pending(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    stream = manager.actions_runtime._input_scopes[receipt["action_id"]].stream
+    monkeypatch.setattr(manager._broker, "get", lambda cid: stream)
+    monkeypatch.setattr(manager, "start_stream", lambda *args, **kwargs: pytest.fail("must not start"))
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert manager.get_action(chat.chat_id, receipt["action_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_check_claim_survives_turn_invalidation_until_admitted(tmp_path, monkeypatch):
+    manager, chat, receipt = pending(tmp_path)
+    calls = []
+    def admitted(cid, prompt, **kwargs):
+        assert receipt["action_id"] in manager.actions_runtime._input_claims
+        manager.actions_runtime.invalidate_input(cid)
+        assert manager.get_action(cid, receipt["action_id"]) is not None
+        calls.append(prompt)
+    monkeypatch.setattr(manager, "start_stream", admitted)
+    await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert len(calls) == 1
+    assert manager.get_action(chat.chat_id, receipt["action_id"]) is None
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "opencode"])
+def test_repo_link_does_not_replace_registered_workspace(tmp_path, provider):
+    manager, chat, receipt = pending(tmp_path, provider=provider)
+    project = manager.get_project(chat.project_id)
+    project.repo_path = str(tmp_path / "unrelated-repo")
+    payload = manager.chat_action_payloads(chat.chat_id)[0]
+    assert payload["id"] == receipt["action_id"]
+    assert payload["params"] == {"destination": "cli_mcp", "provider": provider, "workspace": "work"}
+
+
+@pytest.mark.asyncio
+async def test_hosted_handoff_is_scoped_and_consumed_once(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    project = manager.create_project("P", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    receipt = manager.actions_runtime.request_provider_settings(principal, "claude_hosted_connectors")
+    action = manager.chat_action_payloads(chat.chat_id)[0]
+    assert action["params"] == {"destination": "claude_hosted_connectors", "provider": "claude", "workspace": "work"}
+    assert action["id"] == receipt["action_id"]
+    stream.finish()
+    sent = []
+    monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))
+    await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert len(sent) == 1
+    assert "verify" in sent[0].lower()
+    assert "signed in" not in sent[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_invalid_destination_and_cancel_do_not_wake(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    project = manager.create_project("P", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
+    manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    with pytest.raises(ChatActionError):
+        manager.actions_runtime.request_provider_settings(principal, "https://example.org")
+    receipt = manager.actions_runtime.request_provider_settings(principal, "cli_mcp")
+    sent = []
+    monkeypatch.setattr(manager, "_deliver_wake", lambda *args, **kw: sent.append(args))
+    await manager.actions_runtime.dismiss(chat.chat_id, receipt["action_id"])
+    with pytest.raises(ChatActionConflictError):
+        await manager.actions_runtime.continue_action(chat.chat_id, receipt["action_id"])
+    assert not sent

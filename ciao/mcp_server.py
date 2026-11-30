@@ -751,6 +751,21 @@ async def _op_request_input(
     )
 
 
+async def _op_request_provider_settings(
+    service: CiaoMcpService, destination: Literal["cli_mcp", "claude_hosted_connectors"]
+) -> dict[str, Any]:
+    """Ask the user to open provider settings; no sign-in is inferred.
+
+    Use claude_hosted_connectors only for Claude.ai account settings in a
+    Claude chat. Use cli_mcp for the current provider's CLI settings.
+    If ownership is unclear, ask the user whether the connector is hosted
+    or configured in the CLI first. No URL, command, or provider is accepted.
+    """
+    return await service._invoke(
+        "request_provider_settings", lambda cp, p: cp.request_provider_settings(p, destination)
+    )
+
+
 async def _op_chat_needs_action(
     service: CiaoMcpService, kind: str, params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1579,6 +1594,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
     Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input, cli_exposed=False),
+    Operation("request_provider_settings", _READ, _op_request_provider_settings.__doc__ or "", _op_request_provider_settings, cli_exposed=False),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),

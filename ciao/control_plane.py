@@ -1935,6 +1935,21 @@ class CiaoControlPlane:
             raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
         return _ok({"status": "pending", **receipt})
 
+    def request_provider_settings(self, principal: AgentPrincipal, destination: str) -> dict[str, Any]:
+        """Propose a provider-owned settings handoff in the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A request for provider settings")
+        try:
+            receipt = self.pcm.actions_runtime.request_provider_settings(principal, destination)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
     def chat_needs_action(
         self, principal: AgentPrincipal, kind: str, params: Mapping[str, Any]
     ) -> dict[str, Any]:
