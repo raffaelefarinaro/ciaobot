@@ -1116,8 +1116,10 @@ fallback. Do not point this experiment at a live workspace.
 
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, and inactive
-`schedule_draft` proposals. Existing plan, workspace and runtime guards still
-apply. Other mutations and direct execution remain blocked. This candidate is
+`schedule_draft` proposals. An unattended loop wake can also use `loop_stop`
+for its own scheduler dispatch, and cannot stop another loop. Existing plan,
+workspace and runtime guards still apply. Other mutations and direct
+execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
