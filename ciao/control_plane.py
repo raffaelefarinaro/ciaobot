@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
+from urllib.parse import quote
 
 from ciao import decision_rules, vault_index
 from ciao.async_reads import keyed_lock, run_read
@@ -5211,12 +5212,15 @@ class CiaoControlPlane:
         if current is None:
             return self._schedule_payload(entry)
         stored, revision = current
-        return self._schedule_payload(stored, revision)
+        data = self._schedule_payload(stored, revision)
+        data["href"] = f"/schedules/{quote(stored.schedule_id, safe='')}"
+        return data
 
     def schedules_list(self, principal: AgentPrincipal) -> dict[str, Any]:
         workspace = self._workspace(principal)
         rows = [
-            self._schedule_payload(entry, revision)
+            {**self._schedule_payload(entry, revision),
+             "href": f"/schedules/{quote(entry.schedule_id, safe='')}"}
             for entry, revision in self.schedules.snapshot()
             if (not entry.workspace or entry.workspace == workspace)
             # Another chat's loop is that chat's: its prompt and ids stay out of this chat's view.

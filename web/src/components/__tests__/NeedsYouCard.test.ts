@@ -115,6 +115,29 @@ describe('NeedsYouCard', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
+  it('keeps answers editable while streaming and enables submission when the turn finishes', async () => {
+    apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
+    const card = mountCard({ action: {
+      ...action(), kind: 'request_input', params: {}, revision: 'rev',
+      input: { question: 'Answer this', fields: [{ id: 'note', label: 'Note', kind: 'text', required: true }] },
+    } as ChatAction })
+    const store = useProjectStore()
+    store.projectStreaming[CHAT_ID] = true
+    await nextTick()
+    const input = card.get('input[type="text"]')
+    await input.setValue('Draft answer')
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeDefined()
+    expect(card.text()).toContain('You can submit when this turn finishes')
+    await card.get('form').trigger('submit')
+    expect(apiPost).not.toHaveBeenCalled()
+    delete store.projectStreaming[CHAT_ID]
+    await nextTick()
+    expect(button(card, 'Submit answer').attributes('disabled')).toBeUndefined()
+    expect((input.element as HTMLInputElement).value).toBe('Draft answer')
+    await card.get('form').trigger('submit')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/chat-1/actions/a1/answer', { revision: 'rev', answers: { note: 'Draft answer' } })
+  })
   it.each(['single', 'multi', 'text'] as const)('serializes __proto__ field IDs for %s answers', async (kind) => {
     apiPost.mockResolvedValueOnce({ status: 'submitted', action_id: 'a1', revision: 'rev' })
     const field = {

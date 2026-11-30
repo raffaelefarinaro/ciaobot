@@ -170,10 +170,15 @@ def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[s
 
 @dataclass(slots=True)
 class AcpHandle(ActiveHandle):
-    session: AcpSession
+    session: AcpSession | None
+    attachment: ManagedMcpAttachment | None = None
 
     async def stop(self) -> None:
-        await self.session.cancel()
+        attachment = self.attachment
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.stop_execution(attachment.bearer)
+        if self.session is not None:
+            await self.session.cancel()
 
 
 # acp.Client is a Protocol whose optional methods have no body; the SDK runs without them.
@@ -328,6 +333,9 @@ class AcpProvider(BaseProvider):
         managed_started = False
         managed_completed = False
         notified = False
+        handle = AcpHandle(None, attachment)
+        if attachment is not None:
+            register_handle(handle)
         try:
             if attachment is not None:
                 if registry is None or not registry.clear_discovery(attachment.bearer):
@@ -409,18 +417,14 @@ class AcpProvider(BaseProvider):
             blocks = self._blocks(connection, request)
             if attachment is not None:
                 assert registry is not None
-                # ACP does not attest whether an MCP caller is foreground or a background
-                # descendant. The window is real, but mutations remain blocked until it can.
                 if not registry.begin_execution(
-                    attachment.bearer, unattended=request.unattended, foreground_verified=False
+                    attachment.bearer, unattended=request.unattended
                 ):
                     raise ManagedMcpError("Managed MCP execution could not start.")
                 managed_started = True
-                yield SystemStatusEvent(
-                    type="system",
-                    status="Managed MCP writes are blocked: foreground call provenance is not verified.",
-                )
-            register_handle(AcpHandle(session))
+            handle.session = session
+            if attachment is None:
+                register_handle(handle)
             try:
                 async with aclosing(session.prompt(
                     blocks,
@@ -438,7 +442,7 @@ class AcpProvider(BaseProvider):
                             managed_completed = True
                         yield self._seen(event)
             finally:
-                register_handle(None)
+                handle.session = None
         except Exception:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
@@ -451,6 +455,7 @@ class AcpProvider(BaseProvider):
                 type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
             )
         finally:
+            register_handle(None)
             if attachment is not None and registry is not None:
                 if not notified and attachment.on_turn_end is not None:
                     attachment.on_turn_end(False)

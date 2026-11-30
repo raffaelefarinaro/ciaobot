@@ -173,7 +173,6 @@ class _Session:
     discovered: bool = False
     execution_started: bool = False
     execution_active: bool = False
-    foreground_verified: bool = False
     unattended: bool = True
 
 
@@ -338,8 +337,8 @@ class AgentSessionRegistry:
             item.discovered = False
             return True
 
-    def begin_execution(self, token: str, *, unattended: bool, foreground_verified: bool) -> bool:
-        """Open at most one window per grant; provenance must be host-attested."""
+    def begin_execution(self, token: str, *, unattended: bool) -> bool:
+        """Open at most one execution window per discovered grant."""
         with self._lock:
             item = self._by_token.get(token)
             if (item is None or item.audience != "mcp" or item.expires_at <= int(time.time())
@@ -347,7 +346,6 @@ class AgentSessionRegistry:
                 return False
             item.execution_started = item.execution_active = True
             item.unattended = unattended
-            item.foreground_verified = foreground_verified
             return True
 
     def end_execution(self, token: str) -> None:
@@ -356,14 +354,16 @@ class AgentSessionRegistry:
             if item is not None:
                 item.execution_active = False
 
-    def mutation_allowed(self, token: str) -> bool:
+    def stop_execution(self, token: str) -> None:
+        """Close this grant and prevent a pending execution from starting."""
         with self._lock:
             item = self._by_token.get(token)
-            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
-                        and item.execution_active and item.foreground_verified and not item.unattended)
+            if item is not None:
+                item.execution_started = True
+                item.execution_active = False
 
     def input_allowed(self, token: str) -> bool:
-        """An input proposal needs an attended active grant, not foreground attestation."""
+        """An input proposal needs an attended active grant."""
         with self._lock:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
@@ -2001,9 +2001,7 @@ class CiaoMcpService:
                 if access is None or not self.registry.input_allowed(access.token):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                access = get_access_token()
-                if access is None or not self.registry.mutation_allowed(access.token):
-                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not verified.")
+                raise ControlPlaneError("execution_unverified", "Managed MCP mutations are not enabled.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             value = operation(self.control_plane, principal)

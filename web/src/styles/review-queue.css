@@ -9,6 +9,17 @@
   padding: 4px 0 16px;
   min-width: 0;
 }
+@media (min-height: 600px) {
+  .rq-page:has(.rq-queue) { flex: 1; min-height: 0; }
+  .rq-page:has(.rq-queue) .rq-queue { flex: 1; min-height: 0; }
+  .msk .rq-queue :is(.rq-list, .rq-detail) { overscroll-behavior-y: contain; }
+  @container chat-pane (width > 940px) {
+    .mu .rq-queue :is(.rq-list, .rq-detail) { overscroll-behavior-y: contain; }
+  }
+}
+@container chat-pane (max-width: 940px) {
+  .mu.rq-page:has(.rq-queue) .rq-queue { min-height: 520px; }
+}
 
 .rq-state {
   display: flex;
@@ -42,13 +53,14 @@
 .rq-queue {
   display: grid;
   grid-template-columns: minmax(240px, 38%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 520px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg2);
   overflow: hidden;
 }
-.rq-list-pane { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
+.rq-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
 .rq-list-head {
   display: flex;
   align-items: center;
@@ -60,7 +72,7 @@
 }
 .rq-list-title { margin: 0; color: var(--fg); font-size: var(--text-base); font-weight: 650; }
 .rq-count { margin: 0; color: var(--fg3); font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.rq-list { flex: 1; margin: 0; padding: 0; list-style: none; overflow-y: auto; max-height: 72dvh; }
+.rq-list { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow-y: auto; }
 .rq-list-empty { padding: 14px 16px; color: var(--fg3); font-size: var(--text-sm); }
 /* ListRow's vocabulary: a flat row, hairline under it, title over one muted line. */
 .rq-row {
@@ -115,7 +127,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rq-detail { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; padding: 22px 26px; }
+.rq-detail { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; min-height: 0; padding: 22px 26px; overflow-y: auto; overflow-wrap: anywhere; }
 .rq-detail-body { animation: rq-in 160ms var(--ease); }
 @keyframes rq-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .rq-detail-foot { display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
