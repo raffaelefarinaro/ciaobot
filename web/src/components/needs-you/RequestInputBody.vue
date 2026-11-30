@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import type { ChatAction, InputAnswers } from '../../lib/types'
 
 const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
 const emit = defineEmits<{ error: [string]; notice: [string]; pending: [boolean] }>()
 const store = useProjectStore()
+const streaming = computed(() => store.isChatStreaming(props.chatId))
+const statusId = useId()
 const answers = ref<InputAnswers>(Object.create(null))
 const pending = ref(false)
 const formEl = ref<HTMLFormElement | null>(null)
@@ -19,7 +21,7 @@ watch(() => props.action.revision, () => {
 }, { immediate: true })
 
 async function submit() {
-  if (pending.value || props.disabled || !props.action.input || !props.action.revision) return
+  if (pending.value || props.disabled || streaming.value || !props.action.input || !props.action.revision) return
   const normalized: InputAnswers = Object.create(null)
   for (const field of props.action.input.fields) {
     const value = answers.value[field.id]
@@ -75,7 +77,8 @@ async function submit() {
         </label>
       </template>
     </fieldset>
-    <button ref="submitEl" class="needs-you-btn needs-you-btn--primary" type="submit" :disabled="pending || disabled">{{ pending ? 'Submitting…' : 'Submit answer' }}</button>
+    <p v-if="streaming" :id="statusId" class="input-request-status" role="status">You can submit when this turn finishes.</p>
+    <button ref="submitEl" class="needs-you-btn needs-you-btn--primary" type="submit" :disabled="pending || disabled || streaming" :aria-describedby="streaming ? statusId : undefined">{{ pending ? 'Submitting…' : 'Submit answer' }}</button>
   </form>
 </template>
 
@@ -86,4 +89,5 @@ legend, label { color: var(--fg); overflow-wrap: anywhere; }
 .input-choice { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 input[type="text"] { width: 100%; min-height: 44px; padding: 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; }
 .input-request button { justify-self: start; }
+.input-request-status { margin: 0; color: var(--fg2); line-height: 1.5; }
 </style>

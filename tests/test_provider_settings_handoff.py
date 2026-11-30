@@ -13,6 +13,8 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 from ciao.control_plane import AgentPrincipal
 from ciao.chat_actions import ChatActionError
@@ -22,6 +24,49 @@ from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
 from ciao.web.routes_chat_actions import chat_action_continue, chat_action_start
 from tests.test_chat_actions_runtime import make_manager
+from tests.test_agent_surface import _offer_chat, _offer_service
+from ciao.web.app import create_app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["before", "after", "unattended", "attended"])
+@pytest.mark.parametrize("destination", ["cli_mcp", "claude_hosted_connectors"])
+async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path, monkeypatch, phase, destination):
+    service, manager, _ = _offer_service(tmp_path)
+    project, chat = _offer_chat(manager)
+    token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="personal", provider="claude", audience="mcp")
+    manager._mcp_service = service
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="question")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    assert "request_provider_settings" in {tool.name for tool in (await session.list_tools()).tools}
+                    if phase != "before":
+                        assert service.registry.begin_execution(
+                            token, unattended=phase == "unattended"
+                        )
+                    if phase == "after":
+                        service.registry.end_execution(token)
+                    result = (await session.call_tool("request_provider_settings", {"destination": destination})).structuredContent
+    if phase == "attended":
+        assert result["ok"] is True
+        assert result["data"]["status"] == "pending"
+        assert len(manager.chat_action_payloads(chat.chat_id)) == 1
+    else:
+        assert result["ok"] is False and result["error"]["code"] == "execution_unverified"
+        assert manager.chat_action_payloads(chat.chat_id) == []
 
 
 def pending(tmp_path, destination="cli_mcp", provider="claude"):

@@ -105,7 +105,7 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
                     assert "propose_mail_draft" in tools
                     denied = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
                     assert denied["error"]["code"] == "execution_unverified"
-                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
+                    assert service.registry.begin_execution(token, unattended=False)
                     result = (await session.call_tool("propose_mail_draft", {"draft": DRAFT})).structuredContent
                     assert result["ok"] is True
                     assert set(result["data"]) == {"status", "action_id", "revision"}
@@ -186,7 +186,7 @@ async def test_unattended_execution_cannot_propose_mail_over_mcp(tmp_path):
     token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
                                       workspace="personal", provider="claude", audience="mcp")
     assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=True, foreground_verified=True)
+    assert service.registry.begin_execution(token, unattended=True)
     status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT}, surface="mcp")
     assert status == 422
     assert result["error"]["code"] == "execution_unverified"
