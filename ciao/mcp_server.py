@@ -25,6 +25,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field
 
 from ciao.control_plane import (
     AgentPrincipal,
@@ -173,6 +174,10 @@ class _Session:
     expires_at: int
     audience: Literal["cli", "mcp"] = "cli"
     discovered: bool = False
+    execution_started: bool = False
+    execution_active: bool = False
+    foreground_verified: bool = False
+    unattended: bool = True
 
 
 AGENT_SESSION_AUTH_POLL_S = 0.25
@@ -195,6 +200,7 @@ class AgentSessionRegistry:
         workspace: str,
         provider: str,
         audience: Literal["cli", "mcp"] = "cli",
+        fresh: bool = False,
     ) -> tuple[str, AgentPrincipal]:
         if audience not in ("cli", "mcp"):
             raise ValueError("Invalid agent grant audience")
@@ -212,9 +218,9 @@ class AgentSessionRegistry:
                 self.revoke(token)
             existing_token = self._by_key.get(key)
             existing = self._by_token.get(existing_token or "")
-            if existing is not None and existing.expires_at > now:
+            if existing is not None and existing.expires_at > now and not fresh:
                 return existing.token, existing.principal
-            elif existing is not None:
+            elif existing is not None and existing.expires_at <= now:
                 self.revoke(existing.token)
             token = secrets.token_urlsafe(36)
             principal = AgentPrincipal(
@@ -234,17 +240,19 @@ class AgentSessionRegistry:
             self._by_key[key] = token
             return token, principal
 
-    def principal_for_chat(self, chat_id: str, provider: str = "") -> AgentPrincipal | None:
+    def principal_for_chat(
+        self, chat_id: str, provider: str = "", *, audience: Literal["cli", "mcp"] = "cli"
+    ) -> AgentPrincipal | None:
         """The live managed principal for a chat/provider, or None."""
         now = int(time.time())
         with self._lock:
             if provider:
-                token = self._by_key.get((chat_id, provider, "cli"), "")
+                token = self._by_key.get((chat_id, provider, audience), "")
                 session = self._by_token.get(token)
             else:
                 session = next(
                     (item for item in self._by_token.values()
-                     if item.principal.chat_id == chat_id and item.audience == "cli"),
+                     if item.principal.chat_id == chat_id and item.audience == audience),
                     None,
                 )
             if session is None or session.expires_at <= now:
@@ -324,6 +332,45 @@ class AgentSessionRegistry:
         with self._lock:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time()) and item.discovered)
+
+    def clear_discovery(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is None or item.audience != "mcp" or item.execution_started or item.expires_at <= int(time.time()):
+                return False
+            item.discovered = False
+            return True
+
+    def begin_execution(self, token: str, *, unattended: bool, foreground_verified: bool) -> bool:
+        """Open at most one window per grant; provenance must be host-attested."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (item is None or item.audience != "mcp" or item.expires_at <= int(time.time())
+                    or item.execution_started or not item.discovered):
+                return False
+            item.execution_started = item.execution_active = True
+            item.unattended = unattended
+            item.foreground_verified = foreground_verified
+            return True
+
+    def end_execution(self, token: str) -> None:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is not None:
+                item.execution_active = False
+
+    def mutation_allowed(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and item.foreground_verified and not item.unattended)
+
+    def input_allowed(self, token: str) -> bool:
+        """An input proposal needs an attended active grant, not foreground attestation."""
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and not item.unattended)
 
 
 # ── Module-level operation table ────────────────────────────────────────────
@@ -724,6 +771,76 @@ async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> d
     return await service._invoke("chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt), mutating=True)
 
 
+class MailDraftProposal(BaseModel):
+    """A proposed message, not a provider draft or delivery request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    from_account: str
+    to: list[str]
+    subject: str
+    body: str
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    attachments: list[str] = Field(default_factory=list)
+
+
+async def _op_propose_mail_draft(service: CiaoMcpService, draft: MailDraftProposal) -> dict[str, Any]:
+    """Offer an unsent draft for the user to edit and copy into their mail client.
+
+    Addresses must be simple ASCII mailboxes; To is required. From is proposed,
+    not verified. Attachments are filename labels only, never file paths or files.
+    This does not send or create a provider draft. The user alone may send in
+    their mail client; never use a connector or shell to send after continuation.
+    """
+    return await service._invoke(
+        "propose_mail_draft", lambda cp, p: cp.propose_mail_draft(p, draft.model_dump()),
+        requires_input_execution=True,
+    )
+
+
+async def _op_request_input(
+    service: CiaoMcpService, question: str, fields: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Ask for information in the calling attended chat, not consent to an action.
+
+    question is nonempty printable text, trimmed, at most 512 characters.
+    fields is an array of 1–8 closed objects: each has id, label, kind and
+    required (boolean). Kinds are "single", "multi" and "text". Single and
+    multi also require choices, an array of 2–12 closed {id,label} objects.
+    Multi may additionally specify integer min and max: defaults are 1 for
+    required or 0 otherwise, and the number of choices; require
+    0 <= min <= max <= number of choices, and required implies min >= 1.
+    IDs are unique within their field or choice list and contain 1–128 ASCII
+    letters, digits, underscores or hyphens. Labels are nonempty trimmed
+    printable text of at most 256 characters. The complete JSON request must
+    be at most 32 KiB UTF-8. Other properties are refused.
+
+    Returns {status:"pending", action_id, revision} inside data, not an answer.
+    The user may later answer with choice IDs or short text (at most 2,000
+    characters); the answer arrives in a subsequent conversation turn. This
+    operation never authorizes a separate action.
+    """
+    return await service._invoke(
+        "request_input", lambda cp, p: cp.request_input(p, question, fields),
+        requires_input_execution=True,
+    )
+
+
+async def _op_request_provider_settings(
+    service: CiaoMcpService, destination: Literal["cli_mcp", "claude_hosted_connectors"]
+) -> dict[str, Any]:
+    """Ask the user to open provider settings; no sign-in is inferred.
+
+    Use claude_hosted_connectors only for Claude.ai account settings in a
+    Claude chat. Use cli_mcp for the current provider's CLI settings.
+    If ownership is unclear, ask the user whether the connector is hosted
+    or configured in the CLI first. No URL, command, or provider is accepted.
+    """
+    return await service._invoke(
+        "request_provider_settings", lambda cp, p: cp.request_provider_settings(p, destination)
+    )
+
+
 async def _op_chat_needs_action(
     service: CiaoMcpService, kind: str, params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -738,7 +855,8 @@ async def _op_chat_needs_action(
     them and refuses with a static reason.
     """
     return await service._invoke(
-        "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {})
+        "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {}),
+        requires_execution=True,
     )
 
 
@@ -1578,6 +1696,9 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_create", _WRITE, _op_chat_create.__doc__ or "", _op_chat_create),
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
+    Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input, cli_exposed=False),
+    Operation("propose_mail_draft", _READ, _op_propose_mail_draft.__doc__ or "", _op_propose_mail_draft, cli_exposed=False),
+    Operation("request_provider_settings", _READ, _op_request_provider_settings.__doc__ or "", _op_request_provider_settings, cli_exposed=False),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),
@@ -1696,6 +1817,15 @@ class CiaoMcpService:
             provider=chat.provider,
         )
         return self.agent_url, token
+
+    def attachment_for_chat(self, chat: Any, project: Any) -> Any:
+        from ciao.models import ManagedMcpAttachment
+
+        token, principal = self.registry.issue(
+            chat_id=chat.chat_id, project_id=chat.project_id,
+            workspace=project.workspace, provider=chat.provider, audience="mcp", fresh=True,
+        )
+        return ManagedMcpAttachment(self.mcp_url, principal.token_id, token, self.registry)
 
     def usage(self, *, limit: int | None = None) -> dict[str, Any]:
         """Aggregate per-tool call counts from the telemetry log.
@@ -1915,6 +2045,8 @@ class CiaoMcpService:
         operation: Callable[[CiaoControlPlane, AgentPrincipal], Any],
         *,
         mutating: bool = False,
+        requires_execution: bool = False,
+        requires_input_execution: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1925,6 +2057,14 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
+            if requires_input_execution and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is None or not self.registry.input_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
+            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is None or not self.registry.mutation_allowed(access.token):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is not verified.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             value = operation(self.control_plane, principal)

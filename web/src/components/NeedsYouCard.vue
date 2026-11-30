@@ -31,6 +31,7 @@ const dismissEl = ref<HTMLButtonElement | null>(null)
 
 /** A request is out: Not now or Continue is disabled until it answers. */
 const pending = ref(false)
+const bodyPending = ref(false)
 /** A retryable failure, in the user's words. */
 const errorMessage = ref('')
 /** The action changed under the request, so a newer state is on screen. */
@@ -88,7 +89,9 @@ async function continueChat(): Promise<void> {
   try {
     const result = await store.continueChatAction(props.chatId, props.action.id)
     if (disposed) return
-    if (result === 'conflict') notice.value = 'This card changed. The newer state is shown.'
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
+      ? 'The chat may be busy or this request changed. Check the current card before trying again.'
+      : 'This card changed. The newer state is shown.'
   } catch {
     if (disposed) return
     errorMessage.value = 'The chat could not be continued. Try again.'
@@ -136,18 +139,21 @@ onBeforeUnmount(() => {
       <component
         :is="body"
         v-if="body"
+        :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="action"
+        :disabled="pending"
+        @pending="(value: boolean) => (bodyPending = value)"
         @error="(m: string) => (errorMessage = m)"
         @notice="(m: string) => (notice = m)"
       />
 
       <div class="needs-you-card-actions">
         <button
-          v-if="action.state === 'done'"
+          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="continueChat"
         >{{ copy.primaryLabel }}</button>
         <button
@@ -155,9 +161,9 @@ onBeforeUnmount(() => {
           ref="dismissEl"
           type="button"
           class="needs-you-btn needs-you-btn--quiet"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>

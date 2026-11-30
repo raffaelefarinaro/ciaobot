@@ -10,6 +10,7 @@ import type { ChatAction, ChatActionKind, ChatActionState } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { hold } from './terminalFixtures'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
+import { useProjectStore } from '../stores/projects'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -58,7 +59,7 @@ export interface BodyOptions {
   /** Renders the body inside a 390px container. */
   narrow?: boolean
   /** Replaces the clipboard write: `ok` resolves, `fail` rejects and the legacy copy refuses too. */
-  clipboard?: 'ok' | 'fail'
+  clipboard?: 'ok' | 'fail' | 'capture'
   /** Stubs `window.open` with an inert tab, so a popup the body opens stays inside the fixture. */
   popup?: boolean
   routerRoutes?: RouteRecordRaw[]
@@ -68,8 +69,13 @@ function stubBrowser(options: BodyOptions): Array<() => void> {
   const restore: Array<() => void> = []
   if (options.clipboard) {
     const nav = navigator as Navigator & { clipboard?: unknown }
-    const writeText = options.clipboard === 'ok'
-      ? async () => {}
+    const writeText = options.clipboard !== 'fail'
+      ? async (text: string) => {
+          if (options.clipboard === 'capture') {
+            const output = document.querySelector<HTMLTextAreaElement>('[data-fixture-clipboard]')
+            if (output) output.value = text
+          }
+        }
       : async () => { throw new Error('Synthetic clipboard refusal') }
     Object.defineProperty(nav, 'clipboard', { configurable: true, value: { writeText } })
     restore.push(() => { Reflect.deleteProperty(nav, 'clipboard') })
@@ -116,7 +122,15 @@ export function renderBody(component: Component, props: Record<string, unknown>,
       onMounted(() => {
         restore = stubBrowser(options)
         try {
-          fixture.value = mountConnected(host.value!, { component: route, routerRoutes: options.routerRoutes })
+          fixture.value = mountConnected(host.value!, {
+            component: route, routerRoutes: options.routerRoutes,
+            seed: (pinia) => {
+              const action = props.action as ChatAction | undefined
+              if ((action?.kind === 'provider_settings' || action?.kind === 'mail_draft_handoff') && typeof props.chatId === 'string') {
+                useProjectStore(pinia).chatActions[props.chatId] = [action]
+              }
+            },
+          })
         } catch (cause) {
           failure.value = String(cause)
         }
@@ -127,6 +141,7 @@ export function renderBody(component: Component, props: Record<string, unknown>,
       })
       return () => h('div', { style: options.narrow ? 'max-width: 390px' : '' }, [
         h('div', { ref: host }),
+        options.clipboard === 'capture' ? h('label', ['Fixture clipboard', h('textarea', { 'data-fixture-clipboard': '', readonly: true })]) : null,
         notice.value ? h('p', { role: 'status' }, notice.value) : null,
         alert.value ? h('p', { role: 'alert' }, alert.value) : null,
         failure.value ? h('p', { role: 'alert' }, failure.value) : null,

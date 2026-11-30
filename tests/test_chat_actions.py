@@ -22,6 +22,36 @@ from ciao.chat_actions import ChatAction
 from types import MappingProxyType
 
 
+def test_mail_draft_contract_bounds_and_rejects_header_injection() -> None:
+    from ciao.chat_actions import validate_mail_draft
+
+    draft: dict[str, object] = {
+        "from_account": "sender@example.test", "to": ["person@example.test"],
+        "subject": "s" * 256, "body": "é" * 6000,
+        "attachments": ["f" * 255] * 10,
+    }
+    assert validate_mail_draft(draft).body == "é" * 6000
+    assert validate_mail_draft({**draft, "body": "a\r\nb"}).body == "a\nb"
+    mailbox = "a" * 64 + "@" + "b" * 63 + "." + "c" * 63 + "." + "d" * 61
+    assert len(mailbox) == 254
+    validate_mail_draft({**draft, "to": [mailbox]})
+    validate_mail_draft({**draft, "to": [f"person{i}@example.test" for i in range(20)]})
+    invalid = [
+        {"to": [mailbox + "d"]}, {"to": [f"person{i}@example.test" for i in range(21)]},
+        {"subject": "s" * 257}, {"body": "é" * 6001},
+        {"attachments": ["f" * 256]}, {"attachments": ["a"] * 11},
+        {"subject": "hello\r\nBcc: attacker@example.test"},
+        {"attachments": ["../secret.txt"]}, {"send": "private"},
+        {"url": "private"}, {"to": []}, {"to": ["a@example.test,b@example.test"]},
+        {"cc": None}, {"from_account": "a..b@example.test"},
+    ]
+    for change in invalid:
+        with pytest.raises(ChatActionError) as info:
+            validate_mail_draft({**draft, **change})
+        assert str(info.value) in get_args(ChatActionErrorReason)
+        assert "private" not in str(info.value)
+
+
 def _refusal(kind: str, raw: dict[str, object]) -> str:
     with pytest.raises(ChatActionError) as info:
         validate_params(kind, raw)

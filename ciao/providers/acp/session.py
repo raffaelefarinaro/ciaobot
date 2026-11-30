@@ -41,6 +41,7 @@ from ciao.models import (
     PermissionResolvedEvent,
     ResultEvent,
     LATE_WAKE_NOTICE,
+    ManagedMcpAttachment,
     ShellFinishedEvent,
     WakeNoticeEvent,
     StreamEvent,
@@ -176,6 +177,19 @@ class ModelNotConfirmed(Exception):
     """The adapter did not confirm the selected model before the prompt."""
 
 
+class ManagedMcpError(Exception):
+    """Fixed diagnostic for a failed managed MCP session attachment."""
+
+
+def _missing_session(exc: RequestError, session_id: str) -> bool:
+    """Only an explicitly identified missing session can trigger replacement."""
+    return (
+        exc.code == -32002
+        and isinstance(exc.data, Mapping)
+        and exc.data.get("uri") == session_id
+    )
+
+
 def _update_body(update: Mapping[str, Any]) -> dict[str, Any]:
     inner = update.get("update")
     if (
@@ -257,6 +271,7 @@ class AcpSession:
         journal_dir: Path,
         broker: PermissionBroker,
         session_meta: Mapping[str, Any] | None = None,
+        managed_mcp: ManagedMcpAttachment | None = None,
     ) -> tuple[AcpSession, bool]:
         """Returns ``(session, replaced)``. ``replaced`` when ``resume`` was given but a new session had to be created."""
         meta = dict(session_meta or {})
@@ -275,9 +290,19 @@ class AcpSession:
         # and a closed session must never keep receiving updates through this fallback.
         setattr(connection, "_pending_session", session)
         try:
-            session_id, replaced, options, replay = await session._establish(
-                cwd, resume, additional_dirs, meta
-            )
+            if managed_mcp is not None:
+                connection.register_secret(managed_mcp.bearer)
+                capabilities = connection.agent_capabilities.get("mcpCapabilities")
+                if not isinstance(capabilities, Mapping) or capabilities.get("http") is not True:
+                    raise ManagedMcpError("Managed MCP HTTP attachment is not supported.")
+            try:
+                session_id, replaced, options, replay = await session._establish(
+                    cwd, resume, additional_dirs, meta, managed_mcp
+                )
+            except Exception:
+                if managed_mcp is None:
+                    raise
+                raise ManagedMcpError("Managed MCP session attachment failed.") from None
         finally:
             setattr(connection, "_pending_session", None)
         session.session_id = session_id
@@ -297,12 +322,18 @@ class AcpSession:
         resume: str | None,
         additional_dirs: Sequence[str],
         meta: Mapping[str, Any],
+        managed_mcp: ManagedMcpAttachment | None,
     ) -> tuple[str, bool, list[dict[str, Any]], list[dict[str, Any]]]:
         arguments: dict[str, Any] = dict(meta)
+        if managed_mcp is not None:
+            arguments["mcp_servers"] = [{
+                "type": "http", "name": "ciaobot", "url": managed_mcp.url,
+                "headers": [{"name": "Authorization", "value": f"Bearer {managed_mcp.bearer}"}],
+            }]
         if self._cap_object("sessionCapabilities", "additionalDirectories"):
             arguments["additional_directories"] = [str(path) for path in additional_dirs]
         if resume and self._cap_flag("loadSession"):
-            response, replay = await self._try_load(cwd, resume, arguments)
+            response, replay = await self._try_load(cwd, resume, arguments, managed_mcp is not None)
             if response is not None:
                 return resume, False, _config_options(response), replay
         elif resume and self._cap_object("sessionCapabilities", "resume"):
@@ -310,7 +341,9 @@ class AcpSession:
                 response = await self._connection.conn.resume_session(
                     session_id=resume, cwd=str(cwd), **arguments
                 )
-            except RequestError:
+            except RequestError as exc:
+                if managed_mcp is not None and not _missing_session(exc, resume):
+                    raise
                 response = None
             if response is not None:
                 return resume, False, _config_options(response), []
@@ -325,13 +358,16 @@ class AcpSession:
         cwd: Path,
         resume: str,
         arguments: Mapping[str, Any],
+        managed: bool,
     ) -> tuple[Any, list[dict[str, Any]]]:
         self._replaying = True
         try:
             response = await self._connection.conn.load_session(
                 cwd=str(cwd), session_id=resume, **arguments
             )
-        except RequestError:
+        except RequestError as exc:
+            if managed and not _missing_session(exc, resume):
+                raise
             response = None
         finally:
             self._replaying = False

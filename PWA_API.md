@@ -73,6 +73,29 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/chats/{chat_id}/actions/{action_id}/start` | Start a needs-you card's work (`device_code` or `system_setting`). Body: a JSON object, usually `{}`, or empty. `{action}` with state `waiting` (the sign-in URL is in `params.url`) or `failed`. 400 `{"error":"invalid_body","action":null}` when the body is not an object; 400 `{"error": <reason>, "action": <payload>}` for any refusal such as `invalid_state`; 404 `{"error":"not found"}` for an unknown chat; 409 `{"error":"chat_action_conflict","actions":[...]}` for an unknown or stale action id. `command` cards take `{"step": "typed"}` after the PWA typed the command into the chat's terminal (state `working`), or `{"step": "ran"}` when the user says they ran it (state `done`); any other body is 400 `invalid_body`, and a step on a card that is not `open` or `working` is 400 `invalid_state`. The engine never writes to a terminal for this kind. Browser-only; an agent cannot start a card |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/dismiss` | "Not now" on a needs-you card. Removes the card, cancels any sign-in attempt, and remembers its key so later turns do not re-raise it. `{actions}` with the remaining list; 404 unknown chat; 409 `chat_action_conflict` for a stale id. Browser-only |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/continue` | Continue on a `done` needs-you card. Wakes the chat once (origin `chat_action`) and removes the card. `{actions, delivery}` with `delivery` one of `queued`, `deferred` or `started`; 400 `{"error":"invalid_state","action":...}` unless the card is `done`; 404 and 409 as above. Browser-only |
+| POST | `/api/chats/{chat_id}/actions/{action_id}/answer` | Submit a `request_input` answer. Requires a signed session and matching `Origin` header; an agent bearer alone is not sufficient. Body is a closed JSON object `{revision: string, answers: object}`, at most 32 KiB. Returns `{status:"submitted", action_id, revision}` without answer values. Answer content is delivered in the ordinary provider conversation and may appear in its user echo and chat history; it is not kept in action snapshots or receipts. 400 for an invalid body or answer; 403 for a missing or invalid Origin; 404 unknown chat; 409 stale, replaced or temporarily busy request; 413 body too large. Browser-only; an answer supplies information, not consent to another action. |
+
+For a scoped `provider_settings` action, the immutable action id is its revision.
+CLI `/start` accepts exactly `{"step":"authorize_launch"}`, requires a signed
+host-browser session, returns the unchanged action, and never launches a process.
+A non-host request gets 403 `not_on_host`; stale scope gets 409. Hosted settings
+never use `/start`. `/continue` on the open card atomically consumes it and
+requests a read-only connection check in the originating chat; it does not assert
+authentication succeeded. It starts directly rather than queuing or deferring;
+a busy chat or pending retry returns 409. A definite pre-admission failure keeps
+the card retryable; an ambiguous admission consumes it to prevent a duplicate.
+`/dismiss` cancels the pending request, not terminal
+input that has already been delivered.
+
+The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
+in the signed-in browser's normal action snapshot. Its MCP proposal requires an
+active attended execution window. Successful turn completion retains the scoped
+card after grant retirement; failed or stopped turns clear it. The browser edits locally and
+copies plain text with an attachment filename checklist; no file is copied and no
+provider draft is created. `/start` is refused. `/continue` consumes the open
+action once and starts a fixed unsent-status turn, without draft content; busy or
+stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
+edited text or sends mail.
 | POST | `/api/chats/{chat_id}/prompt` | Send a prompt to start a background turn in the chat. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |

@@ -18,3 +18,26 @@ export const FailedDismissal: Story = {
   parameters: { fixture: { routes: [refusedWrite('dismiss', 'synthetic_failure')] } }, render: () => renderBody(NeedsYouCard, props('open')),
   play: async ({ canvas, userEvent }) => { await userEvent.click(await canvas.findByRole('button', { name: 'Not now' })); expect(await canvas.findByRole('alert')).toHaveTextContent('This card could not be dismissed. Try again.') },
 }
+const questionProps = {
+  chatId: CHAT_ID,
+  action: { ...chatAction('open', 'request_input'), revision: 'synthetic-revision', input: {
+    question: 'Which route should I investigate?',
+    fields: [
+      { id: 'route', label: 'Route', kind: 'single' as const, required: true, choices: [{ id: 'north', label: 'North' }, { id: 'south', label: 'South' }] },
+      { id: 'notes', label: 'Notes', kind: 'text' as const, required: false },
+    ],
+  } },
+}
+export const Question: Story = {
+  render: () => renderBody(NeedsYouCard, questionProps, { narrow: true }),
+  play: async ({ canvas }) => { expect(await canvas.findByRole('button', { name: 'Submit answer' })).toBeEnabled() },
+}
+export const QuestionBusy: Story = {
+  parameters: { fixture: { routes: [pendingWrite('answer')] } },
+  render: () => renderBody(NeedsYouCard, questionProps),
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByLabelText('North'))
+    await userEvent.click(await canvas.findByRole('button', { name: 'Submit answer' }))
+    expect(await canvas.findByRole('button', { name: 'Submitting…' })).toBeDisabled()
+  },
+}
