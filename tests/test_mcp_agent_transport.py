@@ -175,7 +175,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     service, _ = _service(tmp_path)
     service.bind(plane)
     scope = dict(chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode")
-    token, _ = service.registry.issue(**scope, audience="mcp")
+    token, _ = service.registry.issue(**scope, audience="mcp", requires_execution=True)
     cli, _ = service.registry.issue(**scope)
     status, _ = await AgentDispatcher(service).dispatch(cli, "schedule_draft", {})
     assert status == 404
@@ -190,6 +190,9 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
                     assert "command" not in tool.inputSchema["properties"]
+                    denied = await session.call_tool("schedule_draft", {"title": "Before the turn"})
+                    assert denied.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
                     result = await session.call_tool("schedule_draft", {"title": "Proposal"})
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]

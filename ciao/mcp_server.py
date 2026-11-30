@@ -958,7 +958,8 @@ async def _op_schedule_draft(
     """
     fields = {key: value for key, value in locals().items() if key != "service" and value is not None}
     return await service._invoke(
-        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields), mutating=True
+        "schedule_draft", lambda cp, p: cp.schedule_draft(p, **fields),
+        mutating=True, managed_write=True,
     )
 
 
