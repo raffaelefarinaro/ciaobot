@@ -535,6 +535,8 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
                     assert service.registry.begin_execution(token, unattended=False, foreground_verified=False)
                     created = await session.call_tool("task_create", {"title": "Attended task"})
                     assert created.structuredContent["ok"] is True
+                    task = created.structuredContent["data"]
+                    assert task["href"] == f"/tasks/{task['id']}"
                     listed = await session.call_tool("task_list", {})
                     assert "Attended task" in json.dumps(listed.structuredContent)
                     blocked = await session.call_tool("memory_update", {"region": "memory", "action": "add", "entry": "no"})

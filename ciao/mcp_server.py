@@ -1273,6 +1273,8 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
                           project_id: str | None = None, due: str | None = None) -> dict[str, Any]:
     """File a task in this workspace.
 
+    Show the returned `href` as a link to the task editor over the current chat.
+
     Args:
         title: 1-200 characters after trimming.
         body: Markdown description, links and acceptance criteria.
@@ -1281,7 +1283,7 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
             project. A project in another workspace is refused.
         due: Calendar date `YYYY-MM-DD`, or omit for no due date.
     """
-    return await service._invoke(
+    result = await service._invoke(
         "task_create",
         lambda cp, p: cp.task_create(
             p, title=title, body=body, project_id=project_id, due=due
@@ -1289,6 +1291,10 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
         mutating=True,
         managed_write=True,
     )
+    if result.get("ok") and _SURFACE_VAR.get() == "mcp":
+        task = result["data"]
+        task["href"] = f"/tasks/{task['id']}"
+    return result
 
 
 async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revision: str,
