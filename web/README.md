@@ -57,12 +57,20 @@ pin request cannot close a newer file preview.
 
 Completed final assistant bubbles also link an untouched mention (a filename or relative path the reply names that no tool touched) only after `POST /api/chats/{chat_id}/file-paths/resolve` confirms it (`composables/useFileMentions.ts`). The lookup is browser-only and bounded per generation: 100 examined message revisions, 262,144 content characters, 200 candidates and 20 requests, in batches of 50 items or 32 KiB. It covers only the history already loaded, and it never searches by basename. A missing, ambiguous, failed or over-budget mention stays plain, with no toast. Discovery pauses while streaming. A context change clears the confirmed links at once; a finished turn, a reopened chat or `invalidate()` starts a new generation and keeps the links until its answer arrives. Only vault-relative or in-vault absolute spellings link; an install-relative spelling stays plain. Explicit Markdown links, tool-touched paths and the viewer policy are unchanged.
 
+Saved `/schedules/<id>` links opened from a conversation show the ordinary
+automation detail and editor in an overlay, without changing the chat route,
+composer or scroll. Back and Close ask before discarding a dirty card; Escape
+first dismisses the active picker or card. A conflict keeps the draft and
+requires a fresh edit against the updated row. A direct visit or modified
+click opens the regular Automations route. Viewing a link does not run or write
+the automation. One-off timing can be edited in the same When card.
+
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
 file viewer loads on first open and stays mounted afterward so dialog focus
 restoration and edit state keep their normal lifecycle. The item peek host
 (`ItemPeekHost.vue`, which mounts `TaskWorkspaceSurface.vue` in its overlay
-mode) loads the same way, on the first task link opened over a chat; Back
+mode, or `SchedulePanel.vue` for a saved automation) loads the same way, on the first item link opened over a chat; Back
 closes it through `useOverlayBackEntry`. Home does
 not fetch
 these optional modules. The chat rise starts when the real main chat panel
