@@ -1114,6 +1114,77 @@ The adapter must advertise ACP HTTP MCP support and discover the scoped
 `ciaobot` server within ten seconds; failure stops the turn without a CLI
 fallback. Do not point this experiment at a live workspace.
 
+#### Managed-MCP provider evidence helper (#3822)
+
+`scripts/managed-mcp-acceptance.py` supervises a packaged candidate and
+summarizes observations; it is **not** an automated provider acceptance run.
+Use a package with `bin/ciao`, `bin/python3.12`, and `provenance.json` whose
+`source.commit` is the full candidate SHA. Choose a currently unused loopback
+port and a **nonexistent direct child** of Python's system temporary directory.
+For example, set `ROOT` to such a path, `ENGINE` to the package, and `SHA` to
+its full commit, then run:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py start --root "$ROOT" --engine "$ENGINE" \
+  --port 18543 --lifetime 1800 --candidate-sha "$SHA"
+python3 scripts/managed-mcp-acceptance.py stop --root "$ROOT"
+```
+
+The start command prints the loopback URL and private scratch sign-in file.
+The macOS supervisor reserves the loopback listener and passes it to the engine;
+signed evidence readback goes through its private Unix socket while it retains
+that listener. The engine is a new session/process-group leader. On stop, expiry
+or engine exit, the supervisor terminates and verifies that group before
+writing `stopped`; a cleanup failure leaves that marker absent. Do not use
+this harness for terminal sessions, installers, or other children that create
+their own session: they can escape the group and are not covered by that
+verification. Abrupt supervisor death cannot guarantee cleanup. A printed URL
+is not a durable identity: after the supervisor stops the port can be reused,
+so do not submit the scratch password to an old browser tab. Stop it when
+finished or let the bounded lifetime expire. For real Claude or Codex login, explicitly opt in with
+`--use-current-provider-account`; this gives those provider children the
+current account's home, not a copied credential. Provider executable directories
+may be added with repeated `--provider-path /absolute/directory`. The option
+does not configure OpenCode login. Do not copy login secrets, prompts, canaries,
+private paths or raw telemetry into receipts or screenshots. Inspect and remove
+only the verified scratch root after the child has stopped.
+
+Use the signed-in browser to create synthetic chats and perform the intended
+interactions manually; never auto-approve consequential actions. While the
+supervisor is active, take a private checkpoint of an open request-input action:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py checkpoint --root "$ROOT" \
+  --provider claude --chat "$CHAT" --action-id "$ACTION" \
+  --starting-turns 1 --output question-checkpoint.json
+python3 scripts/managed-mcp-acceptance.py evidence --root "$ROOT" \
+  --provider claude --chat "$CHAT" --operation request_input --outcome answer \
+  --expected-turns 2 --checkpoint question-checkpoint.json --output receipt.json
+```
+
+For reload comparison, omit `--action-id` when taking a checkpoint, then use
+`--operation chat_reload --outcome none` and the appropriate expected turn count
+in `evidence`. A nonempty session ID is kept only in the private checkpoint;
+the receipt reports equality, difference, or null if unavailable. Equality is
+only signed chat readback, not proof the provider resumed or that reload took
+effect. Checkpoints and receipts are new filenames within the scratch root.
+Evidence exits 2 for blocked and 1 for a detected CLI dispatch; it never emits
+an acceptance pass. A question disappearing and a turn count changing do not
+distinguish answer from dismissal or prove exactly one continuation.
+
+Independent real-provider evidence is still required for Claude, Codex and
+OpenCode on the same candidate: first-turn recall, reversible task creation
+with unique state readback, concurrent same-cwd chat attribution, native
+resume/reload, file panel, unattended loop/read and write denial, reload timing,
+Care and task-report handoff, approval denial and one-time allow, and actual
+provider form answer/dismiss plus native questions. Capture redacted browser
+and provider-event evidence and correlate token issuance, chat, turn, action
+revision, engine invocation and persisted state. Confirm adapter versions,
+authentication, latency and any Codex native-subagent dependency separately.
+This helper cannot establish those correlations, approval or effect readback;
+missing evidence, unavailable providers and quota/timeouts remain blocked.
+Deterministic tests do not replace these runs or the platform and full-suite gates.
+
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, and inactive
 `schedule_draft` proposals. Existing plan, workspace and runtime guards still
