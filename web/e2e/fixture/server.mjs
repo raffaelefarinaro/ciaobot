@@ -1148,7 +1148,14 @@ const server = http.createServer(async (req, res) => {
     const state = sessionOf(req)
     if (pathname === '/__fixture__/streams') {
       const body = await readBody(req)
+      const previous = state.activeStreams
       state.activeStreams = Array.isArray(body.chat_ids) ? body.chat_ids : []
+      for (const chatId of previous.filter(id => !state.activeStreams.includes(id))) {
+        for (const socket of state.sockets) socket.send({ type: 'chat_streaming_done', chat_id: chatId, project_id: '' })
+      }
+      for (const chatId of state.activeStreams.filter(id => !previous.includes(id))) {
+        for (const socket of state.sockets) socket.send({ type: 'chat_streaming_started', chat_id: chatId, project_id: '' })
+      }
       return sendJson(res, { ok: true, active_streams: state.activeStreams })
     }
     if (pathname === '/__fixture__/shells') {
