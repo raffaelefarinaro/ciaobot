@@ -99,6 +99,49 @@ test('the Attach menu is the keyboard path and asks the app for its panel', asyn
   expect(await page.evaluate(() => (window as unknown as { __nativeDropCalls: unknown[] }).__nativeDropCalls)).toEqual([{ op: 'pick' }])
 })
 
+test('Home uses the chat Attach menu and stages native paths without uploading until Send', async ({ page }) => {
+  await installNativeBridge(page)
+  await page.setViewportSize({ width: 390, height: 720 })
+  const imports: unknown[] = []
+  await page.route('**/api/desktop-drop', route => {
+    imports.push(route.request().postDataJSON())
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', sensitive: true }] }),
+    })
+  })
+  await boot(page, '/', '#home-intake-prompt')
+
+  const composer = page.getByRole('form', { name: 'Start a new chat' })
+  await expect(composer.getByRole('button', { name: 'Attach', exact: true })).toHaveCount(1)
+  const attach = composer.getByRole('button', { name: 'Attach', exact: true })
+  const box = await attach.boundingBox()
+  expect(box?.height).toBeGreaterThanOrEqual(44)
+  expect(box?.width).toBeGreaterThanOrEqual(44)
+  await attach.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menuitem', { name: /Attach a copy/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /Use in place/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(attach).toBeFocused()
+
+  await attach.click()
+  await page.getByRole('menuitem', { name: /Use in place/ }).click()
+  await expect(composer.locator('.file-chip-tag')).toHaveText('in place')
+  expect(imports).toEqual([])
+  await composer.getByRole('button', { name: 'Remove Q3 data/' }).click()
+  await expect(composer.locator('.file-chip-tag')).toHaveCount(0)
+
+  await attach.click()
+  await page.getByRole('menuitem', { name: /Use in place/ }).click()
+  await page.locator('#home-intake-prompt').fill('Review this folder')
+  await composer.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(page.locator('.chat-panel').locator(COMPOSER)).toHaveValue('Review this folder')
+  await expect(page.locator('.chat-panel .file-chip-tag')).toHaveText('in place')
+  expect(imports).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
+})
+
 test('the Attach menu closes on Escape and keeps focus on the paperclip', async ({ page }) => {
   await installNativeBridge(page)
   await boot(page, CHAT_PATH, COMPOSER)

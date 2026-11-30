@@ -9,6 +9,7 @@
         <button
           type="button"
           class="composer-attach-btn"
+          :disabled="disabled"
           aria-label="Attach"
           title="Attach a copy, or use a file or folder in place"
         >
@@ -46,6 +47,7 @@
       v-else
       type="button"
       class="composer-attach-btn"
+      :disabled="disabled"
       aria-label="Attach files"
       title="Attach files"
       @click="emit('copy')"
@@ -67,6 +69,7 @@ import {
 withDefaults(defineProps<{
   /** The Mac app on its own engine: both the copy and the path are possible. */
   inPlaceAvailable?: boolean
+  disabled?: boolean
 }>(), { inPlaceAvailable: false })
 
 const emit = defineEmits<{ copy: []; 'in-place': [] }>()
@@ -92,6 +95,7 @@ const emit = defineEmits<{ copy: []; 'in-place': [] }>()
   color: inherit;
   cursor: pointer;
 }
+.composer-attach-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* The parent's .image-btn ring covers the whole trigger; the button inside
    adds none of its own, so focus is one ring rather than two. */

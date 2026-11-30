@@ -3,6 +3,7 @@ import {
   importDesktopDrop,
   isImageUpload,
   postFormWithProgress,
+  sensitiveAttachmentNotice,
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
@@ -10,7 +11,7 @@ import {
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
-import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropHost, type DropZone } from '../lib/nativeDrop'
+import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropHost, type DropZone, type NativeDropGrant } from '../lib/nativeDrop'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -60,6 +61,12 @@ export interface ChatComposerOptions {
   postForm?: FormPoster
   /** Injected for tests; defaults to the page's own window. */
   hostWindow?: Parameters<typeof dropHost>[0]
+  /** Home has no chat yet. Keep the same input and picker behavior, but hold
+   * the inputs until the first send has a chat to attach them to. */
+  deferAttachments?: {
+    files: (files: File[]) => void
+    native: (grant: NativeDropGrant, mode: 'import' | 'in_place') => void
+  }
 }
 
 export type NativeFileDropDetail = {
@@ -83,6 +90,7 @@ export interface ChatComposer {
   /** The keyboard path to "Use in place": the app's panel for files and folders. */
   pickInPlace(): Promise<void>
   autoResize(): void
+  trackUpload<T>(label: string, total: number, run: (onProgress: UploadProgressHandler) => Promise<T>): Promise<T>
   /** ArrowUp/ArrowDown recall of this session's sent prompts. Returns true
    *  when the key was consumed. */
   handlePromptHistoryKey(e: KeyboardEvent): boolean
@@ -299,6 +307,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   }
 
   async function attachFiles(files: File[]): Promise<void> {
+    if (options.deferAttachments) {
+      options.deferAttachments.files(files)
+      return
+    }
     const id = chatId()
     const images = files.filter(isImageUpload)
     const documents = files.filter(f => !isImageUpload(f))
@@ -320,7 +332,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     const items = Array.from(e.clipboardData?.items || []).filter(i => i.type.startsWith('image/'))
     if (!items.length) return
     e.preventDefault()
-    await attachImages(chatId(), items.map(i => i.getAsFile()).filter(Boolean) as File[])
+    await attachFiles(items.map(i => i.getAsFile()).filter((file): file is File => file !== null))
   }
 
   /** Drop an image and its `[Image N]` from the prompt; later images move up
@@ -343,6 +355,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       )
       return
     }
+    if (options.deferAttachments) {
+      options.deferAttachments.native({ grantId: detail.grantId, names: detail.names || [] }, 'import')
+      return
+    }
     const id = chatId()
     try {
       // Total 0: no bytes leave the browser, so the bar reads "Processing" at once.
@@ -363,24 +379,23 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
    *  the engine checks them and returns opaque refs; nothing is copied. */
   async function useInPlace(op: 'grant' | 'pick'): Promise<void> {
     const id = chatId()
+    const workspace = toValue(options.workspace)
     try {
       const grant = await requestNativeDropGrant(op, hostWindow)
       if (!grant) {
         if (op === 'grant') throw new Error('The app did not see the dropped files. Drop them again.')
         return
       }
+      if (options.deferAttachments) {
+        if (workspace === toValue(options.workspace)) options.deferAttachments.native(grant, 'in_place')
+        return
+      }
       const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
         () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch, 'in_place'))
       for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error)
       store.addPendingFiles(id, result.files)
-      const sensitive = result.files.filter(f => f.sensitive).map(f => f.name)
-      if (sensitive.length) {
-        store.pushToast({
-          chat_id: '',
-          title: sensitive.length === 1 ? `${sensitive[0]} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
-          body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
-        })
-      }
+      const notice = sensitiveAttachmentNotice(result.files)
+      if (notice) store.pushToast(notice)
     } catch (error) {
       store.pushErrorToast('Could not use the file in place', errorText(error))
     }
@@ -457,6 +472,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     hoverZone,
     pickInPlace,
     autoResize,
+    trackUpload,
     handlePromptHistoryKey,
     insertTextAtCursor,
     handleFileSelect,

@@ -788,6 +788,11 @@ heading bars and project indentation as the loaded sidebar.
   the credentials-folder warning still does. Reading an outside path still
   follows the chat's permission mode; use the specific secrets-folder notice
   for known credential folders.
+  Home and chat render the same composer surface, attachment menu, file chips
+  and drop zones. Home adds the project selector and holds files and native
+  grants until the first Send has a chat to attach them to. If an attachment
+  fails or a path is flagged for credential review, Home opens the chat with
+  the text still unsent.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
   work rather than timing it: `knownPathRulesBuildCount()` says how often the

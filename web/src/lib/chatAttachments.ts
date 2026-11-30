@@ -53,6 +53,16 @@ export interface AttachedFile {
   sensitive?: boolean
 }
 
+export function sensitiveAttachmentNotice(files: AttachedFile[]): { chat_id: string; title: string; body: string } | undefined {
+  const sensitive = files.filter(file => file.sensitive)
+  if (!sensitive.length) return
+  return {
+    chat_id: '',
+    title: sensitive.length === 1 ? `${sensitive[0].name} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
+    body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
+  }
+}
+
 /** An engine-validated absolute path that quotes safely, or undefined. */
 function inPlacePath(value: unknown): string | undefined {
   return typeof value === 'string' && value.startsWith('/') && !/[\x00-\x1f\x7f\x85\u2028\u2029`]/.test(value)

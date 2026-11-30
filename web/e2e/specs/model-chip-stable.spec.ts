@@ -17,7 +17,7 @@ async function checkChip(page: Page, chip: Locator) {
   await expect(chip).toContainText('Synthetic Model')
   // The model part is on screen, not only in the DOM, at every width; a phone
   // shows the model alone (the provider is in the name), never "Provider ·".
-  const modelPart = chip.locator('.home-intake-chip-label, .composer-chip-label').first()
+  const modelPart = chip.locator('.composer-chip-label').first()
   await expect(modelPart).toBeVisible()
   await expect(modelPart).toHaveText('Synthetic Model')
   // A long name may ellipsise on a phone, but at least ~8 characters show.

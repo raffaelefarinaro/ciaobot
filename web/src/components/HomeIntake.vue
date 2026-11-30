@@ -19,47 +19,66 @@
       @highlight="slash.highlight.value = $event"
     />
 
-    <form
+    <ComposerSurface
+      as="form"
       class="home-intake-form"
-      :class="{ 'home-intake-form--drag': dragOver }"
       aria-label="Start a new chat"
       @submit.prevent="onSubmit"
-      @dragover.prevent="dragOver = true"
-      @dragleave.self="dragOver = false"
+      @dragover.prevent="onDragOver"
+      @dragleave.self="composer.handleNativeFileDragLeave"
       @drop.prevent="onDrop"
     >
+      <ComposerDropOverlay
+        v-if="dragOver"
+        ref="dropOverlay"
+        :host="composer.dropHost"
+        :hover="hoverZone"
+      />
       <!-- Staged attachments. Nothing is uploaded until the chat exists:
            uploads belong to a chat, so they go out right after it is created
            and ride the first message. -->
-      <ul v-if="staged.length" class="home-intake-attachments" aria-label="Attachments">
-        <li v-for="item in staged" :key="item.id" class="home-intake-attachment">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path v-if="item.image" d="M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5" />
-            <path v-else d="M6 3h9l3 3v15H6z" />
-          </svg>
-          <span class="home-intake-attachment-name" :title="item.name">{{ item.name }}</span>
-          <button type="button" class="home-intake-attachment-remove" :aria-label="`Remove ${item.name}`" @click="removeStaged(item.id)">×</button>
-        </li>
-      </ul>
+      <ComposerUploadProgress :uploads="uploads" />
+      <div v-if="staged.length" class="pending-attachments" role="group" aria-label="Attachments">
+        <ComposerImageChip
+          v-for="(item, index) in stagedImages"
+          :key="item.id"
+          class="home-intake-attachment"
+          :source="item.file"
+          :label="`Image ${index + 1}`"
+          :title="item.name"
+          :removing-disabled="starting"
+          @remove="removeStaged(item.id)"
+        />
+        <ComposerAttachmentChip
+          v-for="item in staged.filter(item => !item.image)"
+          :key="item.id"
+          class="home-intake-attachment"
+          :name="item.name"
+          :in-place="item.mode === 'in_place'"
+          :removing-disabled="starting"
+          @remove="removeStaged(item.id)"
+        />
+      </div>
       <label class="sr-only" for="home-intake-prompt">Ask Ciao to do something</label>
       <textarea
         id="home-intake-prompt"
         ref="promptEl"
         v-model="prompt"
-        rows="3"
+        class="chat-input"
+        rows="1"
         autocomplete="off"
         placeholder="Describe a task or ask a question"
         :disabled="starting"
         @click="slash.refresh()"
         @input="slash.refresh()"
         @keydown="onPromptKeydown"
-        @paste="onPaste"
+        @paste="composer.handlePaste"
       ></textarea>
 
-      <div class="home-intake-bottom">
+      <div class="composer-bar" role="group" aria-label="Message composer">
         <button
           type="button"
-          class="home-intake-chip home-intake-project"
+          class="composer-chip home-intake-project"
           :disabled="!hasProjects"
           :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
           aria-haspopup="dialog"
@@ -68,7 +87,7 @@
           <svg class="home-intake-chip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3.5 7.5h6l2-2h9v13h-17z" />
           </svg>
-          <span class="home-intake-chip-label">{{ defaultProjectLabel }}</span>
+          <span class="composer-chip-label">{{ defaultProjectLabel }}</span>
           <CodeMark :repo="defaultProject?.repo" />
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m7 9 5 5 5-5" />
@@ -77,26 +96,25 @@
 
         <!-- The model the next chat starts on. Unset means the workspace
              default, which the server resolves; a pick rides the create call. -->
-        <div ref="modelRegion" class="home-intake-model">
+        <div ref="modelRegion" class="composer-model">
           <button
             ref="modelTrigger"
             type="button"
-            class="home-intake-chip home-intake-model-trigger"
-            :class="{ 'home-intake-model-trigger--named': !!modelView.modelLabel }"
+            class="composer-chip home-intake-model-trigger"
+            :class="{ 'composer-chip--named': !!modelView.modelLabel }"
             :title="modelLabel"
             :aria-label="`Model for the new chat — ${modelLabel}`"
             aria-haspopup="listbox"
             :aria-expanded="showModelPicker"
             @click="toggleModelPicker"
           >
-            <span class="home-intake-model-dot" aria-hidden="true" />
-            <!-- The provider never ellipsises; only the model part does. -->
-            <span v-if="modelView.providerLabel" class="home-intake-chip-provider">{{ modelView.providerLabel }}</span>
+            <span class="composer-model-dot" aria-hidden="true" />
+            <span v-if="modelView.providerLabel" class="composer-chip-provider">{{ modelView.providerLabel }}</span>
             <template v-if="modelView.modelLabel">
-              <span class="home-intake-chip-sep"> · </span>
-              <span class="home-intake-chip-label">{{ modelView.modelLabel }}</span>
+              <span class="composer-chip-sep"> · </span>
+              <span class="composer-chip-label">{{ modelView.modelLabel }}</span>
             </template>
-            <span v-if="!modelView.providerLabel" class="home-intake-chip-label">Loading model…</span>
+            <span v-if="!modelView.providerLabel" class="composer-chip-label">Loading model…</span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m7 9 5 5 5-5" />
             </svg>
@@ -109,27 +127,30 @@
             :active-models="modelView.activeModel ? [modelView.activeModel] : []"
             :sections="modelSections"
             placeholder="Model"
-            placement="bottom-start"
+            placement="top-start"
             v-on="{ select: modelSelectionHandler(tasks.modelTransition), close: modelCloseHandler(tasks.modelTransition) }"
           />
         </div>
 
-        <input ref="fileInput" type="file" multiple hidden @change="onFileInput" />
-        <button type="button" class="home-intake-icon-btn" title="Attach files" aria-label="Attach files" @click="fileInput?.click()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 12 5-5a3 3 0 0 1 4 4l-7 7a5 5 0 0 1-7-7l7-7" /></svg>
-        </button>
-        <span class="home-intake-spacer" />
-        <span v-if="prompt.trim()" class="home-intake-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
+        <input ref="fileInput" class="composer-attach-input" type="file" multiple hidden @change="composer.handleFileSelect" />
+        <ComposerAttachButton
+          :in-place-available="composer.dropHost === 'native'"
+          :disabled="starting"
+          @copy="fileInput?.click()"
+          @in-place="composer.pickInPlace"
+        />
+        <span class="composer-spacer" aria-hidden="true" />
+        <span v-if="prompt.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
         <!-- The accessible name is the title's wording: "Send" with a prompt,
              "New chat" without one (it opens an empty chat in the project the
              chip names). -->
         <button
           type="submit"
-          class="home-intake-new"
+          class="send-btn"
           :disabled="starting || !hasProjects"
-          :aria-label="starting ? 'Opening…' : prompt.trim() ? 'Send' : 'New chat'"
-          :aria-keyshortcuts="prompt.trim() ? sendKeyshortcuts : undefined"
-          :title="prompt.trim() ? `Send (${sendChord})` : 'New chat'"
+          :aria-label="starting ? 'Opening…' : hasDraft ? 'Send' : 'New chat'"
+          :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
+          :title="hasDraft ? `Send (${sendChord})` : 'New chat'"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -138,7 +159,7 @@
           </svg>
         </button>
       </div>
-    </form>
+    </ComposerSurface>
     <template v-if="modelRequested">
       <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
         <button type="button" class="btn-small" aria-label="Retry workspace list for new chat models" @click="store.fetchWorkspaces()">Retry</button>
@@ -165,20 +186,35 @@ import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
-import { importDesktopDrop, isImageUpload, uploadChatAttachments } from '../lib/chatAttachments'
+import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments } from '../lib/chatAttachments'
+import { writeChatDraft } from '../lib/chatDrafts'
+import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
+import { useChatComposer } from '../composables/useChatComposer'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
 import SlashCommandPicker from './SlashCommandPicker.vue'
-
+import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
+import ComposerAttachButton from './ComposerAttachButton.vue'
+import ComposerDropOverlay from './ComposerDropOverlay.vue'
+import ComposerImageChip from './ComposerImageChip.vue'
+import ComposerSurface from './ComposerSurface.vue'
+import ComposerUploadProgress from './ComposerUploadProgress.vue'
 
 const store = useProjectStore()
-const prompt = ref('')
-const promptEl = ref<HTMLTextAreaElement | undefined>()
+const composer = useChatComposer({
+  draftChatId: null,
+  chatId: '',
+  workspace: () => store.activeWorkspace,
+  store,
+  deferAttachments: { files: stageFiles, native: stageNative },
+})
+const { draft: prompt, input: promptEl, dragOver, hoverZone, uploads } = composer
 const slash = useSlashCommands({ draft: prompt, input: promptEl })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
 const starting = ref(false)
+let mounted = true
 const preferredProjectId = ref('')
 const draftsByWorkspace = new Map<string, string>()
 const hasProjects = computed(() => store.projects.some(
@@ -334,15 +370,28 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-type StagedItem = { id: number; name: string; image: boolean; file?: File; grantId?: string }
+type StagedItem = { id: number; name: string } & (
+  | { file: File; image: boolean; grantId?: never; mode?: never }
+  | { grantId: string; mode: 'import' | 'in_place'; file?: never; image: false }
+)
 const staged = ref<StagedItem[]>([])
+const stagedImages = computed(() => staged.value.flatMap(item => item.image && item.file
+  ? [{ id: item.id, name: item.name, file: item.file }]
+  : []))
+const stagedByWorkspace = new Map<string, StagedItem[]>()
+watch(() => store.activeWorkspace, (next, previous) => {
+  if (previous) stagedByWorkspace.set(previous, staged.value)
+  staged.value = stagedByWorkspace.get(next) ?? []
+}, { flush: 'sync' })
+const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value)
 onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
-const dragOver = ref(false)
+const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 let stagedSeq = 0
 
 function stageFiles(files: File[]): void {
+  if (starting.value) return
   for (const file of files) {
     staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
@@ -352,54 +401,27 @@ function removeStaged(id: number): void {
   staged.value = staged.value.filter(item => item.id !== id)
 }
 
-function onDrop(e: DragEvent): void {
-  dragOver.value = false
-  const files: File[] = []
-  let folder = false
-  for (const item of Array.from(e.dataTransfer?.items || [])) {
-    if (item.kind !== 'file') continue
-    const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.()
-    if (entry?.isDirectory) { folder = true; continue }
-    const file = item.getAsFile()
-    if (file) files.push(file)
-  }
-  if (!files.length && e.dataTransfer?.files?.length) files.push(...Array.from(e.dataTransfer.files))
-  if (folder) store.pushErrorToast('Could not attach folder', 'Drop individual files instead.')
-  stageFiles(files)
+function onDragOver(event: DragEvent): void {
+  if (starting.value || !dragHasFiles(event.dataTransfer?.types)) return
+  dragOver.value = true
+  hoverZone.value = dropOverlay.value?.zoneAt(event) ?? null
 }
 
-function onPaste(e: ClipboardEvent): void {
-  const images = Array.from(e.clipboardData?.items || [])
-    .filter(item => item.type.startsWith('image/'))
-    .map(item => item.getAsFile())
-    .filter((file): file is File => Boolean(file))
-  if (!images.length) return
-  e.preventDefault()
-  stageFiles(images)
-}
-
-function onFileInput(e: Event): void {
-  const input = e.target as HTMLInputElement
-  stageFiles(Array.from(input.files || []))
-  input.value = ''
+function onDrop(event: DragEvent): void {
+  if (starting.value) return
+  void composer.handleDrop(event, dropOverlay.value?.zoneAt(event))
 }
 
 // The desktop app delivers Finder drops as a short-lived grant (5 minutes)
 // rather than a DOM drop; hold it and import it once the chat exists.
-function onNativeDragEnter(): void { dragOver.value = true }
-function onNativeDragLeave(): void { dragOver.value = false }
-function onNativeDrop(event: Event): void {
-  dragOver.value = false
-  const detail = (event as CustomEvent<{ grantId?: string; names?: string[]; error?: string }>).detail || {}
-  if (detail.error || !detail.grantId) {
-    store.pushErrorToast('Could not attach file', detail.error || 'The native file-drop grant was missing.')
-    return
-  }
+function stageNative(grant: NativeDropGrant, mode: 'import' | 'in_place'): void {
+  if (starting.value) return
   staged.value.push({
     id: ++stagedSeq,
-    name: (detail.names || []).join(', ') || 'Dropped files',
+    name: grant.names.join(', ') || 'Dropped files',
     image: false,
-    grantId: detail.grantId,
+    grantId: grant.grantId,
+    mode,
   })
 }
 onMounted(() => {
@@ -407,9 +429,10 @@ onMounted(() => {
   // catalog knows, so read it now: the chip then reads the same open or
   // closed instead of growing on the first open.
   if (tasks.modelWorkspaceEligible && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
-  window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
-  window.addEventListener('ciao:native-file-drop', onNativeDrop)
+  composer.autoResize()
+  window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
+  window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
+  window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
   const params = new URLSearchParams(window.location.search)
   const id = params.get('shared')
   if (id) {
@@ -461,46 +484,69 @@ async function discardSharedContent(): Promise<void> {
   clearShareQuery()
 }
 onBeforeUnmount(() => {
-  window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
-  window.removeEventListener('ciao:native-file-drop', onNativeDrop)
+  mounted = false
+  window.removeEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
+  window.removeEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
+  window.removeEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
 })
 
 /** Upload staged items into the new chat's pending attachments. */
-async function attachStaged(chatId: string, projectId: string, items: StagedItem[]): Promise<void> {
-  const images = items.filter(item => item.file && item.image).map(item => item.file as File)
-  const files = items.filter(item => item.file && !item.image).map(item => item.file as File)
-  const grants = items.filter(item => item.grantId)
+async function attachStaged(chatId: string, projectId: string, items: StagedItem[]): Promise<boolean> {
+  const images = items.flatMap(item => item.file && item.image ? [item.file] : [])
+  const files = items.flatMap(item => item.file && !item.image ? [item.file] : [])
+  const grants = items.flatMap(item => item.grantId ? [item] : [])
+  let ok = true
+  const trackFiles = <T,>(batch: File[], run: Parameters<typeof composer.trackUpload<T>>[2]) => {
+    const label = batch.length === 1 ? batch[0].name : `${batch.length} files`
+    return composer.trackUpload(label, batch.reduce((total, file) => total + file.size, 0), run)
+  }
   const report = (failures: { filename: string; error: string }[]) => {
+    if (failures.length) ok = false
     for (const failure of failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
   }
   if (images.length) {
     try {
-      await store.uploadImages(chatId, images)
+      const filesBefore = store.pendingFilesFor(chatId).length
+      const refs = await trackFiles(images, onProgress => store.uploadImages(chatId, images, onProgress))
+      const convertedToFiles = store.pendingFilesFor(chatId).length - filesBefore
+      if (refs.length + convertedToFiles !== images.length) {
+        ok = false
+        store.pushErrorToast('Could not attach images', 'Some images did not finish uploading. Attach them again in the chat.')
+      }
     } catch (error) {
+      ok = false
       store.pushErrorToast('Could not attach images', error instanceof Error ? error.message : String(error))
     }
   }
   if (files.length) {
     try {
-      const result = await uploadChatAttachments(chatId, files)
+      const result = await trackFiles(files, onProgress => uploadChatAttachments(chatId, files, onProgress))
       report(result.failures)
       store.addPendingFiles(chatId, result.files)
     } catch (error) {
+      ok = false
       store.pushErrorToast('Could not attach files', error instanceof Error ? error.message : String(error))
     }
   }
   for (const grant of grants) {
     try {
-      const result = await importDesktopDrop(grant.grantId as string, { chatId, projectId })
+      const result = await composer.trackUpload(grant.name, 0,
+        () => importDesktopDrop(grant.grantId, { chatId, projectId }, undefined, grant.mode))
       report(result.failures)
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(chatId, result.files)
       store.addPendingImageRefs(chatId, result.imageRefs)
+      const notice = sensitiveAttachmentNotice(result.files)
+      if (notice) {
+        ok = false
+        store.pushToast(notice)
+      }
     } catch (error) {
+      ok = false
       store.pushErrorToast(`Could not attach ${grant.name}`, `${error instanceof Error ? error.message : String(error)} Drop the files again if this was more than five minutes ago.`)
     }
   }
+  return ok
 }
 
 function onSubmit(): void {
@@ -549,6 +595,9 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   if (starting.value || !hasProjects.value) return
   const message = options.rememberOnly ? '' : prompt.value.trim()
   const workspace = options.workspace || store.activeWorkspace
+  const items = staged.value.slice()
+  const runtime = selectedModel.value ?? undefined
+  const stillHere = () => mounted && store.activeWorkspace === workspace
   starting.value = true
   try {
     // The chip already names where this chat goes, so sending uses it
@@ -560,32 +609,36 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         projectId: options.projectId || defaultProject.value?.project_id,
       })
       : defaultProject.value.project_id
-    if (!projectId) return
+    if (!projectId || !stillHere()) return
 
     if (options.rememberOnly) {
       preferredProjectId.value = projectId
       return
     }
 
-    const items = staged.value.slice()
-    if (message || items.length) {
-      const runtime = selectedModel.value ?? undefined
-      // The prompt is sent, not seeded as the new chat's draft: a seeded
-      // draft would sit in the composer after the message already went out.
+    if (items.length) {
+      const project = store.projects.find(project => project.project_id === projectId)
+      if (project?.workspace !== workspace) return
+      // Finish uploads before the chat composer mounts. If an upload fails
+      // or a path needs review, the new composer reads the unsent draft.
+      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+      if (!stillHere()) return
+      const attached = await attachStaged(chat.chat_id, projectId, items)
+      const remaining = (store.activeWorkspace === workspace ? staged.value : stagedByWorkspace.get(workspace) ?? [])
+        .filter(item => !items.includes(item))
+      if (store.activeWorkspace === workspace) staged.value = remaining
+      else stagedByWorkspace.set(workspace, remaining)
+      if (!attached || !stillHere() || !store.sendMessage(chat.chat_id, message)) {
+        writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
+        if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.')
+      }
+      if (stillHere()) void store.switchChat(chat.chat_id, { skipHistory: true, shouldOpen: stillHere })
+    } else {
       const chat = runtime
         ? await store.newChatInProject(projectId, undefined, runtime)
         : await store.newChatInProject(projectId)
       if (!chat) return
-      // Attachments belong to a chat, so they upload now that it exists and
-      // go out with the first message: images and files are staged on the chat
-      // and go out with the first message.
-      if (items.length) await attachStaged(chat.chat_id, projectId, items)
-      await store.sendMessage(chat.chat_id, message)
-      staged.value = staged.value.filter(item => !items.includes(item))
-    } else if (selectedModel.value) {
-      await store.newChatInProject(projectId, undefined, selectedModel.value)
-    } else {
-      await store.newChatInProject(projectId)
+      if (message && !store.sendMessage(chat.chat_id, message)) return
     }
 
     draftsByWorkspace.delete(workspace)
@@ -638,133 +691,14 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   border-radius: 10px;
 }
 
-/* The command surface: the prompt, then one bar holding its context
-   (project, model) and the single forward action. */
-.home-intake-form {
-  display: flex;
-  flex-direction: column;
-  padding: 7px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-composer);
-  background: var(--bg2);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%);
-  transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
-}
-
-.home-intake-form:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.home-intake-form > textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  min-height: 108px;
-  padding: 12px 12px 8px;
-  border: 0;
-  resize: none;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: calc(17px * var(--font-scale));
-  line-height: 1.5;
-}
-
-.home-intake-form > textarea::placeholder {
-  color: var(--fg3);
-}
-
-.home-intake-form > textarea:focus {
-  box-shadow: none;
-  outline: none;
-}
-
-.home-intake-bottom {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 6px 2px 0 4px;
-  border-top: 1px solid var(--border);
-}
-
-.home-intake-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease);
-}
-
-.home-intake-chip:hover:not(:disabled),
-.home-intake-chip[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
-
-.home-intake-chip:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.home-intake-chip svg {
-  flex: none;
-}
-
+.home-intake-form { position: relative; }
 .home-intake-chip-icon {
   color: var(--accent);
 }
-
-/* Long names ellipse inside the chip instead of widening the bar. */
-.home-intake-chip-label {
-  min-width: 0;
-  max-width: 24ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-intake-chip-provider,
-.home-intake-chip-sep {
-  flex: none;
-  white-space: nowrap;
-}
-
-/* A phone shows the model alone; the provider stays in the chip's accessible
-   name and tooltip. With no model named yet the provider still shows. */
-@media (max-width: 520px) {
-  .home-intake-model-trigger--named .home-intake-chip-provider,
-  .home-intake-model-trigger--named .home-intake-chip-sep {
-    display: none;
-  }
-
-  /* The model part never shrinks to nothing (a minimum only here, where the
-     row is tight: on a wide screen it would pad short names). */
-  .home-intake-model-trigger .home-intake-chip-label {
-    min-width: min(8ch, 100%);
-  }
-}
-
-/* The separator carries its own spaces (so the chip's text reads
-   "Claude Code · Opus"); the negative margin cancels the flex gap. */
-.home-intake-chip-sep {
-  margin: 0 -6px;
-  white-space: pre;
-}
-
-.home-intake-project {
-  flex: 0 1 auto;
-}
+.home-intake-project { flex: 0 1 auto; }
+.home-intake-project:disabled { cursor: default; opacity: 0.6; }
+.home-intake-project .composer-chip-label { min-width: min(5ch, 100%); }
+.composer-model { display: flex; flex: 0 2 auto; }
 
 /* On a phone the row has no room to spare: the glyph is decorative and the
    chip's accessible name carries the repository, so the name and the model
@@ -773,164 +707,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   .home-intake-project .code-mark {
     display: none;
   }
-}
-
-/* The project's name keeps a few characters too ("Gene…", not "G…"). */
-.home-intake-project .home-intake-chip-label {
-  min-width: min(5ch, 100%);
-}
-
-.home-intake-model {
-  position: relative;
-  display: flex;
-  flex: 0 2 auto;
-  min-width: 0;
-}
-
-.home-intake-model-trigger {
-  max-width: 100%;
-}
-
-.home-intake-model-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-}
-
-.home-intake-form--drag {
-  border-color: var(--accent);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.home-intake-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 4px 4px 0;
-  list-style: none;
-}
-
-.home-intake-attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  min-height: 30px;
-  padding: 0 4px 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-}
-
-.home-intake-attachment svg { flex: none; color: var(--accent); }
-
-.home-intake-attachment-name {
-  min-width: 0;
-  max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-intake-attachment-remove {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 5px;
-  background: none;
-  color: var(--fg3);
-  cursor: pointer;
-  font-size: 15px;
-}
-.home-intake-attachment-remove:hover { background: var(--bg3); color: var(--fg); }
-
-.home-intake-icon-btn {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--fg2);
-  cursor: pointer;
-}
-.home-intake-icon-btn:hover { background: var(--bg3); color: var(--fg); }
-.home-intake-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.home-intake-spacer {
-  flex: 1;
-}
-
-.home-intake-kbd {
-  margin-right: 4px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
-/* A real keycap: readable glyphs at body size, bordered, so the chord is
-   legible next to the send button rather than a faint mono smudge. */
-.home-intake-kbd kbd {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-family: var(--font);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.home-intake-new {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--on-accent);
-  cursor: pointer;
-  transition: background 120ms var(--ease), transform 60ms var(--ease);
-}
-
-.home-intake-new:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-
-.home-intake-new:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.home-intake-new:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.home-intake-new:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .home-intake-spinner {
@@ -946,53 +722,9 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   to { transform: rotate(360deg); }
 }
 
-/* Touch layouts: the chips and the send button are real controls, so they
-   meet the 44px minimum even though they read as quiet labels. */
-@media (pointer: coarse), (max-width: 700px) {
-  .home-intake-chip {
-    min-height: var(--touch);
-  }
-
-  .home-intake-icon-btn,
-  .home-intake-attachment-remove {
-    width: var(--touch);
-    height: var(--touch);
-  }
-
-  .home-intake-new {
-    width: var(--touch);
-    height: var(--touch);
-  }
-}
-
-@media (max-width: 700px) {
-  .home-intake-form > textarea {
-    min-height: 92px;
-    /* 16px floor: iOS zooms the page into any smaller focused field. */
-    font-size: max(16px, calc(16px * var(--font-scale)));
-  }
-
-  .home-intake-kbd {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .home-intake-form,
-  .home-intake-chip,
-  .home-intake-new {
-    transition: none;
-  }
-
   .home-intake-spinner {
     animation-duration: 2.4s;
   }
-}
-/* Touch phones: the form is rounder (--radius-composer), so the controls on
-   its bottom edge become pills and circles to stay concentric with it. */
-@media (max-width: 768px) and (pointer: coarse) {
-  .home-intake-chip,
-  .home-intake-icon-btn,
-  .home-intake-new { border-radius: 999px; }
 }
 </style>
