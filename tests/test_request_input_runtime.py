@@ -84,8 +84,10 @@ async def test_busy_dismiss_and_replaced_provider_do_not_deliver(tmp_path: Path,
 
 
 @pytest.mark.asyncio
-async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("candidate", [False, True])
+async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Path, monkeypatch, candidate: bool):
     manager = make_manager(tmp_path)
+    manager._managed_mcp_candidate = candidate
     project = manager.create_project("P", workspace="work")
     chat = manager.create_chat(project.project_id)
     chat.user_turn_count = 1
@@ -111,16 +113,19 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
 
     monkeypatch.setattr(manager, "start_stream", start)
     await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
-    rotated = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: rotated
-    assert not manager.actions_runtime.is_input_answer_turn(rotated)
-    manager.actions_runtime.bind_input_answer_grant(chat.chat_id, rotated.token_id)
-    assert manager.actions_runtime.is_input_answer_turn(rotated)
+    assert manager.actions_runtime.is_input_answer_turn(principal) is not candidate
+    followup_principal = principal
+    if candidate:
+        followup_principal = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
+        manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
+        assert not manager.actions_runtime.is_input_answer_turn(followup_principal)
+        manager.actions_runtime.bind_input_answer_grant(chat.chat_id, followup_principal.token_id)
+    assert manager.actions_runtime.is_input_answer_turn(followup_principal)
     unrelated = AgentPrincipal("other-token", chat.chat_id, project.project_id, "work", "claude")
     manager._mcp_service.registry.principal_for_chat = lambda *_, **__: unrelated
     assert not manager.actions_runtime.is_input_answer_turn(unrelated)
-    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: rotated
-    assert manager.actions_runtime.request_input(rotated, "Second", fields)["action_id"] != receipt["action_id"]
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
+    assert manager.actions_runtime.request_input(followup_principal, "Second", fields)["action_id"] != receipt["action_id"]
     cp = CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
     with pytest.raises(ControlPlaneError) as error:
         cp.task_delete(principal, "task", expected_revision="revision", reason="delete it")
