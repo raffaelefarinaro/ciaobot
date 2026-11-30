@@ -173,6 +173,15 @@ def test_mcp_update_with_a_time_is_accepted(plane) -> None:
     assert compute_next_run(stored) is not None
 
 
+def test_saved_schedule_links_only_name_rows_that_still_exist(plane) -> None:
+    entry = plane.store.entries[0]
+    assert "href" not in plane.plane._schedule_payload(entry)
+    assert plane.plane._stored_schedule_payload(entry)["href"] == "/schedules/loop-abc"
+    assert plane.plane.schedules_list(_principal())["data"][0]["href"] == "/schedules/loop-abc"
+    plane.store.entries = []
+    assert "href" not in plane.plane._stored_schedule_payload(entry)
+
+
 def test_mcp_update_staying_on_interval_still_needs_no_time(plane) -> None:
     plane.plane.schedule_update(_principal(), "loop-abc", interval_minutes=15)
 

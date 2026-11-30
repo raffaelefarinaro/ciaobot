@@ -541,6 +541,24 @@ describe('schedule revision precondition (#3068)', () => {
     expect(api.del).toHaveBeenCalledWith('/api/schedules/s?revision=4-def')
   })
 
+  it('uses the explicitly observed deletion revision instead of a refreshed row', async () => {
+    const store = useTaskStore()
+    store.schedules = [{ schedule_id: 's', revision: 'r2' } as Schedule]
+    vi.mocked(api.del).mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
+    get.mockResolvedValueOnce([{ schedule_id: 's', revision: 'r2' } as Schedule])
+    await expect(store.deleteSchedule('s', 'r1')).rejects.toThrow('changed')
+    expect(api.del).toHaveBeenCalledWith('/api/schedules/s?revision=r1')
+    expect(store.schedules[0].revision).toBe('r2')
+  })
+
+  it('does not promote a later revision when the observed row had none', async () => {
+    const store = useTaskStore()
+    store.schedules = [{ schedule_id: 's', revision: 'r2' } as Schedule]
+    vi.mocked(api.del).mockResolvedValueOnce(undefined as never)
+    await store.deleteSchedule('s', null)
+    expect(api.del).toHaveBeenCalledWith('/api/schedules/s')
+  })
+
   it('leaves the body alone when no revision is cached', async () => {
     const store = useTaskStore()
     store.schedules = [{ schedule_id: 's', model: 'old' } as Schedule]

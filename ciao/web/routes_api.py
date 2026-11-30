@@ -5930,26 +5930,9 @@ async def create_schedule(request: Request) -> JSONResponse:
     # Reject one-off schedules pointed at a past datetime — they would
     # never auto-fire, and silently keeping them around is worse than 400.
     if frequency == "once":
-        if not run_at_date or not body.get("time"):
-            return JSONResponse(
-                {"error": "once schedules require run_at_date and time"},
-                status_code=400,
-            )
-        try:
-            target_date = datetime.fromisoformat(run_at_date).date()
-            hh, mm = body["time"].split(":")
-            tz = ZoneInfo(body.get("timezone", DEFAULT_TIMEZONE))
-            target_dt = datetime(
-                target_date.year, target_date.month, target_date.day,
-                int(hh), int(mm), tzinfo=tz,
-            )
-        except (ValueError, KeyError):
-            return JSONResponse({"error": "invalid run_at_date or time"}, status_code=400)
-        if target_dt <= datetime.now(tz):
-            return JSONResponse(
-                {"error": "run_at_date must be in the future"},
-                status_code=400,
-            )
+        error = _one_off_timing_error(run_at_date, body.get("time"), body.get("timezone", DEFAULT_TIMEZONE))
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
 
     # Manual and interval schedules don't need a time of day. For every other
     # cadence the entry is unusable without one: compute_next_run returns None,
@@ -6097,6 +6080,21 @@ async def onboarding_interview(request: Request) -> JSONResponse:
     return JSONResponse({"chat_id": chat_id})
 
 
+def _one_off_timing_error(run_at_date: object, time: object, timezone: object) -> str:
+    if not run_at_date or not time:
+        return "once schedules require run_at_date and time"
+    try:
+        if not isinstance(run_at_date, str) or not isinstance(time, str) or not isinstance(timezone, str):
+            raise ValueError
+        target_date = datetime.fromisoformat(run_at_date).date()
+        hh, mm = time.split(":")
+        tz = ZoneInfo(timezone)
+        target_dt = datetime(target_date.year, target_date.month, target_date.day, int(hh), int(mm), tzinfo=tz)
+    except (ValueError, KeyError):
+        return "invalid run_at_date or time"
+    return "run_at_date must be in the future" if target_dt <= datetime.now(tz) else ""
+
+
 async def schedule_detail(request: Request) -> JSONResponse:
     """Handle PATCH (update) and DELETE for a single schedule."""
     schedule_id = request.path_params["schedule_id"]
@@ -6240,6 +6238,15 @@ async def schedule_detail(request: Request) -> JSONResponse:
     time_error = wall_clock_time_error(entry)
     if time_error:
         return JSONResponse({"error": time_error}, status_code=400)
+    if entry.frequency == "once" and (
+        entry.frequency != base.frequency
+        or entry.run_at_date != base.run_at_date
+        or entry.daily_time_utc != base.daily_time_utc
+        or entry.timezone_name != base.timezone_name
+    ):
+        error = _one_off_timing_error(entry.run_at_date, entry.daily_time_utc, entry.timezone_name)
+        if error:
+            return JSONResponse({"error": error}, status_code=400)
     # Retargeting the chat moves where this entry re-homes, so the fallback has
     # to move with it — otherwise it keeps pointing at the previous chat's
     # project. Also clears it when the entry becomes project-bound.

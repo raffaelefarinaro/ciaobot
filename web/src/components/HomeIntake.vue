@@ -105,7 +105,7 @@
             :title="modelLabel"
             :aria-label="`Model for the new chat — ${modelLabel}`"
             aria-haspopup="listbox"
-            :aria-expanded="showModelPicker"
+            :aria-expanded="showModelPicker || modelPickerPending"
             @click="toggleModelPicker"
           >
             <span class="composer-model-dot" aria-hidden="true" />
@@ -185,7 +185,6 @@ import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import ModelSelector from './ModelSelector.vue'
 import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
@@ -200,6 +199,7 @@ import ComposerSurface from './ComposerSurface.vue'
 // Home opens with an empty composer. Fetch the attachment tray and drag UI
 // the first time the user needs them, as chat's lazy panel does.
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
+const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
@@ -264,6 +264,8 @@ const defaultProvider = computed(() => store.workspaceOptions.find(
 
 const tasks = useTaskStore()
 const showModelPicker = ref(false)
+const modelPickerPending = ref(false)
+let modelPickerRequest = 0
 const selectedModel = ref<NewChatRuntime | null>(null)
 const activeWorkspaceInfo = computed(() => store.workspaceOptions.find(
   workspace => workspace.name === store.activeWorkspace,
@@ -285,6 +287,8 @@ const modelRequested = ref(false)
 // The triggerless selector does not own the chip, so return focus to it
 // ourselves when the list closes (Escape, outside click, or a pick).
 function closeModelPicker(): void {
+  modelPickerRequest++
+  modelPickerPending.value = false
   const focused = document.activeElement
   const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
   showModelPicker.value = false
@@ -297,11 +301,27 @@ function closeModelPicker(): void {
 
 function toggleModelPicker(): void {
   modelRequested.value = true
-  if (!showModelPicker.value && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
-  showModelPicker.value = !showModelPicker.value
+  if (showModelPicker.value || modelPickerPending.value) {
+    closeModelPicker()
+    return
+  }
+  if (!tasks.models && !tasks.modelLoading) void tasks.fetchModels()
+  modelPickerPending.value = true
+  const request = ++modelPickerRequest
+  void import('./ModelSelector.vue').then(() => {
+    if (request !== modelPickerRequest) return
+    modelPickerPending.value = false
+    showModelPicker.value = true
+  }).catch(() => {
+    if (request !== modelPickerRequest) return
+    modelPickerPending.value = false
+    store.pushErrorToast('Could not load the model picker', 'Please try again.')
+  })
 }
 
 watch(() => tasks.modelTransition, transition => {
+  modelPickerRequest++
+  modelPickerPending.value = false
   const focused = document.activeElement
   const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
   showModelPicker.value = false
@@ -314,6 +334,29 @@ watch(() => tasks.modelTransition, transition => {
   // provider alone until the picker is next opened.
   if (tasks.modelWorkspaceEligible && !tasks.modelLoading && !tasks.models) void tasks.fetchModels()
 }, { flush: 'sync' })
+
+// Until the lazy selector mounts it cannot handle dismissal or guard its
+// autofocus. Cancel the pending open instead of stealing focus later.
+function dismissPendingModelPicker(event: Event): void {
+  if (!modelPickerPending.value) return
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+  } else if (event.target instanceof Node && modelTrigger.value?.contains(event.target)) return
+  closeModelPicker()
+}
+onMounted(() => {
+  document.addEventListener('keydown', dismissPendingModelPicker, true)
+  document.addEventListener('pointerdown', dismissPendingModelPicker, true)
+  document.addEventListener('focusin', dismissPendingModelPicker, true)
+})
+onBeforeUnmount(() => {
+  modelPickerRequest++
+  document.removeEventListener('keydown', dismissPendingModelPicker, true)
+  document.removeEventListener('pointerdown', dismissPendingModelPicker, true)
+  document.removeEventListener('focusin', dismissPendingModelPicker, true)
+})
 
 function modelSelectionHandler(transition: number) {
   return (value: string | string[], section: string) => {

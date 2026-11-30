@@ -1,6 +1,27 @@
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+test('keeps a drafted answer while the originating turn finishes', async ({ page }, testInfo) => {
+  await isolate(page, `input-streaming-${testInfo.workerIndex}`)
+  expect((await page.request.post('/__fixture__/streams', { data: { chat_ids: ['alpha-chat-1'] } })).ok()).toBeTruthy()
+  expect((await page.request.post('/__fixture__/chat-action', { data: {
+    chat_id: 'alpha-chat-1', kind: 'request_input', params: {}, revision: 'synthetic-revision',
+    input: { question: 'Add a note', fields: [{ id: 'note', label: 'Note', kind: 'text', required: true }] },
+  } })).ok()).toBeTruthy()
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const card = page.locator('.needs-you-card')
+  const answer = card.getByLabel('Note')
+  await answer.fill('Draft answer')
+  await expect(card.getByRole('button', { name: 'Submit answer' })).toBeDisabled()
+  await expect(card.getByRole('status')).toHaveText('You can submit when this turn finishes.')
+  expect((await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })).ok()).toBeTruthy()
+  await expect(card.getByRole('button', { name: 'Submit answer' })).toBeEnabled()
+  await expect(answer).toHaveValue('Draft answer')
+  const request = page.waitForRequest(req => req.url().endsWith('/answer') && req.method() === 'POST')
+  await card.getByRole('button', { name: 'Submit answer' }).click()
+  expect((await request).postDataJSON()).toEqual({ revision: 'synthetic-revision', answers: { note: 'Draft answer' } })
+})
+
 test('answer and dismiss requests without losing the composer draft', async ({ page }, testInfo) => {
   await isolate(page, `input-question-${testInfo.workerIndex}`)
   const raise = async () => {

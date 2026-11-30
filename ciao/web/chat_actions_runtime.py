@@ -406,8 +406,9 @@ class ChatActionsRuntime:
                         self._pcm.remove_action(chat_id, action_id)
                     raise self._conflict(chat_id) from None
                 stream = candidate
+            token_id = "" if self._pcm._managed_mcp_candidate else scope.principal.token_id
             self._input_lineage[chat_id] = (
-                stream, scope, getattr(stream, "admitted_turn", None), "",
+                stream, scope, getattr(stream, "admitted_turn", None), token_id,
             )
             self._input_scopes.pop(action_id, None)
             self._pcm.remove_action(chat_id, action_id)

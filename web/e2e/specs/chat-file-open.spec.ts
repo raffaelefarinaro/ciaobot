@@ -109,7 +109,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -136,6 +136,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(compressedHomeBytes).toBeLessThan(280_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
+  await page.getByRole('button', { name: /Model for the new chat/ }).click()
+  await expect(page.getByRole('listbox')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/ModelSelector-'))).toBe(true)
+  await page.keyboard.press('Escape')
+
   await page.getByRole('link', { name: 'settings', exact: true }).click()
   await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
   expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
@@ -146,6 +151,42 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
 })
+
+for (const action of ['escape', 'focus', 'outside'] as const) {
+  test(`pending Home model picker cancels on ${action}`, async ({ page }, testInfo) => {
+    await isolate(page, `model-pending-${action}-${testInfo.workerIndex}`)
+    let release!: () => void
+    let requested!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const requestStarted = new Promise<void>(resolve => { requested = resolve })
+    await page.route(/\/assets\/ModelSelector-.*\.js$/, async route => {
+      requested()
+      await gate
+      await route.continue()
+    })
+    try {
+      await boot(page)
+      const trigger = page.getByRole('button', { name: /Model for the new chat/ })
+      const prompt = page.locator('#home-intake-prompt')
+      await trigger.click()
+      await requestStarted
+      if (action === 'escape') await page.keyboard.press('Escape')
+      else if (action === 'focus') await prompt.focus()
+      else await prompt.click()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      const response = page.waitForResponse(/\/assets\/ModelSelector-.*\.js$/)
+      release()
+      await response
+      await expect(page.getByRole('listbox')).toHaveCount(0)
+      if (action !== 'escape') await expect(prompt).toBeFocused()
+      else await expect(trigger).toBeFocused()
+      await trigger.click()
+      await expect(page.getByRole('listbox')).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}
 
 test('a slow or failed Settings navigation chunk offers confirmed reload', async ({ page }, testInfo) => {
   await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)

@@ -164,7 +164,7 @@
           </ul>
         </div>
 
-        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region">
+        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
           <div :key="selected.id" class="rq-detail-body">
             <MemoryUnsureDetail :item="selected" :list-path="listPath" :title-id="detailTitleId" />
           </div>
