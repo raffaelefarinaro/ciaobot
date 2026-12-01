@@ -1353,6 +1353,10 @@ MAX_PROGRESS_PROMPT_CHARS = 20000
 REPORT_COMMAND = (
     "ciao task report {task_id} --outcome done|blocked|needs_input --summary-file <file.md>"
 )
+MCP_REPORT_COMMAND = (
+    "the ciaobot MCP task_report tool with task_id `{task_id}`, outcome "
+    "`done`, `blocked`, or `needs_input`, and a Markdown summary"
+)
 PROGRESS_COMMAND = (
     "ciao task get {task_id}\n"
     "  ciao task add-update {task_id} --revision <the revision that get returned> "
@@ -1447,6 +1451,7 @@ def build_prompt(
     instructions: str = "",
     updates: tuple[TaskUpdate, ...] = (),
     task_rules: str = "",
+    managed_mcp: bool = False,
 ) -> str:
     """The user prompt for one delegated task.
 
@@ -1473,9 +1478,15 @@ def build_prompt(
     *task_rules* is the pre-fenced standing guidance from ``Task-Rules.md``. It is
     not part of the work, and the description and instructions outrank it.
     """
+    instruction = DELEGATION_INSTRUCTION
+    if managed_mcp:
+        instruction = instruction.split(
+            "When you reach a milestone, hit a blocker, or finish a distinct step,"
+        )[0].rstrip()
+        instruction = instruction.replace("The summary file is Markdown:", "The summary is Markdown:")
     header = [
-        DELEGATION_INSTRUCTION.format(
-            report=REPORT_COMMAND.format(task_id=task_id),
+        instruction.format(
+            report=(MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id),
             progress=PROGRESS_COMMAND.format(task_id=task_id),
         ),
         "",
@@ -1588,6 +1599,7 @@ def build_resume_prompt(
     task_id: str,
     detail: str = "",
     updates: tuple[TaskUpdate, ...] = (),
+    managed_mcp: bool = False,
 ) -> str:
     """The continuation prompt for resuming one attempt in its own chat.
 
@@ -1609,7 +1621,7 @@ def build_resume_prompt(
         "the task done — the user reviews the result and closes it themselves.",
         "",
         "Before you end your turn, report how far you got with "
-        + REPORT_COMMAND.format(task_id=task_id)
+        + (MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id)
         + ". A turn that ends without a report is shown as unfinished.",
     ]
     if updates:
