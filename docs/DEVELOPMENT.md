@@ -1145,12 +1145,50 @@ and prints neither credentials nor readback content. This is **not managed-MCP
 or provider acceptance**, and the normal mode does not expose the private
 candidate's interactive evidence socket.
 
-Normal mode uses a scratch HOME and deliberately strips provider configuration
-environment variables. It currently has no supported way to point provider
-children at existing account configurations without also changing normal
-launch isolation; existing provider login state is therefore unavailable in
-this harness. This is a harness blocker, not a product login policy, and
-credentials must not be copied into scratch. Scratch logs and setup files remain private and should
+`normal-smoke` runs one bounded provider smoke on the normal packaged engine. It
+requires an explicit provider, `--expect-surface cli|mcp`, trusted absolute
+`--provider-path` directories and scratch/app/port/commit arguments. It
+validates account routing without opening or copying credential files: Codex
+requires `--codex-home`; Claude keeps scratch HOME and uses the real USER, with
+optional `--claude-config-dir`; OpenCode requires `--opencode-db` or the
+explicit `--opencode-data-home` (or both), and accepts optional
+`--opencode-config-dir`. The data-home option points `XDG_DATA_HOME` at the
+existing OpenCode data and credential store; config, cache and state otherwise
+default under scratch HOME. These point to operator-selected existing
+paths, and would permit the provider's own normal cache/session/refresh writes.
+They are not a request for a new login. Never copy credentials into scratch.
+For example, pass `--root "$ROOT" --app "$APP" --port 18543 --candidate-sha
+"$SHA" --provider codex --expect-surface cli --provider-path "$BIN_DIR"
+--codex-home "$CODEX_HOME"` to `normal-smoke`; the default lifetime is 300
+seconds and `--lifetime` is checked from the start and throughout pinned
+requests. The harness does not initiate the prompt request after expiry.
+Setup, process cleanup, and handling of a request already sent can extend
+beyond that budget. Provider account paths and configuration are
+operator-trusted: agents are not filesystem-sandboxed, and their own
+configuration and provider services may have side effects.
+
+Optionally pass `--model opencode/big-pickle` (or another explicit model ID) to
+select a model only for the synthetic scratch chat; it does not change provider
+defaults. The harness checks the signed configured model before and after the
+turn and rejects a mismatched effective model when the signed transcript reports
+one. Missing effective-model metadata is not proof of which model ran, and a
+reported value may reflect the engine's configured-model fallback. Fixed
+diagnostics can distinguish reported authentication or credit/quota failures
+from missing operation evidence; those classifications are hints, not account
+attestations, and never print provider error text.
+
+The harness signs in via pinned loopback HTTPS, creates a fresh synthetic chat,
+records its empty before-state, and submits exactly one synthetic turn asking
+for `context_get`. It requires exactly one successful receipt for that chat and
+surface, no other managed dispatches during the case, and a signed transcript
+whose single successful assistant answer matches the chat and provider, with
+matching successful persisted state and session. MCP expectation also refuses
+any CLI dispatch. Missing, ambiguous, changed, timed-out or failed evidence
+blocks the run. The successful result is **only this isolated smoke**, not a
+general operation-to-wire attribution or full managed-MCP acceptance. The
+normal packaged default may not offer MCP; selecting MCP does not enable it.
+
+Scratch logs and setup files remain private and should
 be removed by the operator when no longer needed. Abrupt supervisor death
 cannot guarantee cleanup. No signer identity or Developer ID attestation is
 claimed by the reported seal tier.

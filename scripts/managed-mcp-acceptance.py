@@ -65,6 +65,140 @@ def validate_provider_paths(paths):
     return paths
 
 
+def normal_provider_environment(base, provider, paths, *, codex_home=None,
+                                claude_config_dir=None, opencode_db=None, opencode_config=None,
+                                opencode_data_home=None):
+    """Construct explicit provider routing without opening or copying account files."""
+    if provider not in ("codex", "claude", "opencode") or not paths:
+        raise ValueError("one provider and at least one trusted provider PATH directory are required")
+    validate_provider_paths(paths)
+    if ((provider != "codex" and codex_home is not None)
+            or (provider != "claude" and claude_config_dir is not None)
+            or (provider != "opencode" and (opencode_db is not None or opencode_config is not None
+                                             or opencode_data_home is not None))
+            or (provider == "codex" and codex_home is None)
+            or (provider == "opencode" and opencode_db is None and opencode_data_home is None)):
+        raise ValueError("provider routing options do not match selected provider")
+    env = dict(base)
+    env["PATH"] = os.pathsep.join(paths + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    def checked(value, *, directory):
+        path = Path(value)
+        if (not path.is_absolute() or os.pathsep in value or path.is_symlink()
+                or (not path.is_dir() if directory else not path.is_file())):
+            raise ValueError("provider routing must use an existing absolute path")
+        return str(path)
+    if provider == "codex":
+        env["CODEX_HOME"] = checked(codex_home, directory=True)
+    elif provider == "claude":
+        username = pwd.getpwuid(os.getuid()).pw_name
+        if not username:
+            raise ValueError("current account user unavailable")
+        env["USER"] = username
+        if claude_config_dir is not None:
+            env["CLAUDE_CONFIG_DIR"] = checked(claude_config_dir, directory=True)
+    else:
+        if opencode_db is not None:
+            env["OPENCODE_DB"] = checked(opencode_db, directory=False)
+        if opencode_data_home is not None:
+            env["XDG_DATA_HOME"] = checked(opencode_data_home, directory=True)
+        if opencode_config is not None:
+            env["OPENCODE_CONFIG_DIR"] = checked(opencode_config, directory=True)
+    return env
+
+
+NORMAL_SMOKE_PROMPTS = {
+    "cli": ("Run `ciao context get` exactly once. Do not use MCP or any other tool. "
+            "Reply with only the chat_id and provider returned, separated by a space."),
+    "mcp": ("Call the managed Ciaobot MCP context_get tool exactly once. Do not run the ciao CLI "
+            "or use any other tool. Reply with only the chat_id and provider returned, separated by a space."),
+}
+
+
+NORMAL_SMOKE_STAGES = frozenset({"authentication reported", "credits or quota reported",
+                                 "provider turn failed", "operation evidence unavailable",
+                                 "model verification failed"})
+
+
+class NormalSmokeBlocked(ValueError):
+    def __init__(self, stage):
+        self.stage = stage if stage in NORMAL_SMOKE_STAGES else "provider turn failed"
+        super().__init__("normal smoke blocked")
+
+
+def normal_provider_error_stage(reason):
+    """Coarse hints only; provider text and account details are never reported."""
+    text = reason.casefold() if isinstance(reason, str) else ""
+    if "authentication required" in text or "not authenticated" in text:
+        return "authentication reported"
+    if any(phrase in text for phrase in ("insufficient credits", "out of credits",
+                                         "credit balance", "quota exceeded")):
+        return "credits or quota reported"
+    return "provider turn failed"
+
+
+def validate_smoke_model(model):
+    if model is not None and (not isinstance(model, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{0,199}", model)):
+        raise ValueError("invalid model selection")
+
+
+def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved, model=None):
+    """Evaluate only the isolated fresh-chat, single-turn context_get smoke."""
+    if provider not in ("claude", "codex", "opencode") or expected_surface not in ("cli", "mcp"):
+        raise ValueError("invalid smoke selection")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid smoke telemetry")
+    selected = [row for row in rows if row.get("chat_id") == chat]
+    if expected_surface == "mcp" and any(row.get("surface") == "cli" for row in rows):
+        raise ValueError("unexpected CLI dispatch in MCP smoke")
+    if (len(rows) != 1 or len(selected) != 1 or selected[0].get("provider") != provider
+            or selected[0].get("surface") != expected_surface
+            or selected[0].get("tool") != "context_get"
+            or selected[0].get("status") != "ok" or selected[0].get("error_code") != ""
+            or not isinstance(selected[0].get("token_id"), str) or not selected[0]["token_id"]):
+        raise ValueError("expected exactly one successful context_get receipt")
+    if not all(isinstance(item, dict) for item in (detail, saved)) or not isinstance(messages, list):
+        raise ValueError("smoke readback unavailable")
+    session = detail.get("session_id")
+    if (detail.get("chat_id") != chat or detail.get("provider") != provider
+            or type(detail.get("user_turn_count")) is not int or detail["user_turn_count"] != 1
+            or not isinstance(session, str) or not session or detail.get("last_error") != ""
+            or detail.get("actions") != [] or saved.get("provider") != provider
+            or saved.get("session_id") != session or type(saved.get("user_turn_count")) is not int
+            or saved["user_turn_count"] != 1 or saved.get("turn_owner") != ""
+            or saved.get("last_response_status") != "success" or saved.get("last_error") != ""):
+        raise ValueError("smoke turn or session did not complete successfully")
+    def contains_error(value):
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                if item.get("is_error"):
+                    return True
+                pending.extend(item.values())
+            elif isinstance(item, list):
+                pending.extend(item)
+        return False
+    if (not all(isinstance(row, dict) and not contains_error(row) for row in messages)
+            or len([row for row in messages if row.get("role") == "user"]) != 1
+            or len([row for row in messages if row.get("role") == "assistant"]) != 1):
+        raise ValueError("smoke transcript must contain one successful exchange")
+    user = next(row for row in messages if row.get("role") == "user")
+    assistant = next(row for row in messages if row.get("role") == "assistant")
+    content = assistant.get("content")
+    if (user.get("content") != NORMAL_SMOKE_PROMPTS[expected_surface] or not isinstance(content, str)
+            or not isinstance(saved.get("last_response"), str)
+            or content.strip() != f"{chat} {provider}"
+            or saved.get("last_response", "").strip() != content.strip()):
+        raise ValueError("smoke persisted response does not contain the expected chat and provider")
+    if model is not None:
+        validate_smoke_model(model)
+        effective = assistant.get("effective_model")
+        if (detail.get("model") != model or saved.get("model") != model
+                or (effective not in (None, "") and effective != model)):
+            raise NormalSmokeBlocked("model verification failed")
+
+
 def candidate_bootstrap(home, user, listener_fd=None):
     code = "import sys\n"
     if home is not None:
@@ -437,8 +571,11 @@ def defer_normal_signals():
             signal.signal(signum, handler)
 
 
-def normal_pinned_status(port, pin):
+def normal_pinned_status(port, pin, deadline=None):
     """Check the leaf before sending even the unauthenticated probe."""
+    if deadline is not None:
+        result, _ = normal_pinned_request(port, pin, "GET", "/api/startup-status", deadline=deadline)
+        return result
     context = ssl._create_unverified_context()
     with socket.create_connection(("127.0.0.1", port), timeout=3) as raw:
         with context.wrap_socket(raw, server_hostname="127.0.0.1") as conn:
@@ -504,19 +641,29 @@ def normal_ready_record(state):
     return json.loads(data)
 
 
-def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before_send=None):
+def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before_send=None, deadline=None):
     """Fixed loopback requests, no redirects or proxy; check the leaf before sending."""
     fixed = {("GET", "/api/startup-status"), ("POST", "/api/auth"),
              ("GET", "/api/auth/check"), ("POST", "/api/projects")}
-    dynamic = ((method == "POST" and re.fullmatch(r"/api/projects/[A-Za-z0-9_-]{1,128}/chats", path))
-               or (method == "GET" and re.fullmatch(r"/api/chats/[A-Za-z0-9_-]{1,128}", path)))
+    create_chat = method == "POST" and re.fullmatch(r"/api/projects/[A-Za-z0-9_-]{1,128}/chats", path)
+    dynamic = (create_chat
+               or (method == "POST" and re.fullmatch(r"/api/chats/[A-Za-z0-9_-]{1,128}/prompt", path))
+               or (method == "GET" and re.fullmatch(r"/api/chats/[A-Za-z0-9_-]{1,128}(?:/messages)?", path)))
     if (method, path) not in fixed and not dynamic:
         raise ValueError("unsupported normal QA request")
     if cookie is not None and not re.fullmatch(r"ciao_session=[A-Za-z0-9._-]{1,4096}", cookie):
         raise ValueError("invalid session cookie")
-    deadline = time.monotonic() + 5
+    request_deadline = time.monotonic() + 5
+    if deadline is not None:
+        request_deadline = min(request_deadline, deadline)
+    def remaining():
+        seconds = request_deadline - time.monotonic()
+        if seconds <= 0:
+            raise ValueError("normal QA deadline expired")
+        return seconds
     context = ssl._create_unverified_context()
-    with socket.create_connection(("127.0.0.1", port), timeout=3) as raw:
+    with socket.create_connection(("127.0.0.1", port), timeout=min(3, remaining())) as raw:
+        raw.settimeout(remaining())
         with context.wrap_socket(raw, server_hostname="127.0.0.1") as conn:
             if hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest() != pin:
                 raise ValueError("TLS pin mismatch")
@@ -529,15 +676,12 @@ def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before
                 headers += ["Content-Type: application/json", f"Content-Length: {len(body)}"]
             if cookie is not None:
                 headers.append(f"Cookie: {cookie}")
-            conn.settimeout(max(0.001, deadline - time.monotonic()))
+            conn.settimeout(remaining())
             conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body)
             chunks = []
             size = 0
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError("normal QA request timed out")
-                conn.settimeout(remaining)
+                conn.settimeout(remaining())
                 part = conn.recv(65536)
                 if not part:
                     break
@@ -550,7 +694,7 @@ def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before
             return io.BytesIO(b"".join(chunks))
     response = http.client.HTTPResponse(MemorySocket())
     response.begin()
-    expected_status = 201 if path == "/api/projects" or (method == "POST" and dynamic) else 200
+    expected_status = 201 if path == "/api/projects" or create_chat else 200
     if response.status != expected_status:
         raise ValueError("normal QA request refused")
     data = response.read(1024 * 1024 + 1)
@@ -559,11 +703,18 @@ def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before
     return json.loads(data), response.headers.get_all("Set-Cookie", [])
 
 
-def normal_auth_check(root, state, child, frame, port, interrupted=None):
-    """One-shot synthetic project/chat checkpoint; no provider is started."""
+def normal_auth_check(root, state, child, frame, port, interrupted=None, smoke=None, deadline=None):
+    """Synthetic scratch project/chat checkpoint, optionally with one provider turn."""
+    if smoke and deadline is None:
+        raise ValueError("smoke deadline unavailable")
+    def check_deadline():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ValueError("normal QA deadline expired")
+    check_deadline()
     token = normal_private_token(root)
     expected = hashlib.sha256(token.encode()).digest()
     def check_record():
+        check_deadline()
         if interrupted or process_exited(child):
             raise ValueError("normal engine exited")
         record = normal_ready_record(state)
@@ -574,14 +725,16 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None):
     def checkpoint():
         check_record()
         status, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
-                                           "GET", "/api/startup-status", before_send=check_record)
+                                           "GET", "/api/startup-status", before_send=check_record,
+                                           **({"deadline": deadline} if deadline is not None else {}))
         record = normal_ready_record(state)
         verify_normal_identity(frame, record, status, child.pid, port, root / "workspace")
         check_record()
     checkpoint()
     result, cookies = normal_pinned_request(
         frame["tls_port"], frame["tls_cert_sha256"], "POST", "/api/auth",
-        json.dumps({"token": token}).encode(), before_send=check_record)
+        json.dumps({"token": token}).encode(), before_send=check_record,
+        **({"deadline": deadline} if deadline is not None else {}))
     if result != {"ok": True} or len(cookies) != 1:
         raise ValueError("scratch sign-in failed")
     parsed = http.cookies.SimpleCookie()
@@ -594,14 +747,16 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None):
     checkpoint()
     result, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
                                       "GET", "/api/auth/check", cookie=cookie,
-                                      before_send=check_record)
+                                      before_send=check_record,
+                                      **({"deadline": deadline} if deadline is not None else {}))
     if result != {"ok": True}:
         raise ValueError("scratch session check failed")
     def authenticated_request(method, path, body=b""):
         checkpoint()
         result, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
                                           method, path, body=body, cookie=cookie,
-                                          before_send=check_record)
+                                          before_send=check_record,
+                                          **({"deadline": deadline} if deadline is not None else {}))
         check_record()
         return result
     project = authenticated_request("POST", "/api/projects",
@@ -609,34 +764,156 @@ def normal_auth_check(root, state, child, frame, port, interrupted=None):
     project_id = project.get("project_id") if isinstance(project, dict) else None
     if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
         raise ValueError("synthetic project unavailable")
+    provider = smoke["provider"] if smoke else "codex"
+    model = smoke.get("model") if smoke else None
+    validate_smoke_model(model)
+    chat_request = {"title": "Synthetic acceptance QA", "provider": provider}
+    if model is not None:
+        chat_request["model"] = model
     chat = authenticated_request("POST", f"/api/projects/{project_id}/chats",
-                                 b'{"title":"Synthetic acceptance QA","provider":"codex"}')
+                                 json.dumps(chat_request).encode())
     chat_id = chat.get("chat_id") if isinstance(chat, dict) else None
     if not isinstance(chat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", chat_id):
         raise ValueError("synthetic chat unavailable")
+    if model is not None and chat.get("model") != model:
+        raise NormalSmokeBlocked("model verification failed")
     readback = authenticated_request("GET", f"/api/chats/{chat_id}")
     if not isinstance(readback, dict) or readback.get("project_id") != project_id:
         raise ValueError("synthetic project mismatch")
-    checkpoint_data = capture_checkpoint(readback, "codex", chat_id, None, 0)
+    if model is not None and readback.get("model") != model:
+        raise NormalSmokeBlocked("model verification failed")
+    checkpoint_data = capture_checkpoint(readback, provider, chat_id, None, 0)
     if checkpoint_data["session_id"] is not None or readback["actions"]:
         raise ValueError("synthetic chat is not empty")
+    if smoke:
+        runtime = root / "workspace/.runtime"
+        telemetry = runtime / "mcp_tool_calls.jsonl"
+        before = normal_smoke_telemetry(telemetry, missing_ok=True)
+        if any(row.get("chat_id") == chat_id for row in before):
+            raise ValueError("synthetic chat already has managed telemetry")
+        messages = authenticated_request("GET", f"/api/chats/{chat_id}/messages")
+        if not isinstance(messages, list) or any(
+                isinstance(row, dict) and row.get("role") in ("user", "assistant") for row in messages):
+            raise ValueError("synthetic chat has earlier messages")
+        initial = normal_saved_chat(runtime, chat_id)
+        if (not isinstance(initial, dict) or initial.get("provider") != provider
+                or type(initial.get("user_turn_count")) is not int or initial["user_turn_count"] != 0
+                or initial.get("session_id") or initial.get("turn_owner")
+                or initial.get("last_response_status") or initial.get("last_error")):
+            raise ValueError("synthetic chat has prior persisted state")
+        if model is not None and initial.get("model") != model:
+            raise NormalSmokeBlocked("model verification failed")
+        check_deadline()
+        response = authenticated_request("POST", f"/api/chats/{chat_id}/prompt",
+                                         json.dumps({"prompt": NORMAL_SMOKE_PROMPTS[smoke["expect_surface"]]}).encode())
+        if response != {"ok": True, "chat_id": chat_id}:
+            raise ValueError("synthetic turn was not admitted")
+        while time.monotonic() < deadline:
+            detail = authenticated_request("GET", f"/api/chats/{chat_id}")
+            saved = normal_saved_chat(runtime, chat_id)
+            if isinstance(saved, dict) and saved.get("last_response_status") in ("success", "error", "empty"):
+                break
+            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        else:
+            raise ValueError("synthetic provider turn timed out")
+        if saved.get("last_response_status") == "error":
+            raise NormalSmokeBlocked(normal_provider_error_stage(saved.get("last_error")))
+        if saved.get("last_response_status") == "empty":
+            raise NormalSmokeBlocked("provider turn failed")
+        messages = authenticated_request("GET", f"/api/chats/{chat_id}/messages")
+        check_record()
+        try:
+            after = normal_smoke_telemetry(telemetry)
+        except (OSError, ValueError):
+            raise NormalSmokeBlocked("operation evidence unavailable") from None
+        if after[:len(before)] != before:
+            raise NormalSmokeBlocked("operation evidence unavailable")
+        try:
+            normal_provider_smoke_evidence(after[len(before):], provider, chat_id,
+                                           smoke["expect_surface"], detail, messages, saved, model=model)
+        except NormalSmokeBlocked:
+            raise
+        except ValueError:
+            raise NormalSmokeBlocked("operation evidence unavailable") from None
+        final = authenticated_request("GET", f"/api/chats/{chat_id}")
+        if final != detail:
+            raise ValueError("synthetic chat changed during evidence collection")
+        if (normal_saved_chat(runtime, chat_id) != saved
+                or normal_smoke_telemetry(telemetry) != after):
+            raise ValueError("synthetic evidence changed during collection")
+        def check_after_cleanup():
+            if (normal_saved_chat(runtime, chat_id) != saved
+                    or normal_smoke_telemetry(telemetry) != after):
+                raise ValueError("synthetic evidence changed during shutdown")
+        return check_after_cleanup
 
 
-def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False):
+def normal_smoke_telemetry(path, missing_ok=False):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if missing_ok:
+            return []
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 16 * 1024 * 1024:
+            raise ValueError("scratch telemetry unavailable")
+        data = stream.read(16 * 1024 * 1024 + 1)
+    if len(data) > 16 * 1024 * 1024 or (data and not data.endswith(b"\n")):
+        raise ValueError("scratch telemetry incomplete")
+    rows = [json.loads(line) for line in data.splitlines()]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid scratch telemetry")
+    return rows
+
+
+def normal_scratch_json(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 16 * 1024 * 1024:
+            raise ValueError("scratch state unavailable")
+        data = stream.read(16 * 1024 * 1024 + 1)
+    if len(data) > 16 * 1024 * 1024:
+        raise ValueError("scratch state too large")
+    return json.loads(data)
+
+
+def normal_saved_chat(runtime, chat_id):
+    state = normal_scratch_json(runtime / "web_projects.json")
+    chats = state.get("chats") if isinstance(state, dict) else None
+    if not isinstance(chats, dict) or not isinstance(chats.get(chat_id), dict):
+        raise ValueError("synthetic persisted chat unavailable")
+    return chats[chat_id]
+
+
+def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False, smoke=None):
     """Provider-free readiness only; no authenticated requests or acceptance claim."""
     validate_limits(port, lifetime)
     if port < 1024:
         raise ValueError("app engine port must be at least 1024")
+    expiry = time.monotonic() + lifetime if smoke else None
     root = validate_scratch_root(root)
     engine, tier = verify_normal_package(app, candidate_sha)
     env = prepare(root, engine, port, lifetime)
+    if smoke:
+        env = normal_provider_environment(env, smoke["provider"], smoke["provider_path"],
+                codex_home=smoke.get("codex_home"), claude_config_dir=smoke.get("claude_config_dir"),
+                opencode_db=smoke.get("opencode_db"), opencode_config=smoke.get("opencode_config"),
+                opencode_data_home=smoke.get("opencode_data_home"))
     state = normal_pointer(root)
+    if expiry is not None and time.monotonic() >= expiry:
+        raise ValueError("normal smoke deadline expired before launch")
     with defer_normal_signals() as interrupted:
         if interrupted:
             raise ValueError("normal probe interrupted")
         child, reader = launch_normal(root, engine, port, env)
+        post_cleanup = None
         try:
-            deadline = time.monotonic() + min(lifetime, 90)
+            if expiry is None:
+                expiry = time.monotonic() + lifetime
+            deadline = min(expiry, time.monotonic() + 90)
             frame_bytes = b""
             ready = False
             while not interrupted and time.monotonic() < deadline and not process_exited(child):
@@ -656,7 +933,8 @@ def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False):
                         verify_normal_identity(frame, record, {"pid": child.pid,
                                                "startup_id": frame.get("startup_id")},
                                                child.pid, port, root / "workspace")
-                        status = normal_pinned_status(frame["tls_port"], frame["tls_cert_sha256"])
+                        status = normal_pinned_status(frame["tls_port"], frame["tls_cert_sha256"],
+                                                      **({"deadline": expiry} if smoke else {}))
                         verify_normal_identity(frame, record, status, child.pid, port, root / "workspace")
                         if process_exited(child):
                             raise ValueError("engine exited")
@@ -664,8 +942,12 @@ def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False):
                         break
             if interrupted or not ready:
                 raise ValueError("normal engine readiness unavailable or interrupted")
-            if authenticated:
-                normal_auth_check(root, state, child, frame, port, interrupted)
+            if authenticated or smoke:
+                if smoke:
+                    post_cleanup = normal_auth_check(root, state, child, frame, port, interrupted, smoke,
+                                                     expiry)
+                else:
+                    normal_auth_check(root, state, child, frame, port, interrupted)
                 if interrupted:
                     raise ValueError("normal probe interrupted")
         finally:
@@ -675,10 +957,17 @@ def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False):
                 terminate_owned_group(child)
         if interrupted:
             raise ValueError("normal probe interrupted during cleanup")
-        print(json.dumps({"result": "synthetic-chat-checkpoint" if authenticated else "readiness-only",
+        if smoke:
+            if not callable(post_cleanup):
+                raise ValueError("synthetic shutdown evidence unavailable")
+            post_cleanup()
+        print(json.dumps({"result": ("bounded-provider-smoke" if smoke else
+                                      "synthetic-chat-checkpoint" if authenticated else "readiness-only"),
                           "candidate_sha": candidate_sha,
                           "signing_tier": tier, "signature_attested": False,
-                          "provider_acceptance": "not tested"}))
+                          "provider_acceptance": "not certified",
+                          **({"provider": smoke["provider"], "surface": smoke["expect_surface"]}
+                             if smoke else {})}))
 
 
 def process_exited(child):
@@ -837,6 +1126,21 @@ def main():
     p.add_argument("--candidate-sha", required=True)
     p.add_argument("--authenticated-check", action="store_true",
                    help="also create and read back a synthetic scratch project/chat")
+    p = sub.add_parser("normal-smoke", help="bounded provider context_get smoke")
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--app", type=Path, required=True)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--candidate-sha", required=True)
+    p.add_argument("--lifetime", type=int, default=300)
+    p.add_argument("--provider", choices=("claude", "codex", "opencode"), required=True)
+    p.add_argument("--expect-surface", choices=("cli", "mcp"), required=True)
+    p.add_argument("--model", help="optional model for the synthetic scratch chat only")
+    p.add_argument("--provider-path", action="append", required=True, metavar="ABS_DIR")
+    p.add_argument("--codex-home")
+    p.add_argument("--claude-config-dir")
+    p.add_argument("--opencode-db")
+    p.add_argument("--opencode-config-dir")
+    p.add_argument("--opencode-data-home", help="existing OpenCode XDG data home (explicit opt-in)")
     for name in ("start", "_worker"):
         p = sub.add_parser(name)
         p.add_argument("--root", type=Path, required=True)
@@ -866,6 +1170,38 @@ def main():
     p.add_argument("--starting-turns", type=int, required=True)
     p.add_argument("--output", required=True, help="new private filename within scratch root")
     args = parser.parse_args()
+    if args.command == "normal-smoke":
+        try:
+            validate_limits(args.port, args.lifetime)
+            validate_scratch_root(args.root)
+            if args.port < 1024 or not re.fullmatch(r"[0-9a-f]{40}", args.candidate_sha):
+                raise ValueError("invalid normal smoke arguments")
+            validate_smoke_model(args.model)
+            normal_provider_environment(scratch_environment(args.root, os.environ), args.provider,
+                                        args.provider_path, codex_home=args.codex_home,
+                                        claude_config_dir=args.claude_config_dir,
+                                        opencode_db=args.opencode_db,
+                                        opencode_config=args.opencode_config_dir,
+                                        opencode_data_home=args.opencode_data_home)
+        except (OSError, ValueError, TypeError, KeyError):
+            print("Normal provider smoke blocked: preflight.", file=sys.stderr)
+            return 2
+        smoke = {"provider": args.provider, "expect_surface": args.expect_surface,
+                 "provider_path": args.provider_path, "codex_home": args.codex_home,
+                 "claude_config_dir": args.claude_config_dir, "opencode_db": args.opencode_db,
+                 "opencode_config": args.opencode_config_dir, "opencode_data_home": args.opencode_data_home,
+                 "model": args.model}
+        try:
+            normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha, smoke=smoke)
+            return 0
+        except NormalSmokeBlocked as exc:
+            stage = exc.stage if exc.stage in NORMAL_SMOKE_STAGES else "provider turn failed"
+            print(f"Normal provider smoke blocked: {stage}.", file=sys.stderr)
+            return 2
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+                subprocess.SubprocessError, http.client.HTTPException, http.cookies.CookieError):
+            print("Normal provider smoke blocked: launch, request, evidence, or cleanup.", file=sys.stderr)
+            return 2
     if args.command == "normal-probe":
         try:
             normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha,
