@@ -195,6 +195,46 @@ async def test_managed_discovery_disconnected_is_distinct(
 
 
 @pytest.mark.asyncio
+async def test_managed_slow_load_gets_fresh_discovery_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.2)
+    config, calls = _install(monkeypatch, tmp_path,
+                             initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+                             load_delay=0.3, prompts=[_text_turn("done")])
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+    discovery_tasks: list[asyncio.Task[None]] = []
+
+    async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+
+        async def discover() -> None:
+            await asyncio.sleep(0.05)
+            assert registry.mark_discovered(token)
+
+        discovery_tasks.append(asyncio.create_task(discover()))
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(opened_then_discover))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(resume_session="existing", managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 1
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        for task in discovery_tasks:
+            task.cancel()
+        await asyncio.gather(*discovery_tasks, return_exceptions=True)
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("scenario", "outcome"), [
     ({"load_hang": True}, "timeout"),
     ({"load_error": "secret-error-detail"}, "error"),
@@ -203,7 +243,8 @@ async def test_managed_load_timeout_has_distinct_sanitized_phase(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
     scenario: dict[str, Any], outcome: str,
 ) -> None:
-    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.2)
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S", 0.2, raising=False)
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.01)
     config, calls = _install(monkeypatch, tmp_path,
                              initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
                              **scenario)
@@ -219,6 +260,8 @@ async def test_managed_load_timeout_has_distinct_sanitized_phase(
     assert isinstance(events[-1], ResultEvent) and events[-1].is_error
     assert _count(calls, "session/load") == 1
     assert _count(calls, "session/prompt") == 0
+    provider = service.ensure_provider("fake")
+    assert isinstance(provider, AcpProvider) and not provider.is_connected
     assert await registry.verify_token(token, audience="mcp") is None
     assert await registry.verify_token(other, audience="mcp") is not None
     assert registry.is_discovered(other)
