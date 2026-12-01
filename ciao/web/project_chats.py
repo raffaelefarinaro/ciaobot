@@ -2461,6 +2461,7 @@ class ProjectChatManager:
                 moved = 0
                 for chat in self._chats.values():
                     if chat.project_id == pid:
+                        self._invalidate_chat_note_effects(chat.chat_id)
                         chat.project_id = general.project_id
                         moved += 1
                 self._projects.pop(pid, None)
@@ -3570,6 +3571,7 @@ class ProjectChatManager:
                 chat.session_id, agent_root=self._agent_root_for_chat(chat.chat_id)
             ):
                 continue  # session blob still present -> not archived
+            self._invalidate_chat_note_effects(chat_id)
             chat.archived = True
             if not chat.archive_path:
                 latest = max(archived_files, key=lambda p: p.name, default=None)
@@ -3641,6 +3643,7 @@ class ProjectChatManager:
                 "Re-homing orphaned chat %s (project %s no longer exists) -> %s",
                 chat_id, chat.project_id, target.project_id,
             )
+            self._invalidate_chat_note_effects(chat_id)
             chat.project_id = target.project_id
             # Rehoming restores access, but the old project's workspace is
             # unknown. A turn interrupted there cannot resume in the new scope.
@@ -4754,9 +4757,26 @@ class ProjectChatManager:
             new_model = self._resolve_and_validate_chat_model(
                 new_model, target_provider, target_project_id
             )
+            new_provider = provider if provider is not None else chat.provider
+            changed = new_model != chat.model or new_provider != chat.provider
+            if changed and (
+                chat.user_turn_count > 0 or chat.session_id
+            ) and self._is_cross_provider_switch(chat.provider, new_provider):
+                raise ValueError(
+                    "Can't switch providers once a chat has started. Model "
+                    "swaps within the same provider are fine; use handover to "
+                    "continue this chat with another provider, or close this "
+                    "chat and start a new one."
+                )
 
         moved_from: str | None = None
         cleared_location = False
+        if (
+            (project_id is not None and project_id != chat.project_id)
+            or (mode is not None and mode != chat.mode)
+            or (provider is not None and provider != chat.provider)
+        ):
+            self._invalidate_chat_note_effects(chat_id)
         if project_id is not None and project_id != chat.project_id:
             moved_from = chat.project_id
             chat.project_id = project_id
@@ -4774,19 +4794,6 @@ class ProjectChatManager:
             # conversation against a process that never saw it. Reject when the
             # chat already has history. A model swap within one provider is
             # fine.
-            changed = (
-                new_model != chat.model
-                or new_provider != chat.provider
-            )
-            if changed and (
-                chat.user_turn_count > 0 or chat.session_id
-            ) and self._is_cross_provider_switch(chat.provider, new_provider):
-                raise ValueError(
-                    "Can't switch providers once a chat has started. Model "
-                    "swaps within the same provider are fine; use handover to "
-                    "continue this chat with another provider, or close this "
-                    "chat and start a new one."
-                )
             chat.model = new_model
             chat.provider = new_provider
         if mode is not None:
@@ -6489,6 +6496,11 @@ class ProjectChatManager:
             return {"state": "unavailable"}
         return result
 
+    def _invalidate_chat_note_effects(self, chat_id: str) -> None:
+        service = self._mcp_service
+        if service is not None:
+            service.registry.invalidate_chat_notes(chat_id)
+
     def _revoke_mcp_chat(self, chat_id: str) -> None:
         self.actions_runtime.invalidate_input(chat_id)
         service = self._mcp_service
@@ -6813,6 +6825,7 @@ class ProjectChatManager:
                 moved = 0
                 for chat in self._chats.values():
                     if chat.project_id == loser.project_id:
+                        self._invalidate_chat_note_effects(chat.chat_id)
                         chat.project_id = keeper.project_id
                         moved += 1
                 self._projects.pop(loser.project_id, None)

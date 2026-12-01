@@ -1281,7 +1281,7 @@ class CiaoControlPlane:
         tags: list[str] | None = None,
         body_file: str = "",
         path: str = "",
-        effect_guard: Callable[[Callable[[], dict[str, Any]]], dict[str, Any]] | None = None,
+        effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create one vault note with canonical frontmatter in this workspace's vault.
 
@@ -1321,7 +1321,7 @@ class CiaoControlPlane:
                 )
         today = date.today()
 
-        def _run() -> dict[str, Any]:
+        def _run(before_write: Callable[[], None] | None) -> dict[str, Any]:
             try:
                 created = nc.create_note(
                     notes_root,
@@ -1333,6 +1333,7 @@ class CiaoControlPlane:
                     body=body,
                     path=path,
                     today=today,
+                    before_write=before_write,
                 )
             except nc.NoteCreateError as exc:
                 raise ControlPlaneError(exc.code, str(exc)) from exc
@@ -1341,7 +1342,7 @@ class CiaoControlPlane:
             return created.as_dict()
 
         def _effect() -> dict[str, Any]:
-            return effect_guard(_run) if effect_guard is not None else _run()
+            return effect_guard(_run) if effect_guard is not None else _run(None)
 
         reported: dict[str, Any] = await run_read(
             f"note-create:{notes_root}:{title}", _effect, coalesce=False
