@@ -333,6 +333,14 @@ class AcpProvider(BaseProvider):
         managed_started = False
         managed_completed = False
         notified = False
+        phase = "grant"
+        discovery_outcome: str | None = None
+        started_at = time.monotonic()
+
+        def set_phase(value: str) -> None:
+            nonlocal phase
+            phase = value
+
         handle = AcpHandle(None, attachment)
         if attachment is not None:
             register_handle(handle)
@@ -351,6 +359,7 @@ class AcpProvider(BaseProvider):
             if attachment is not None:
                 self._managed_attachment = attachment
             if self._connection is None:
+                phase = "connection_start"
                 if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
                     adapter_install.install_in_progress, self.spec.binary
                 ):
@@ -369,7 +378,10 @@ class AcpProvider(BaseProvider):
                     # the PWA gets a fixed sentence built from the agent id only, plus the adapter
                     # installer's own sentence (written to be shown) when the adapter is not ready.
                     if attachment is not None:
-                        logger.warning("%s managed MCP agent did not start.", self.spec.id)
+                        logger.warning(
+                            "%s managed MCP agent did not start phase=connection_start elapsed_ms=%d connection_alive=false.",
+                            self.spec.id, int((time.monotonic() - started_at) * 1000),
+                        )
                     else:
                         logger.warning(
                             "%s agent did not start: %s\n%s",
@@ -383,21 +395,29 @@ class AcpProvider(BaseProvider):
             connection = self._connection
             assert connection is not None
             deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
+            phase = "session_open"
             if attachment is None:
                 session, replaced = await self._session_for(connection, request)
             else:
                 session, replaced = await asyncio.wait_for(
-                    self._session_for(connection, request), timeout=_MANAGED_MCP_DISCOVERY_TIMEOUT_S
+                    self._session_for(connection, request, phase_changed=set_phase),
+                    timeout=_MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 )
             if attachment is not None:
+                phase = "discovery"
                 assert registry is not None
                 while not registry.is_discovered(attachment.bearer):
-                    if not connection.alive or asyncio.get_running_loop().time() >= deadline:
+                    if not connection.alive:
+                        discovery_outcome = "disconnected"
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    if asyncio.get_running_loop().time() >= deadline:
+                        discovery_outcome = "timeout"
                         raise ManagedMcpError("Managed MCP discovery failed.")
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
                 prepend_stable_context(request)
             try:
+                phase = "config"
                 applied = await session.apply(
                     mode=request.mode, model=request.model, thinking=request.thinking_level
                 )
@@ -414,8 +434,10 @@ class AcpProvider(BaseProvider):
                 return
             for event in applied:
                 yield self._seen(event)
+            phase = "prepare_prompt"
             blocks = self._blocks(connection, request)
             if attachment is not None:
+                phase = "begin_execution"
                 assert registry is not None
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended
@@ -426,6 +448,7 @@ class AcpProvider(BaseProvider):
             if attachment is None:
                 register_handle(handle)
             try:
+                phase = "prompt"
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
@@ -443,11 +466,17 @@ class AcpProvider(BaseProvider):
                         yield self._seen(event)
             finally:
                 handle.session = None
-        except Exception:
+        except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
             if attachment is not None:
-                logger.warning("%s managed MCP turn failed.", self.spec.id)
+                logger.warning(
+                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    self.spec.id, phase,
+                    discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    int((time.monotonic() - started_at) * 1000),
+                    str(self._connection is not None and self._connection.alive).lower(),
+                )
                 await self.disconnect()
             else:
                 logger.exception("%s turn failed", self.spec.id)
@@ -493,7 +522,8 @@ class AcpProvider(BaseProvider):
             self._shells_changed()
 
     async def _session_for(
-        self, connection: AcpConnection, request: AgentRequest
+        self, connection: AcpConnection, request: AgentRequest,
+        phase_changed: Callable[[str], None] | None = None,
     ) -> tuple[AcpSession, bool]:
         resume = request.resume_session
         meta = self.session_meta(request)
@@ -505,7 +535,10 @@ class AcpProvider(BaseProvider):
                 return session, False
             if session.late_turn_open:
                 return session, False
-            logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
+            if request.managed_mcp is not None:
+                logger.info("Reloading %s managed MCP session: options changed", self.spec.id)
+            else:
+                logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
         broker = PermissionBroker(lambda _event: None)
         self._client.broker = broker
@@ -521,6 +554,7 @@ class AcpProvider(BaseProvider):
                 broker=broker,
                 session_meta=meta,
                 managed_mcp=request.managed_mcp,
+                phase_changed=phase_changed,
             )
         except BaseException:
             # The old session is already closed; unwire the broker so the client does
