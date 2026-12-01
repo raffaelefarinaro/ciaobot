@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import hashlib
+import http.client
 import http.cookiejar
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -366,6 +368,162 @@ def reserve_listener(port):
         raise
 
 
+def verify_normal_package(app, candidate_sha):
+    """Verify the intact app seal; a seal is not a signer attestation."""
+    app = Path(app)
+    if app.is_symlink() or app.resolve() != app or app.suffix != ".app" or not app.is_dir():
+        raise ValueError("normal mode requires an intact, canonical app bundle")
+    engine = app / "Contents/Resources/engine"
+    if engine.resolve() != engine:
+        raise ValueError("engine path is not canonical")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
+                   capture_output=True, timeout=600, check=True)
+    checker = Path(__file__).resolve().parents[1] / "mac/scripts/engine_sign.py"
+    subprocess.run([sys.executable, "-I", "-S", str(checker), "check", str(engine)],
+                   capture_output=True, timeout=600, check=True)
+    detail = subprocess.run(["/usr/bin/codesign", "-dv", str(app)],
+                            capture_output=True, text=True, timeout=30, check=True)
+    output = detail.stdout + detail.stderr
+    tier = "ad-hoc" if "Signature=adhoc" in output else "signed-unattested"
+    verify_package_provenance(engine, candidate_sha)
+    return engine, tier
+
+
+def normal_pointer(root):
+    state = root / "home/Library/Application Support/Ciaobot/engine"
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    pointer = state / "workspace.json"
+    payload = {"schema": 1, "workspace": str((root / "workspace").resolve()),
+               "runtime_root": str((root / "workspace/.runtime").resolve())}
+    fd = os.open(pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(payload, out)
+    return state
+
+
+def launch_normal(root, engine, port, env):
+    reader, writer = os.pipe()
+    try:
+        with (root / "engine.log").open("w", encoding="utf-8") as log:
+            child = subprocess.Popen(
+                [str(engine / "bin/ciao"), "run", "--app-engine",
+                 "--app-engine-ready-fd", str(writer)],
+                cwd=root / "home", env=env, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True, pass_fds=(writer,))
+    except BaseException:
+        os.close(reader)
+        raise
+    finally:
+        os.close(writer)
+    return child, reader
+
+
+@contextlib.contextmanager
+def defer_normal_signals():
+    """Record termination without interrupting spawn, ownership transfer or cleanup."""
+    received = []
+    previous = {}
+    def record(signum, _frame):
+        received.append(signum)
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous[signum] = signal.signal(signum, record)
+        yield received
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def normal_pinned_status(port, pin):
+    """Check the leaf before sending even the unauthenticated probe."""
+    context = ssl._create_unverified_context()
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as raw:
+        with context.wrap_socket(raw, server_hostname="127.0.0.1") as conn:
+            if hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest() != pin:
+                raise ValueError("TLS pin mismatch")
+            conn.sendall(f"GET /api/startup-status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+            response = http.client.HTTPResponse(conn)
+            response.begin()
+            data = response.read(65537)
+            if response.status != 200 or len(data) > 65536:
+                raise ValueError("invalid startup response")
+            return json.loads(data)
+
+
+def verify_normal_identity(frame, record, status, pid, port, workspace):
+    if (not isinstance(frame, dict) or not isinstance(record, dict) or not isinstance(status, dict)
+            or type(pid) is not int or pid <= 1
+            or type(frame.get("pid")) is not int or frame["pid"] != pid
+            or not isinstance(frame.get("startup_id"), str) or not frame["startup_id"]
+            or type(frame.get("tls_port")) is not int or not 1 <= frame["tls_port"] <= 65535
+            or not isinstance(frame.get("tls_cert_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", frame["tls_cert_sha256"])
+            or type(record.get("schema")) is not int or record["schema"] != 1
+            or type(record.get("pid")) is not int or record["pid"] != pid
+            or type(record.get("port")) is not int or record["port"] != port
+            or record.get("bootstrap") is not False
+            or record.get("workspace") != str(workspace.resolve())
+            or type(record.get("tls_port")) is not int or record["tls_port"] != frame["tls_port"]
+            or record.get("startup_id") != frame["startup_id"]
+            or type(status.get("pid")) is not int or status["pid"] != pid
+            or status.get("startup_id") != frame["startup_id"]):
+        raise ValueError("normal engine generation mismatch")
+
+
+def normal_probe(root, app, port, lifetime, candidate_sha):
+    """Provider-free readiness only; no authenticated requests or acceptance claim."""
+    validate_limits(port, lifetime)
+    if port < 1024:
+        raise ValueError("app engine port must be at least 1024")
+    root = validate_scratch_root(root)
+    engine, tier = verify_normal_package(app, candidate_sha)
+    env = prepare(root, engine, port, lifetime)
+    state = normal_pointer(root)
+    with defer_normal_signals() as interrupted:
+        if interrupted:
+            raise ValueError("normal probe interrupted")
+        child, reader = launch_normal(root, engine, port, env)
+        try:
+            deadline = time.monotonic() + min(lifetime, 90)
+            frame_bytes = b""
+            ready = False
+            while not interrupted and time.monotonic() < deadline and not process_exited(child):
+                readable, _, _ = select.select([reader], [], [], 0.2)
+                if readable:
+                    part = os.read(reader, 513 - len(frame_bytes))
+                    if not part:
+                        raise ValueError("readiness pipe closed")
+                    frame_bytes += part
+                    if len(frame_bytes) > 512:
+                        raise ValueError("readiness frame too large")
+                    if b"\n" in frame_bytes:
+                        frame = json.loads(frame_bytes.split(b"\n", 1)[0])
+                        if not isinstance(frame, dict):
+                            raise ValueError("invalid readiness frame")
+                        record = json.loads((state / "ready.json").read_text(encoding="utf-8"))
+                        verify_normal_identity(frame, record, {"pid": child.pid,
+                                               "startup_id": frame.get("startup_id")},
+                                               child.pid, port, root / "workspace")
+                        status = normal_pinned_status(frame["tls_port"], frame["tls_cert_sha256"])
+                        verify_normal_identity(frame, record, status, child.pid, port, root / "workspace")
+                        if process_exited(child):
+                            raise ValueError("engine exited")
+                        ready = True
+                        break
+            if interrupted or not ready:
+                raise ValueError("normal engine readiness unavailable or interrupted")
+        finally:
+            try:
+                os.close(reader)
+            finally:
+                terminate_owned_group(child)
+        if interrupted:
+            raise ValueError("normal probe interrupted during cleanup")
+        print(json.dumps({"result": "readiness-only", "candidate_sha": candidate_sha,
+                          "signing_tier": tier, "signature_attested": False,
+                          "provider_acceptance": "not tested"}))
+
+
 def process_exited(child):
     """Observe exit without reaping: the leader's PID must remain reserved."""
     with contextlib.closing(select.kqueue()) as queue:
@@ -514,6 +672,12 @@ def check_receipt(case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("normal-probe", help="provider-free normal packaged readiness probe")
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--app", type=Path, required=True)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--lifetime", type=int, default=90)
+    p.add_argument("--candidate-sha", required=True)
     for name in ("start", "_worker"):
         p = sub.add_parser(name)
         p.add_argument("--root", type=Path, required=True)
@@ -543,6 +707,13 @@ def main():
     p.add_argument("--starting-turns", type=int, required=True)
     p.add_argument("--output", required=True, help="new private filename within scratch root")
     args = parser.parse_args()
+    if args.command == "normal-probe":
+        try:
+            normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha)
+            return 0
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            print("Normal packaged readiness blocked; inspect private scratch logs.", file=sys.stderr)
+            return 2
     if args.command == "checkpoint":
         try:
             manifest = active_manifest(args.root)

@@ -134,6 +134,190 @@ def test_supervisor_environment_is_isolated(tmp_path):
     assert "PYTHONPATH" not in env
 
 
+def test_normal_identity_requires_pipe_record_and_probe_agreement(tmp_path):
+    frame = {"pid": 42, "startup_id": "generation", "tls_port": 12345,
+             "tls_cert_sha256": "a" * 64}
+    record = {"schema": 1, "pid": 42, "startup_id": "generation",
+              "tls_port": 12345, "port": 1234, "bootstrap": False,
+              "workspace": str(tmp_path.resolve())}
+    status = {"pid": 42, "startup_id": "generation"}
+    acceptance.verify_normal_identity(frame, record, status, 42, 1234, tmp_path)
+    for changed in ({**frame, "pid": 43}, {**frame, "tls_cert_sha256": "bad"},
+                    {**frame, "startup_id": "other"}):
+        with pytest.raises(ValueError):
+            acceptance.verify_normal_identity(changed, record, status, 42, 1234, tmp_path)
+    with pytest.raises(ValueError):
+        acceptance.verify_normal_identity(frame, record, {**status, "pid": 43}, 42, 1234, tmp_path)
+    with pytest.raises(ValueError):
+        acceptance.verify_normal_identity(frame, {**record, "tls_port": 12346}, status, 42, 1234, tmp_path)
+
+
+def test_normal_package_checks_seal_engine_and_commit(tmp_path, monkeypatch):
+    import json
+    app = tmp_path / "Ciaobot.app"
+    engine = app / "Contents/Resources/engine"
+    engine.mkdir(parents=True)
+    commit = "a" * 40
+    (engine / "provenance.json").write_text(json.dumps({"source": {"commit": commit}}))
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return types.SimpleNamespace(stdout="", stderr="Signature=adhoc\n")
+    monkeypatch.setattr(acceptance.subprocess, "run", run)
+    assert acceptance.verify_normal_package(app, commit) == (engine, "ad-hoc")
+    assert calls[0] == ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)]
+    assert calls[1][-2:] == ["check", str(engine)]
+    with pytest.raises(ValueError, match="commit mismatch"):
+        acceptance.verify_normal_package(app, "b" * 40)
+
+
+def test_normal_probe_pin_mismatch_sends_no_http(monkeypatch):
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def getpeercert(self, binary_form): return b"wrong certificate"
+        def sendall(self, data): pytest.fail("must not send request on pin mismatch")
+    class Context:
+        def wrap_socket(self, sock, server_hostname): return Connection()
+    monkeypatch.setattr(acceptance.ssl, "_create_unverified_context", lambda: Context())
+    monkeypatch.setattr(acceptance.socket, "create_connection", lambda *args, **kwargs: Connection())
+    with pytest.raises(ValueError, match="pin"):
+        acceptance.normal_pinned_status(12345, "a" * 64)
+
+
+def test_normal_launch_uses_exact_entry_and_inherited_pipe(tmp_path, monkeypatch):
+    (tmp_path / "home").mkdir()
+    calls = []
+    class Child:
+        pid = 42
+    def popen(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return Child()
+    monkeypatch.setattr(acceptance.subprocess, "Popen", popen)
+    child, read_fd = acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {"HOME": "scratch"})
+    try:
+        cmd, kwargs = calls[0]
+        assert cmd[:5] == [str(tmp_path / "engine/bin/ciao"), "run", "--app-engine",
+                           "--app-engine-ready-fd", str(kwargs["pass_fds"][0])]
+        assert cmd[5:] == []
+        assert kwargs["env"] == {"HOME": "scratch"}
+        assert kwargs["cwd"] == tmp_path / "home"
+        assert kwargs["start_new_session"] is True
+        assert child.pid == 42
+    finally:
+        acceptance.os.close(read_fd)
+
+
+def test_normal_pointer_targets_only_disposable_workspace(tmp_path):
+    import json
+    (tmp_path / "workspace/.runtime").mkdir(parents=True)
+    state = acceptance.normal_pointer(tmp_path)
+    pointer = state / "workspace.json"
+    assert pointer.stat().st_mode & 0o777 == 0o600
+    assert json.loads(pointer.read_text()) == {
+        "schema": 1, "workspace": str((tmp_path / "workspace").resolve()),
+        "runtime_root": str((tmp_path / "workspace/.runtime").resolve()),
+    }
+
+
+def test_normal_probe_cleans_owned_group_on_bad_readiness(tmp_path, monkeypatch):
+    root = tmp_path / "scratch"
+    engine = tmp_path / "engine"
+    class Child:
+        pid = 42
+    child = Child()
+    cleaned = []
+    monkeypatch.setattr(acceptance, "validate_scratch_root", lambda path: path)
+    monkeypatch.setattr(acceptance, "verify_normal_package", lambda *args: (engine, "ad-hoc"))
+    def prepare(root, *args):
+        (root / "workspace/.runtime").mkdir(parents=True)
+        return {"HOME": str(root / "home")}
+    monkeypatch.setattr(acceptance, "prepare", prepare)
+    def launch(*args):
+        reader, writer = acceptance.os.pipe()
+        acceptance.os.write(writer, b"{}\n")
+        acceptance.os.close(writer)
+        return child, reader
+    monkeypatch.setattr(acceptance, "launch_normal", launch)
+    monkeypatch.setattr(acceptance, "process_exited", lambda child: False)
+    monkeypatch.setattr(acceptance, "terminate_owned_group", lambda child: cleaned.append(child.pid))
+    monkeypatch.setattr(acceptance, "normal_pinned_status", lambda *args: pytest.fail("no request"))
+    with pytest.raises((ValueError, OSError)):
+        acceptance.normal_probe(root, tmp_path / "app", 1234, 10, "a" * 40)
+    assert cleaned == [42]
+
+
+@pytest.mark.parametrize("when", ["launch", "waiting"])
+def test_normal_probe_term_cleans_group_even_during_launch_and_teardown(tmp_path, when):
+    import os
+    import signal
+    marker = tmp_path / "child-pid"
+    script = r'''
+import importlib.util, os, pathlib, signal, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("acceptance", sys.argv[1])
+a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+root, marker, when = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4]
+a.validate_scratch_root = lambda p: p
+a.verify_normal_package = lambda *args: (root / "engine", "ad-hoc")
+def prepare(root, *args):
+    (root / "workspace/.runtime").mkdir(parents=True)
+    return {}
+a.prepare = prepare
+def launch(*args):
+    reader, writer = os.pipe()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                             start_new_session=True, pass_fds=(writer,))
+    os.close(writer)
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(str(child.pid))
+    temporary.replace(marker)
+    if when == "launch":
+        os.kill(os.getpid(), signal.SIGTERM)
+    return child, reader
+a.launch_normal = launch
+exited = a.process_exited
+def observed(child):
+    (marker.parent / "waiting").touch()
+    return exited(child)
+a.process_exited = observed
+cleanup = a.terminate_owned_group
+def terminate(child):
+    os.kill(os.getpid(), signal.SIGTERM)
+    cleanup(child)
+a.terminate_owned_group = terminate
+try:
+    a.normal_probe(root, root / "app", 1234, 10, "a" * 40)
+except ValueError:
+    sys.exit(0)
+sys.exit(4)
+'''
+    worker = subprocess.Popen([sys.executable, "-c", script, str(SCRIPT),
+                               str(tmp_path / "scratch"), str(marker), when],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pid = None
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists() and worker.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marker.exists()
+        pid = int(marker.read_text())
+        if when == "waiting":
+            while not (tmp_path / "waiting").exists() and worker.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert (tmp_path / "waiting").exists()
+            os.kill(worker.pid, signal.SIGTERM)
+        _, stderr = worker.communicate(timeout=15)
+        assert worker.returncode == 0, stderr.decode()
+        assert not acceptance.group_has_live_members(pid)
+        pid = None
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
+        if pid is not None and acceptance.group_has_live_members(pid):
+            os.killpg(pid, signal.SIGKILL)
+
+
 def test_port_validation_and_bounded_lifetime():
     for port in (0, 65536, -1):
         with pytest.raises(ValueError):

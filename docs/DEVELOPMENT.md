@@ -1116,6 +1116,32 @@ fallback. Do not point this experiment at a live workspace.
 
 #### Managed-MCP provider evidence helper (#3822)
 
+For a separate **provider-free readiness probe** of the normal packaged entry,
+use a canonical path to an intact `.app`, a full matching source commit, and a
+new private scratch root:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py normal-probe --root "$ROOT" \
+  --app "$APP" --port 18543 --candidate-sha "$SHA"
+```
+
+This checks the strict app seal and bundled engine signatures, records the
+observed ad-hoc or signed-unattested tier, and launches `bin/ciao run
+--app-engine` with the app readiness pipe and a disposable workspace pointer.
+Setup writes the requested HTTP port to the scratch workspace `.env`; the
+engine starts from the scratch home without the hidden port override, as in the
+ordinary Mac launch.
+The pipe, ready record and pinned HTTPS startup response must agree on the
+process and generation. It sends no credentials and tears down its owned process
+group before returning, including on SIGTERM or SIGINT during launch or cleanup.
+This is **not provider acceptance** and does not
+support checkpoint or evidence readback. It uses a scratch HOME, so existing
+provider login state is not available; this is a harness limitation, not a
+product login policy. Scratch logs and setup files remain private and should
+be removed by the operator when no longer needed. Abrupt supervisor death
+cannot guarantee cleanup. No signer identity or Developer ID attestation is
+claimed by the reported seal tier.
+
 `scripts/managed-mcp-acceptance.py` supervises a packaged candidate and
 summarizes observations; it is **not** an automated provider acceptance run.
 Use a package with `bin/ciao`, `bin/python3.12`, and `provenance.json` whose
