@@ -904,7 +904,10 @@ async def _op_chat_handover(service: CiaoMcpService, chat_id: str = "", provider
 
 async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
     """Restart a chat's provider so changed MCP servers, plugins and skills load; the same session resumes."""
-    return await service._invoke("chat_reload", lambda cp, p: cp.chat_reload(p, chat_id), mutating=True)
+    return await service._invoke(
+        "chat_reload", lambda cp, p: cp.chat_reload(p, chat_id),
+        mutating=True, managed_write=True,
+    )
 
 
 async def _op_chat_archive(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
@@ -1466,6 +1469,7 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
         "task_report",
         lambda cp, p: cp.task_report(p, task_id, outcome=outcome, summary=summary),
         mutating=True,
+        managed_write=True,
     )
 
 
