@@ -16,7 +16,7 @@ from ciao.control_plane import CiaoControlPlane, ControlPlaneError
 from ciao.agent_surface import AgentDispatcher
 from mcp import types
 from ciao.web.app import create_app
-from tests.test_mcp_server import _service
+from tests.test_mcp_server import _service, _work_project_pcm, _chat_create_control_plane
 from tests.test_agent_surface import _task_service
 
 
@@ -562,7 +562,7 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_sdk_chat_create_only_without_prompt(tmp_path, monkeypatch) -> None:
+async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, plane = _service(tmp_path)
@@ -584,5 +584,80 @@ async def test_sdk_chat_create_only_without_prompt(tmp_path, monkeypatch) -> Non
                         result = await session.call_tool("chat_create", {"prompt": prompt})
                         assert result.structuredContent["ok"] is True
                     result = await session.call_tool("chat_create", {"prompt": "launch"})
-                    assert result.structuredContent["error"]["code"] == "managed_write_forbidden"
-                    assert len(calls) == 3
+                    assert result.structuredContent["ok"] is True
+                    assert len(calls) == 4
+                    assert calls[-1]["prompt"] == "launch"
+                    service.registry.stop_execution(token)
+                    result = await session.call_tool("chat_create", {"prompt": "late"})
+                    assert result.structuredContent["error"]["code"] == "execution_unverified"
+                    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    pcm = _work_project_pcm()
+    source = SimpleNamespace(chat_id="chat-1", project_id="project-1", mode="normal", archived=False)
+    pcm.get_chat = lambda chat_id: source if chat_id == "chat-1" else None
+    service.bind(_chat_create_control_plane(pcm, workspaces=("personal", "work")))
+    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="provider", audience="mcp")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=False)
+                    result = await session.call_tool("chat_create", {"prompt": "  investigate  ", "mode": "bypass"})
+                    assert result.structuredContent["data"]["send_status"] == "started"
+                    assert result.structuredContent["data"]["mode_clamped"] is True
+                    assert pcm.created[-1]["mode"] == "normal"
+                    assert pcm.started == [("chat-new", "investigate")]
+                    child_token, _ = service.registry.issue(
+                        chat_id="chat-new", project_id="project-1", workspace="personal",
+                        provider="provider", audience="mcp",
+                    )
+                    assert child_token != token
+                    assert not service.registry.input_allowed(child_token)
+                    foreign = await session.call_tool("chat_create", {"prompt": "no", "project_id": "project-work"})
+                    assert foreign.structuredContent["ok"] is False
+                    source.mode = "plan"
+                    plan = await session.call_tool("chat_create", {"prompt": "no"})
+                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    source.mode = "normal"
+                    source.project_id = "project-2"
+                    stale = await session.call_tool("chat_create", {"prompt": "no"})
+                    assert stale.structuredContent["ok"] is False
+                    assert len(pcm.created) == 1
+                    source.project_id = "project-1"
+                    def fail(*args, **kwargs):
+                        raise RuntimeError("private error")
+                    pcm.start_stream = fail
+                    failed = await session.call_tool("chat_create", {"prompt": "failure"})
+                    assert failed.structuredContent["data"]["chat_id"] == "chat-new"
+                    assert failed.structuredContent["data"]["send_status"] == "unknown"
+                    assert "private error" not in json.dumps(failed.structuredContent)
+
+
+@pytest.mark.asyncio
+async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, plane = _service(tmp_path)
+    calls = []
+    plane.chat_create = lambda *args, **kwargs: calls.append(kwargs)
+    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace", provider="provider", audience="mcp")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+                    assert service.registry.begin_execution(token, unattended=True)
+                    result = await session.call_tool("chat_create", {"prompt": "no"})
+                    assert result.structuredContent["error"]["code"] == "execution_unverified"
+                    assert calls == []
