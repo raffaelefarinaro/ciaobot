@@ -15,6 +15,7 @@ interpreter, and resolving it names the base interpreter's bin dir — where no
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -400,3 +401,41 @@ def test_the_care_prompt_is_handed_the_engine_export(tmp_path: Path, monkeypatch
 def test_the_loaded_care_prompt_names_the_real_engine_bin_dir(tmp_path: Path) -> None:
     prompt = _care_prompt(ScheduleStore(tmp_path, include_system=True, workspace_names=lambda: ["personal"]))
     assert prompt.count(engine_path_export()) == 2
+
+
+def test_candidate_care_replaces_managed_cli_preflight_and_runs_steps_inline(tmp_path: Path) -> None:
+    def workspace_names() -> list[str]:
+        return ["personal"]
+
+    cli = ScheduleStore(tmp_path, include_system=True, workspace_names=workspace_names)
+    default_row, = cli.list_entries()
+    cli.replace(dataclasses.replace(default_row, daily_time_utc="09:15", timezone_name="Europe/Zurich"), base=default_row)
+    cli_row, = cli.list_entries()
+    candidate = ScheduleStore(
+        tmp_path, include_system=True, workspace_names=workspace_names, managed_mcp_candidate=True,
+    )
+    candidate_row, = candidate.list_entries()
+    prompt = candidate_row.prompt
+    preflight = prompt.split("## 0. Preflight\n", 1)[1].split("\n## 1.", 1)[0]
+    assert "call `memory_status`" in preflight
+    assert all(f"`{name}`" in preflight for name in ("note_related", "vault_search", "memory_update"))
+    assert "memory_update` by discovery only" in preflight
+    assert all(f"chk {command};" in preflight for command in (
+        "memory-audit", "os-audit", "vault-index", "decisions-digest",
+        "decision-rules-write", "proposal-check",
+    ))
+    assert "chk project list" not in prompt
+    assert all(command not in prompt for command in (
+        "ciao memory status", "ciao memory update", "chk note related", "chk vault search",
+        "FRESH subagent", "Re-dispatch a blocked step",
+    ))
+    assert "in this parent turn" in prompt
+    assert "Do not launch a subagent or background work" in prompt
+    assert "Retry a blocked step inline once" in prompt
+    assert "You may not tick without evidence and the verify output" in prompt
+    assert "## 5. Completion check" in prompt
+    assert cli_row.schedule_id == "system-memory-curation@personal"
+    assert (cli_row.daily_time_utc, cli_row.timezone_name) == ("09:15", "Europe/Zurich")
+    assert dataclasses.replace(candidate_row, prompt=cli_row.prompt) == cli_row
+    assert "FRESH subagent" in cli_row.prompt
+    assert "chk memory status" in cli_row.prompt
