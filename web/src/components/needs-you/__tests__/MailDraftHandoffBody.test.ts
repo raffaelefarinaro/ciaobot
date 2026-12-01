@@ -53,6 +53,17 @@ describe('mail draft card', () => {
     expect(mocks.post).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+  it('preserves local edits when the same action revision is refreshed', async () => {
+    const wrapper = card()
+    await wrapper.get('#a-subject').setValue('Local subject')
+    await wrapper.get('#a-body').setValue('Local body')
+    const refreshed = action()
+    useProjectStore().chatActions.chat = [refreshed]
+    await wrapper.setProps({ action: refreshed })
+    expect((wrapper.get('#a-subject').element as HTMLInputElement).value).toBe('Local subject')
+    expect((wrapper.get('#a-body').element as HTMLTextAreaElement).value).toBe('Local body')
+    wrapper.unmount()
+  })
   it('drops local edits when a revision replaces the card', async () => {
     const wrapper = card()
     await wrapper.get('#a-subject').setValue('Local edit')

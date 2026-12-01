@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.agent_surface import AgentDispatcher
+from ciao.mcp_server import CiaoMcpService
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
@@ -86,6 +88,43 @@ async def test_own_chat_with_a_foreground_stream_arms_the_reload(tmp_path: Path)
     gate.set()
 
 
+async def test_mcp_reload_keeps_attendance_plan_scope_and_busy_guards(tmp_path: Path) -> None:
+    pcm, plane, project = _setup(tmp_path)
+    chat = pcm.create_chat(project.project_id, title="own")
+    service = CiaoMcpService(plane.config)
+    service.bind(plane)
+    dispatcher = AgentDispatcher(service)
+
+    def grant(*, unattended: bool) -> str:
+        token, _ = service.registry.issue(
+            chat_id=chat.chat_id, project_id=project.project_id,
+            workspace="work", provider="claude", audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=unattended)
+        return token
+
+    unattended = grant(unattended=True)
+    status, result = await dispatcher.dispatch(unattended, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "execution_unverified"
+    token = grant(unattended=False)
+    chat.mode = "plan"
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "auto"
+    status, result = await dispatcher.dispatch(token, "chat_reload", {"chat_id": "missing"}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_not_found"
+    provider = _FakeProvider()
+    provider.background_work_outstanding = True
+    pcm._providers[chat.chat_id] = provider  # type: ignore[assignment]
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_busy"
+    provider.background_work_outstanding = False
+    chat.pending_question = '{"request_id": "q-1"}'
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_busy"
+
+
 async def test_busy_chat_is_refused(tmp_path: Path) -> None:
     pcm, plane, project = _setup(tmp_path)
     chat = pcm.create_chat(project.project_id, title="busy")
@@ -129,3 +168,39 @@ async def test_unknown_chat_is_not_found(tmp_path: Path) -> None:
     with pytest.raises(ControlPlaneError) as exc:
         plane.chat_reload(_principal("chat-x", project.project_id), "missing")
     assert exc.value.code == "chat_not_found"
+
+
+async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> None:
+    pcm, plane, project = _setup(tmp_path)
+    chat = pcm.create_chat(project.project_id, title="own")
+    service = CiaoMcpService(plane.config)
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=chat.chat_id, project_id=project.project_id,
+        workspace="work", provider="claude", audience="mcp",
+    )
+    dispatcher = AgentDispatcher(service)
+    assert service.registry.mark_discovered(token)
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "execution_unverified"
+    assert service.registry.begin_execution(token, unattended=False)
+
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        entered.set()
+        await gate.wait()
+        return
+        yield
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    stream = pcm.start_stream(chat.chat_id, "initial")
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 200 and result["data"]["reload"] == "after_turn"
+    assert stream.reload_continue
+    service.registry.revoke(token)
+    status, _ = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 401
+    gate.set()
