@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,9 +37,11 @@ from ciao.models import (
     BridgeMode,
     ChildRoundEvent,
     ContextCompactedEvent,
+    ModelChangedEvent,
     PermissionRequestEvent,
     PermissionResolvedEvent,
     ResultEvent,
+    SessionTitleEvent,
     LATE_WAKE_NOTICE,
     ManagedMcpAttachment,
     ShellFinishedEvent,
@@ -60,6 +62,9 @@ from ciao.redact import redact_text
 logger = logging.getLogger(__name__)
 
 _LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle", "child_round"})
+_SETUP_METADATA = frozenset({
+    "available_commands_update", "config_option_update", "current_mode_update", "session_info_update",
+})
 # Background shell commands held between a launch and its acknowledgement; a session has few.
 _SHELL_COMMANDS_LIMIT = 64
 # Longest a shell's output tail may take to read; a slow read gives up rather than hold the notice.
@@ -235,6 +240,8 @@ class AcpSession:
         self._journal = journal
         self._broker = broker
         self._managed = managed
+        self._in_setup_rpc = False
+        self._setup_events: list[StreamEvent] = []
         meta = dict(session_meta or {})
         self.meta_key = json.dumps(meta, sort_keys=True)
         self._meta = meta
@@ -321,9 +328,10 @@ class AcpSession:
                 if not isinstance(capabilities, Mapping) or capabilities.get("http") is not True:
                     raise ManagedMcpError("Managed MCP HTTP attachment is not supported.")
             try:
-                session_id, replaced, options, replay = await session._establish(
-                    cwd, resume, additional_dirs, meta, managed_mcp, phase_changed
-                )
+                with session._setup_update_scope():
+                    session_id, replaced, options, replay = await session._establish(
+                        cwd, resume, additional_dirs, meta, managed_mcp, phase_changed
+                    )
             except Exception:
                 if managed_mcp is None:
                     raise
@@ -493,6 +501,15 @@ class AcpSession:
             self._report_shells()
             self._queue_idle_checkpoint()
 
+    @contextlib.contextmanager
+    def _setup_update_scope(self) -> Iterator[None]:
+        """Collect managed metadata only while an open or config RPC is in flight."""
+        self._in_setup_rpc = self._managed
+        try:
+            yield
+        finally:
+            self._in_setup_rpc = False
+
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         self._finish_shells(events)
         self._track_shells(events)
@@ -502,6 +519,15 @@ class AcpSession:
                 self._queue.put_nowait(event)
                 self._text.feed(event)
                 self._journal_event(event)
+            return
+        if (
+            self._in_setup_rpc and not self._late_open
+            and kind in _SETUP_METADATA
+            and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events)
+        ):
+            # Forward setup metadata even if the write guard later refuses
+            # the prompt. This metadata alone is not native work.
+            self._setup_events.extend(events)
             return
         self._touch_late(events, substantive=kind not in _LATE_QUIET)
 
@@ -890,6 +916,8 @@ class AcpSession:
             offered = self._offered(self.spec.thought_config_id)
             if not offered or thinking in offered:
                 events.extend(await self._set_option(self.spec.thought_config_id, thinking))
+        events.extend(self._setup_events)
+        self._setup_events.clear()
         return events
 
     async def _set_option(
@@ -900,7 +928,8 @@ class AcpSession:
         failed = False
         response = None
         try:
-            response = await self._connection.conn.set_config_option(config_id, self.session_id, value)
+            with self._setup_update_scope():
+                response = await self._connection.conn.set_config_option(config_id, self.session_id, value)
         except RequestError as exc:
             # The adapter's error text can carry paths and settings, so only its type is logged.
             logger.warning("%s could not set %s (%s).", self.spec.id, config_id, type(exc).__name__)

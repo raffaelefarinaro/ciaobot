@@ -11,6 +11,7 @@ import logging
 import sys
 import socket
 import threading
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -291,6 +292,112 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
             barrier.set()
         await asyncio.gather(*unlockers)
         await manager._await_between_turns_drain(chat.chat_id)
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update_phase", ["new_session", "config_set", "native_during_config"])
+async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, update_phase: str,
+) -> None:
+    def model_option(current: str) -> dict[str, Any]:
+        return {
+            "type": "select", "id": "model", "name": "Model", "category": "model",
+            "currentValue": current,
+            "options": [{"value": value, "name": value} for value in ("default", "opencode/big-pickle")],
+        }
+
+    initial = update_phase == "new_session"
+    if initial:
+        updates = [
+            {"sessionUpdate": "available_commands_update", "availableCommands": []},
+            {"sessionUpdate": "session_info_update", "title": "Setup title"},
+        ]
+    else:
+        updates = [
+            {"sessionUpdate": "config_option_update", "configOptions": [model_option("opencode/big-pickle")]},
+        ]
+    native = update_phase == "native_during_config"
+    if native:
+        updates.append(_TEXT)
+    config, calls = _install(
+        monkeypatch, tmp_path, provider_id="opencode", initialize={"mcpCapabilities": {"http": True}},
+        config_options=[model_option("default")],
+        config_set_response=[model_option("opencode/big-pickle")],
+        spec_quiet_period_s=60, prompts=[_text_turn("answer")],
+        **{"new_session_updates" if initial else "config_set_updates": updates},
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(
+        chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+    )
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    original_open = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)
+    service.set_idle_checkpoint_hook(lambda: None)
+    activations: list[str] = []
+    begin_execution = registry.begin_execution
+
+    def record_activation(bearer: str, *, unattended: bool) -> bool:
+        activations.append(bearer)
+        return begin_execution(bearer, unattended=unattended)
+
+    monkeypatch.setattr(registry, "begin_execution", record_activation)
+    try:
+        request = _request(managed_mcp=attachment)
+        request.model = "opencode/big-pickle"
+        events = await _turn(service, request)
+        assert _count(calls, "session/new") == 1
+        assert _methods(calls, "session/set_config_option")[0]["value"] == "opencode/big-pickle"
+        assert isinstance(events[-1], ResultEvent)
+        if native:
+            assert events[-1].is_error and "background work is outstanding" in events[-1].result
+            assert _count(calls, "session/prompt") == 0 and not activations
+            session = service.provider._session
+            assert session.late_turn_open
+            session._close_late()
+            assert session.late_followups_pending  # The native result has not crossed the idle checkpoint.
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "session_info_update", "title": "Late title",
+            })
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "config_option_update",
+                "configOptions": [model_option("default")],
+            })
+            session._close_late()
+
+            async def read_through_late_model() -> list[StreamEvent]:
+                seen = []
+                async with aclosing(service.drain_events()) as stream:
+                    async for event in stream:
+                        seen.append(event)
+                        if event.type == "model_changed":
+                            break
+                return seen
+
+            late = await asyncio.wait_for(read_through_late_model(), 1)
+            assert [event.type for event in late] == ["text", "result", "session_title", "model_changed"]
+            assert session.late_followups_pending
+            title, model = late[-2:]
+            assert title.type == "session_title" and title.title == "Late title"
+            assert model.type == "model_changed" and model.model == "default"
+            assert any(event.type == "model_changed" and event.model == "opencode/big-pickle" for event in events)
+        else:
+            assert not events[-1].is_error and events[-1].result == "answer"
+            assert _count(calls, "session/prompt") == 1 and activations == [token]
+            if initial:
+                assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
+            else:
+                assert any(event.type == "model_changed" and event.model == "opencode/big-pickle" for event in events)
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
         await service.disconnect()
 
 
