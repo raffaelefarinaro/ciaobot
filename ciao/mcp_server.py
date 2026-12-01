@@ -33,6 +33,7 @@ from ciao.control_plane import (
     ControlPlaneError,
     CONTEXT_LOGS_DEFAULT_LINES,
 )
+from ciao.models import ManagedMcpAttachment
 from ciao.schedules import DEFAULT_TIMEZONE
 logger = logging.getLogger(__name__)
 
@@ -517,6 +518,7 @@ async def _op_memory_update(service: CiaoMcpService, region: str, action: str, e
             match=match,
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1838,14 +1840,16 @@ class CiaoMcpService:
         )
         return self.agent_url, token
 
-    def attachment_for_chat(self, chat: Any, project: Any) -> Any:
-        from ciao.models import ManagedMcpAttachment
-
+    def attachment_for_chat(self, chat: Any, project: Any) -> ManagedMcpAttachment:
+        workspace = self.config.workspace(project.workspace)
+        lifetime = workspace.lifetime_id if workspace is not None and workspace._lifetime_persisted else ""
         token, principal = self.registry.issue(
             chat_id=chat.chat_id, project_id=chat.project_id,
             workspace=project.workspace, provider=chat.provider, audience="mcp", fresh=True,
         )
-        return ManagedMcpAttachment(self.mcp_url, principal.token_id, token, self.registry)
+        return ManagedMcpAttachment(
+            self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
+        )
 
     def usage(self, *, limit: int | None = None) -> dict[str, Any]:
         """Aggregate per-tool call counts from the telemetry log.
@@ -2120,6 +2124,42 @@ class CiaoMcpService:
         except WorkspaceRegistryConflict as exc:
             raise ControlPlaneError("execution_unverified", "Workspace Care registration is unavailable.", retryable=True) from exc
 
+    def _invoke_attended_memory_write(
+        self, principal: AgentPrincipal, token: str,
+        operation: Callable[[CiaoControlPlane, AgentPrincipal], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Check the live attachment and edit without yielding registry ownership."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        assert self.control_plane is not None
+        cp = self.control_plane
+        try:
+            with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
+                if owner.current is None:
+                    raise ControlPlaneError("managed_write_forbidden", "No persisted workspace registration.")
+                ensure_registry_current(self.config)
+                stream = cp.pcm._broker.get(principal.chat_id)
+                attachment = stream.managed_mcp if stream is not None and not stream.user_stopped else None
+                current = self.config.workspace(principal.workspace)
+                chat = cp.pcm.get_chat(principal.chat_id)
+                project = cp.pcm.get_project(principal.project_id)
+                if (
+                    attachment is None or attachment.registry is not self.registry
+                    or attachment.bearer != token or attachment.generation != principal.token_id
+                    or not self.registry.input_allowed(token)
+                    or not attachment.workspace_lifetime or current is None or not current._lifetime_persisted
+                    or current.lifetime_id != attachment.workspace_lifetime
+                    or chat is None or chat.archived or chat.project_id != principal.project_id
+                    or chat.provider != principal.provider
+                    or project is None or project.workspace != principal.workspace
+                ):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP memory execution is no longer current.")
+                return operation(cp, principal)
+        except WorkspaceRegistryConflict as exc:
+            raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
+
     async def _invoke(
         self,
         name: str,
@@ -2140,13 +2180,12 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
-            care_memory_write = False
-            if name == "memory_update" and _SURFACE_VAR.get() == "mcp":
-                access = get_access_token()
-                if access is not None:
-                    care_memory_write = self._care_memory_write_allowed(principal, access.token)
+            access = get_access_token()
+            mcp_memory_write = name == "memory_update" and _SURFACE_VAR.get() == "mcp"
+            care_memory_write = (
+                mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
+            )
             if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                access = get_access_token()
                 if access is None or not (self.registry.input_allowed(access.token) or care_memory_write):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
@@ -2157,6 +2196,9 @@ class CiaoMcpService:
             if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
+            elif mcp_memory_write:
+                assert access is not None
+                value = self._invoke_attended_memory_write(principal, access.token, operation)
             else:
                 value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):

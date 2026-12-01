@@ -5,6 +5,7 @@ import httpx
 import json
 import asyncio
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -157,6 +158,112 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
     assert rows[-1]["surface"] == "mcp"
     assert "SECRET_SENTINEL" not in json.dumps(rows)
     assert "SECRET_SENTINEL" not in caplog.text
+
+
+@pytest.fixture
+def managed_memory_turn(tmp_path):
+    from ciao.web.chat_broker import ChatStream
+
+    service = _task_service(tmp_path)
+    plane = service.control_plane
+    service.config = plane.config
+    plane.config.persist_workspace_registry()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", provider="claude")
+    project = SimpleNamespace(workspace="personal")
+    plane.pcm.get_chat = lambda _: chat
+    plane.pcm.get_project = lambda _: project
+    stream = ChatStream()
+    stream.managed_mcp = service.attachment_for_chat(chat, project)
+    plane.pcm._broker = SimpleNamespace(get=lambda _: stream)
+    guide = plane.config.agent_root("personal") / "AGENTS.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    original = "<!-- ciao:memory:start cap=3000 -->\n## Agent memory\n\n<!-- ciao:memory:end -->\n"
+    guide.write_text(original)
+    return service, chat, project, stream, guide
+
+
+@pytest.mark.asyncio
+async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, monkeypatch) -> None:
+    from ciao.workspaces import active_registry_owner
+
+    service, _, _, stream, guide = managed_memory_turn
+    plane = service.control_plane
+    write_memory = plane.memory_update
+
+    def checked_write(*args, **kwargs):
+        assert active_registry_owner(plane.config.state_path.parent) is not None
+        return write_memory(*args, **kwargs)
+
+    monkeypatch.setattr(plane, "memory_update", checked_write)
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+    original = guide.read_text()
+
+    async def update(action, **entries):
+        return (await dispatcher.dispatch(token, "memory_update", {
+            "region": "memory", "action": action, **entries,
+        }, surface="mcp"))[1]
+
+    assert (await update("add", entry="Original preference"))["ok"] is True
+    assert "Original preference" in guide.read_text()
+    assert (await update("replace", match="Original preference", entry="Updated preference"))["ok"] is True
+    assert "Original preference" not in guide.read_text()
+    assert "Updated preference" in guide.read_text()
+    assert (await update("remove", match="Updated preference"))["ok"] is True
+    assert guide.read_text() == original
+
+    _, note = await dispatcher.dispatch(token, "note_create", {
+        "note_type": "fact", "title": "Not allowed",
+    }, surface="mcp")
+    assert note["error"]["code"] == "managed_write_forbidden"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "error"), [
+    ("replacement_stream", "execution_unverified"),
+    ("remapped_workspace", "execution_unverified"),
+    ("stale_registry", "execution_unverified"),
+    ("stopped_stream", "execution_unverified"),
+    ("stopped_grant", "execution_unverified"),
+    ("plan", "plan_mode_read_only"),
+    ("unattended", "execution_unverified"),
+])
+async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, state, error) -> None:
+    from ciao.web.chat_broker import ChatStream
+    from ciao.workspaces import acquire_workspace_registry
+
+    service, chat, project, stream, guide = managed_memory_turn
+    plane = service.control_plane
+    original = guide.read_text()
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=state == "unattended")
+    if state == "replacement_stream":
+        replacement = ChatStream()
+        replacement.managed_mcp = service.attachment_for_chat(chat, project)
+        plane.pcm._broker.get = lambda _: replacement
+    elif state == "remapped_workspace":
+        workspace = plane.config.workspace("personal")
+        plane.config.workspaces["personal"] = replace(workspace, lifetime_id="replacement-lifetime")
+        plane.config.persist_workspace_registry()
+    elif state == "stale_registry":
+        with acquire_workspace_registry(plane.config) as owner:
+            assert owner.current is not None
+            owner.replace(owner.current + b"\n", expected=owner.current)
+    elif state == "stopped_stream":
+        stream.stop_publish_turn()
+    elif state == "stopped_grant":
+        service.registry.stop_execution(token)
+    elif state == "plan":
+        chat.mode = "plan"
+    result = (await AgentDispatcher(service).dispatch(token, "memory_update", {
+        "region": "memory", "action": "add", "entry": "denied",
+    }, surface="mcp"))[1]
+    assert result["error"]["code"] == error
+    assert guide.read_text() == original
 
 
 @pytest.mark.asyncio
