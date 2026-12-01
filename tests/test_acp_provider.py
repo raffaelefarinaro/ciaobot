@@ -30,7 +30,7 @@ from ciao.models import (
 )
 from ciao.provider_registry import ProviderDescriptor
 from ciao.provider_service import ProviderService
-from ciao.mcp_server import AgentSessionRegistry
+from ciao.mcp_server import AgentSessionRegistry, CiaoMcpService
 from ciao.providers.acp.provider import AcpProvider
 from ciao.providers.acp.session import AcpSession, SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
@@ -213,7 +213,7 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     import uvicorn
     from ciao.web.app import create_app
     from tests.test_context_capsule import _make_manager
-    from tests.test_mcp_server import _service
+    from tests.test_mcp_server import _FakeControlPlane
 
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
@@ -223,7 +223,9 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
                              discover_managed_mcp=True, prompts=[_text_turn("done")])
     chat.provider = "fake"
-    mcp, control_plane = _service(tmp_path)
+    mcp = CiaoMcpService(manager._config)
+    control_plane = _FakeControlPlane()
+    mcp.bind(control_plane)  # type: ignore[arg-type]
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -262,7 +264,6 @@ async def test_fake_acp_question_survives_grant_close_and_signed_answer(
     from starlette.middleware import Middleware
     from starlette.routing import Route
     from ciao.control_plane import CiaoControlPlane
-    from ciao.mcp_server import CiaoMcpService
     from ciao.web.app import create_app
     from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
     from ciao.web.chat_broker import ChatStream
@@ -283,7 +284,7 @@ async def test_fake_acp_question_survives_grant_close_and_signed_answer(
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "original"
     manager._managed_mcp_candidate = True
-    mcp = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=0))
+    mcp = CiaoMcpService(manager._config)
     mcp.bind(CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace()))
     manager._mcp_service = mcp
     provider = ProviderService(config)  # type: ignore[arg-type]
