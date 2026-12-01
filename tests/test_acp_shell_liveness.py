@@ -89,6 +89,12 @@ def _session_stub() -> AcpSession:
     session.continuation_hook = None
     session._late_speaking = False
     session._prompt_active = False
+    session._idle_checkpoint_hook = None
+    session._idle_generation = 0
+    session._idle_checkpoint_pending = None
+    session._idle_checkpoint_waiting = None
+    session._idle_checkpoint_enabled = True
+    session._idle_checkpoint_closed = False
     return session
 
 

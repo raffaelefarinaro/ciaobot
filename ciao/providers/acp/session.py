@@ -67,6 +67,13 @@ SHELL_TAIL_READ_S = 5.0
 # A chat's model string is user-controlled, so a status line echoes at most this many characters.
 _STATUS_MODEL_CHARS = 80
 
+class _IdleCheckpoint:
+    """Private late-reader marker; never a provider or transcript event."""
+
+    def __init__(self, generation: int) -> None:
+        self.generation = generation
+
+
 _CONTENT_BLOCK: TypeAdapter[Any] = TypeAdapter(
     TextContentBlock
     | ImageContentBlock
@@ -226,7 +233,13 @@ class AcpSession:
         self._seed_values()
         self._lock = asyncio.Lock()
         self._queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
-        self._late_queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
+        self._late_queue: asyncio.Queue[StreamEvent | _IdleCheckpoint] = asyncio.Queue()
+        self._idle_checkpoint_hook: Callable[[], None] | None = None
+        self._idle_generation = 0
+        self._idle_checkpoint_pending: int | None = None
+        self._idle_checkpoint_waiting: int | None = None
+        self._idle_checkpoint_enabled = True
+        self._idle_checkpoint_closed = False
         self._prompt_active = False
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
@@ -467,6 +480,7 @@ class AcpSession:
         else:
             # A child can start under an existing Agent row without a transcript event.
             self._report_shells()
+            self._queue_idle_checkpoint()
 
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         self._finish_shells(events)
@@ -536,7 +550,16 @@ class AcpSession:
         # A task per shell: one slow read never holds up another shell's settle.
         task = loop.create_task(self._read_tail_then_deliver(event, output_path))
         self._end_tasks.add(task)
-        task.add_done_callback(self._end_tasks.discard)
+        generation = self._idle_generation
+        task.add_done_callback(lambda done: self._end_task_done(done, generation))
+
+    def _end_task_done(self, task: asyncio.Task[None], generation: int) -> None:
+        self._end_tasks.discard(task)
+        if generation == self._idle_generation or (
+            self._idle_checkpoint_enabled
+            and self._idle_checkpoint_waiting == self._idle_generation
+        ):
+            self._queue_idle_checkpoint()
 
     async def _read_tail_then_deliver(self, event: ShellFinishedEvent, path: str) -> None:
         try:
@@ -686,6 +709,44 @@ class AcpSession:
         event = self._end_late()
         if event is not None:
             self._late_queue.put_nowait(event)
+        self._queue_idle_checkpoint()
+
+    def _queue_idle_checkpoint(self) -> None:
+        """Place a private checkpoint after all currently queued late events."""
+        if (
+            self._idle_checkpoint_hook is None
+            or not self._idle_checkpoint_enabled
+            or self._idle_checkpoint_pending is not None
+            or self._prompt_active
+            or self._late_open
+        ):
+            return
+        if self.background_shells_running:
+            self._idle_checkpoint_waiting = self._idle_generation
+            return
+        self._idle_checkpoint_waiting = None
+        self._idle_checkpoint_pending = self._idle_generation
+        self._late_queue.put_nowait(_IdleCheckpoint(self._idle_generation))
+
+    def _invalidate_idle_checkpoints(self, *, closed: bool = False) -> None:
+        """Fence queued markers and completion callbacks from the old lifetime."""
+        self._idle_generation += 1
+        self._idle_checkpoint_pending = None
+        self._idle_checkpoint_waiting = None
+        self._idle_checkpoint_enabled = False
+        self._idle_checkpoint_closed = self._idle_checkpoint_closed or closed
+
+    def _set_idle_checkpoint_hook(self, hook: Callable[[], None] | None) -> None:
+        """Observe this session's idle checkpoints via its existing late reader.
+
+        A checkpoint is a point-in-time observation, not a reservation of the
+        session. The caller must recheck ownership and work before reuse.
+        """
+        self._idle_checkpoint_hook = hook
+        if hook is not None:
+            self._queue_idle_checkpoint()
+        else:
+            self._idle_checkpoint_waiting = None
 
     def _end_late(self, *, stopped: bool = False) -> ResultEvent | None:
         """Close the open late turn and journal its result. Returns that result when it had text.
@@ -871,6 +932,8 @@ class AcpSession:
         unattended: bool,
     ) -> AsyncGenerator[StreamEvent, None]:
         async with self._lock:
+            if not self._idle_checkpoint_closed:
+                self._idle_checkpoint_enabled = True
             self._normalizer.resume_children()
             self._prompt_active = True
             try:
@@ -918,6 +981,7 @@ class AcpSession:
             finally:
                 self._prompt_active = False
                 self._flush_deferred_ends()
+                self._queue_idle_checkpoint()
 
     async def _requeue(self, incoming: asyncio.Task[StreamEvent]) -> None:
         if not incoming.done():
@@ -1007,6 +1071,7 @@ class AcpSession:
         turn when it had text, for the transcript. With nothing running this is a no-op that
         sends no ``session/cancel``.
         """
+        self._invalidate_idle_checkpoints()
         background = self._late_open or not self._prompt_active
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
@@ -1030,6 +1095,7 @@ class AcpSession:
             try:
                 self._late_queue.get_nowait()
             except asyncio.QueueEmpty:
+                self._idle_checkpoint_pending = None
                 return
 
     def late_events(self) -> AsyncGenerator[StreamEvent, None]:
@@ -1038,6 +1104,22 @@ class AcpSession:
     async def _late_events(self) -> AsyncGenerator[StreamEvent, None]:
         while True:
             event = await self._late_queue.get()
+            if isinstance(event, _IdleCheckpoint):
+                if event.generation != self._idle_generation or not self._idle_checkpoint_enabled:
+                    continue
+                self._idle_checkpoint_pending = None
+                if not self._late_queue.empty():
+                    self._queue_idle_checkpoint()
+                elif not (self._prompt_active or self._late_open or self.background_shells_running):
+                    hook = self._idle_checkpoint_hook
+                    if hook is not None:
+                        try:
+                            hook()
+                        except Exception:
+                            logger.exception("ACP idle checkpoint hook failed")
+                else:
+                    self._queue_idle_checkpoint()
+                continue
             if isinstance(event, ShellFinishedEvent):
                 # Dequeued: the drain hands it to the host, which owns the notice from here on.
                 self._ended_shells.pop(event.tool_use_id, None)
@@ -1062,6 +1144,7 @@ class AcpSession:
 
     def on_agent_exit(self) -> None:
         """The connection's exit watcher publishes zero; stop accepting child notifications."""
+        self._invalidate_idle_checkpoints(closed=True)
         self._normalizer.stop_children()
         self._agents_reported = 0
 
@@ -1102,6 +1185,7 @@ class AcpSession:
 
     async def close(self) -> None:
         """``session/close`` when the agent advertises it, then nothing else."""
+        self._invalidate_idle_checkpoints(closed=True)
         self._close_late()
         self._drop_background_shells()
         if self._cap_object("sessionCapabilities", "close") and self.session_id:
@@ -1114,6 +1198,7 @@ class AcpSession:
         user's own CLI history; otherwise ``session/close``. A failure is logged with its
         exception type only, and never raised: the caller's result does not depend on it.
         """
+        self._invalidate_idle_checkpoints(closed=True)
         self._close_late()
         self._ended_shells.clear()
         if not self.session_id:
