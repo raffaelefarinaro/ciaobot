@@ -1118,10 +1118,11 @@ this experiment at a live workspace.
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
 `schedule_draft` proposals, `task_report` from the chat that owns the live
-attempt, and `chat_reload`. A self-reload waits until the current turn ends and
+attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
+`loop_stop` remains blocked. A self-reload waits until the current turn ends and
 preserves the provider session; another in-scope chat can reload only while
-idle. Existing plan, workspace and runtime guards still
-apply. Other mutations and direct execution remain blocked. This candidate is
+idle. Existing plan, workspace and runtime guards still apply. Other
+mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
