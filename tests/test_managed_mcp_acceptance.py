@@ -289,6 +289,7 @@ def test_cleanup_failure_never_marks_stopped(tmp_path, monkeypatch):
     assert not (tmp_path / "ready").exists()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="real Mac supervisor uses kqueue process notifications")
 def test_real_group_cleanup_after_leader_exit(tmp_path):
     marker = tmp_path / "spawned"
     code = ("import subprocess,sys; "
