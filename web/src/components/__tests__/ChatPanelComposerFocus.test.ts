@@ -14,6 +14,7 @@ import { defineComponent, h, nextTick } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { writeChatDraft } from '../../lib/chatDrafts'
+import { focusLandingLandmark } from '../../lib/landingFocus'
 
 const apiGet = vi.hoisted(() => vi.fn((_path: string): Promise<unknown> => Promise.reject(new Error('no server'))))
 const apiPost = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
@@ -209,6 +210,41 @@ describe('composer focus on opening a chat', () => {
     const panel = wrapper.findComponent({ name: 'ChatPanel' })
     ;(panel.vm as unknown as { focusComposer: () => void }).focusComposer()
     expect(document.activeElement).toBe(wrapper.get('textarea.chat-input').element)
+    wrapper.unmount()
+  })
+
+  test('temporary landing landmark focus does not cancel the pending composer focus', async () => {
+    let release!: () => void
+    const assets = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementation(path => path === '/api/agent-assets'
+      ? assets.then(() => ({ subagents: [] }))
+      : Promise.reject(new Error('no server')))
+    const { wrapper } = await mountLayout()
+    const landmark = wrapper.get<HTMLElement>('.composer-bar').element
+    focusLandingLandmark(landmark)
+    expect(document.activeElement).toBe(landmark)
+    release()
+    await flushPromises()
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('textarea.chat-input').element)
+    wrapper.unmount()
+  })
+
+  test('a later user focus still cancels pending focus after the landing landmark', async () => {
+    let release!: () => void
+    const assets = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementation(path => path === '/api/agent-assets'
+      ? assets.then(() => ({ subagents: [] }))
+      : Promise.reject(new Error('no server')))
+    const { wrapper } = await mountLayout()
+    focusLandingLandmark(wrapper.get<HTMLElement>('.composer-bar').element)
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    release()
+    await flushPromises()
+    await nextTick()
+    expect(document.activeElement).toBe(other)
     wrapper.unmount()
   })
 
