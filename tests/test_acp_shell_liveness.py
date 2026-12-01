@@ -22,6 +22,7 @@ from ciao.providers.acp.connection import AcpConnection
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.session import AcpSession
 from ciao.providers.acp.shell_liveness import MAX_TRACKED, ShellLiveness
+from tests.acp_helpers import offline_session
 
 STARTED = "Thu Nov 20 10:00:00 2026"
 LATER = "Thu Nov 20 11:30:00 2026"
@@ -74,28 +75,7 @@ def test_tracking_is_capped_and_a_repeat_is_idempotent() -> None:
 
 
 def _session_stub() -> AcpSession:
-    # Only the state the shell watch touches; the rest of a session is not needed here.
-    session = AcpSession.__new__(AcpSession)
-    session.shells_hook = None
-    session._shells_reported = 0
-    session._agents_reported = 0
-    session._shells = ShellLiveness()
-    session._shell_task = None
-    session._shell_commands = {}
-    session._normalizer = UpdateNormalizer(OPENCODE, "root")
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.continuation_hook = None
-    session._late_speaking = False
-    session._prompt_active = False
-    session._idle_checkpoint_hook = None
-    session._idle_generation = 0
-    session._idle_checkpoint_pending = None
-    session._idle_checkpoint_waiting = None
-    session._idle_checkpoint_enabled = True
-    session._idle_checkpoint_closed = False
-    return session
+    return offline_session(OPENCODE, "root")
 
 
 async def _settle_ends(session: AcpSession) -> None:

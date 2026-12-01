@@ -2162,28 +2162,10 @@ def _acp_child_feed(tmp_path: Path):
     import json
 
     from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
-    from ciao.providers.acp.normalize import UpdateNormalizer
-    from ciao.providers.acp.session import AcpSession
-    from ciao.providers.acp.shell_liveness import ShellLiveness
+    from tests.acp_helpers import offline_session
 
     provider = OpencodeAcpProvider(tmp_path)
-    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
-    session = AcpSession.__new__(AcpSession)
-    session.shells_hook = None
-    session._shells_reported = 0
-    session._agents_reported = 0
-    session._shells = ShellLiveness()
-    session._shell_task = None
-    session._shell_commands = {}
-    session._normalizer = normalizer
-    session.session_id = normalizer.session_id
-    session._replaying = False
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.continuation_hook = None
-    session._late_speaking = False
-    session._prompt_active = False
+    session = offline_session(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
     projected: list[object] = []
     session._touch_late = lambda events, *, substantive: projected.extend(events)  # type: ignore[method-assign]
 
