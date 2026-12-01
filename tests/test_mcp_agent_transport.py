@@ -18,6 +18,68 @@ from mcp import types
 from ciao.web.app import create_app
 from tests.test_mcp_server import _service
 from tests.test_agent_surface import _task_service
+from tests.test_task_delegation import _world, _create, _delegate, _attempt_store, _end_turns
+
+
+@pytest.mark.asyncio
+async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Report through MCP")
+    delegated = _delegate(plane, task)
+    service, _ = _service(tmp_path)
+    service.control_plane = plane
+    dispatcher = AgentDispatcher(service)
+
+    async def call(chat, workspace="personal", unattended=False, op="task_report", arguments=None):
+        token, _ = service.registry.issue(
+            chat_id=chat, project_id="project-home", workspace=workspace,
+            provider="claude", audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=unattended)
+        return await dispatcher.dispatch(token, op, arguments or {
+            "task_id": task["id"], "outcome": "done", "summary": "## Result\nFinished.",
+        }, surface="mcp")
+
+    status, denied = await call("another-chat")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], workspace="work")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], unattended=True)
+    assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    pcm.chats[delegated["chat_id"]].mode = "plan"
+    status, denied = await call(delegated["chat_id"])
+    assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
+    pcm.chats[delegated["chat_id"]].mode = "auto"
+    status, denied = await call(delegated["chat_id"], op="task_add_update", arguments={
+        "task_id": task["id"], "expected_revision": task["revision"], "text": "note",
+    })
+    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
+    status, denied = await call(delegated["chat_id"], op="task_delegate", arguments={
+        "task_id": task["id"], "expected_revision": task["revision"],
+    })
+    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
+    status, result = await call(delegated["chat_id"])
+    assert status == 200 and result["ok"]
+    attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
+    assert (attempt.outcome, attempt.summary) == ("done", "## Result\nFinished.")
+    await _end_turns(pcm)
+    assert _attempt_store(plane).get(delegated["attempt"]["attempt_id"]).state == "ready_for_review"
+
+
+def test_delegation_prompt_candidate_uses_mcp_reporting_only() -> None:
+    from ciao.task_attempts import build_prompt, build_resume_prompt
+
+    args = dict(title="Task", status="todo", due="", project_id="", task_id="abc",
+                task_revision="rev", relative_path="task.md", body="Work")
+    for prompt in (build_prompt(**args, managed_mcp=True),
+                   build_resume_prompt(title="Task", state="stopped", task_id="abc",
+                                       managed_mcp=True)):
+        assert "task_report" in prompt
+        assert "Markdown" in prompt
+        assert "ciao task report" not in prompt
+        assert "ciao task add-update" not in prompt
+    assert "ciao task report" in build_prompt(**args)
 
 
 @pytest.mark.asyncio
