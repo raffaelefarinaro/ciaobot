@@ -307,11 +307,39 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
 def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     operations = {op for op in _cli_commands().values() if "_" in op}
     assert "vault_search" in operations
+    managed_guidance = {
+        "skills/html-artifact/SKILL.md": {"file_surface"},
+        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list"},
+        "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
+        "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload"},
+        "skills/ciao-capabilities/references/install-and-settings.md": {"chat_reload"},
+    }
     for relative, text in _stock_instruction_files():
         for op in sorted(operations):
+            if op in managed_guidance.get(relative, set()):
+                continue
             assert not re.search(rf"(?<![\w-]){re.escape(op)}(?![\w-])", text), (
                 f"{relative} names the operation `{op}`; name its `ciao <noun> <verb>` command instead"
             )
+
+
+def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
+    stock = resources.files("ciao.stock").joinpath("skills")
+    def content(path: str) -> str:
+        return stock.joinpath(*path.split("/")).read_text(encoding="utf-8")
+
+    artifact = content("html-artifact/SKILL.md")
+    assert "managed MCP" in artifact and "`file_surface`" in artifact
+    assert "ciao file surface" in artifact and '"dismissed": true' in artifact
+    automation = content("ciao-capabilities/references/automations.md")
+    assert "`schedule_draft`" in automation and "`schedules_list`" in automation
+    assert "signed-in" in automation and "ciao schedule preview" in automation
+    tasks = content("ciao-capabilities/references/tasks.md")
+    assert all(name in tasks for name in ("`task_create`", "`task_report`", "`task_add_update`", "currently blocked", "ciao task report"))
+    for path in ("models-and-extensions.md", "install-and-settings.md"):
+        text = content("ciao-capabilities/references/" + path)
+        assert "`chat_reload`" in text and "currently blocked" in text
+        assert "ciao chat reload" in text
 
 
 def test_stock_instructions_only_mention_real_cli_commands() -> None:
