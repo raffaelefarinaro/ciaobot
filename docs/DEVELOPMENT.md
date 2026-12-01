@@ -1117,7 +1117,9 @@ fallback. Do not point this experiment at a live workspace.
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, and inactive
 `schedule_draft` proposals. Existing plan, workspace and runtime guards still
-apply. Other mutations and direct execution remain blocked. This candidate is
+apply. For existing task edits or delegation, scoped `task_get` supplies the
+canonical `/tasks/{id}` editor link; the signed-in user edits or chooses a
+provider and model and delegates there. Other mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the

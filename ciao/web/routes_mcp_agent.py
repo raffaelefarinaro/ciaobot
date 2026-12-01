@@ -19,6 +19,18 @@ from ciao.web.auth import is_loopback_client
 
 MAX_BODY_BYTES = 1_048_576
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
+_MCP_DESCRIPTIONS = {
+    "task_update": (
+        "Direct task editing is not available through managed MCP. Identify the task "
+        "with scoped task_list and task_get, then share task_get's href to the "
+        "signed-in task editor for the user to edit."
+    ),
+    "task_delegate": (
+        "Direct task delegation is not available through managed MCP. Identify the task "
+        "with scoped task_list and task_get, then share task_get's href to the "
+        "signed-in task editor, where the user can choose the provider and model and delegate."
+    ),
+}
 
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
@@ -35,7 +47,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
             for operation in service.operation_table.values():
                 tool = service.tool_for(operation)
                 tools.append(types.Tool(
-                    name=tool.name, description=tool.description,
+                    name=tool.name, description=_MCP_DESCRIPTIONS.get(tool.name, tool.description),
                     inputSchema=tool.parameters, annotations=tool.annotations,
                 ))
             return types.ServerResult(types.ListToolsResult(tools=tools))

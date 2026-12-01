@@ -84,7 +84,12 @@ def managed_mcp_core() -> str:
         "If an operation is unavailable, report the blocker; do not fall back to the agent CLI.\n"
         "- Tasks are the user's board, not an agent todo tool. Only complete a task when the user says it is done; "
         "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
-        "Before filing, run `ciao task-rules` (hints, not orders).\n"
+        "Before filing, run `ciao task-rules` (a local read-only utility, not a managed operation); "
+        "its output is hints, not orders.\n"
+        "- For a request to edit or delegate an existing task, use scoped task_list and task_get to identify it, "
+        "then share its task_get `href` as a link to the signed-in task editor (`/tasks/{id}`). "
+        "The user can edit the task or choose the provider and model and delegate there. "
+        "Do not call task_update or task_delegate directly or perform the action on the user's behalf through UI APIs.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]

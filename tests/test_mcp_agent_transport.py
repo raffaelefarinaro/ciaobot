@@ -122,7 +122,13 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         source = service.tool_for(service.operation_table[item.name])
                         assert item.inputSchema == source.parameters
-                        assert item.description == source.description
+                        if item.name in {"task_update", "task_delegate"}:
+                            assert "not available" in item.description
+                            assert "task_get" in item.description and "href" in item.description
+                            assert "signed-in" in item.description
+                            assert item.description != source.description
+                        else:
+                            assert item.description == source.description
                         assert item.annotations == source.annotations
                     result = await session.call_tool("context_get", {})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
@@ -524,6 +530,16 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             assert denied.structuredContent["error"]["code"] == "task_not_found"
             own_task = await personal.call_tool("task_get", {"task_id": task_id})
             assert own_task.structuredContent["data"]["title"] == "Example task"
+            assert own_task.structuredContent["data"]["href"] == f"/tasks/{task_id}"
+            status, cli_task = await AgentDispatcher(service).dispatch(cli, "task_get", {"task_id": task_id})
+            assert status == 200
+            assert "href" not in cli_task["data"]
+            for operation, arguments in (
+                ("task_update", {"task_id": task_id, "expected_revision": own_task.structuredContent["data"]["revision"], "title": "Changed"}),
+                ("task_delegate", {"task_id": task_id, "expected_revision": own_task.structuredContent["data"]["revision"]}),
+            ):
+                blocked = await personal.call_tool(operation, arguments)
+                assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
 
 
 @pytest.mark.asyncio
