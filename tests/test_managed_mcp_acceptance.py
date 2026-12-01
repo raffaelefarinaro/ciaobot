@@ -183,6 +183,150 @@ def test_normal_probe_pin_mismatch_sends_no_http(monkeypatch):
     monkeypatch.setattr(acceptance.socket, "create_connection", lambda *args, **kwargs: Connection())
     with pytest.raises(ValueError, match="pin"):
         acceptance.normal_pinned_status(12345, "a" * 64)
+    with pytest.raises(ValueError, match="pin"):
+        acceptance.normal_pinned_request(12345, "a" * 64, "POST", "/api/auth",
+                                         body=b'{"token":"secret"}')
+    with pytest.raises(ValueError, match="pin"):
+        acceptance.normal_pinned_request(12345, "a" * 64, "GET", "/api/auth/check",
+                                         cookie="ciao_session=secret")
+
+
+def test_normal_auth_refuses_changed_generation_before_sending_secret(tmp_path, monkeypatch):
+    import json
+    (tmp_path / "workspace").mkdir()
+    token = tmp_path / "workspace/.env"
+    token.write_text("PWA_AUTH_TOKEN=private-token\n")
+    token.chmod(0o600)
+    state = tmp_path / "state"
+    state.mkdir()
+    frame = {"pid": 42, "startup_id": "generation", "tls_port": 12345,
+             "tls_cert_sha256": "a" * 64}
+    (state / "ready.json").write_text(json.dumps({
+        "schema": 1, "pid": 42, "port": 1234, "startup_id": "other",
+        "tls_port": 12345, "bootstrap": False, "workspace": str((tmp_path / "workspace").resolve())}))
+    (state / "ready.json").chmod(0o600)
+    monkeypatch.setattr(acceptance, "process_exited", lambda child: False)
+    monkeypatch.setattr(acceptance, "normal_pinned_request",
+                        lambda *args, **kwargs: pytest.fail("must not send secret"))
+    with pytest.raises(ValueError):
+        acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234)
+
+
+def test_normal_token_requires_private_owned_regular_file(tmp_path):
+    (tmp_path / "workspace").mkdir()
+    path = tmp_path / "workspace/.env"
+    path.write_text("PWA_AUTH_TOKEN=secret\n")
+    path.chmod(0o600)
+    assert acceptance.normal_private_token(tmp_path) == "secret"
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        acceptance.normal_private_token(tmp_path)
+    path.unlink()
+    path.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises((ValueError, OSError)):
+        acceptance.normal_private_token(tmp_path)
+
+
+def test_normal_transport_refuses_redirect_and_never_uses_proxy(monkeypatch):
+    import hashlib
+    class Connection:
+        sent = b""
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def getpeercert(self, binary_form): return b"certificate"
+        def settimeout(self, timeout): pass
+        def sendall(self, data): self.sent += data
+        def recv(self, size):
+            data, self.data = self.data, b""
+            return data
+    conn = Connection()
+    conn.data = b"HTTP/1.1 302 Found\r\nLocation: https://elsewhere/\r\nContent-Length: 0\r\n\r\n"
+    class Context:
+        def wrap_socket(self, sock, server_hostname): return conn
+    monkeypatch.setattr(acceptance.ssl, "_create_unverified_context", lambda: Context())
+    def connect(address, timeout):
+        assert address == ("127.0.0.1", 12345)
+        return conn
+    monkeypatch.setattr(acceptance.socket, "create_connection", connect)
+    with pytest.raises(ValueError, match="refused"):
+        acceptance.normal_pinned_request(12345, hashlib.sha256(b"certificate").hexdigest(),
+                                         "GET", "/api/auth/check", cookie="ciao_session=secret")
+    assert b"Origin: https://127.0.0.1:12345\r\n" in conn.sent
+    assert b"Cookie: ciao_session=secret\r\n" in conn.sent
+
+
+def test_normal_auth_checks_each_checkpoint_without_disclosing_token(tmp_path, monkeypatch, capsys):
+    import json
+    (tmp_path / "workspace").mkdir()
+    token = tmp_path / "workspace/.env"
+    token.write_text("PWA_AUTH_TOKEN=private-token\n")
+    token.chmod(0o600)
+    state = tmp_path / "state"
+    state.mkdir()
+    frame = {"pid": 42, "startup_id": "generation", "tls_port": 12345,
+             "tls_cert_sha256": "a" * 64}
+    record = {"schema": 1, "pid": 42, "port": 1234, "startup_id": "generation",
+              "tls_port": 12345, "bootstrap": False, "workspace": str((tmp_path / "workspace").resolve())}
+    (state / "ready.json").write_text(json.dumps(record))
+    (state / "ready.json").chmod(0o600)
+    monkeypatch.setattr(acceptance, "process_exited", lambda child: False)
+    calls = []
+    def request(port, pin, method, path, body=b"", cookie=None, before_send=None):
+        if before_send:
+            before_send()
+        calls.append((method, path, body, cookie))
+        if path == "/api/startup-status":
+            return {"pid": 42, "startup_id": "generation"}, []
+        if path == "/api/auth":
+            return {"ok": True}, ["ciao_session=signed-private; Path=/; Secure; HttpOnly; SameSite=lax"]
+        if path == "/api/projects":
+            return {"project_id": "project1"}, []
+        if path == "/api/projects/project1/chats":
+            return {"chat_id": "chat1"}, []
+        if path == "/api/chats/chat1":
+            return {"chat_id": "chat1", "project_id": "project1", "provider": "codex",
+                    "user_turn_count": 0, "session_id": None, "actions": []}, []
+        return {"ok": True}, []
+    monkeypatch.setattr(acceptance, "normal_pinned_request", request)
+    acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234)
+    assert [call[1] for call in calls] == [
+        "/api/startup-status", "/api/auth", "/api/startup-status", "/api/auth/check",
+        "/api/startup-status", "/api/projects",
+        "/api/startup-status", "/api/projects/project1/chats",
+        "/api/startup-status", "/api/chats/chat1"]
+    assert calls[3][3] == "ciao_session=signed-private"
+    assert "private-token" not in capsys.readouterr().out
+
+
+def test_normal_auth_refuses_cookie_after_generation_changes(tmp_path, monkeypatch):
+    import json
+    (tmp_path / "workspace").mkdir()
+    token = tmp_path / "workspace/.env"
+    token.write_text("PWA_AUTH_TOKEN=private-token\n")
+    token.chmod(0o600)
+    state = tmp_path / "state"
+    state.mkdir()
+    record = {"schema": 1, "pid": 42, "port": 1234, "startup_id": "generation",
+              "tls_port": 12345, "bootstrap": False, "workspace": str((tmp_path / "workspace").resolve())}
+    path = state / "ready.json"
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    frame = {"pid": 42, "startup_id": "generation", "tls_port": 12345,
+             "tls_cert_sha256": "a" * 64}
+    monkeypatch.setattr(acceptance, "process_exited", lambda child: False)
+    calls = []
+    def request(port, pin, method, route, body=b"", cookie=None, before_send=None):
+        before_send()
+        calls.append(route)
+        assert cookie is None
+        if route == "/api/startup-status":
+            return {"pid": 42, "startup_id": "generation"}, []
+        path.write_text(json.dumps({**record, "startup_id": "new-generation"}))
+        return {"ok": True}, ["ciao_session=signed; Path=/; Secure; HttpOnly"]
+    monkeypatch.setattr(acceptance, "normal_pinned_request", request)
+    with pytest.raises(ValueError, match="generation"):
+        acceptance.normal_auth_check(tmp_path, state, types.SimpleNamespace(pid=42), frame, 1234)
+    assert calls == ["/api/startup-status", "/api/auth"]
 
 
 def test_normal_launch_uses_exact_entry_and_inherited_pipe(tmp_path, monkeypatch):
@@ -244,6 +388,44 @@ def test_normal_probe_cleans_owned_group_on_bad_readiness(tmp_path, monkeypatch)
     monkeypatch.setattr(acceptance, "normal_pinned_status", lambda *args: pytest.fail("no request"))
     with pytest.raises((ValueError, OSError)):
         acceptance.normal_probe(root, tmp_path / "app", 1234, 10, "a" * 40)
+    assert cleaned == [42]
+
+
+def test_normal_probe_cleans_owned_group_on_authenticated_check_failure(tmp_path, monkeypatch):
+    import json
+    root = tmp_path / "scratch"
+    engine = tmp_path / "engine"
+    class Child:
+        pid = 42
+    cleaned = []
+    monkeypatch.setattr(acceptance, "validate_scratch_root", lambda path: path)
+    monkeypatch.setattr(acceptance, "verify_normal_package", lambda *args: (engine, "ad-hoc"))
+    def prepare(root, *args):
+        (root / "workspace/.runtime").mkdir(parents=True)
+        return {}
+    monkeypatch.setattr(acceptance, "prepare", prepare)
+    def launch(*args):
+        state = root / "home/Library/Application Support/Ciaobot/engine"
+        frame = {"pid": 42, "startup_id": "generation", "tls_port": 12345,
+                 "tls_cert_sha256": "a" * 64}
+        (state / "ready.json").write_text(json.dumps({
+            "schema": 1, "pid": 42, "port": 1234, "startup_id": "generation",
+            "tls_port": 12345, "bootstrap": False,
+            "workspace": str((root / "workspace").resolve())}))
+        reader, writer = acceptance.os.pipe()
+        acceptance.os.write(writer, json.dumps(frame).encode() + b"\n")
+        acceptance.os.close(writer)
+        return Child(), reader
+    monkeypatch.setattr(acceptance, "launch_normal", launch)
+    monkeypatch.setattr(acceptance, "process_exited", lambda child: False)
+    monkeypatch.setattr(acceptance, "normal_pinned_status",
+                        lambda *args: {"pid": 42, "startup_id": "generation"})
+    def fail(*args):
+        raise ValueError("authentication blocked")
+    monkeypatch.setattr(acceptance, "normal_auth_check", fail)
+    monkeypatch.setattr(acceptance, "terminate_owned_group", lambda child: cleaned.append(child.pid))
+    with pytest.raises(ValueError, match="authentication blocked"):
+        acceptance.normal_probe(root, tmp_path / "app", 1234, 10, "a" * 40, authenticated=True)
     assert cleaned == [42]
 
 

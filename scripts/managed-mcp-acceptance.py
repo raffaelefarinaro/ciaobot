@@ -5,7 +5,9 @@ import argparse
 import contextlib
 import hashlib
 import http.client
+import http.cookies
 import http.cookiejar
+import io
 import json
 import os
 import pwd
@@ -14,6 +16,7 @@ import select
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -470,7 +473,156 @@ def verify_normal_identity(frame, record, status, pid, port, workspace):
         raise ValueError("normal engine generation mismatch")
 
 
-def normal_probe(root, app, port, lifetime, candidate_sha):
+def normal_private_token(root):
+    """Read only the scratch setup token from an owner-private regular file."""
+    fd = os.open(root / "workspace/.env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536):
+            raise ValueError("scratch token file is not private")
+        content = stream.read(65537).decode("utf-8")
+    if len(content) > 65536:
+        raise ValueError("scratch token file too large")
+    values = [line.partition("=")[2] for line in content.splitlines()
+              if line.partition("=")[0] == "PWA_AUTH_TOKEN" and "=" in line]
+    if len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", values[0]):
+        raise ValueError("scratch token unavailable")
+    return values[0]
+
+
+def normal_ready_record(state):
+    fd = os.open(state / "ready.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 4096):
+            raise ValueError("invalid ready record")
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise ValueError("ready record too large")
+    return json.loads(data)
+
+
+def normal_pinned_request(port, pin, method, path, body=b"", cookie=None, before_send=None):
+    """Fixed loopback requests, no redirects or proxy; check the leaf before sending."""
+    fixed = {("GET", "/api/startup-status"), ("POST", "/api/auth"),
+             ("GET", "/api/auth/check"), ("POST", "/api/projects")}
+    dynamic = ((method == "POST" and re.fullmatch(r"/api/projects/[A-Za-z0-9_-]{1,128}/chats", path))
+               or (method == "GET" and re.fullmatch(r"/api/chats/[A-Za-z0-9_-]{1,128}", path)))
+    if (method, path) not in fixed and not dynamic:
+        raise ValueError("unsupported normal QA request")
+    if cookie is not None and not re.fullmatch(r"ciao_session=[A-Za-z0-9._-]{1,4096}", cookie):
+        raise ValueError("invalid session cookie")
+    deadline = time.monotonic() + 5
+    context = ssl._create_unverified_context()
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as raw:
+        with context.wrap_socket(raw, server_hostname="127.0.0.1") as conn:
+            if hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest() != pin:
+                raise ValueError("TLS pin mismatch")
+            if before_send:
+                before_send()
+            origin = f"https://127.0.0.1:{port}"
+            headers = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{port}",
+                       f"Origin: {origin}", "Connection: close"]
+            if method == "POST":
+                headers += ["Content-Type: application/json", f"Content-Length: {len(body)}"]
+            if cookie is not None:
+                headers.append(f"Cookie: {cookie}")
+            conn.settimeout(max(0.001, deadline - time.monotonic()))
+            conn.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body)
+            chunks = []
+            size = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("normal QA request timed out")
+                conn.settimeout(remaining)
+                part = conn.recv(65536)
+                if not part:
+                    break
+                size += len(part)
+                if size > 1024 * 1024 + 65536:
+                    raise ValueError("normal QA response too large")
+                chunks.append(part)
+    class MemorySocket:
+        def makefile(self, *args, **kwargs):
+            return io.BytesIO(b"".join(chunks))
+    response = http.client.HTTPResponse(MemorySocket())
+    response.begin()
+    expected_status = 201 if path == "/api/projects" or (method == "POST" and dynamic) else 200
+    if response.status != expected_status:
+        raise ValueError("normal QA request refused")
+    data = response.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError("normal QA response too large")
+    return json.loads(data), response.headers.get_all("Set-Cookie", [])
+
+
+def normal_auth_check(root, state, child, frame, port, interrupted=None):
+    """One-shot synthetic project/chat checkpoint; no provider is started."""
+    token = normal_private_token(root)
+    expected = hashlib.sha256(token.encode()).digest()
+    def check_record():
+        if interrupted or process_exited(child):
+            raise ValueError("normal engine exited")
+        record = normal_ready_record(state)
+        verify_normal_identity(frame, record, {"pid": child.pid, "startup_id": frame["startup_id"]},
+                               child.pid, port, root / "workspace")
+        if hashlib.sha256(normal_private_token(root).encode()).digest() != expected:
+            raise ValueError("scratch token changed")
+    def checkpoint():
+        check_record()
+        status, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
+                                           "GET", "/api/startup-status", before_send=check_record)
+        record = normal_ready_record(state)
+        verify_normal_identity(frame, record, status, child.pid, port, root / "workspace")
+        check_record()
+    checkpoint()
+    result, cookies = normal_pinned_request(
+        frame["tls_port"], frame["tls_cert_sha256"], "POST", "/api/auth",
+        json.dumps({"token": token}).encode(), before_send=check_record)
+    if result != {"ok": True} or len(cookies) != 1:
+        raise ValueError("scratch sign-in failed")
+    parsed = http.cookies.SimpleCookie()
+    parsed.load(cookies[0])
+    if (set(parsed) != {"ciao_session"} or not parsed["ciao_session"]["secure"]
+            or not parsed["ciao_session"]["httponly"] or parsed["ciao_session"]["domain"]
+            or parsed["ciao_session"]["path"] != "/"):
+        raise ValueError("invalid scratch session")
+    cookie = "ciao_session=" + parsed["ciao_session"].value
+    checkpoint()
+    result, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
+                                      "GET", "/api/auth/check", cookie=cookie,
+                                      before_send=check_record)
+    if result != {"ok": True}:
+        raise ValueError("scratch session check failed")
+    def authenticated_request(method, path, body=b""):
+        checkpoint()
+        result, _ = normal_pinned_request(frame["tls_port"], frame["tls_cert_sha256"],
+                                          method, path, body=body, cookie=cookie,
+                                          before_send=check_record)
+        check_record()
+        return result
+    project = authenticated_request("POST", "/api/projects",
+                                    b'{"name":"Synthetic acceptance QA"}')
+    project_id = project.get("project_id") if isinstance(project, dict) else None
+    if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
+        raise ValueError("synthetic project unavailable")
+    chat = authenticated_request("POST", f"/api/projects/{project_id}/chats",
+                                 b'{"title":"Synthetic acceptance QA","provider":"codex"}')
+    chat_id = chat.get("chat_id") if isinstance(chat, dict) else None
+    if not isinstance(chat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", chat_id):
+        raise ValueError("synthetic chat unavailable")
+    readback = authenticated_request("GET", f"/api/chats/{chat_id}")
+    if not isinstance(readback, dict) or readback.get("project_id") != project_id:
+        raise ValueError("synthetic project mismatch")
+    checkpoint_data = capture_checkpoint(readback, "codex", chat_id, None, 0)
+    if checkpoint_data["session_id"] is not None or readback["actions"]:
+        raise ValueError("synthetic chat is not empty")
+
+
+def normal_probe(root, app, port, lifetime, candidate_sha, authenticated=False):
     """Provider-free readiness only; no authenticated requests or acceptance claim."""
     validate_limits(port, lifetime)
     if port < 1024:
@@ -512,6 +664,10 @@ def normal_probe(root, app, port, lifetime, candidate_sha):
                         break
             if interrupted or not ready:
                 raise ValueError("normal engine readiness unavailable or interrupted")
+            if authenticated:
+                normal_auth_check(root, state, child, frame, port, interrupted)
+                if interrupted:
+                    raise ValueError("normal probe interrupted")
         finally:
             try:
                 os.close(reader)
@@ -519,7 +675,8 @@ def normal_probe(root, app, port, lifetime, candidate_sha):
                 terminate_owned_group(child)
         if interrupted:
             raise ValueError("normal probe interrupted during cleanup")
-        print(json.dumps({"result": "readiness-only", "candidate_sha": candidate_sha,
+        print(json.dumps({"result": "synthetic-chat-checkpoint" if authenticated else "readiness-only",
+                          "candidate_sha": candidate_sha,
                           "signing_tier": tier, "signature_attested": False,
                           "provider_acceptance": "not tested"}))
 
@@ -678,6 +835,8 @@ def main():
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--lifetime", type=int, default=90)
     p.add_argument("--candidate-sha", required=True)
+    p.add_argument("--authenticated-check", action="store_true",
+                   help="also create and read back a synthetic scratch project/chat")
     for name in ("start", "_worker"):
         p = sub.add_parser(name)
         p.add_argument("--root", type=Path, required=True)
@@ -709,9 +868,12 @@ def main():
     args = parser.parse_args()
     if args.command == "normal-probe":
         try:
-            normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha)
+            normal_probe(args.root, args.app, args.port, args.lifetime, args.candidate_sha,
+                         authenticated=args.authenticated_check)
             return 0
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException,
+                http.cookies.CookieError,
+                subprocess.SubprocessError):
             print("Normal packaged readiness blocked; inspect private scratch logs.", file=sys.stderr)
             return 2
     if args.command == "checkpoint":

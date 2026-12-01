@@ -1132,12 +1132,25 @@ Setup writes the requested HTTP port to the scratch workspace `.env`; the
 engine starts from the scratch home without the hidden port override, as in the
 ordinary Mac launch.
 The pipe, ready record and pinned HTTPS startup response must agree on the
-process and generation. It sends no credentials and tears down its owned process
-group before returning, including on SIGTERM or SIGINT during launch or cleanup.
-This is **not provider acceptance** and does not
-support checkpoint or evidence readback. It uses a scratch HOME, so existing
-provider login state is not available; this is a harness limitation, not a
-product login policy. Scratch logs and setup files remain private and should
+process and generation. Readiness-only mode sends no credentials. Both modes
+tear down the owned process group before returning, including on SIGTERM or
+SIGINT during launch or cleanup.
+Add `--authenticated-check` for a one-shot synthetic scenario: sign in with
+the private scratch token, verify the signed session, create a scratch project
+and an empty Codex-labelled chat, and validate its authenticated readback using
+the existing checkpoint predicate. It starts no provider and sends no chat
+turn. Before each request it checks the generation and verifies the TLS leaf on
+the request connection; it uses only direct loopback HTTPS, refuses redirects,
+and prints neither credentials nor readback content. This is **not managed-MCP
+or provider acceptance**, and the normal mode does not expose the private
+candidate's interactive evidence socket.
+
+Normal mode uses a scratch HOME and deliberately strips provider configuration
+environment variables. It currently has no supported way to point provider
+children at existing account configurations without also changing normal
+launch isolation; existing provider login state is therefore unavailable in
+this harness. This is a harness blocker, not a product login policy, and
+credentials must not be copied into scratch. Scratch logs and setup files remain private and should
 be removed by the operator when no longer needed. Abrupt supervisor death
 cannot guarantee cleanup. No signer identity or Developer ID attestation is
 claimed by the reported seal tier.
