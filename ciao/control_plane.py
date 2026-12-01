@@ -1280,6 +1280,7 @@ class CiaoControlPlane:
         tags: list[str] | None = None,
         body_file: str = "",
         path: str = "",
+        effect_guard: Callable[[Callable[[], dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create one vault note with canonical frontmatter in this workspace's vault.
 
@@ -1338,8 +1339,11 @@ class CiaoControlPlane:
                 raise ControlPlaneError("note_path_invalid", str(exc)) from exc
             return created.as_dict()
 
+        def _effect() -> dict[str, Any]:
+            return effect_guard(_run) if effect_guard is not None else _run()
+
         reported: dict[str, Any] = await run_read(
-            f"note-create:{notes_root}:{title}", _run, coalesce=False
+            f"note-create:{notes_root}:{title}", _effect, coalesce=False
         )
         return _ok(reported)
 

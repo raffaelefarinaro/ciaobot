@@ -1116,9 +1116,12 @@ fallback. Do not point this experiment at a live workspace.
 
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
-`schedule_draft` proposals, and synchronous `memory_update` on the workspace
-guide. Memory edits require the current stream's grant attachment and the same
-persisted workspace lifetime as at issuance. Existing plan, workspace and
+`schedule_draft` proposals, synchronous `memory_update` on the workspace
+guide, and `note_create` in the workspace vault. Memory edits and note creation
+require the current stream's grant attachment and the same persisted workspace
+lifetime as at issuance. Note creation rechecks the active attended grant and
+workspace lifetime under registry ownership when its worker starts the filesystem
+transaction: Stop prevents a queued effect, not one already started. Existing plan, workspace and
 runtime guards still apply. Other mutations and direct execution remain blocked.
 This candidate is **not workflow-parity ready**: a subsequent turn is refused
 while known background work is outstanding, and each turn's grant is revoked
