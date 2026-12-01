@@ -376,6 +376,12 @@ class AgentSessionRegistry:
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
                         and item.execution_active and not item.unattended)
 
+    def unattended_execution_active(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and item.unattended)
+
 
 # ── Module-level operation table ────────────────────────────────────────────
 # The control-plane operations are defined once here and resolved by the agent
@@ -2067,6 +2073,67 @@ class CiaoMcpService:
             raise ControlPlaneError("unauthorized", "The agent session has no principal.")
         return principal
 
+    def _care_memory_write_allowed(self, principal: AgentPrincipal, token: str) -> bool:
+        """Recognize only the initial live stream admitted by canonical Care."""
+        from ciao.web.chat_broker import CareDispatchToken, ExecutionIdentity, FIRST_EXECUTION
+
+        if self.control_plane is None or not self.registry.unattended_execution_active(token):
+            return False
+        pcm = self.control_plane.pcm
+        chat = pcm.get_chat(principal.chat_id)
+        stream = pcm._broker.get(principal.chat_id)
+        if chat is None or stream is None or stream.user_stopped:
+            return False
+        dispatch = stream.care_dispatch_token
+        if not isinstance(dispatch, CareDispatchToken):
+            return False
+        turn = stream.admitted_turn
+        attachment = stream.managed_mcp
+        project = pcm.get_project(principal.project_id)
+        return bool(
+            turn is not None and id(dispatch.owner) == id(chat) and dispatch.workspace == principal.workspace
+            and dispatch.turn_index == turn[0] and pcm._stop_count(principal.chat_id) == dispatch.stops
+            and project is not None and project.workspace == dispatch.workspace
+            and chat.project_id == principal.project_id
+            and chat.provider == principal.provider
+            and chat.user_turn_count == turn[0] + 1
+            and chat.turn_reference(turn[0]) == turn
+            and chat.user_turn_unattended.get(str(turn[0]))
+            and chat.user_turn_origin.get(str(turn[0])) == "schedule"
+            and stream.execution == ExecutionIdentity(FIRST_EXECUTION, turn)
+            and attachment is not None and attachment.registry is self.registry
+            and attachment.bearer == token
+        )
+
+    def _invoke_care_memory_write(
+        self, principal: AgentPrincipal, token: str,
+        operation: Callable[[CiaoControlPlane, AgentPrincipal], Any],
+    ) -> Any:
+        """Hold workspace registration ownership through the synchronous edit."""
+        from ciao.web.chat_broker import CareDispatchToken
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        assert self.control_plane is not None
+        cp = self.control_plane
+        try:
+            with acquire_workspace_registry(cp.config) as owner, registry_owner_scope(owner):
+                ensure_registry_current(cp.config)
+                stream = cp.pcm._broker.get(principal.chat_id)
+                dispatch = stream.care_dispatch_token if stream is not None else None
+                current = cp.config.workspace(principal.workspace)
+                if (
+                    owner.current is None or not isinstance(dispatch, CareDispatchToken)
+                    or current is None or not current._lifetime_persisted
+                    or current.lifetime_id != dispatch.workspace_lifetime
+                    or not self._care_memory_write_allowed(principal, token)
+                ):
+                    raise ControlPlaneError("execution_unverified", "Workspace Care execution is no longer current.")
+                return operation(cp, principal)
+        except WorkspaceRegistryConflict as exc:
+            raise ControlPlaneError("execution_unverified", "Workspace Care registration is unavailable.", retryable=True) from exc
+
     async def _invoke(
         self,
         name: str,
@@ -2087,16 +2154,25 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
+            care_memory_write = False
+            if name == "memory_update" and _SURFACE_VAR.get() == "mcp":
+                access = get_access_token()
+                if access is not None:
+                    care_memory_write = self._care_memory_write_allowed(principal, access.token)
             if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
-                if access is None or not self.registry.input_allowed(access.token):
+                if access is None or not (self.registry.input_allowed(access.token) or care_memory_write):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if not managed_write or requires_execution:
+                if (not managed_write and not care_memory_write) or requires_execution:
                     raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
-            value = operation(self.control_plane, principal)
+            if care_memory_write:
+                assert access is not None
+                value = self._invoke_care_memory_write(principal, access.token, operation)
+            else:
+                value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):
                 value = await value
             if isinstance(value, dict):

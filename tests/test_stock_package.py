@@ -282,6 +282,16 @@ _OPERATION_NAME_EXEMPT = {
     "skills/ciao-cli/SKILL.md",
     "skills/ciao-cli/commands.json",
 }
+_CARE_REFERENCES = "skills/ciao-capabilities/references/memory-operations/references/"
+_MCP_CARE_REFERENCE_TOOLS = {
+    "step-preamble.md": ("memory_update",),
+    "unsure-and-proposals.md": ("memory_update",),
+    "curation-pass-1-unsure.md": ("memory_status",),
+    "curation-pass-2-regions.md": ("memory_status", "memory_update"),
+    "curation-pass-3-stale-notes.md": ("note_related",),
+    "curation-pass-6-hygiene.md": ("note_related", "vault_search"),
+}
+_MCP_CARE_PREFIX = "In Managed MCP Care,"
 _AGENT_CLI_NOUNS = "memory|vault|note|file|chat|project|schedule|workspace|context|run|task|webhook|repo"
 _CLI_MENTION = re.compile(rf"\bciao ({_AGENT_CLI_NOUNS}) ([a-z][a-z-]*)")
 
@@ -308,8 +318,12 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     operations = {op for op in _cli_commands().values() if "_" in op}
     assert "vault_search" in operations
     for relative, text in _stock_instruction_files():
+        allowed = _MCP_CARE_REFERENCE_TOOLS.get(relative.removeprefix(_CARE_REFERENCES), ())
         for op in sorted(operations):
-            assert not re.search(rf"(?<![\w-]){re.escape(op)}(?![\w-])", text), (
+            cli_text = text
+            if op in allowed:
+                cli_text = "\n".join(line for line in text.splitlines() if not line.startswith(_MCP_CARE_PREFIX))
+            assert not re.search(rf"(?<![\w-]){re.escape(op)}(?![\w-])", cli_text), (
                 f"{relative} names the operation `{op}`; name its `ciao <noun> <verb>` command instead"
             )
 
@@ -750,6 +764,13 @@ def test_decision_rules_reference_is_evidence_only_and_review_gated() -> None:
     ):
         assert phrase in section, phrase
     assert "never accept anything" in section
+
+
+@pytest.mark.parametrize(("reference", "tools"), _MCP_CARE_REFERENCE_TOOLS.items())
+def test_active_care_references_route_managed_operations(reference: str, tools: tuple[str, ...]) -> None:
+    guidance, = [line for line in _reference(reference).splitlines() if line.startswith(_MCP_CARE_PREFIX)]
+    for tool in tools:
+        assert f"`{tool}`" in guidance
 
 
 def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
