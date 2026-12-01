@@ -1120,8 +1120,10 @@ An active attended execution grant permits these scoped managed writes:
 guide, and `note_create` in the workspace vault. Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
 lifetime as at issuance. Note creation rechecks the active attended grant and
-workspace lifetime under registry ownership when its worker starts the filesystem
-transaction: Stop prevents a queued effect, not one already started. Existing plan, workspace and
+note-only generation immediately before its first filesystem mutation, under
+workspace registry ownership. Replacing or finishing the source stream,
+replacing its attachment, and changing chat scope invalidate queued effects;
+Stop prevents an unstarted effect, not one already started. Existing plan, workspace and
 runtime guards still apply. Other mutations and direct execution remain blocked.
 This candidate is **not workflow-parity ready**: a subsequent turn is refused
 while known background work is outstanding, and each turn's grant is revoked

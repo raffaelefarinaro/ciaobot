@@ -793,7 +793,7 @@ class ChatStream:
         "care_dispatch_token",
         "admitted_turn",
         "execution",
-        "managed_mcp",
+        "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
         # turn ends. `stop_chat` cancels it after the provider-level stop
@@ -819,7 +819,7 @@ class ChatStream:
     )
 
     def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
-        self.managed_mcp: ManagedMcpAttachment | None = None
+        self._managed_mcp: ManagedMcpAttachment | None = None
         self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()
@@ -1173,11 +1173,27 @@ class ChatStream:
         entry["event"].set()
         return True
 
+    @property
+    def managed_mcp(self) -> ManagedMcpAttachment | None:
+        return self._managed_mcp
+
+    @managed_mcp.setter
+    def managed_mcp(self, attachment: ManagedMcpAttachment | None) -> None:
+        if self._managed_mcp is not attachment:
+            self.invalidate_note_effects()
+        self._managed_mcp = attachment
+
+    def invalidate_note_effects(self) -> None:
+        attachment = self._managed_mcp
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.invalidate_note(attachment.bearer)
+
     def finish(self) -> None:
         """Mark the stream complete and notify subscribers."""
         with self.publish_lock:
             if self._done:
                 return
+            self.invalidate_note_effects()
             self._done = True
             self.publish_generation += 1
             self.publish_active = False
@@ -1346,6 +1362,9 @@ class ChatStreamBroker:
         call, so cleanup normally lands a tick later — a race window, not a
         guarantee.
         """
+        previous = self._streams.get(chat_id)
+        if previous is not None and previous is not stream:
+            previous.invalidate_note_effects()
         watch = self._dispatch_watches.get(chat_id)
         if watch is not None and self._streams.get(chat_id) is not stream:
             watch.add(stream)
@@ -1361,6 +1380,7 @@ class ChatStreamBroker:
             return
         if stream is not None and current is not stream:
             return
+        current.invalidate_note_effects()
         self._streams.pop(chat_id, None)
 
 
