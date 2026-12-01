@@ -55,6 +55,7 @@ class ProviderService:
         self._provider: ProviderImpl | None = None
         self._continuation_hook: Callable[[list[Any]], str | None] | None = None
         self._shells_hook: Callable[[], None] | None = None
+        self._idle_checkpoint_hook: Callable[[], None] | None = None
         self._active_handle: ActiveHandle | None = None
         if provider:
             self._ensure_provider(provider)
@@ -69,6 +70,7 @@ class ProviderService:
             self._provider = factory(root, config=self._config)
             self._provider.continuation_hook = self._continuation_hook
             self._provider.shells_hook = self._shells_hook
+            self._provider.idle_checkpoint_hook = self._idle_checkpoint_hook
         return self._provider
 
     def ensure_provider(self, provider: str) -> ProviderImpl:
@@ -118,7 +120,10 @@ class ProviderService:
                 # Native guide content is loaded when the provider process or
                 # session starts. Reconnect before resuming so the current
                 # turn cannot keep a just-expired fact in its native snapshot.
-                if self._provider is not None and self.background_work_outstanding:
+                if self._provider is not None and (
+                    self.background_work_outstanding
+                    or (request.managed_mcp is not None and self.native_followups_unsettled)
+                ):
                     # Reconnecting would kill background shells/subagents the
                     # provider process still owns (#1391). The pruned guide
                     # loads at the next reconnect, which an idle reconnect or
@@ -150,6 +155,15 @@ class ProviderService:
         self._shells_hook = hook
         if self._provider is not None:
             self._provider.shells_hook = hook
+
+    def set_idle_checkpoint_hook(self, hook: Callable[[], None]) -> None:
+        self._idle_checkpoint_hook = hook
+        if self._provider is not None:
+            self._provider.idle_checkpoint_hook = hook
+
+    @property
+    def native_followups_unsettled(self) -> bool:
+        return self._provider is not None and self._provider.native_followups_unsettled
 
     @property
     def running_shells(self) -> int:

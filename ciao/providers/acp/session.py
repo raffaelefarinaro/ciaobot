@@ -49,7 +49,7 @@ from ciao.models import (
     ToolUseEvent,
 )
 from ciao.os_support.processes import process_table
-from ciao.providers.acp.connection import AcpConnection
+from ciao.providers.acp.connection import AcpConnection, PromptWrite
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
@@ -188,6 +188,13 @@ class ManagedMcpError(Exception):
     """Fixed diagnostic for a failed managed MCP session attachment."""
 
 
+class PromptDispatchRefused(Exception):
+    """The write hook declined before any prompt bytes were written."""
+
+    def __init__(self, event: StreamEvent) -> None:
+        self.event = event
+
+
 def _missing_session(exc: RequestError, session_id: str) -> bool:
     """Only an explicitly identified missing session can trigger replacement."""
     return (
@@ -219,6 +226,7 @@ class AcpSession:
         journal: SessionJournal,
         broker: PermissionBroker,
         session_meta: Mapping[str, Any] | None = None,
+        managed: bool = False,
     ) -> None:
         self._connection = connection
         self.spec = spec
@@ -226,6 +234,7 @@ class AcpSession:
         self.config_options = config_options
         self._journal = journal
         self._broker = broker
+        self._managed = managed
         meta = dict(session_meta or {})
         self.meta_key = json.dumps(meta, sort_keys=True)
         self._meta = meta
@@ -240,6 +249,7 @@ class AcpSession:
         self._idle_checkpoint_waiting: int | None = None
         self._idle_checkpoint_enabled = True
         self._idle_checkpoint_closed = False
+        self._late_followups_pending = False
         self._prompt_active = False
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
@@ -298,6 +308,7 @@ class AcpSession:
             journal=SessionJournal(journal_file(journal_dir, spec.id, provisional)),
             broker=broker,
             session_meta=meta,
+            managed=managed_mcp is not None,
         )
         # The client forwards updates here while load replays, before ``open`` returns.
         # Cleared on every exit: after open, routing belongs to the provider's client slot,
@@ -632,6 +643,7 @@ class AcpSession:
                 self._end_shell(call_id, shell, None)
 
     def _touch_late(self, events: list[StreamEvent], *, substantive: bool) -> None:
+        self._late_followups_pending = True
         if not self._late_speaking and any(
             isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None for event in events
         ):
@@ -735,6 +747,7 @@ class AcpSession:
         self._idle_checkpoint_waiting = None
         self._idle_checkpoint_enabled = False
         self._idle_checkpoint_closed = self._idle_checkpoint_closed or closed
+        self._late_followups_pending = False
 
     def _set_idle_checkpoint_hook(self, hook: Callable[[], None] | None) -> None:
         """Observe this session's idle checkpoints via its existing late reader.
@@ -921,8 +934,9 @@ class AcpSession:
         *,
         display: str,
         unattended: bool,
+        dispatch: PromptWrite | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        return self._prompt(blocks, display=display, unattended=unattended)
+        return self._prompt(blocks, display=display, unattended=unattended, dispatch=dispatch)
 
     async def _prompt(
         self,
@@ -930,19 +944,38 @@ class AcpSession:
         *,
         display: str,
         unattended: bool,
+        dispatch: PromptWrite | None,
     ) -> AsyncGenerator[StreamEvent, None]:
+        if self._managed and dispatch is None:
+            raise ManagedMcpError("A managed ACP prompt requires guarded dispatch.")
         async with self._lock:
-            if not self._idle_checkpoint_closed:
-                self._idle_checkpoint_enabled = True
-            self._normalizer.resume_children()
-            self._prompt_active = True
+            async def run() -> Any:
+                if dispatch is None:
+                    return await self._run_prompt(blocks)
+
+                written = False
+
+                def begin(write: Callable[[], None]) -> None:
+                    def start() -> None:
+                        nonlocal written
+                        write()
+                        written = True
+                        self._begin_prompt(display, unattended=unattended)
+
+                    dispatch(start)
+
+                with self._connection.guard_prompt_write(self.session_id, begin):
+                    response = await self._run_prompt(blocks)
+                if not written:
+                    raise ManagedMcpError("Managed MCP prompt did not reach guarded dispatch.")
+                return response
+
             try:
-                if self._late_open:
-                    self._close_late()
-                self._broker.unattended = unattended
-                self._journal.user(display)
-                self._text = TurnText()
-                task = asyncio.create_task(self._run_prompt(blocks))
+                if dispatch is None:
+                    self._begin_prompt(display, unattended=unattended)
+                # Until the guarded write, updates still belong to the native
+                # late reader and the new user prompt has no journal row.
+                task = asyncio.create_task(run())
                 try:
                     while True:
                         while True:
@@ -970,6 +1003,10 @@ class AcpSession:
                             yield incoming.result()
                         else:
                             await self._requeue(incoming)
+                    exc = None if task.cancelled() else task.exception()
+                    if isinstance(exc, PromptDispatchRefused):
+                        yield exc.event
+                        return
                     result = self._turn_result(task)
                     self._journal_event(result)
                     yield result
@@ -982,6 +1019,17 @@ class AcpSession:
                 self._prompt_active = False
                 self._flush_deferred_ends()
                 self._queue_idle_checkpoint()
+
+    def _begin_prompt(self, display: str, *, unattended: bool) -> None:
+        if not self._idle_checkpoint_closed:
+            self._idle_checkpoint_enabled = True
+        self._normalizer.resume_children()
+        self._prompt_active = True
+        if self._late_open:
+            self._close_late()
+        self._broker.unattended = unattended
+        self._journal.user(display)
+        self._text = TurnText()
 
     async def _requeue(self, incoming: asyncio.Task[StreamEvent]) -> None:
         if not incoming.done():
@@ -1111,6 +1159,7 @@ class AcpSession:
                 if not self._late_queue.empty():
                     self._queue_idle_checkpoint()
                 elif not (self._prompt_active or self._late_open or self.background_shells_running):
+                    self._late_followups_pending = False
                     hook = self._idle_checkpoint_hook
                     if hook is not None:
                         try:
@@ -1168,6 +1217,11 @@ class AcpSession:
     def background_shells_running(self) -> bool:
         """True while background work runs, or its end notice is still on its way."""
         return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
+
+    @property
+    def late_followups_pending(self) -> bool:
+        """Work or late events not yet handed across the ordered idle checkpoint."""
+        return self.background_shells_running or self._late_open or self._late_followups_pending
 
     def _drop_background_shells(self) -> None:
         """Stop watching every background shell: no end notice follows, and launch commands still awaiting an ack go too."""

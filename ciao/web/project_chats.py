@@ -302,6 +302,7 @@ from ciao.models import (
     ChatContext,
     ImageAttachment,
     PermissionRequestEvent,
+    PromptNotStartedEvent,
     ShellFinishedEvent,
     StreamEvent,
     PromptParts,
@@ -356,6 +357,7 @@ from ciao import loop_wake, shell_wake
 from ciao.web import chat_service
 from ciao.web import restart_resume
 from ciao.web.chat_broker import (
+    BackgroundFollowupScope,
     TURN_ORIGINS,
     ChatStream,
     ChatStreamBroker,
@@ -1643,6 +1645,9 @@ class ProjectChatManager:
         # hourly until success/stop/archive/delete.
         self._retry_tasks: dict[str, asyncio.Task] = {}
         self._retry_generations: dict[str, int] = {}
+        # A live settlement owns only the entries it deferred. After restart
+        # they remain in pending_queue as ordinary manually parked entries.
+        self._background_followup_owners: dict[str, tuple[str, BackgroundFollowupScope]] = {}
         # Strong references to detached background tasks. asyncio keeps only a
         # weak reference to a running task, so a fire-and-forget
         # ``create_task(...)`` whose result nobody holds can be collected
@@ -6020,6 +6025,9 @@ class ProjectChatManager:
             self._providers[chat_id].set_continuation_hook(partial(self._continuation_started, chat_id))
             # The chat rows mark running background shells; the count is pushed when it changes.
             self._providers[chat_id].set_shells_hook(partial(self._publish_running_shells, chat_id))
+            if self._managed_mcp_candidate:
+                service = self._providers[chat_id]
+                service.set_idle_checkpoint_hook(partial(self._native_followups_settled, chat_id, service))
             # Only on creation: the kind must describe the provider object that
             # is actually in the map, not whatever the chat row says later.
             self._provider_kind[chat_id] = provider_name
@@ -6040,6 +6048,8 @@ class ProjectChatManager:
         it to ``_schedule_provider_cleanup``.
         """
         self.actions_runtime.invalidate_input(chat_id)
+        if getattr(self, "_managed_mcp_candidate", False):
+            self._background_followup_owners.pop(chat_id, None)
         self._provider_last_used.pop(chat_id, None)
         self._provider_disconnect_failures.pop(chat_id, None)
         self._provider_kind.pop(chat_id, None)
@@ -6073,6 +6083,8 @@ class ProjectChatManager:
         of a reload may be the live foreground stream itself.
         """
         if self._streaming.teardown_unsettled(chat_id):
+            return True
+        if getattr(self, "_managed_mcp_candidate", False) and self._background_followups_blocked(chat_id):
             return True
         if self._provider_background_busy(chat_id, self._providers.get(chat_id)):
             return True
@@ -6129,7 +6141,9 @@ class ProjectChatManager:
 
     def _provider_background_busy(self, chat_id: str, service: Any) -> bool:
         """Whether a provider still has background work a teardown would cut off."""
-        if service is None or not service.background_work_outstanding:
+        if service is None or not (
+            service.background_work_outstanding or self._native_followups_unsettled(chat_id)
+        ):
             return False
         # A provider whose drain ended with work still outstanding stays up
         # while its events are recent (up to the shared background-work cap),
@@ -6173,6 +6187,12 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return False
+        if (
+            getattr(self, "_managed_mcp_candidate", False)
+            and self._background_followup_owner(chat) is not None
+            and self._background_followups_blocked(chat_id)
+        ):
+            return True
         return bool(
             getattr(chat, "pending_question", "")
             or getattr(chat, "pending_permission", "")
@@ -7585,11 +7605,7 @@ class ProjectChatManager:
             # already decided it is finished: queueing there is a message the
             # user is told was accepted and that no turn will ever pick up.
             return False
-        image_refs: list[str] = []
-        for img in images or []:
-            ref = getattr(img, "ref", None) or getattr(img, "original_filename", None)
-            if ref:
-                image_refs.append(str(ref))
+        image_refs = self._image_refs(images)
         resolved_id = stream.enqueue(
             text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
             evidence_excluded=_evidence_excluded,
@@ -7603,6 +7619,209 @@ class ProjectChatManager:
             **({"send_id": send_id} if send_id else {}),
         })
         return True
+
+    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None:
+        project = self._projects.get(chat.project_id)
+        service = self._providers.get(chat.chat_id)
+        if (
+            project is None or chat.archived or not chat.session_id
+            or chat.helper or not _runs_over_acp(chat.provider) or self._retired_memory_session(chat)
+            or (service is not None and not getattr(service, "cli_connected", True))
+        ):
+            return None
+        workspace = self._config.workspace(project.workspace)
+        return BackgroundFollowupScope(
+            id(chat), id(project), project.workspace, workspace.lifetime_id if workspace is not None else None,
+            chat.provider, chat.session_id, chat.mode, chat.model, chat.thinking_level,
+            chat.memory_draft, self._stop_count(chat.chat_id),
+        )
+
+    def _background_followup_owner(self, chat: ChatInfo) -> str | None:
+        owner = self._background_followup_owners.get(chat.chat_id)
+        if owner is None:
+            return None
+        batch, scope = owner
+        if scope == self._background_followup_scope(chat):
+            return batch
+        self._background_followup_owners.pop(chat.chat_id, None)
+        return None
+
+    def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None:
+        if stream.followup_scope is None:
+            return None
+        if (
+            self._chats.get(chat.chat_id) is not chat or self._broker.get(chat.chat_id) is not stream
+            or stream.followup_scope != self._background_followup_scope(chat)
+        ):
+            return PromptNotStartedEvent(type="prompt_not_started", reason="scope_changed")
+        entry = stream.followup_entry
+        if entry is not None and any(self.resolve_image_ref(ref) is None for ref in entry.get("images", [])):
+            return PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
+        if self._native_followups_unsettled(chat.chat_id):
+            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
+        return None
+
+    def _native_followups_unsettled(self, chat_id: str) -> bool:
+        if not getattr(self, "_managed_mcp_candidate", False):
+            return False
+        service = self._providers.get(chat_id)
+        return bool(service is not None and getattr(service, "native_followups_unsettled", False))
+
+    def _background_followups_blocked(self, chat_id: str) -> bool:
+        stream = self._broker.get(chat_id)
+        return (
+            self._native_followups_unsettled(chat_id) or self._follow_up_pending(chat_id)
+            or (
+                stream is not None and not stream.background
+                and (stream.foreground_origin == "background_run"
+                     or any(entry.get("origin") == "background_run" for entry in stream.pending))
+            )
+        )
+
+    @staticmethod
+    def _ordinary_queue_entry(entry: dict) -> bool:
+        return entry.get("origin", "") in {"", "retry"} and entry.get("evidence_excluded") is False
+
+    def _should_defer_background_followups(self, chat: ChatInfo) -> bool:
+        return (
+            self._managed_mcp_candidate
+            and self._background_followup_scope(chat) is not None
+            and (
+                self._background_followup_owner(chat) is not None
+                or self._background_followups_blocked(chat.chat_id)
+            )
+        )
+
+    def _defer_background_followups(self, chat: ChatInfo, entries: list[dict]) -> None:
+        scope = self._background_followup_scope(chat)
+        assert scope is not None
+        old_owner = self._background_followup_owners.get(chat.chat_id)
+        batch = self._background_followup_owner(chat) or uuid.uuid4().hex
+        waiting = chat.pending_queue
+        chat.pending_queue = [*waiting, *({**entry, "background_batch": batch} for entry in entries)]
+        self._background_followup_owners[chat.chat_id] = (batch, scope)
+        try:
+            self._save()
+        except _RegistryCommittedError:
+            logger.warning("Queued follow-ups for %s despite registry cleanup failure", chat.chat_id,
+                           exc_info=True)
+        except Exception:
+            chat.pending_queue = waiting
+            if old_owner is None:
+                self._background_followup_owners.pop(chat.chat_id, None)
+            else:
+                self._background_followup_owners[chat.chat_id] = old_owner
+            raise
+
+    def queue_background_followup(
+        self, chat_id: str, text: str, images: list[ImageAttachment] | None = None,
+        *, entry_id: str | None = None, origin: str = "", send_id: str = "",
+    ) -> dict | None:
+        """Accept an ordinary user input while its managed chat is settling."""
+        chat = self._chats.get(chat_id)
+        if chat is None or not self._should_defer_background_followups(chat):
+            return None
+        if self._restart_draining:
+            raise RestartDrainingError()
+        stream = self._broker.get(chat_id)
+        resolved_id = entry_id or f"q-{uuid.uuid4().hex[:12]}"
+        entry = {
+            "id": resolved_id,
+            "text": text, "images": self._image_refs(images), "evidence_excluded": False,
+        }
+        if origin:
+            entry["origin"] = origin
+        if send_id:
+            entry["send_id"] = send_id
+        live = self.queue_message(chat_id, text, images, resolved_id, origin, send_id)
+        if not live:
+            self._defer_background_followups(chat, [entry])
+            if stream is not None:
+                if stream.background:
+                    stream.publish_queue_state(chat.pending_queue)
+                else:
+                    stream.publish_pending()
+        return {
+            "type": "queued", "id": entry["id"], "text": text, "images": entry["images"],
+            "waiting": not live, **({"send_id": send_id} if send_id else {}),
+        }
+
+    def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
+        chat = self._chats.get(chat_id)
+        if chat is None or not stream.has_pending or not self._should_defer_background_followups(chat):
+            return
+        entries = stream.drain_pending()
+        ordinary = [entry for entry in entries if self._ordinary_queue_entry(entry)]
+        if not ordinary:
+            stream.adopt_waiting(entries)
+            return
+        try:
+            self._defer_background_followups(chat, ordinary)
+        except Exception:
+            stream.adopt_waiting(entries)
+            raise
+        stream.adopt_waiting([entry for entry in entries if not self._ordinary_queue_entry(entry)])
+        stream.publish_pending()
+
+    def _resume_background_followups(self, chat_id: str) -> None:
+        if not getattr(self, "_managed_mcp_candidate", False):
+            return
+        chat = self._chats.get(chat_id)
+        if chat is None or self._restart_draining or self._shutting_down:
+            return
+        if not (batch := self._background_followup_owner(chat)):
+            return
+        scope = self._background_followup_owners[chat_id][1]
+        if chat.memory_draft is not None and chat.memory_draft[0] != scope.workspace_lifetime:
+            self._background_followup_owners.pop(chat_id, None)
+            return
+        stream = self._broker.get(chat_id)
+        if (
+            (stream is not None and not stream.background) or self._background_followups_blocked(chat_id)
+            or chat.pending_question or chat.pending_permission
+            or (chat.retry_status == "pending" and (chat.memory_draft is None or chat.retry_recovery != ""))
+        ):
+            return
+        entry = next((entry for entry in chat.pending_queue if entry.get("background_batch") == batch), None)
+        if entry is None:
+            self._background_followup_owners.pop(chat_id, None)
+            return
+        text = str(entry.get("text") or "").strip()
+        images: list[ImageAttachment] = []
+        for ref in entry.get("images", []):
+            attachment = self.resolve_image_ref(ref)
+            if attachment is None:
+                return
+            images.append(attachment)
+        if not text and not images:
+            return
+        excluded = entry.get("evidence_excluded") is not False
+        if chat.memory_draft is not None and excluded:
+            return
+        try:
+            self.start_stream(
+                chat_id, text, images=images or None, origin=entry.get("origin", ""),
+                _evidence_excluded=excluded,
+                _archive_prompt_parts=verified_prompt_parts(entry.get("prompt_parts"), text),
+                _queued_followup=entry,
+                _memory_draft_intent="foreground" if chat.memory_draft is not None else None,
+            )
+        except Exception:
+            self._background_followup_owners.pop(chat_id, None)
+            logger.exception("Could not start settled queued follow-up for chat %s", chat_id)
+
+    def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
+        if park:
+            self._background_followup_owners.pop(chat_id, None)
+        self._native_followups_settled(chat_id)
+
+    def _recheck_edited_followup_queue(self, chat_id: str) -> None:
+        # Editing, removing or reordering a held head can make the batch runnable.
+        if (
+            getattr(self, "_managed_mcp_candidate", False)
+            and chat_id in self._background_followup_owners and _has_running_loop()
+        ):
+            asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
 
     def arm_reload_continuation(self, chat_id: str) -> bool:
         """Ask the running foreground turn to reload the provider when it ends.
@@ -7629,6 +7848,14 @@ class ProjectChatManager:
         stream = self._broker.get(chat_id)
         chat = self._chats.get(chat_id)
         wanted = set(entry_ids)
+        if (
+            chat is not None and self._should_defer_background_followups(chat)
+            and any(
+                entry.get("id") in wanted and entry.get("origin", "") in {"", "retry"}
+                for entry in chat.pending_queue
+            )
+        ):
+            return False
         if stream is not None and not stream.background:
             if chat is None:
                 return False
@@ -7725,17 +7952,22 @@ class ProjectChatManager:
         prompt: str,
         images: list[ImageAttachment] | None,
         turn_index: int | None,
+        *,
+        not_started: PromptNotStartedEvent | None = None,
     ) -> None:
-        """Stop cancelled a prompt the provider had not run: keep it waiting.
+        """Roll back an admitted prompt that the provider did not run.
 
-        The turn's own prompt (not the provider's capsule-prefixed one) joins
-        the chat's waiting queue like a message parked by Stop, so the user
-        resends it with the chip's Send now. The turn never ran, so
-        its index and per-turn records are rolled back: the resend takes the
-        same index and later history rows do not shift.
+        Restore the original queue entry when present. Stop parks it for Send
+        now; a verified pre-entry refusal keeps automatic ownership only in
+        the original scope. Future turns reuse the rolled-back history slot.
         """
         chat = self._chats.get(chat_id)
         if chat is None:
+            return
+        if not_started is not None and (
+            self._broker.get(chat_id) is not stream or stream.followup_scope is None
+            or stream.followup_scope.chat_identity != id(chat)
+        ):
             return
         cancelled_origin = stream.foreground_origin if stream.foreground_origin in TURN_ORIGINS else ""
         cancelled_send_ids: list[str] = []
@@ -7770,19 +8002,44 @@ class ProjectChatManager:
             # show it as a waiting message.
             self._save()
             return
-        entry: dict[str, Any] = {
+        original = stream.followup_entry
+        entry: dict[str, Any] = original if original is not None else {
             "id": f"q-{uuid.uuid4().hex[:12]}",
             "text": prompt,
             "images": self._image_refs(images),
             "evidence_excluded": bool(stream.foreground_origin),
         }
-        if cancelled_origin:
-            entry["origin"] = cancelled_origin
-        if stream.archive_prompt_parts:
-            entry["prompt_parts"] = stream.archive_prompt_parts
-        if cancelled_send_ids:
-            entry["send_ids"] = cancelled_send_ids
-        chat.pending_queue = [*chat.pending_queue, entry]
+        if original is None:
+            if cancelled_origin:
+                entry["origin"] = cancelled_origin
+            if stream.archive_prompt_parts:
+                entry["prompt_parts"] = stream.archive_prompt_parts
+            if cancelled_send_ids:
+                entry["send_ids"] = cancelled_send_ids
+        if not_started is not None:
+            scope = stream.followup_scope
+            if (
+                not stream.user_stopped and not_started.reason != "scope_changed"
+                and scope is not None and scope == self._background_followup_scope(chat)
+            ):
+                batch = self._background_followup_owner(chat) or uuid.uuid4().hex
+                self._background_followup_owners[chat_id] = (batch, scope)
+                entry = {**entry, "background_batch": batch}
+            else:
+                self._background_followup_owners.pop(chat_id, None)
+        position = stream.followup_position
+        if position is None:
+            position = len(chat.pending_queue)
+        restored_batch = entry.get("background_batch")
+        if restored_batch is not None:
+            position = next(
+                (index for index, waiting in enumerate(chat.pending_queue[:position])
+                 if waiting.get("background_batch") == restored_batch),
+                position,
+            )
+        chat.pending_queue = [*chat.pending_queue[:position], entry, *chat.pending_queue[position:]]
+        stream.followup_entry = None
+        stream.followup_position = None
         self._save()
         stream.publish_queue_state(chat.pending_queue)
 
@@ -7815,6 +8072,7 @@ class ProjectChatManager:
         self._save()
         if live is not None:
             live.publish_pending()
+        self._recheck_edited_followup_queue(chat_id)
         return True
 
     def edit_queue(
@@ -7850,6 +8108,7 @@ class ProjectChatManager:
         self._save()
         if live is not None:
             live.publish_pending()
+        self._recheck_edited_followup_queue(chat_id)
         return True
 
     def take_queue_for_edit(self, chat_id: str, entry_id: str) -> dict | None:
@@ -7865,6 +8124,7 @@ class ProjectChatManager:
             if entry is None:
                 return None
             self._save()
+            self._recheck_edited_followup_queue(chat_id)
         payload = {"entry_id": entry_id, "text": str(entry.get("text", "")),
                    "images": list(entry.get("images") or [])}
         now = time.monotonic()
@@ -7899,6 +8159,7 @@ class ProjectChatManager:
         self._save()
         if live is not None:
             live.publish_pending()
+        self._recheck_edited_followup_queue(chat_id)
         return True
 
     @property
@@ -7995,6 +8256,9 @@ class ProjectChatManager:
         self._restart_draining = False
         self._drain_owner = ""
         self._events.publish({"type": "server_restart_cancelled"})
+        if getattr(self, "_managed_mcp_candidate", False):
+            for chat_id in tuple(self._background_followup_owners):
+                self._resume_background_followups(chat_id)
         return True
 
     @property
@@ -8562,6 +8826,8 @@ class ProjectChatManager:
         self._publish_retry(chat)
         if _has_running_loop():
             self._spawn_detached(self._memory_pass_turn_finished(chat_id), f"memory-pass-{chat_id}")
+            if getattr(self, "_managed_mcp_candidate", False):
+                asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
@@ -8662,7 +8928,7 @@ class ProjectChatManager:
             return None
         if chat.retry_recovery != "" and (not chat.last_error or chat.last_response_status != "error"):
             return None
-        if self._broker.get(chat_id) is not None:
+        if self._broker.get(chat_id) is not None or self._native_followups_unsettled(chat_id):
             return None
         retry_prompt = chat.retry_prompt
         retry_parts = verified_prompt_parts(chat.retry_prompt_parts, retry_prompt)
@@ -8975,7 +9241,7 @@ class ProjectChatManager:
                 due = chat_service._parse_iso(chat.retry_next_at)
                 if due is not None and due > datetime.now(UTC):
                     continue
-                if self._broker.get(chat_id) is not None:
+                if self._broker.get(chat_id) is not None or self._native_followups_unsettled(chat_id):
                     chat.retry_next_at = chat_service._iso_after(_RETRY_BUSY_DEFER_SECONDS)
                     self._save()
                     self._publish_retry(chat)
@@ -9128,6 +9394,7 @@ class ProjectChatManager:
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
         _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
+        _queued_followup: dict | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9178,6 +9445,17 @@ class ProjectChatManager:
             raise ValueError("Only a queued memory pass may be dispatched")
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
+        if (
+            self._managed_mcp_candidate and chat_meta is not None and not (unattended or compact or is_retry)
+            and (_queued_followup is not None or include_draft
+                 or (origin in {"", "retry"} and not _evidence_excluded))
+        ):
+            stream.followup_scope = self._background_followup_scope(chat_meta)
+        if _queued_followup is not None and chat_meta is not None:
+            stream.followup_entry = _queued_followup
+            stream.followup_position = next(
+                index for index, entry in enumerate(chat_meta.pending_queue) if entry is _queued_followup
+            )
         stream.archive_prompt_parts = _archive_prompt_parts
         stream.include_memory_draft = include_draft
         if include_draft:
@@ -9232,6 +9510,9 @@ class ProjectChatManager:
                 snapshots.append(_AdmissionSnapshot(source, source_only=True))
         changed_source = None
         committed_error = None
+        waiting_before = (
+            chat_meta.pending_queue if chat_meta is not None and _queued_followup is not None else None
+        )
         generation = self._retry_generations.get(chat_id, 0)
         try:
             if chat_meta is not None:
@@ -9268,6 +9549,11 @@ class ProjectChatManager:
                             chat_meta.user_turn_origin[str(turn_index)] = origin
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
+                        if _queued_followup is not None:
+                            chat_meta.pending_queue = [
+                                entry for entry in chat_meta.pending_queue if entry is not _queued_followup
+                            ]
+                            chat_meta.record_send_ids(turn_index, _entry_send_ids(_queued_followup))
                 if not is_retry and not compact:
                     if not self._save_checked(reason="registry_mutation", _unrelated_turn=chat_id):
                         raise ValueError("recovery is in flight")
@@ -9278,6 +9564,8 @@ class ProjectChatManager:
         except Exception:
             for snapshot in snapshots:
                 snapshot.restore()
+            if waiting_before is not None and chat_meta is not None:
+                chat_meta.pending_queue = waiting_before
             stream.finish()
             raise
 
@@ -9313,6 +9601,10 @@ class ProjectChatManager:
             echo_payload["turn_index"] = turn_index
         if send_id:
             echo_payload["send_id"] = send_id
+        if _queued_followup is not None:
+            echo_payload["entry_id"] = _queued_followup["id"]
+            if queued_send_id := _queued_followup.get("send_id"):
+                echo_payload["send_id"] = queued_send_id
         if sent_at_iso:
             echo_payload["sent_at"] = sent_at_iso
         if not compact:
@@ -10029,6 +10321,14 @@ class ProjectChatManager:
         service = self._providers.get(chat_id)
         return bool(service is not None and service.background_work_outstanding)
 
+    def _native_followups_settled(self, chat_id: str, service: ProviderService | None = None) -> None:
+        if service is not None and self._providers.get(chat_id) is not service:
+            return
+        if self._shutting_down or self._native_followups_unsettled(chat_id):
+            return
+        self._ensure_shell_finished_flush(chat_id)
+        self._resume_background_followups(chat_id)
+
     def _follow_up_pending(self, chat_id: str) -> bool:
         """True while background work may still give the chat another turn.
 
@@ -10130,7 +10430,10 @@ class ProjectChatManager:
         pending.append(event)
         # Each notice keeps its own deadline: a later shell does not restart an earlier one's window.
         self._shell_notice_due[(chat_id, event.tool_use_id)] = time.monotonic() + SHELL_FINISHED_WINDOW_S
-        if chat_id not in self._shell_finished_flushes:
+        self._ensure_shell_finished_flush(chat_id)
+
+    def _ensure_shell_finished_flush(self, chat_id: str) -> None:
+        if self._shell_finished_pending.get(chat_id) and chat_id not in self._shell_finished_flushes:
             self._shell_finished_flushes[chat_id] = self._spawn_detached(
                 self._flush_shell_finished(chat_id), f"shell-finished-{chat_id}"
             )
@@ -10147,6 +10450,14 @@ class ProjectChatManager:
                 nearest = min(self._shell_notice_due.get((chat_id, e.tool_use_id), now) for e in pending)
                 await asyncio.sleep(max(nearest - now, 0.0))
                 continue
+            if getattr(self, "_managed_mcp_candidate", False):
+                stream = self._broker.get(chat_id)
+                if self._native_followups_unsettled(chat_id) or (
+                    stream is not None and not stream.background and not stream.accepting_queue
+                ):
+                    # A checkpoint or foreground terminal will re-arm the window.
+                    self._shell_finished_flushes.pop(chat_id, None)
+                    return
             due_ids = {e.tool_use_id for e in due}
             self._shell_finished_pending[chat_id] = [e for e in pending if e.tool_use_id not in due_ids]
             for call_id in due_ids:
@@ -10154,6 +10465,7 @@ class ProjectChatManager:
             self._announce_shell_finished(chat_id, due)
         self._shell_finished_pending.pop(chat_id, None)
         self._shell_finished_flushes.pop(chat_id, None)
+        self._resume_background_followups(chat_id)
 
     def _announce_shell_finished(
         self, chat_id: str, events: list[ShellFinishedEvent], *, during_shutdown: bool = False
@@ -10605,6 +10917,8 @@ class ProjectChatManager:
         stream = self._broker.get(chat_id)
         if stream is not None:
             stream.resolve_permission(request_id, session_id)
+        if cleared and getattr(self, "_managed_mcp_candidate", False) and _has_running_loop():
+            asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
 
     @staticmethod
@@ -10756,6 +11070,8 @@ class ProjectChatManager:
         stream = self._broker.get(chat_id)
         if stream is not None:
             stream.resolve_question(request_id, session_id)
+        if cleared and getattr(self, "_managed_mcp_candidate", False) and _has_running_loop():
+            asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
 
     @staticmethod
@@ -11015,6 +11331,8 @@ class ProjectChatManager:
         # back to "") and permanently refuse the archive-proposal helper and the
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
+        if getattr(self, "_managed_mcp_candidate", False):
+            self._background_followup_owners.pop(chat_id, None)
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)

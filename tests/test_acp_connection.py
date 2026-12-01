@@ -17,6 +17,8 @@ from typing import Any
 
 import acp
 import pytest
+from acp.schema import TextContentBlock
+from acp.task.sender import MessageSender
 
 from ciao.models import AgentRequest, ResultEvent
 from ciao.os_support.tool_path import engine_bin_dir
@@ -87,6 +89,37 @@ def _fast_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _open(spec: AgentSpec, tmp_path: Path, env: dict[str, str] | None = None) -> AcpConnection:
     return await AcpConnection.open(spec, cwd=tmp_path, env=env or {}, client=_Client())
+
+
+@pytest.mark.asyncio
+async def test_default_acp_uses_the_sdk_sender(tmp_path: Path) -> None:
+    spec, calls = write_scenario(tmp_path)
+    connection = await _open(spec, tmp_path)
+    try:
+        assert type(connection.conn._conn._transport._sender) is MessageSender
+        await connection.conn.prompt("test", [TextContentBlock(type="text", text="hello")])
+        assert any(call["method"] == "session/prompt" for call in read_calls(calls))
+        with pytest.raises(RuntimeError, match="guarded ACP sender"):
+            with connection.guard_prompt_write("test", lambda write: write()):
+                pytest.fail("the SDK sender cannot carry a guarded prompt")
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_managed_acp_rejects_an_unguarded_prompt_before_the_wire(tmp_path: Path) -> None:
+    spec, calls = write_scenario(tmp_path)
+    connection = await AcpConnection.open(spec, cwd=tmp_path, env={}, client=_Client(), guarded_prompts=True)
+    try:
+        with pytest.raises(RuntimeError, match="managed ACP prompt requires a write guard"):
+            await connection.conn.prompt("test", [TextContentBlock(type="text", text="unguarded")])
+        assert not any(call["method"] == "session/prompt" for call in read_calls(calls))
+        with connection.guard_prompt_write("test", lambda write: write()):
+            await connection.conn.prompt("test", [TextContentBlock(type="text", text="guarded")])
+        prompts = [call for call in read_calls(calls) if call["method"] == "session/prompt"]
+        assert [call["params"]["prompt"][0]["text"] for call in prompts] == ["guarded"]
+    finally:
+        await connection.close()
 
 
 @pytest.mark.asyncio

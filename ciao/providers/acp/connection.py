@@ -18,21 +18,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
 import sys
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import acp
+from acp._transport import NdjsonTransport
 from acp.connection import StreamDirection, StreamEvent
 from acp.exceptions import RequestError
 from acp.router import MessageRouter, Route
 from acp.schema import ClientCapabilities
+from acp.task.sender import MessageSender
 
 from ciao import __version__
 from ciao.adapter_install import (
@@ -254,6 +258,44 @@ class _ExtensionClient(Protocol):
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None: ...
 
 
+PromptWrite = Callable[[Callable[[], None]], None]
+
+
+class _StdioSender:
+    """Serialize SDK frames and let a managed prompt gate the actual write.
+
+    ACP 1.0's MessageSender enqueues bytes and awaits a separate writer task.
+    A hook at ClientSideConnection.prompt (or Transport.send) would run too
+    early with that sender. Keep SDK NDJSON receiving and RPC handling, and
+    serialize writes here so the guard and StreamWriter.write share one step.
+    """
+
+    def __init__(self, writer: asyncio.StreamWriter) -> None:
+        self._writer = writer
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._prompt_write: ContextVar[tuple[str, PromptWrite] | None] = ContextVar("acp_prompt_write", default=None)
+
+    async def send(self, payload: dict[str, Any]) -> None:
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        async with self._lock:
+            if self._closed or self._writer.is_closing():
+                raise ConnectionError("ACP stdio is closed")
+            if payload.get("method") == "session/prompt":
+                guard = self._prompt_write.get()
+                if guard is None:
+                    raise RuntimeError("A managed ACP prompt requires a write guard")
+                if payload["params"]["sessionId"] != guard[0]:
+                    raise RuntimeError("ACP prompt guard does not match the outbound session")
+                guard[1](lambda: self._writer.write(data))
+            else:
+                self._writer.write(data)
+            await self._writer.drain()
+
+    async def close(self) -> None:
+        self._closed = True  # AcpConnection owns process and pipe teardown.
+
+
 def connect_client(
     client: _ExtensionClient,
     stdin: asyncio.StreamWriter,
@@ -261,6 +303,7 @@ def connect_client(
     *,
     observers: list[Any],
     extension_notifications: tuple[str, ...],
+    guarded_prompts: bool = False,
 ) -> acp.ClientSideConnection:
     """``acp.connect_to_agent`` over stdio, plus the spec's unprefixed extension notifications.
 
@@ -271,7 +314,12 @@ def connect_client(
     router that hands its payload to ``client.ext_notification`` under the name as sent. Any other
     unknown notification is dropped by ``_drop_unknown_notifications``. Requests are unchanged.
     """
-    conn = acp.connect_to_agent(client, stdin, stdout, observers=observers)  # type: ignore[arg-type]
+    if guarded_prompts:
+        # NdjsonTransport only requires send/close from its concretely typed sender.
+        transport = NdjsonTransport(stdout, cast(MessageSender, _StdioSender(stdin)))
+        conn = acp.connect_to_agent(client, transport, observers=observers)  # type: ignore[arg-type]
+    else:
+        conn = acp.connect_to_agent(client, stdin, stdout, observers=observers)  # type: ignore[arg-type]
     # The SDK builds the router inside ClientSideConnection and keeps no public handle on it.
     core = cast(Any, conn._conn)
     router = cast(MessageRouter, core._handler)
@@ -350,6 +398,7 @@ class AcpConnection:
         cwd: Path,
         env: Mapping[str, str],
         client: acp.Client,
+        guarded_prompts: bool = False,
     ) -> AcpConnection:
         if spec.binary in ADAPTERS:
             # A pinned adapter runs from the private prefix, under the machine's own node. It
@@ -392,6 +441,7 @@ class AcpConnection:
                 process.stdout,
                 observers=[flushed.observe],
                 extension_notifications=spec.extension_notifications,
+                guarded_prompts=guarded_prompts,
             )
         except BaseException:
             await asyncio.shield(asyncio.ensure_future(_stop(process, watch, stderr_task)))
@@ -509,6 +559,19 @@ class AcpConnection:
     @property
     def conn(self) -> acp.ClientSideConnection:
         return self._conn
+
+    @contextlib.contextmanager
+    def guard_prompt_write(self, session_id: str, write: PromptWrite) -> Iterator[None]:
+        """Bind one prompt to its guarded stdio write, or fail before calling the SDK."""
+        transport = cast(Any, self._conn._conn)._transport
+        sender = transport._sender if isinstance(transport, NdjsonTransport) else None
+        if not isinstance(sender, _StdioSender):
+            raise RuntimeError("Managed prompt requires the guarded ACP sender")
+        token = sender._prompt_write.set((session_id, write))
+        try:
+            yield
+        finally:
+            sender._prompt_write.reset(token)
 
     def wait_until_responses_flushed(self, count: int) -> asyncio.Future[None]:
         """Resolves once ``count`` outgoing JSON-RPC responses have been written and drained.
