@@ -1110,9 +1110,10 @@ and V1 route fallbacks retired; provider inventory has a separate probe.
 The private managed-MCP candidate is invoked only in an isolated disposable
 engine with `python -c 'from ciao.main import main; main(managed_mcp_candidate=True)'`.
 It uses the normal listener and chat path, not a CLI flag or persisted setting.
-The adapter must advertise ACP HTTP MCP support and discover the scoped
-`ciaobot` server within ten seconds; failure stops the turn without a CLI
-fallback. Do not point this experiment at a live workspace.
+The adapter must advertise ACP HTTP MCP support. Managed session setup has a
+30-second limit; once it returns, the scoped `ciaobot` server must be discovered
+within ten seconds. Failure stops the turn without a CLI fallback. Do not point
+this experiment at a live workspace.
 
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
