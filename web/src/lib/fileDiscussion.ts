@@ -41,12 +41,14 @@ export interface FileDiscussionOptions {
   workspace?: string
   /** Cancel navigation if the initiating context changed during an async step. */
   stillCurrent?: () => boolean
+  /** Leave opening to the caller after the draft and pin are ready. */
+  deferOpen?: boolean
 }
 
-/** The chat that was opened, or null when it could not be (a toast says why). */
+/** The prepared chat, or null when it could not be prepared (a toast says why). */
 export async function startFileDiscussion(
   store: ProjectStore,
-  { path, seed, title, workspace, stillCurrent }: FileDiscussionOptions,
+  { path, seed, title, workspace, stillCurrent, deferOpen }: FileDiscussionOptions,
 ): Promise<ChatInfo | null> {
   if (!path) return null
   if (stillCurrent && !stillCurrent()) return null
@@ -103,8 +105,8 @@ export async function startFileDiscussion(
   const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
   try {
     const chatTitle = title || `Discuss ${path.split('/').pop() || path}`
-    const chat = stillCurrent
-      ? await store.createChat(general.project_id, chatTitle, draft, undefined, { shouldOpen: stillCurrent })
+    const chat = stillCurrent || deferOpen
+      ? await store.createChat(general.project_id, chatTitle, draft, undefined, { shouldOpen: stillCurrent, deferOpen })
       : await store.createChat(general.project_id, chatTitle, draft)
     if (stillCurrent && !stillCurrent()) return null
     // Pin it so the chat opens split-view with the file itself visible.
