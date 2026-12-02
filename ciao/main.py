@@ -551,7 +551,6 @@ async def _async_main(
     app_engine: bool = False,
     app_engine_port: int | None = None,
     app_engine_ready_fd: int | None = None,
-    managed_mcp_candidate: bool = False,
 ) -> int:
     _ensure_tool_dirs_on_path()
     config = CiaoConfig.from_env()
@@ -607,14 +606,12 @@ async def _async_main(
                 engine_pid=os.getpid(),
                 app_engine=True,
                 app_engine_ready_fd=app_engine_ready_fd,
-                managed_mcp_candidate=managed_mcp_candidate,
             )
         return await _run_server_locked(
             config,
             supervised=supervised,
             startup_id=lock.startup_id,
             engine_pid=os.getpid(),
-            managed_mcp_candidate=managed_mcp_candidate,
         )
 
 
@@ -771,7 +768,6 @@ async def _run_server_locked(
     engine_pid: int | None = None,
     app_engine: bool = False,
     app_engine_ready_fd: int | None = None,
-    managed_mcp_candidate: bool = False,
 ) -> int:
     """Server implementation; caller owns the workspace instance lock."""
 
@@ -952,7 +948,6 @@ async def _run_server_locked(
         config.state_path.parent,
         include_system=True,
         workspace_names=config.workspace_names,
-        managed_mcp_candidate=managed_mcp_candidate,
     )
 
     # Create ProjectChatManager
@@ -962,7 +957,6 @@ async def _run_server_locked(
         transcript_store=transcripts,
         path=config.state_path.parent / "web_projects.json",
         schedule_store=schedule_store,
-        managed_mcp_candidate=managed_mcp_candidate,
     )
     # Each chat archives under its own workspace's agent root (config.chats_root).
     transcripts.set_archive_root_resolver(pcm.chat_archive_root)
@@ -1600,7 +1594,6 @@ def main(
     app_engine: bool = False,
     app_engine_port: int | None = None,
     app_engine_ready_fd: int | None = None,
-    managed_mcp_candidate: bool = False,
 ) -> None:
     """CLI entrypoint."""
     # INFO until the workspace's own log level (Settings) is known, which
@@ -1615,7 +1608,6 @@ def main(
                 app_engine=app_engine,
                 app_engine_port=app_engine_port,
                 app_engine_ready_fd=app_engine_ready_fd,
-                managed_mcp_candidate=managed_mcp_candidate,
             )
         )
     except WorkspaceAlreadyRunningError as exc:

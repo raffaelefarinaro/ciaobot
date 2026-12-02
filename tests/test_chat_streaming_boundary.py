@@ -268,6 +268,18 @@ class _DriveHost:
         self.loop_run_ends: list[str] = []
         self.detached_names: list[str] = []
         self.drain_awaits: list[str] = []
+        self.followup_terminals: list[tuple[str, bool]] = []
+
+    def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
+        # This host has no background follow-up owner.
+        del chat_id, stream
+
+    def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
+        self.followup_terminals.append((chat_id, park))
+
+    def _background_followup_scope(self, chat: ChatInfo) -> None:
+        del chat
+        return None
 
     def _agent_root_for_chat(self, chat_id: str) -> Path:
         del chat_id
@@ -506,6 +518,7 @@ async def test_drive_keeps_websocket_payloads_and_lifecycle_events(
     assert host.discarded == ["chat-1"]
     assert host.announcements == [("chat-1", "project-1", "Contract", "done")]
     assert host.detached_names == ["memory-pass-chat-1"]
+    assert host.followup_terminals == [("chat-1", False)]
     assert stream.done is True
     assert host._broker.get("chat-1") is None
     assert host.chat.last_response == "done"

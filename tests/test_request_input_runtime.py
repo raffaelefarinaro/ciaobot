@@ -84,10 +84,8 @@ async def test_busy_dismiss_and_replaced_provider_do_not_deliver(tmp_path: Path,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("candidate", [False, True])
-async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Path, monkeypatch, candidate: bool):
+async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Path, monkeypatch):
     manager = make_manager(tmp_path)
-    manager._managed_mcp_candidate = candidate
     project = manager.create_project("P", workspace="work")
     chat = manager.create_chat(project.project_id)
     chat.user_turn_count = 1
@@ -113,13 +111,11 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
 
     monkeypatch.setattr(manager, "start_stream", start)
     await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
-    assert manager.actions_runtime.is_input_answer_turn(principal) is not candidate
-    followup_principal = principal
-    if candidate:
-        followup_principal = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
-        manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
-        assert not manager.actions_runtime.is_input_answer_turn(followup_principal)
-        manager.actions_runtime.bind_input_answer_grant(chat.chat_id, followup_principal.token_id)
+    assert not manager.actions_runtime.is_input_answer_turn(principal)
+    followup_principal = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
+    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
+    assert not manager.actions_runtime.is_input_answer_turn(followup_principal)
+    manager.actions_runtime.bind_input_answer_grant(chat.chat_id, followup_principal.token_id)
     assert manager.actions_runtime.is_input_answer_turn(followup_principal)
     unrelated = AgentPrincipal("other-token", chat.chat_id, project.project_id, "work", "claude")
     manager._mcp_service.registry.principal_for_chat = lambda *_, **__: unrelated

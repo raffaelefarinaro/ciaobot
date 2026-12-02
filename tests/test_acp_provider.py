@@ -190,7 +190,6 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
     chat.provider, chat.model, chat.session_id = "fake", "fake-model", "existing"
     mcp, _ = _service(tmp_path)
     mcp.config.workspace = manager._config.workspace
-    manager._managed_mcp_candidate = True
     manager._mcp_service = mcp
     manager._agent_root_for_chat(chat.chat_id).mkdir(exist_ok=True)
     service = manager._get_provider(chat.chat_id)
@@ -612,7 +611,6 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     mcp.config.pwa_port = listener.getsockname()[1]
-    manager._managed_mcp_candidate = True
     manager._mcp_service = mcp
     request = manager.build_agent_request(chat, prompt="hello")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=mcp)
@@ -665,7 +663,6 @@ async def test_fake_acp_question_survives_grant_close_and_signed_answer(
     chat.provider = "fake"
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "original"
-    manager._managed_mcp_candidate = True
     mcp = CiaoMcpService(manager._config)
     mcp.bind(CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace()))
     manager._mcp_service = mcp
