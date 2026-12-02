@@ -2,7 +2,7 @@
 
 Dispatched weekly. It rebuilds the index, audits the vault, fixes the findings a rule below settles without judgment, and leaves the rest for a person. This step may use about 40 tool calls and fix at most 25 notes per run.
 
-In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` with `query`, and for orphan lookup use ciaobot MCP `note_related` with vault-relative `path`, in place of the managed CLI lookups below. The index rebuild, audit and proposal check are local CLI utilities.
+In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` with `query`, and for orphan lookup use ciaobot MCP `note_related` with vault-relative `path`. The index rebuild, audit and proposal check are local CLI utilities.
 
 ## Inputs
 - `ciao vault-index --write` and `ciao os-audit --json --scope workspace` (both read the configured vault; exit 1 from the audit means findings exist, exit 2 means its evidence is unreliable).
@@ -18,8 +18,8 @@ In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` wi
 | `unknown_type` with `use '<canonical>'` | always | set `type:` to that canonical value |
 | `missing_type`, `invalid_type` | the note sits in exactly one category's folder | set `type:` to that category's canonical type |
 | `missing_frontmatter` | the file sits directly in a category's folder (`People/Rae.md`, not `Projects/X/exports/y.md`) and reads like a note (a title and prose or bullets, not a generated table, log or export) | add a front matter block: `type:` from the folder, `created:` and `updated:` as the file's last-modified date (the date the audit already ages it by) |
-| `missing_target` link | exactly one note in the vault has the target's file name (look it up with `ciao vault search` or a folder listing; never paste text from a note into a shell command) | change only that link's destination to the relative path of that note; keep the link text |
-| orphan | `ciao note related <path>` lists a note that is not itself an orphan | add one line `- [<title>](<relative path>)` under a `## Related` heading at the end of the first such note (create the heading if missing); additive only |
+| `missing_target` link | exactly one note in the vault has the target's file name (look it up with `vault_search` or a folder listing; never paste text from a note into a shell command) | change only that link's destination to the relative path of that note; keep the link text |
+| orphan | `note_related` lists a note that is not itself an orphan | add one line `- [<title>](<relative path>)` under a `## Related` heading at the end of the first such note (create the heading if missing); additive only |
 | `skill_over_budget` | no open `skill-edit` proposal for that skill exists | write one `skill-edit` proposal per skill (`unsure-and-proposals.md`): which sections to move into `references/` files or cut so `SKILL.md` fits its budget, with the sizes as evidence; run `ciao proposal-check` until it prints `ok` |
 | two notes in `duplicates`, one an empty stub (front matter and a title only) | no `note-retire` proposal for the stub exists | write a `note-retire` proposal for the stub; never merge or delete |
 

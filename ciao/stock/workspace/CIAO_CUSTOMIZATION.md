@@ -120,7 +120,7 @@ Common paths:
 - `memory-vault/projects/completed/`: completed projects.
 - `Logs/Chats/`: this workspace's archived chat transcripts, written by Ciaobot (derived; not part of the vault or of backups).
 
-Use `ciao vault-index` after larger vault edits. Use `ciao vault search` to search existing memory before adding duplicate facts.
+Use `ciao vault-index` after larger vault edits. Use `vault_search` to search existing memory before adding duplicate facts.
 
 ## Schedules and Automations
 

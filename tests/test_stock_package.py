@@ -61,16 +61,8 @@ def test_cli_reference_links_resolve_to_packaged_files() -> None:
     assert "skills/**/*" in pyproject["tool"]["setuptools"]["package-data"]["ciao.stock"]
 
 
-@pytest.mark.parametrize(("path", "topics"), [
-    ("ciao-capabilities/references/memory.md", ("vault", "project", "chat")),
-])
-def test_stock_skill_help_lookups_use_bounded_topics(path: str, topics: tuple[str, ...]) -> None:
-    text = resources.files("ciao.stock").joinpath("skills", *path.split("/")).read_text(encoding="utf-8")
-    assert "`ciao help`" not in text
-    if path.endswith("references/memory.md"):
-        assert "ciao help <topic>" in text
-    for topic in topics:
-        assert f"ciao help {topic}" in text
+def test_cli_help_topics_remain_available_to_operators() -> None:
+    for topic in ("vault", "project", "chat", "schedule", "webhook"):
         args = agent_cli.build_parser().parse_args(["help", topic])
         assert args.noun == "help" and args.topic == topic
 
@@ -145,7 +137,7 @@ def test_capabilities_routes_app_support_without_catching_project_errors() -> No
 def test_support_reference_has_no_skill_frontmatter_and_names_scoped_evidence() -> None:
     support = resources.files("ciao.stock").joinpath("skills/ciao-capabilities/references/support.md").read_text(encoding="utf-8")
     assert not support.startswith("---\n")
-    assert "ciao context logs" in support
+    assert "`context_logs`" in support
     assert "file_access=" not in support
     assert "workspace-only" not in support.lower().replace(" ", "-")
     assert "api.github.com/search/issues" in support
@@ -317,13 +309,25 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     assert "vault_search" in operations
     managed_guidance = {
         "commands/interrogation.md": {"vault_search"},
+        "workspace/AGENTS.md": {"vault_search", "file_surface", "context_logs"},
+        "workspace/CIAO_CUSTOMIZATION.md": {"vault_search"},
         "skills/html-artifact/SKILL.md": {"file_surface"},
         "skills/import-conversations/SKILL.md": {"vault_search", "memory_update", "memory_status", "note_create"},
         "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list", "loop_start", "loop_list", "loop_stop", "webhook_list"},
         "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
         "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload", "chat_create"},
         "skills/ciao-capabilities/references/install-and-settings.md": {"chat_reload"},
+        "skills/ciao-capabilities/references/support.md": {"context_logs"},
+        "skills/ciao-capabilities/references/memory.md": {"vault_search", "memory_status", "memory_update"},
+        "skills/ciao-capabilities/references/workspaces-and-chats.md": {"workspaces_list", "context_get", "context_logs", "projects_list", "project_get", "repo_candidates", "usage_stats", "chat_create"},
         "skills/ciao-capabilities/references/memory-operations/guide.md": {"vault_search", "note_related", "note_create", "memory_status", "memory_update"},
+        "skills/ciao-capabilities/references/memory-operations/references/writing.md": {"note_create", "file_surface", "memory_update"},
+        "skills/ciao-capabilities/references/memory-operations/references/step-preamble.md": {"memory_update"},
+        "skills/ciao-capabilities/references/memory-operations/references/unsure-and-proposals.md": {"memory_update"},
+        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-1-unsure.md": {"memory_status"},
+        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-2-regions.md": {"memory_status", "memory_update"},
+        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md": {"note_related"},
+        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-6-hygiene.md": {"note_related", "vault_search"},
     }
     for relative, text in _stock_instruction_files():
         allowed = _MCP_CARE_REFERENCE_TOOLS.get(relative.removeprefix(_CARE_REFERENCES), ())
@@ -354,7 +358,7 @@ def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
     for path in ("models-and-extensions.md", "install-and-settings.md"):
         text = content("ciao-capabilities/references/" + path)
         assert "`chat_reload`" in text and "currently blocked" not in text
-        assert "ciao chat reload" in text
+        assert "report a refusal" in text.lower()
     models = content("ciao-capabilities/references/models-and-extensions.md")
     assert "`chat_create`" in models and 'send_status: "unknown"' in models
     assert "native background work" in models
@@ -383,6 +387,32 @@ def test_managed_capabilities_use_scoped_tools_not_agent_cli() -> None:
     assert "ciao chat needs-action" not in terminal
 
 
+def test_packaged_workspace_routes_managed_operations_to_mcp() -> None:
+    stock = resources.files("ciao.stock")
+    guide = stock.joinpath("workspace", "AGENTS.md").read_text(encoding="utf-8")
+    customization = stock.joinpath("workspace", "CIAO_CUSTOMIZATION.md").read_text(encoding="utf-8")
+    assert all(f"`{op}`" in guide for op in ("vault_search", "file_surface", "context_logs"))
+    assert "`vault_search`" in customization and "ciao vault-index" in customization
+    assert "ciao vault search" not in guide + customization
+
+
+def test_active_stock_guidance_has_no_literal_managed_cli_actions() -> None:
+    retired = {
+        "curation-pass-4-learnings.md", "curation-pass-8-second-look.md",
+        "curation-pass-9-closed-tasks.md", "drain-legacy-queues.md",
+    }
+    pattern = re.compile(
+        r"\bciao (?:file surface|vault search|note (?:create|related)|"
+        r"memory (?:status|update)|project (?:list|get|create|update)|"
+        r"chat (?:create|reload|needs-action)|task |schedule |"
+        r"workspace list|context (?:get|logs))"
+    )
+    for relative, text in _stock_instruction_files():
+        if relative == "schedules.json" or relative.startswith("skills/ciao-cli/") or Path(relative).name in retired:
+            continue
+        assert not pattern.search(text), relative
+
+
 def test_stock_instructions_only_mention_real_cli_commands() -> None:
     commands = set(_cli_commands())
     for relative, text in _stock_instruction_files():
@@ -396,7 +426,7 @@ def test_stock_instructions_only_mention_real_cli_commands() -> None:
 def test_stock_workspace_guide_does_not_restate_injected_policy() -> None:
     guide = resources.files("ciao.stock").joinpath("workspace", "AGENTS.md").read_text(encoding="utf-8")
     assert "never restart the Ciaobot service" not in guide
-    assert "vault_search" not in guide and "file_surface" not in guide
+    assert "`vault_search`" in guide and "`file_surface`" in guide
 
 
 def _curation_section(prompt: str, heading: str) -> str:
@@ -799,7 +829,7 @@ def test_the_drain_reference_is_bounded_and_never_settles_drafts_unattended() ->
     prompt = _curation_prompt()
     assert "drain-legacy-queues.md" not in prompt
     assert "Retired. Do not run this procedure." in drain
-    assert "Run `ciao memory status` after every region write" in _reference("curation-pass-2-regions.md")
+    assert "Call `memory_status` after every region write" in _reference("curation-pass-2-regions.md")
     # The stale-note re-check runs on the weekly cadence, not daily.
     weekly = prompt.split("- Weekly, when", 1)[1]
     assert "stale (only if" in weekly
@@ -1213,7 +1243,7 @@ def test_the_needs_you_standard_lives_in_the_preamble_and_the_prompt_points_at_i
     assert "Decide what to trim. (path: AGENTS.md)" in regions
     assert "Choose Optimize" not in regions
     # The item is written only for a region above 100% of its cap, and names only those.
-    assert "`pct` in `ciao memory status` (`data.regions.*.pct`) of 100.5 or more" in regions
+    assert "`pct` in `memory_status` (`data.regions.*.pct`) of 100.5 or more" in regions
     assert "Name only the regions with `pct` of 100.5 or more" in regions
     assert "Never write a percentage of 100% or less" in regions
     assert "write no item when no region is above 100" in regions
