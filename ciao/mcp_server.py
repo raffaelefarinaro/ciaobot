@@ -183,6 +183,7 @@ class _Session:
     execution_started: bool = False
     execution_active: bool = False
     unattended: bool = True
+    note_generation: int = 0
 
 
 AGENT_SESSION_AUTH_POLL_S = 0.25
@@ -387,6 +388,28 @@ class AgentSessionRegistry:
                 and self._by_key.get(key) == token and item.expires_at > int(time.time())
                 and item.execution_active and item.unattended
             )
+    def note_generation(self, token: str) -> int | None:
+        """Capture a note-write generation only for a live attended grant."""
+        with self._lock:
+            item = self._by_token.get(token)
+            return item.note_generation if item is not None and self.input_allowed(token) else None
+
+    def note_allowed(self, token: str, generation: int) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item is not None and item.note_generation == generation and self.input_allowed(token))
+
+    def invalidate_note(self, token: str) -> None:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is not None:
+                item.note_generation += 1
+
+    def invalidate_chat_notes(self, chat_id: str) -> None:
+        with self._lock:
+            for item in self._by_token.values():
+                if item.audience == "mcp" and item.principal.chat_id == chat_id:
+                    item.note_generation += 1
 
     def unattended_execution_active(self, token: str) -> bool:
         with self._lock:
@@ -594,8 +617,10 @@ async def _op_note_create(
             tags=tags,
             body_file=body_file,
             path=path,
+            effect_guard=service._note_effect_guard(p) if _SURFACE_VAR.get() == "mcp" else None,
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -2222,6 +2247,48 @@ class CiaoMcpService:
         except WorkspaceRegistryConflict as exc:
             raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
+    def _note_effect_guard(
+        self, principal: AgentPrincipal,
+    ) -> Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]]:
+        """Capture admission state; the worker never reads the live chat stream."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        access = get_access_token()
+        current = self.config.workspace(principal.workspace)
+        assert access is not None and current is not None
+        token, lifetime = access.token, current.lifetime_id
+        registry, config, workspace = self.registry, self.config, principal.workspace
+        generation = registry.note_generation(token)
+        if generation is None:
+            raise ControlPlaneError("execution_unverified", "Managed MCP note execution is no longer current.")
+
+        def guarded(effect: Callable[[Callable[[], None] | None], dict[str, Any]]) -> dict[str, Any]:
+            try:
+                with acquire_workspace_registry(config) as owner, registry_owner_scope(owner):
+                    ensure_registry_current(config)
+                    current_workspace = config.workspace(workspace)
+                    if (
+                        owner.current is None or current_workspace is None
+                        or not current_workspace._lifetime_persisted
+                        or current_workspace.lifetime_id != lifetime
+                    ):
+                        raise ControlPlaneError("execution_unverified", "Managed MCP note execution is no longer current.")
+                    def check_before_write() -> None:
+                        if not registry.note_allowed(token, generation):
+                            raise ControlPlaneError(
+                                "execution_unverified", "Managed MCP note execution is no longer current.",
+                            )
+
+                    return effect(check_before_write)
+            except WorkspaceRegistryConflict as exc:
+                raise ControlPlaneError(
+                    "execution_unverified", "Workspace registration is unavailable.", retryable=True,
+                ) from exc
+
+        return guarded
+
     async def _invoke(
         self,
         name: str,
@@ -2246,6 +2313,7 @@ class CiaoMcpService:
             principal = self._principal()
             access = get_access_token()
             mcp_memory_write = name == "memory_update" and _SURFACE_VAR.get() == "mcp"
+            mcp_note_write = name == "note_create" and _SURFACE_VAR.get() == "mcp"
             care_memory_write = (
                 mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
             )
@@ -2265,7 +2333,7 @@ class CiaoMcpService:
             elif care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
-            elif mcp_memory_write:
+            elif mcp_memory_write or mcp_note_write:
                 assert access is not None
                 value = self._invoke_attended_memory_write(principal, access.token, operation)
             else:

@@ -5,6 +5,7 @@ import httpx
 import json
 import asyncio
 import logging
+import threading
 from dataclasses import replace
 import threading
 import contextlib
@@ -430,6 +431,7 @@ def managed_memory_turn(tmp_path):
     plane = service.control_plane
     service.config = plane.config
     plane.config.persist_workspace_registry()
+    plane.config.workspace_vault_root("personal").mkdir(parents=True, exist_ok=True)
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
                            mode="auto", provider="claude")
     project = SimpleNamespace(workspace="personal")
@@ -477,12 +479,6 @@ async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, mo
     assert (await update("remove", match="Updated preference"))["ok"] is True
     assert guide.read_text() == original
 
-    _, note = await dispatcher.dispatch(token, "note_create", {
-        "note_type": "fact", "title": "Not allowed",
-    }, surface="mcp")
-    assert note["error"]["code"] == "managed_write_forbidden"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "error"), [
     ("replacement_stream", "execution_unverified"),
@@ -526,6 +522,229 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
     }, surface="mcp"))[1]
     assert result["error"]["code"] == error
     assert guide.read_text() == original
+
+
+@pytest.mark.asyncio
+async def test_attended_note_creates_canonical_workspace_note(managed_memory_turn) -> None:
+    service, _, _, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    result = (await AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "Sofia",
+    }, surface="mcp"))[1]
+    assert result["ok"] is True, result
+    path = service.config.workspace_vault_root("personal") / "People" / "Sofia.md"
+    assert result["data"]["relative_path"] == "People/Sofia.md"
+    assert "type: person\n" in path.read_text()
+    assert "# Sofia\n" in path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_cli_note_create_remains_available_without_mcp_grant(managed_memory_turn) -> None:
+    service, _, _, _, _ = managed_memory_turn
+    token, _ = service.registry.issue(
+        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude",
+    )
+    result = (await AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "CLI note",
+    }, surface="cli"))[1]
+    assert result["ok"] is True, result
+    assert (service.config.workspace_vault_root("personal") / "People" / "CLI note.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_stop_does_not_cancel_started_note_transaction(managed_memory_turn, monkeypatch) -> None:
+    from pathlib import Path
+
+    service, _, _, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    entered, release = threading.Event(), threading.Event()
+    original = Path.mkdir
+
+    def started(path, *args, **kwargs):
+        if path.name == "People":
+            entered.set()
+            assert release.wait(5)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", started)
+    task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "Started",
+    }, surface="mcp"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        service.registry.stop_execution(token)
+    finally:
+        release.set()
+    result = (await task)[1]
+    assert result["ok"] is True, result
+    assert (service.config.workspace_vault_root("personal") / "People" / "Started.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_note_preflight_refuses_before_mkdir(managed_memory_turn, monkeypatch) -> None:
+    from ciao import note_create
+
+    service, _, _, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    entered, release = threading.Event(), threading.Event()
+    original = note_create.plan_destination
+
+    def planned(*args, **kwargs):
+        result = original(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(note_create, "plan_destination", planned)
+    task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "Preflight",
+    }, surface="mcp"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        service.registry.stop_execution(token)
+    finally:
+        release.set()
+    result = (await task)[1]
+    assert result["ok"] is False, result
+    assert result["error"]["code"] == "execution_unverified"
+    assert not (service.config.workspace_vault_root("personal") / "People").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    "stop", "remap", "stale", "stream_replaced", "attachment_replaced", "same_grant_replaced",
+    "plan", "project_moved", "plan_away_back", "project_away_back",
+    "finish", "clear", "archived", "non_scope",
+])
+async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monkeypatch, tmp_path, state) -> None:
+    import ciao.control_plane as cp
+    from ciao.web.chat_broker import ChatStream, ChatStreamBroker
+    from ciao.web.project_chats import ChatInfo, ProjectInfo
+    from ciao.workspaces import acquire_workspace_registry
+    from tests.test_workspace_archive import _manager
+
+    service, _, _, stream, _ = managed_memory_turn
+    manager = _manager(tmp_path, service.config)
+    chat = ChatInfo(chat_id="chat-1", project_id="project-1")
+    project = ProjectInfo(project_id="project-1", name="First", workspace="personal")
+    manager._chats[chat.chat_id] = chat
+    manager._projects[project.project_id] = project
+    manager._projects["another-project"] = ProjectInfo(
+        project_id="another-project", name="Second", workspace="personal",
+    )
+    manager._save()
+    manager._mcp_service = service
+    service.control_plane.pcm = manager
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    broker = ChatStreamBroker()
+    broker.register("chat-1", stream)
+    manager._broker = broker
+    arrived, release = asyncio.Event(), asyncio.Event()
+    original_run_read = cp.run_read
+
+    async def queued(key, operation, **kwargs):
+        arrived.set()
+        await release.wait()
+        return await original_run_read(key, operation, **kwargs)
+
+    monkeypatch.setattr(cp, "run_read", queued)
+    task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "Queued",
+    }, surface="mcp"))
+    await asyncio.wait_for(arrived.wait(), 5)
+    if state == "stop":
+        service.registry.stop_execution(token)
+    elif state == "remap":
+        workspace = service.config.workspace("personal")
+        service.config.workspaces["personal"] = replace(workspace, lifetime_id="replacement-lifetime")
+        service.config.persist_workspace_registry()
+    elif state == "stream_replaced":
+        broker.register("chat-1", ChatStream())
+        assert service.registry.input_allowed(token)
+    elif state == "attachment_replaced":
+        stream.managed_mcp = service.attachment_for_chat(chat, project)
+        assert stream.managed_mcp.bearer != token
+        assert service.registry.input_allowed(token)
+    elif state == "same_grant_replaced":
+        stream.managed_mcp = replace(stream.managed_mcp)
+        assert stream.managed_mcp.bearer == token
+        assert service.registry.input_allowed(token)
+    elif state == "plan":
+        manager.update_chat(chat.chat_id, mode="plan")
+    elif state == "project_moved":
+        manager.update_chat(chat.chat_id, project_id="another-project")
+    elif state == "plan_away_back":
+        manager.update_chat(chat.chat_id, mode="plan")
+        manager.update_chat(chat.chat_id, mode="auto")
+    elif state == "project_away_back":
+        manager.update_chat(chat.chat_id, project_id="another-project")
+        manager.update_chat(chat.chat_id, project_id="project-1")
+    elif state == "finish":
+        stream.finish()
+    elif state == "clear":
+        broker.clear("chat-1", stream)
+    elif state == "archived":
+        await manager.archive_chat(chat.chat_id)
+        assert chat.archived
+    elif state == "non_scope":
+        manager.update_chat(chat.chat_id, title="Updated")
+    else:
+        with acquire_workspace_registry(service.config) as owner:
+            assert owner.current is not None
+            owner.replace(owner.current + b"\n", expected=owner.current)
+    release.set()
+    result = (await task)[1]
+    if state == "non_scope":
+        assert result["ok"] is True, result
+        return
+    assert result["ok"] is False, result
+    assert result["error"]["code"] == "execution_unverified"
+    assert not (service.config.workspace_vault_root("personal") / "People").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "error"), [
+    ("unattended", "execution_unverified"),
+    ("replacement_stream", "execution_unverified"),
+    ("stopped_stream", "execution_unverified"),
+    ("stopped_grant", "execution_unverified"),
+    ("remapped_workspace", "execution_unverified"),
+    ("plan", "plan_mode_read_only"),
+])
+async def test_note_denied_at_admission(managed_memory_turn, state, error) -> None:
+    from ciao.web.chat_broker import ChatStream
+
+    service, chat, project, stream, _ = managed_memory_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=state == "unattended")
+    if state == "replacement_stream":
+        replacement = ChatStream()
+        replacement.managed_mcp = service.attachment_for_chat(chat, project)
+        service.control_plane.pcm._broker.get = lambda _: replacement
+    elif state == "stopped_stream":
+        stream.stop_publish_turn()
+    elif state == "stopped_grant":
+        service.registry.stop_execution(token)
+    elif state == "remapped_workspace":
+        workspace = service.config.workspace("personal")
+        service.config.workspaces["personal"] = replace(workspace, lifetime_id="replacement-lifetime")
+        service.config.persist_workspace_registry()
+    elif state == "plan":
+        chat.mode = "plan"
+    result = (await AgentDispatcher(service).dispatch(token, "note_create", {
+        "note_type": "person", "title": "Denied",
+    }, surface="mcp"))[1]
+    assert result["error"]["code"] == error
+    assert not (service.config.workspace_vault_root("personal") / "People" / "Denied.md").exists()
 
 
 @pytest.mark.asyncio
