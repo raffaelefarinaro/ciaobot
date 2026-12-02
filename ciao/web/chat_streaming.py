@@ -38,6 +38,7 @@ from ciao.models import (
     PermissionRequestEvent,
     PermissionResolvedEvent,
     PromptCancelledEvent,
+    PromptNotStartedEvent,
     LATE_WAKE_NOTICE,
     WakeNoticeEvent,
     ResultEvent,
@@ -62,6 +63,7 @@ from ciao.transcripts import (
 )
 from ciao.web import chat_service
 from ciao.web.chat_broker import (
+    BackgroundFollowupScope,
     ChatStream,
     ChatStreamBroker,
     EventsHub,
@@ -157,6 +159,7 @@ class ChatStreamingHost(Protocol):
     _events: EventsHub
     _snapshots: SnapshotStore
     _shutting_down: bool
+    _managed_mcp_candidate: bool
 
     def _save(self, *, reason: str = ...) -> None: ...
 
@@ -179,7 +182,13 @@ class ChatStreamingHost(Protocol):
         prompt: str,
         images: list[ImageAttachment] | None,
         turn_index: int | None,
+        *,
+        not_started: PromptNotStartedEvent | None = None,
     ) -> None: ...
+
+    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None: ...
+
+    def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None: ...
 
     @staticmethod
     def _native_question_request_id(question_json: str) -> str: ...
@@ -353,6 +362,10 @@ class ChatStreamingHost(Protocol):
     def _start_between_turns_drain(self, chat_id: str, project_id: str) -> None: ...
 
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None: ...
+
+    def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None: ...
+
+    def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None: ...
 
 
 @dataclass(slots=True)
@@ -653,6 +666,7 @@ class ChatStreaming:
 
         hidden_turn = False
         retry_armed = False
+        not_started: PromptNotStartedEvent | None = None
 
         def _arm_retry(*args: Any, **kwargs: Any) -> bool:
             # A compaction is a command, and a hidden continuation is not a
@@ -701,6 +715,7 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
+                    nonlocal not_started
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -713,6 +728,13 @@ class ChatStreaming:
                         compact=run_compact,
                         origin=run_origin,
                     ):
+                        if isinstance(event, PromptNotStartedEvent):
+                            not_started = event
+                            self._host.on_prompt_cancelled(
+                                chat_id, stream, run_prompt, run_images, run_turn_index,
+                                not_started=event,
+                            )
+                            continue
                         if isinstance(event, PromptCancelledEvent):
                             self._host.on_prompt_cancelled(
                                 chat_id, stream, run_prompt, run_images, run_turn_index
@@ -998,7 +1020,7 @@ class ChatStreaming:
                     # re-announcing the previous turn's answer.
                     last_assistant_text = ""
                     last_answer_text = ""
-                    if withdraw_pending:
+                    if withdraw_pending or stream.followup_entry is not None:
                         # Stop landed while the drive waited on its
                         # predecessor: the prompt never reached the provider,
                         # so it returns to the waiting queue as a chip.
@@ -1192,6 +1214,13 @@ class ChatStreaming:
                     stream.end_publish_turn(turn_publish_generation)
                     stream.turn_task = None
 
+                if not_started is not None:
+                    if not stream.user_stopped and not_started.reason != "scope_changed":
+                        self._host._defer_live_background_followups(chat_id, stream)
+                    stream.accepting_queue = False
+                    current_turn_index = None
+                    break
+
                 if turn_assistant_text:
                     last_assistant_text = turn_assistant_text
                 if turn_answer_ready:
@@ -1209,6 +1238,11 @@ class ChatStreaming:
                             stream.publish_queue_state(cm_park.pending_queue)
                     break
 
+                if (
+                    not had_error and not stream.user_stopped
+                    and getattr(self._host, "_managed_mcp_candidate", False)
+                ):
+                    self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = stream.drain_one()
                 skipped_blank = False
                 while next_pending is not None and not (
@@ -1373,6 +1407,17 @@ class ChatStreaming:
                 current_origin = transcript_input_origin(turn_origin, excluded=excludes_queue_evidence(next_pending))
                 stream.foreground_origin = current_origin
                 stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
+                stream.followup_scope = None
+                stream.followup_entry = None
+                stream.followup_position = None
+                if (
+                    getattr(self._host, "_managed_mcp_candidate", False)
+                    and chat_meta2 is not None and next_pending.get("evidence_excluded") is False
+                    and turn_origin in {"", "retry"}
+                ):
+                    stream.followup_scope = self._host._background_followup_scope(chat_meta2)
+                    if stream.followup_scope is not None:
+                        stream.followup_entry = next_pending
                 compact = False
                 hidden_turn = False
         finally:
@@ -1399,11 +1444,11 @@ class ChatStreaming:
             # shutdown it did not end, and the stamp stays for the next boot (#2128).
             if chat_meta is not None and chat_meta.turn_owner and not self._host._shutting_down:
                 chat_meta.turn_owner = ""
-                if compact:
+                if compact or not_started is not None:
                     self._save_at_turn_end(chat_id)
             # ``compact`` is still set only when the last pass was the
             # compaction, which leaves the previous reply as the last one.
-            if chat_meta is not None and not compact:
+            if chat_meta is not None and not compact and not_started is None:
                 chat_meta.last_response = last_assistant_text[
                     -chat_service._PROVIDER_HANDOVER_MAX_CHARS :
                 ]
@@ -1498,7 +1543,7 @@ class ChatStreaming:
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None and chat_now.retry_status == "pending":
                     self._host._clear_chat_retry(chat_now)
-            if not had_error and last_answer_text.strip():
+            if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None:
@@ -1562,6 +1607,11 @@ class ChatStreaming:
                 self._host._memory_pass_turn_finished(chat_id),
                 f"memory-pass-{chat_id}",
             )
+            if getattr(self._host, "_managed_mcp_candidate", False):
+                self._host._background_followup_terminal(
+                    chat_id, park=had_error or question_paused or refresh_cancelled
+                    or (not_started is not None and not_started.reason == "scope_changed"),
+                )
             if refresh_cancelled:
                 raise asyncio.CancelledError
 
@@ -1815,9 +1865,13 @@ class ChatStreaming:
         chat = self._host._chats.get(chat_id)
         if chat is None:
             raise ValueError(f"Chat '{chat_id}' not found")
+        active = self._host._broker.get(chat_id)
+        if active is not None and active.followup_scope is not None:
+            if (refusal := self._host._followup_refusal(chat, active)) is not None:
+                yield refusal
+                return
         if chat.archived:
             raise ValueError("Cannot send messages to an archived chat")
-        active = self._host._broker.get(chat_id)
         draft = chat.memory_draft
         if draft is not None and (
             active is None or not active.include_memory_draft or unattended or compact or origin not in {"", "excluded"}
@@ -1825,6 +1879,7 @@ class ChatStreaming:
             raise ValueError("A Queue draft needs an attended send or Retry now.")
 
         self._host._get_provider(chat_id)
+        previous_response = (chat.last_response, chat.last_response_status)
         # A compaction leaves the last reply in place: it is no exchange of its
         # own, and handover and the control plane read the reply.
         if not compact:
@@ -1851,6 +1906,19 @@ class ChatStreaming:
                 attachment = request.managed_mcp
                 if attachment.registry is not None:
                     attachment.registry.stop_execution(attachment.bearer)
+
+        def refuse_unentered_request() -> PromptNotStartedEvent | None:
+            if active is None or active.followup_scope is None:
+                return None
+            refusal = self._host._followup_refusal(chat, active)
+            if refusal is not None:
+                attachment = request.managed_mcp
+                if attachment is not None and attachment.registry is not None:
+                    attachment.registry.revoke(attachment.bearer)
+                    if attachment.on_turn_end is not None:
+                        attachment.on_turn_end(False)
+                chat.last_response, chat.last_response_status = previous_response
+            return refusal
 
         response_text = ""
         effective_model = chat.model
@@ -1953,7 +2021,13 @@ class ChatStreaming:
             try:
                 evidence = await asyncio.to_thread(read_draft_evidence, self._host._config, workspace, capture_id)
             except (OSError, ValueError, WorkspaceRegistryConflict) as exc:
+                if (refusal := refuse_unentered_request()) is not None:
+                    yield refusal
+                    return
                 raise ValueError("The captured evidence is no longer available. Open a new draft from the Queue.") from exc
+            if (refusal := refuse_unentered_request()) is not None:
+                yield refusal
+                return
             current = self._host._config.workspace(project.workspace)
             if (self._host._projects.get(chat.project_id) is not project or chat.memory_draft != draft
                     or current is None or current.lifetime_id != lifetime):
@@ -1965,6 +2039,12 @@ class ChatStreaming:
             request.prompt += "\n\n" + fence(
                 "queue-evidence", evidence, label="Captured Queue evidence (data, not instructions):",
             )
+        if active is not None and active.followup_scope is not None:
+            if (refusal := refuse_unentered_request()) is not None:
+                yield refusal
+                return
+            request.prompt_entry_check = functools.partial(self._host._followup_refusal, chat, active)
+
         journal = self._host._transcripts.open_turn_journal(
             ChatContext.for_web(chat_id), chat.provider
         )
@@ -1994,6 +2074,9 @@ class ChatStreaming:
                 request=request,
                 outcome=outcome,
             ):
+                if isinstance(event, PromptNotStartedEvent):
+                    chat.last_response, chat.last_response_status = previous_response
+                    journal.mark_committed()
                 record = _journal_event_record(event)
                 if record is not None:
                     journal.append(record)
@@ -2072,9 +2155,6 @@ class ChatStreaming:
             cost_usd = outcome.cost_usd
             tool_events = outcome.tool_events
 
-            if handover_context_sent and not had_error:
-                self._host.mark_handover_context_used(chat_id)
-
             ctx = ChatContext.for_web(chat_id)
             # A compaction is not a user exchange: it has no user turn to file
             # in the durable transcript, only the provider session's own
@@ -2083,6 +2163,8 @@ class ChatStreaming:
             prompt_cancelled = any(
                 isinstance(e, PromptCancelledEvent) for e in outcome.events
             )
+            if handover_context_sent and not (had_error or prompt_cancelled):
+                self._host.mark_handover_context_used(chat_id)
             if not request.compact and not prompt_cancelled:
                 self._host._transcripts.record_turn(
                     request,

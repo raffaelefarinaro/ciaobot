@@ -15,19 +15,27 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
-from ciao.config import CiaoConfig
-from ciao.models import ImageAttachment, ResultEvent, ToolUseEvent
+from ciao import memory_queue_intake
+from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ImageAttachment, PromptNotStartedEvent, ResultEvent, ShellFinishedEvent, ToolUseEvent
+from ciao.providers.acp.permissions import PermissionBroker
+from ciao.providers.acp.session import AcpSession, SessionJournal
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
+from ciao.web import project_chats
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import (
     MAX_SEND_IDS_PER_TURN,
     SEND_ID_HISTORY_TURNS,
     ProjectChatManager,
 )
+from ciao.web.routes_api import chat_prompt
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -145,6 +153,352 @@ async def test_queued_messages_flush_one_at_a_time(tmp_path: Path) -> None:
     assert echoes[2]["text"] == "msg B"
     assert echoes[2].get("turn_index") == 2
     assert echoes[2].get("entry_id") == "q-b"
+
+
+async def test_managed_fifo_waits_for_native_settlement(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._managed_mcp_candidate = True
+    project = pcm.create_project("managed-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="managed queue")
+    chat.session_id = "native-session"
+    service = SimpleNamespace(
+        native_followups_unsettled=True, background_work_outstanding=False, can_drain=False,
+    )
+    pcm._providers[chat.chat_id] = service
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    delivered: asyncio.Queue[str] = asyncio.Queue()
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        if prompt == "initial":
+            entered.set()
+            await release.wait()
+        else:
+            delivered.put_nowait(prompt)
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "initial")
+    first = pcm._streaming._drive_tasks[chat.chat_id][1]
+    await asyncio.wait_for(entered.wait(), 2)
+    assert pcm.queue_message(chat.chat_id, "one", send_id="send-one")
+    assert pcm.queue_message(chat.chat_id, "two", send_id="send-two")
+    release.set()
+    await asyncio.wait_for(first, 2)
+    assert delivered.empty()
+    assert [entry["text"] for entry in chat.pending_queue] == ["one", "two"]
+    assert pcm.find_turn_by_send_id(chat.chat_id, "send-one") is None
+    assert pcm.has_pending_send(chat.chat_id, "send-one")
+
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    assert await asyncio.wait_for(delivered.get(), 2) == "one"
+    assert await asyncio.wait_for(delivered.get(), 2) == "two"
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 2)
+    assert chat.pending_queue == []
+    assert pcm.find_turn_by_send_id(chat.chat_id, "send-two")["turn_index"] == 2
+
+
+async def test_managed_stop_keeps_followups_parked_and_retry_is_not_claimed(
+    tmp_path: Path,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._managed_mcp_candidate = True
+    project = pcm.create_project("stop-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="stop queue")
+    chat.session_id = "native-session"
+    stopping = asyncio.Event()
+    finish_stop = asyncio.Event()
+
+    async def stop_active():
+        stopping.set()
+        await finish_stop.wait()
+        return True
+
+    service = SimpleNamespace(
+        native_followups_unsettled=True, background_work_outstanding=False, stop_active=stop_active,
+    )
+    pcm._providers[chat.chat_id] = service
+    chat.retry_status = "pending"
+    chat.retry_kind = "connection"
+    chat.retry_prompt = "retry me"
+    assert pcm.try_chat_retry_now(chat.chat_id) is None
+    assert chat.retry_status == "pending" and chat.retry_attempts == 0
+    queued = pcm.queue_background_followup(chat.chat_id, "wait", send_id="waiting")
+    assert queued and not await pcm.send_queued_now(chat.chat_id, [queued["id"]])
+
+    stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
+    await asyncio.wait_for(stopping.wait(), 2)
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    assert pcm.get_active_stream(chat.chat_id) is None
+    assert pcm.has_pending_send(chat.chat_id, "waiting")
+    assert chat.retry_status == "stopped"
+    finish_stop.set()
+    assert await asyncio.wait_for(stop, 2)
+
+
+async def test_managed_unresolved_image_holds_entire_fifo_head(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._managed_mcp_candidate = True
+    project = pcm.create_project("image-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="image queue")
+    chat.session_id = "native-session"
+    service = SimpleNamespace(native_followups_unsettled=True, background_work_outstanding=False, can_drain=False)
+    pcm._providers[chat.chat_id] = service
+    available = _write_media(tmp_path, "available.png")
+    missing = _write_media(tmp_path, "missing.png")
+    assert pcm.queue_background_followup(chat.chat_id, "both images", [
+        pcm.resolve_image_ref(available.name), pcm.resolve_image_ref(missing.name),
+    ], send_id="head")
+    assert pcm.queue_background_followup(chat.chat_id, "later", send_id="later")
+    before = [dict(entry) for entry in chat.pending_queue]
+    missing.unlink()
+
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    assert pcm.get_active_stream(chat.chat_id) is None
+    assert chat.pending_queue == before and chat.user_turn_count == 0
+
+
+@pytest.mark.parametrize("change", [
+    "native_work", "draft", "workspace_replaced", "workspace_replaced_while_waiting", "stop",
+])
+async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._managed_mcp_candidate = True
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    workspace = WorkspaceConfig("work", str(tmp_path / "vault"))
+    pcm._config.workspaces["work"] = workspace
+    project = pcm.create_project("roll-back", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="roll back queue")
+    chat.session_id = "native-session"
+    draft = (workspace.lifetime_id, "capture") if change == "draft" else None
+    chat.memory_draft = draft
+    if draft is not None:
+        chat.retry_status = "pending"
+        chat.retry_prompt = "previous draft attempt"
+        monkeypatch.setattr(memory_queue_intake, "read_draft_evidence", lambda *_: "captured text")
+
+    service = pcm._get_provider(chat.chat_id)
+    provider = service.provider
+    connection = SimpleNamespace(alive=True, agent_capabilities={"promptCapabilities": {"image": True}})
+    provider._connection = connection
+    provider._session = session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "native.jsonl"),
+        broker=PermissionBroker(lambda _event: None),
+    )
+    session._late_followups_pending = True
+    monkeypatch.setattr(pcm, "_start_between_turns_drain", lambda *_: None)
+    media = _write_media(tmp_path)
+    image = pcm.resolve_image_ref(media.name)
+    entered: asyncio.Queue = asyncio.Queue()
+    allow_first = asyncio.Event()
+    allow_success = asyncio.Event()
+    attempts = 0
+    refused_events = []
+    original_run = provider.run_streaming
+
+    async def gated_run(request, register_handle):
+        nonlocal attempts
+        attempts += 1
+        entered.put_nowait(request)
+        if attempts == 1:
+            await allow_first.wait()
+            async for event in original_run(request, register_handle):
+                refused_events.append(event)
+                yield event
+        else:
+            await allow_success.wait()
+            request.managed_mcp.registry.revoke(request.managed_mcp.bearer)
+            yield ResultEvent(type="result", result="sent", session_id=chat.session_id)
+
+    monkeypatch.setattr(provider, "run_streaming", gated_run)
+    if draft is None:
+        assert pcm.queue_background_followup(chat.chat_id, "one", [image], entry_id="head", send_id="send-one")
+        chat.pending_queue[0]["send_ids"] = ["also-one"]
+        assert pcm.queue_background_followup(chat.chat_id, "two", entry_id="tail", send_id="send-two")
+    else:
+        async def receive():
+            return {"type": "http.request", "body": b'{"prompt":"one","images":["shot.png"]}'}
+
+        response = await chat_prompt(Request({
+            "type": "http",
+            "app": SimpleNamespace(state=SimpleNamespace(project_chat_manager=pcm)),
+            "path_params": {"chat_id": chat.chat_id},
+        }, receive=receive))
+        assert response.status_code == 200 and chat.user_turn_count == 0
+    assert chat.memory_draft == draft
+    before = [dict(entry) for entry in chat.pending_queue]
+    session._late_followups_pending = False
+    if change == "workspace_replaced_while_waiting":
+        pcm._config.workspaces["work"] = WorkspaceConfig("work", workspace.vault_root)
+        pcm._native_followups_settled(chat.chat_id)
+        assert pcm.get_active_stream(chat.chat_id) is None and chat.pending_queue == before
+        return
+    pcm._native_followups_settled(chat.chat_id)
+    first = pcm._streaming._drive_tasks[chat.chat_id][1]
+    refused_request = await asyncio.wait_for(entered.get(), 2)
+    assert chat.user_turn_count == 1 and chat.pending_queue == before[1:]
+    assert refused_request.images == [image]
+    assert chat.memory_draft == draft  # even after the queue entry was admitted
+    if draft is not None:
+        assert "captured text" in refused_request.prompt and chat.retry_status == "pending"
+    grant = refused_request.managed_mcp
+    activations = []
+    begin_execution = grant.registry.begin_execution
+
+    def record_activation(*args, **kwargs):
+        activations.append(True)
+        return begin_execution(*args, **kwargs)
+
+    monkeypatch.setattr(grant.registry, "begin_execution", record_activation)
+    stop = None
+    if change == "stop":
+        stop_arrived = asyncio.Event()
+        active_handle = service.active_handle
+
+        def note_stop():
+            stop_arrived.set()
+            return active_handle()
+
+        monkeypatch.setattr(service, "active_handle", note_stop)
+        stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
+        await asyncio.wait_for(stop_arrived.wait(), 2)
+    if change == "workspace_replaced":
+        pcm._config.workspaces["work"] = WorkspaceConfig("work", workspace.vault_root)
+    else:
+        session._late_followups_pending = True
+    allow_first.set()
+    await asyncio.wait_for(first, 2)
+    if stop is not None:
+        assert await asyncio.wait_for(stop, 2)
+
+    assert activations == []
+    assert len(refused_events) == 1 and isinstance(refused_events[0], PromptNotStartedEvent)
+    reason = "scope_changed" if change in {"workspace_replaced", "stop"} else "native_work_resumed"
+    assert refused_events[0].reason == reason
+    assert grant.registry.principal_for_token(grant.bearer, audience="mcp") is None
+    assert chat.user_turn_count == 0 and chat.pending_queue == before
+    assert json.loads(pcm._path.read_text())["chats"][chat.chat_id]["pending_queue"] == before
+    assert chat.user_turn_send_ids == {}
+    assert chat.memory_draft == draft
+    if draft is not None:
+        assert chat.retry_status == "pending" and chat.retry_prompt == "previous draft attempt"
+    session._late_followups_pending = False
+    pcm._native_followups_settled(chat.chat_id)
+    if change in {"workspace_replaced", "stop"}:
+        assert pcm.get_active_stream(chat.chat_id) is None and chat.pending_queue == before
+        return
+
+    accepted_request = await asyncio.wait_for(entered.get(), 2)
+    assert accepted_request.managed_mcp.generation != grant.generation
+    assert accepted_request.images == [image]
+    allow_success.set()
+    if draft is None:
+        next_request = await asyncio.wait_for(entered.get(), 2)
+        assert next_request.visible_prompt.endswith("two")
+    if (task := pcm._streaming.drive_task(chat.chat_id)) is not None:
+        await asyncio.wait_for(task, 2)
+    assert chat.pending_queue == [] and chat.memory_draft is None
+    if draft is None:
+        assert pcm.find_turn_by_send_id(chat.chat_id, "send-one")["turn_index"] == 0
+        assert pcm.find_turn_by_send_id(chat.chat_id, "also-one")["turn_index"] == 0
+    else:
+        assert chat.retry_status == ""
+
+
+async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._managed_mcp_candidate = True
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("wake-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="wake queue")
+    chat.session_id = "native-session"
+    parked = {"id": "held", "text": "previously parked", "images": []}
+    chat.pending_queue = [parked]
+    service = pcm._get_provider(chat.chat_id)
+    provider = service.provider
+    connection = SimpleNamespace(alive=True)
+    provider._connection = connection
+    session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "native.jsonl"),
+        broker=PermissionBroker(lambda _event: None),
+    )
+
+    async def open_session(*args, **kwargs):
+        return session, False
+
+    monkeypatch.setattr(AcpSession, "open", open_session)
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0)
+    initial = pcm.build_agent_request(chat, prompt="initial", resume_session=chat.session_id)
+    await provider._session_for(connection, initial)
+    prior = initial.managed_mcp
+    registry = prior.registry
+    registry.revoke(prior.bearer)
+
+    calls: asyncio.Queue[tuple[str, str, str]] = asyncio.Queue()
+    wake_release = asyncio.Event()
+
+    async def fake_stream_chat(chat_id, prompt, images=None, *, origin="", **kwargs):
+        grant = pcm.build_agent_request(chat, prompt=prompt).managed_mcp
+        calls.put_nowait((origin, prompt, grant.generation))
+        if origin == "background_run":
+            await wake_release.wait()
+        registry.revoke(grant.bearer)
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    monkeypatch.setattr(pcm, "stream_chat", fake_stream_chat)
+    session.on_update({
+        "sessionId": chat.session_id, "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "native late reply"},
+    })
+    session._close_late()  # closed locally, but its events are still unread
+    pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
+        type="shell_finished", tool_use_id="shell", command="echo finished",
+    ))
+    await asyncio.wait_for(pcm._shell_finished_flushes[chat.chat_id], 2)
+    assert calls.empty()
+
+    async def receive():
+        return {"type": "http.request", "body": b'{"prompt":"human follow-up"}'}
+
+    response = await chat_prompt(Request({
+        "type": "http",
+        "app": SimpleNamespace(state=SimpleNamespace(project_chat_manager=pcm)),
+        "path_params": {"chat_id": chat.chat_id},
+    }, receive=receive))
+    assert response.status_code == 200
+    assert [entry["text"] for entry in chat.pending_queue] == ["previously parked", "human follow-up"]
+    assert not await pcm.send_queued_now(chat.chat_id, [entry["id"] for entry in chat.pending_queue])
+    assert registry.principal_for_token(prior.bearer, audience="mcp") is None
+    assert calls.empty()
+
+    pcm._start_between_turns_drain(chat.chat_id, project.project_id)
+    origin, wake, wake_generation = await asyncio.wait_for(calls.get(), 2)
+    assert origin == "background_run" and "echo finished" in wake
+    assert chat.last_response == "native late reply"
+    assert wake_generation != prior.generation
+    assert calls.empty()
+    assert len(chat.pending_queue) == 2
+    assert pcm.queue_message(chat.chat_id, "sent during wake", send_id="during")
+
+    wake_release.set()
+    origin, follow_up, user_generation = await asyncio.wait_for(calls.get(), 2)
+    assert (origin, follow_up) == ("", "human follow-up")
+    assert user_generation not in {prior.generation, wake_generation}
+    origin, later, later_generation = await asyncio.wait_for(calls.get(), 2)
+    assert (origin, later) == ("", "sent during wake")
+    assert later_generation not in {prior.generation, wake_generation, user_generation}
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 2)
+    assert chat.pending_queue == [parked]
+    await pcm._await_between_turns_drain(chat.chat_id)
 
 
 async def test_queued_flush_records_the_send_id(tmp_path: Path) -> None:

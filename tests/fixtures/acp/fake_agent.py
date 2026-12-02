@@ -31,6 +31,8 @@ Scenario JSON (every key optional):
 - ``new_hang``: never answer ``session/new`` (the request blocks until the client goes away).
 - ``config_error``: fail ``session/set_config_option`` with that message.
 - ``config_set_response``: config options returned after setting an option.
+- ``new_session_updates`` / ``config_set_updates``: updates sent before the
+  corresponding RPC responds.
 - ``stderr``: lines written to stderr at startup.
 - ``initialize_delay_ms``: sleep before answering ``initialize``.
 - ``exit_during_initialize``: exit 1 when ``initialize`` arrives.
@@ -186,6 +188,8 @@ class FakeAgent:
             raise acp.RequestError(-32002, str(self.scenario["new_error"]))
         if self.scenario.get("new_hang"):
             await asyncio.Event().wait()
+        for update in self.scenario.get("new_session_updates", []):
+            await self._send_update(session_id, update)
         return NewSessionResponse.model_validate({
             "sessionId": session_id,
             "configOptions": self.scenario.get("config_options", []),
@@ -235,6 +239,8 @@ class FakeAgent:
                  {"sessionId": session_id, "configId": config_id, "value": value})
         if self.scenario.get("config_error"):
             raise acp.RequestError(-32602, str(self.scenario["config_error"]))
+        for update in self.scenario.get("config_set_updates", []):
+            await self._send_update(session_id, update)
         from acp.schema import SetSessionConfigOptionResponse
         return SetSessionConfigOptionResponse.model_validate(
             {"configOptions": self.scenario.get(

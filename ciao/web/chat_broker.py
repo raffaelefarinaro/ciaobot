@@ -730,6 +730,20 @@ def event_to_json(event: StreamEvent) -> dict | None:
 TurnReference = tuple[int, str]
 
 
+class BackgroundFollowupScope(NamedTuple):
+    chat_identity: int
+    project_identity: int
+    workspace: str
+    workspace_lifetime: str | None
+    provider: str
+    session_id: str
+    mode: str
+    model: str
+    thinking_level: str
+    memory_draft: tuple[str, str] | None
+    stop_count: int
+
+
 class ExecutionIdentity(NamedTuple):
     sequence: int
     turn: TurnReference | None
@@ -789,6 +803,9 @@ class ChatStream:
         "foreground_origin",
         "archive_prompt_parts",
         "include_memory_draft",
+        "followup_scope",
+        "followup_entry",
+        "followup_position",
         "exclude_queue_starter",
         "care_dispatch_token",
         "loop_dispatch",
@@ -860,6 +877,9 @@ class ChatStream:
         self.foreground_origin = ""
         self.archive_prompt_parts: PromptParts = ()
         self.include_memory_draft = False
+        self.followup_scope: BackgroundFollowupScope | None = None
+        self.followup_entry: dict | None = None
+        self.followup_position: int | None = None
         self.exclude_queue_starter = False
         # Set only on new admission. A reused broker stream cannot take credit
         # for another Workspace Care dispatch.

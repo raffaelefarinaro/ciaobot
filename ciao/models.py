@@ -158,6 +158,8 @@ class AgentRequest:
     images: list[ImageAttachment] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
     managed_mcp: ManagedMcpAttachment | None = None
+    # Last host-side ownership check before a managed provider enters a queued prompt.
+    prompt_entry_check: Callable[[], PromptNotStartedEvent | None] | None = None
     # Tools the spawned CLI must refuse to call. Forwarded to the Claude adapter as
     # ``_meta.claudeCode.options.disallowedTools``. Lets per-workspace policy
     # (the trim catalog denies plus workspace extras, e.g. ``Bash``) reach the subprocess
@@ -456,6 +458,13 @@ class PromptCancelledEvent(StreamEvent):
     Host bookkeeping: the drive loop puts the turn's prompt back in the
     chat's waiting queue so the user can resend it.
     """
+
+
+@dataclass(slots=True)
+class PromptNotStartedEvent(PromptCancelledEvent):
+    """The host or provider can prove it did not enter the prompt."""
+
+    reason: Literal["native_work_resumed", "scope_changed", "missing_image"]
 
 
 @dataclass(slots=True)

@@ -18,9 +18,8 @@ from ciao import shell_wake
 from ciao.models import ShellFinishedEvent
 from ciao.providers.acp import session as session_module
 from ciao.providers.acp.agents import CLAUDE, OPENCODE
-from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.session import AcpSession
-from ciao.providers.acp.shell_liveness import ShellLiveness
+from tests.acp_helpers import offline_session
 
 FIXTURES = Path(__file__).parent / "fixtures" / "acp"
 STARTED = "Thu Nov 20 10:00:00 2026"
@@ -33,24 +32,7 @@ def _frames(name: str) -> list[dict[str, Any]]:
 def _session(spec: Any, monkeypatch: pytest.MonkeyPatch, table: dict[int, tuple[int, str]], ended: list[Any]) -> AcpSession:
     monkeypatch.setattr(session_module, "process_table", lambda: dict(table))
     monkeypatch.setattr(session_module, "CHECK_INTERVAL_S", 0.01)
-    session = AcpSession.__new__(AcpSession)
-    session.shells_hook = None
-    session._shells_reported = 0
-    session._agents_reported = 0
-    session.spec = spec
-    session.session_id = ""  # the frames' session check is skipped
-    session._normalizer = UpdateNormalizer(spec, "")
-    session._replaying = False
-    session._prompt_active = False
-    session._late_open = False
-    session._shells = ShellLiveness()
-    session._shell_task = None
-    session._shell_commands = {}
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.continuation_hook = None
-    session._late_speaking = False
+    session = offline_session(spec, "")  # the frames' session check is skipped
     # What reaches the late queue is what the chat's drain turns into _note_shell_finished.
     session._touch_late = lambda events, *, substantive: ended.extend(  # type: ignore[method-assign]
         event for event in events if isinstance(event, ShellFinishedEvent)

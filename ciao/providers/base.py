@@ -140,6 +140,7 @@ class BaseProvider(ABC):
     # Set by the host: called with no arguments when the provider's running background-shell count
     # (``running_shells``) changes. Providers that track no shells never call it.
     shells_hook: Callable[[], None] | None = None
+    idle_checkpoint_hook: Callable[[], None] | None = None
 
     def __init__(self, workspace_root: Path, *, config: object | None = None) -> None:
         self.workspace_root = workspace_root
@@ -312,6 +313,11 @@ class BaseProvider(ABC):
     @property
     def background_work_outstanding(self) -> bool:
         """True while background work this provider's process owns is running."""
+        return False
+
+    @property
+    def native_followups_unsettled(self) -> bool:
+        """Whether a managed session has native work or unread late events."""
         return False
 
     @property

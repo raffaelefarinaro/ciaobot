@@ -2857,7 +2857,8 @@ async def chat_prompt(request: Request) -> JSONResponse:
 
     try:
         draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
-        pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
+        if not pcm.queue_background_followup(chat_id, prompt, images or None):
+            pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
     except Exception as exc:
         logger.exception("Failed to start stream for %s", chat_id)
         return JSONResponse({"error": str(exc)}, status_code=500)
