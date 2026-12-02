@@ -319,6 +319,7 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     assert "vault_search" in operations
     managed_guidance = {
         "skills/html-artifact/SKILL.md": {"file_surface"},
+        "skills/import-conversations/SKILL.md": {"vault_search", "memory_update", "memory_status", "note_create"},
         "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list"},
         "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
         "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload", "chat_create"},
@@ -362,6 +363,11 @@ def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
     memory = content("ciao-capabilities/references/memory-operations/guide.md")
     assert all(f"`{name}`" in memory for name in ("note_create", "memory_update", "vault_search"))
     assert "without CLI fallback" in memory
+    imports = content("import-conversations/SKILL.md")
+    assert "In managed MCP" in imports
+    assert all(f"`{name}`" in imports for name in ("vault_search", "memory_update", "memory_status", "note_create"))
+    assert "without CLI fallback" in imports
+    assert "ciao memory update" in imports and "ciao note create" in imports
 
 
 def test_stock_instructions_only_mention_real_cli_commands() -> None:
