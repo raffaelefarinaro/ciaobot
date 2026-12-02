@@ -46,6 +46,7 @@ def _bare_manager() -> ProjectChatManager:
     manager._chats = {}
     manager._retry_generations = {}
     manager._restart_draining = False
+    manager._background_followup_owners = {}
     manager._events = EventsHub()
     return manager
 
