@@ -729,10 +729,10 @@ class CommandProvider:
     """Stand in for the chat's provider: run `--extract-cmd` for one turn.
 
     Receives the `AgentRequest` the engine built — the context capsule plus the
-    memory-pass prompt, the turn's environment (the agent control-plane URL and
-    token included, so `ciao memory update` and friends reach this install),
-    and the tools the engine would deny. The command runs in the workspace's
-    agent root, where the seeded `AGENTS.md` and skills are.
+    memory-pass prompt, the turn's environment, and the tools the engine would
+    deny. The command runs in the workspace's agent root, where the seeded
+    `AGENTS.md` and skills are. This command adapter does not transport the
+    managed MCP attachment or supply legacy agent CLI credentials.
     """
 
     current_session_id = None

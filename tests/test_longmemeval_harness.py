@@ -665,6 +665,27 @@ def test_failed_memory_pass_makes_the_question_incomplete(tmp_path: Path) -> Non
     assert summary["curation"]["passes_failed"] == 1
 
 
+def test_managed_turn_does_not_fall_back_to_agent_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Inherited operator credentials must not make a managed turn's legacy CLI
+    # work. The command adapter does not provide a managed MCP transport either.
+    monkeypatch.setenv("CIAO_AGENT_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("CIAO_AGENT_TOKEN", "operator-token")
+    command = (
+        f"if [ -n \"$CIAO_AGENT_URL\" ] || [ -n \"$CIAO_AGENT_TOKEN\" ]; then exit 42; fi; "
+        f"PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(sys.executable)} "
+        "-m ciao memory update --region profile --action add --entry 'My cat is Miso.' "
+        "> {out_file}"
+    )
+    row = HARNESS.retrieve_for_question(
+        DATASET[0], temp_root=tmp_path, ingest="curated",
+        extract_cmd=command, timeout=60,
+    )
+    assert row["error"].startswith("curate: 1 of 1 memory passes failed: command exited 1")
+    assert row["curation"]["passes_failed"] == 1
+
+
 def test_cli_curated_retrieval_only_end_to_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
