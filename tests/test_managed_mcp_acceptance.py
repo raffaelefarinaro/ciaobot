@@ -807,7 +807,9 @@ a.launch_normal = launch
 exited = a.process_exited
 def observed(child):
     (marker.parent / "waiting").touch()
-    return exited(child)
+    # The fixture leader sleeps beyond the probe deadline. Exercise real
+    # signal handling and group cleanup on Linux without macOS-only kqueue.
+    return exited(child) if sys.platform == "darwin" else False
 a.process_exited = observed
 cleanup = a.terminate_owned_group
 def terminate(child):
