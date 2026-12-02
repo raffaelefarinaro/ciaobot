@@ -20,6 +20,21 @@ from ciao.web.auth import is_loopback_client
 MAX_BODY_BYTES = 1_048_576
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
 
+_MCP_DESCRIPTIONS = {
+    "schedule": (
+        'Use action="preview" to validate schedule fields and compute the next run without saving. '
+        "Direct create, update operations are not permitted through managed MCP. For a new schedule, "
+        "use schedule_draft and share its href in chat for the person to review and create in the "
+        "signed-in browser. For an existing schedule, use schedules_list and share its href for "
+        "the person to edit in the signed-in browser."
+    ),
+    "schedule_action": (
+        "Direct schedule actions are not permitted through managed MCP. To run, pause, resume, or delete "
+        "a schedule, use schedules_list to find it and share its href in chat for the person to "
+        "perform the action in the signed-in browser."
+    ),
+}
+
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
     server: Server[Any, Any] = Server("ciaobot")
@@ -35,7 +50,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
             for operation in service.operation_table.values():
                 tool = service.tool_for(operation)
                 tools.append(types.Tool(
-                    name=tool.name, description=tool.description,
+                    name=tool.name, description=_MCP_DESCRIPTIONS.get(tool.name, tool.description),
                     inputSchema=tool.parameters, annotations=tool.annotations,
                 ))
             return types.ServerResult(types.ListToolsResult(tools=tools))

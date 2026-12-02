@@ -378,7 +378,8 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         source = service.tool_for(service.operation_table[item.name])
                         assert item.inputSchema == source.parameters
-                        assert item.description == source.description
+                        if item.name not in {"schedule", "schedule_action"}:
+                            assert item.description == source.description
                         assert item.annotations == source.annotations
                     result = await session.call_tool("context_get", {})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
@@ -515,6 +516,18 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
+                    descriptions = {item.name: item.description for item in tools.tools}
+                    schedule = descriptions["schedule"]
+                    action = descriptions["schedule_action"]
+                    assert schedule is not None and action is not None
+                    assert 'action="preview"' in schedule
+                    assert "schedule_draft" in schedule and "schedules_list" in schedule
+                    assert "signed-in browser" in schedule and "href" in schedule
+                    assert "create, update" in schedule and "not permitted" in schedule
+                    assert "schedules_list" in action and "href" in action
+                    assert "run, pause, resume, or delete" in action
+                    assert "signed-in browser" in action and "not permitted" in action
+                    assert 'call "preview"' in service.operation_table["schedule"].description
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
                     assert "command" not in tool.inputSchema["properties"]
