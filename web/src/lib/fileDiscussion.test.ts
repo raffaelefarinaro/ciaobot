@@ -68,6 +68,19 @@ describe('startFileDiscussion', () => {
     expect(store.pinFile).toHaveBeenCalledWith('c1', `/install/${viewerPath}`)
   })
 
+  it('prepares the draft and pin without opening a deferred chat', async () => {
+    const store = makeStore()
+    const stillCurrent = () => true
+    const chat = await startFileDiscussion(asStore(store), {
+      path: 'work/note.md', seed: 'draft', stillCurrent, deferOpen: true,
+    })
+    expect(chat).toEqual({ chat_id: 'c1' })
+    expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss note.md', 'draft', undefined,
+      { shouldOpen: stillCurrent, deferOpen: true })
+    expect(store.pinFile).toHaveBeenCalledWith('c1', '/install/work/note.md')
+    expect(store.switchChat).not.toHaveBeenCalled()
+  })
+
   it('opens the chat without resolving or pinning a file the pin cannot hold', async () => {
     const store = makeStore()
     const chat = await startFileDiscussion(asStore(store), { path: 'work/Reports/q3.pdf', seed: 'hello' })

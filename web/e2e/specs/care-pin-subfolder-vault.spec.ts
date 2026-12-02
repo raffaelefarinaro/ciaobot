@@ -130,6 +130,116 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     await expect(page.locator('textarea.chat-input')).toHaveValue(new RegExp('I approve this proposal:'))
   })
 
+  test('approval keeps navigation when the chat route is delayed', async ({ page }) => {
+    const seen = await engine(page)
+    await boot(page, '/memory/care', '.mc-need')
+    await page.getByRole('button', { name: /^Review proposal: / }).click()
+    await page.evaluate(() => {
+      const root = document.querySelector('#app') as Element & {
+        __vue_app__: { config: { globalProperties: { $router: {
+          beforeEach: (guard: (to: { path: string }) => Promise<void> | void) => void
+        } } } }
+      }
+      const state = window as unknown as { chatNavigationHeld: boolean; releaseChatNavigation: () => void }
+      const held = new Promise<void>(resolve => { state.releaseChatNavigation = resolve })
+      root.__vue_app__.config.globalProperties.$router.beforeEach(to => {
+        if (to.path === '/chat/care-fix') {
+          state.chatNavigationHeld = true
+          return held
+        }
+      })
+    })
+    const approve = page.getByRole('button', { name: 'Approve in a chat: Trim the guide' })
+    await approve.click()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { chatNavigationHeld: boolean }).chatNavigationHeld)).toBe(true)
+    await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
+    const claimedOpen = await page.getByText('A new chat is open with the request. Read it, then press Send.').count()
+    await page.evaluate(() => (window as unknown as { releaseChatNavigation: () => void }).releaseChatNavigation())
+    await expect(page).toHaveURL(/\/chat\/care-fix$/)
+    expect(claimedOpen).toBe(0)
+    await expect(page.locator('textarea.chat-input')).toHaveValue(/I approve this proposal:/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/memory\/queue\?section=skills$/)
+  })
+
+  test('a refused chat navigation is not reported as open', async ({ page }) => {
+    const seen = await engine(page)
+    const sockets: { url: string; closed: boolean }[] = []
+    page.on('websocket', socket => {
+      const entry = { url: socket.url(), closed: false }
+      sockets.push(entry)
+      socket.on('close', () => { entry.closed = true })
+    })
+    await boot(page, '/chat/alpha-chat-2', 'textarea.chat-input')
+    await expect.poll(() => sockets.some(s => s.url.includes('/ws/chat/alpha-chat-2') && !s.closed)).toBe(true)
+    await page.evaluate(() => {
+      const root = document.querySelector('#app') as Element & { __vue_app__: { config: { globalProperties: { $router: { push: (path: string) => Promise<unknown> } } } } }
+      return root.__vue_app__.config.globalProperties.$router.push('/memory/care')
+    })
+    await expect(page.locator('.mc-need').first()).toBeVisible()
+    const active = () => page.evaluate(() => {
+      const app = (document.querySelector('#app') as Element & { __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, { activeChatId: string }> } } } } }).__vue_app__
+      return app.config.globalProperties.$pinia._s.get('projects')!.activeChatId
+    })
+    expect(await active()).toBe('alpha-chat-2')
+    await page.getByRole('button', { name: /^Review proposal: / }).click()
+    await page.evaluate(() => {
+      const root = document.querySelector('#app') as Element & {
+        __vue_app__: { config: { globalProperties: { $router: {
+          beforeEach: (guard: (to: { path: string }) => boolean | void) => void
+        } } } }
+      }
+      root.__vue_app__.config.globalProperties.$router.beforeEach(to => {
+        if (to.path === '/chat/care-fix') {
+          ;(window as unknown as { chatNavigationRefused: boolean }).chatNavigationRefused = true
+          return false
+        }
+      })
+    })
+    await page.getByRole('button', { name: 'Approve in a chat: Trim the guide' }).click()
+    await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
+    await expect.poll(() => page.evaluate(() => (window as unknown as { chatNavigationRefused: boolean }).chatNavigationRefused)).toBe(true)
+    await expect(page).toHaveURL(/\/memory\/queue\?section=skills$/)
+    await expect(page.getByText('A new chat is open with the request. Read it, then press Send.')).toHaveCount(0)
+    expect(await active()).toBe('alpha-chat-2')
+    expect(sockets.some(s => s.url.includes('/ws/chat/alpha-chat-2') && !s.closed)).toBe(true)
+    expect(sockets.some(s => s.url.includes('/ws/chat/care-fix'))).toBe(false)
+  })
+
+  test('lost workspace authority while navigation is held prevents the chat route', async ({ page }) => {
+    const seen = await engine(page)
+    await boot(page, '/memory/care', '.mc-need')
+    await page.getByRole('button', { name: /^Review proposal: / }).click()
+    await page.evaluate(() => {
+      const app = (document.querySelector('#app') as Element & { __vue_app__: { config: { globalProperties: {
+        $router: {
+          beforeEach: (guard: (to: { path: string }) => Promise<void> | void) => void
+          afterEach: (guard: (to: { path: string }) => void) => void
+        }
+      } } } }).__vue_app__
+      const state = window as unknown as { held: boolean; release: () => void }
+      const held = new Promise<void>(resolve => { state.release = resolve })
+      app.config.globalProperties.$router.beforeEach(to => {
+        if (to.path === '/chat/care-fix') { state.held = true; return held }
+      })
+      app.config.globalProperties.$router.afterEach(to => {
+        if (to.path === '/chat/care-fix') (window as unknown as { finished: boolean }).finished = true
+      })
+    })
+    await page.getByRole('button', { name: 'Approve in a chat: Trim the guide' }).click()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { held: boolean }).held)).toBe(true)
+    await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
+    await page.evaluate(() => {
+      const app = (document.querySelector('#app') as Element & { __vue_app__: { config: { globalProperties: {
+        $pinia: { _s: Map<string, { workspaceRegistryStatus: string }> }
+      } } } }).__vue_app__
+      app.config.globalProperties.$pinia._s.get('projects')!.workspaceRegistryStatus = 'loading'
+      ;(window as unknown as { release: () => void }).release()
+    })
+    await expect.poll(() => page.evaluate(() => (window as unknown as { finished: boolean }).finished)).toBe(true)
+    await expect(page).toHaveURL(/\/memory\/queue\?section=skills$/)
+  })
+
   test('Optimize pins the workspace guide', async ({ page }) => {
     const seen = await engine(page)
     await boot(page, '/memory/care', '.mc-need')

@@ -470,12 +470,11 @@ async function approve(item: SkillProposalItem): Promise<void> {
   if (scopeBlocked.value || item.withheld || acting.value) return
   missing.value = ''
   const linked = wantedPath.value === item.path
-  const outsideList = linked && !listedItems.value.some(entry => entry.path === item.path)
-  const keepLinkUntilDone = boundLink.value || outsideList
-  if (!keepLinkUntilDone) void forgetProposalPath()
+  const keepLinkUntilDone = !!wantedPath.value
   acting.value = true
   const workspace = store.activeWorkspace
   const epoch = workspaceEpoch
+  const scope = scopeEpoch
   const view = visibilityEpoch
   const authorized = captureReviewAuthority()
   const stillCurrent = () => props.active && view === visibilityEpoch
@@ -495,10 +494,34 @@ async function approve(item: SkillProposalItem): Promise<void> {
       title: skillTitle(fresh),
       workspace,
       stillCurrent,
+      deferOpen: true,
     })
     if (chat && stillCurrent()) {
-      if (keepLinkUntilDone) void forgetProposalPath()
-      say('A new chat is open with the request. Read it, then press Send.')
+      if (keepLinkUntilDone) {
+        const query = { ...route.query }
+        delete query.proposal
+        delete query.workspace
+        if (isMemoryQueueRoute(route)) query.section = 'skills'
+        const destination = router.resolve({ query, hash: route.hash }).fullPath
+        await forgetProposalPath()
+        if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch
+          || !authorized(false) || router.currentRoute.value.fullPath !== destination) return
+      }
+      // Activate via the committed route, not switchChat's fire-and-forget
+      // push: a refused navigation must leave the previous chat connected.
+      const source = router.currentRoute.value
+      const destination = router.resolve(`/chat/${encodeURIComponent(chat.chat_id)}`)
+      const removeGuard = router.beforeResolve((to, from) => {
+        if (to.fullPath !== destination.fullPath) return
+        if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch
+          || scope !== scopeEpoch || !store.workspaceScopeReady || !authorized(false)
+          || from.fullPath !== source.fullPath || router.currentRoute.value !== source) return false
+      })
+      try {
+        await router.push(destination)
+      } finally {
+        removeGuard()
+      }
     }
   } catch {
     if (stillCurrent()) {

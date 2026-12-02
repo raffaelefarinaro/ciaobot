@@ -36,10 +36,10 @@ export function decideQueueProposal(input: {
   return api.post<QueueDecisionReceipt>('/api/memory/proposal-decision', input)
 }
 
-/** Open the attended chat that makes the change; null when it could not be opened (a toast says why). */
+/** Prepare the attended chat that makes the change; null on failure (a toast says why). */
 export function approveProposal(
   store: ProjectStore,
-  { openPath, proposal, title, workspace, stillCurrent }: { openPath: string; proposal: Proposal; title: string; workspace: string; stillCurrent?: () => boolean },
+  { openPath, proposal, title, workspace, stillCurrent, deferOpen }: { openPath: string; proposal: Proposal; title: string; workspace: string; stillCurrent?: () => boolean; deferOpen?: boolean },
 ): Promise<ChatInfo | null> {
   return startFileDiscussion(store, {
     path: openPath,
@@ -47,5 +47,6 @@ export function approveProposal(
     title: `Approve: ${title.slice(0, 60)}`,
     workspace,
     stillCurrent,
+    ...(deferOpen ? { deferOpen } : {}),
   })
 }
