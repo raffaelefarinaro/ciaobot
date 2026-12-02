@@ -34,6 +34,7 @@ from ciao.control_plane import (
     CONTEXT_LOGS_DEFAULT_LINES,
 )
 from ciao.schedules import DEFAULT_TIMEZONE
+from ciao.web.chat_broker import FIRST_EXECUTION, ChatStream, ExecutionIdentity
 logger = logging.getLogger(__name__)
 
 # One telemetry line per tool call with no retention meant a long-lived
@@ -375,6 +376,16 @@ class AgentSessionRegistry:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
                         and item.execution_active and not item.unattended)
+
+    def _current_unattended_execution(self, token: str, principal: AgentPrincipal) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            key = (principal.chat_id, principal.provider, "mcp")
+            return bool(
+                item and item.audience == "mcp" and item.principal == principal
+                and self._by_key.get(key) == token and item.expires_at > int(time.time())
+                and item.execution_active and item.unattended
+            )
 
     def unattended_execution_active(self, token: str) -> bool:
         with self._lock:
@@ -1207,13 +1218,17 @@ async def _op_loop_list(service: CiaoMcpService) -> dict[str, Any]:
     return await service._invoke("loop_list", lambda cp, p: cp.loop_list(p))
 
 
-async def _op_loop_stop(service: CiaoMcpService, loop_id: str = "") -> dict[str, Any]:
-    """Stop one of this chat's loops. loop_id may be omitted when the chat has exactly one.
+async def _op_loop_stop(service: CiaoMcpService, loop_id: str | None = None) -> dict[str, Any]:
+    """Stop a loop so it cannot wake again.
 
-    Another chat's loop is reported as loop_not_found. Stopping deletes the
-    loop's row, so it will not wake again.
+    In managed MCP, an active loop wake may stop only its own running loop.
+    Omit loop_id to stop that loop, or pass its exact id. The CLI accepts an
+    owned loop's id, or no id when the chat has exactly one.
     """
-    return await service._invoke("loop_stop", lambda cp, p: cp.loop_stop(p, loop_id), mutating=True)
+    return await service._invoke(
+        "loop_stop", lambda cp, p: cp.loop_stop(p, loop_id or ""), mutating=True,
+        loop_self_stop=lambda cp, p, dispatch: cp.loop_stop(p, loop_id, _dispatch=dispatch),
+    )
 
 
 async def _op_schedule_action(
@@ -2073,6 +2088,34 @@ class CiaoMcpService:
             raise ControlPlaneError("unauthorized", "The agent session has no principal.")
         return principal
 
+    def _active_loop_dispatch(
+        self, cp: CiaoControlPlane, principal: AgentPrincipal, token: str,
+    ) -> tuple[str, str] | None:
+        if not self.registry._current_unattended_execution(token, principal):
+            return None
+        chat = cp.pcm.get_chat(principal.chat_id)
+        if chat is None or chat.archived or chat.project_id != principal.project_id:
+            return None
+        project = cp.pcm.get_project(chat.project_id)
+        if project is None or project.workspace != principal.workspace:
+            return None
+        stream: ChatStream | None = cp.pcm.get_active_stream(chat.chat_id)
+        if stream is None or stream.background or stream.user_stopped or stream.loop_dispatch is None:
+            return None
+        turn = stream.admitted_turn
+        if (
+            turn is None or turn != chat.turn_reference(chat.user_turn_count - 1)
+            or stream.execution != ExecutionIdentity(FIRST_EXECUTION, turn)
+        ):
+            return None
+        attachment = stream.managed_mcp
+        if (
+            attachment is None or attachment.registry is not self.registry
+            or attachment.bearer != token or attachment.generation != principal.token_id
+        ):
+            return None
+        return stream.loop_dispatch
+
     def _care_memory_write_allowed(self, principal: AgentPrincipal, token: str) -> bool:
         """Recognize only the initial live stream admitted by canonical Care."""
         from ciao.web.chat_broker import CareDispatchToken, ExecutionIdentity, FIRST_EXECUTION
@@ -2144,6 +2187,8 @@ class CiaoMcpService:
         requires_input_execution: bool = False,
         # Opt in only after validating the call's effect, never from model input.
         managed_write: bool = False,
+        # Only loop_stop may join an unattended grant to its scheduled dispatch.
+        loop_self_stop: Callable[[CiaoControlPlane, AgentPrincipal, tuple[str, str]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -2155,20 +2200,25 @@ class CiaoMcpService:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
             care_memory_write = False
+            loop_dispatch = None
             if name == "memory_update" and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
                 if access is not None:
                     care_memory_write = self._care_memory_write_allowed(principal, access.token)
             if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
                 access = get_access_token()
-                if access is None or not (self.registry.input_allowed(access.token) or care_memory_write):
+                if access is not None and loop_self_stop is not None:
+                    loop_dispatch = self._active_loop_dispatch(self.control_plane, principal, access.token)
+                if loop_dispatch is None and (access is None or not (self.registry.input_allowed(access.token) or care_memory_write)):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if (not managed_write and not care_memory_write) or requires_execution:
+                if loop_dispatch is None and ((not managed_write and not care_memory_write) or requires_execution):
                     raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
-            if care_memory_write:
+            if loop_self_stop is not None and loop_dispatch is not None:
+                value = loop_self_stop(self.control_plane, principal, loop_dispatch)
+            elif care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
             else:

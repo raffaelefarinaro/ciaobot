@@ -5894,27 +5894,60 @@ class CiaoControlPlane:
     def loop_list(self, principal: AgentPrincipal) -> dict[str, Any]:
         return _ok([self._loop_payload(entry) for entry in self._own_loops(principal)])
 
-    def loop_stop(self, principal: AgentPrincipal, loop_id: str = "") -> dict[str, Any]:
+    def loop_stop(
+        self, principal: AgentPrincipal, loop_id: str | None = None, *, _dispatch: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Stop one of this chat's loops. Its row is deleted, as an ended loop's is."""
-        own = self._own_loops(principal)
         wanted = (loop_id or "").strip()
-        if not wanted:
-            if not own:
-                raise ControlPlaneError("loop_not_found", "This chat has no loops.")
-            if len(own) > 1:
-                ids = ", ".join(loop.schedule_id for loop in own)
-                raise ControlPlaneError(
-                    "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
-                )
-            wanted = own[0].schedule_id
-        if not any(loop.schedule_id == wanted for loop in own):
-            raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
+        schedule_access = self._schedule_access_check(principal, removing=True)
+        authorize = schedule_access
+        revision = None
+        if _dispatch is not None:
+            schedule_id, dispatch_id = _dispatch
+            if loop_id is not None and loop_id != schedule_id:
+                raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+            wanted = schedule_id
+
+            def authorize_dispatch(entry: ScheduleEntry) -> None:
+                if (
+                    entry.schedule_id != schedule_id
+                    or entry.owner_chat_id != principal.chat_id
+                    or entry.web_chat_id != principal.chat_id
+                    or not is_interval(entry)
+                    or entry.last_dispatch_id != dispatch_id
+                    or entry.last_status != "running"
+                ):
+                    raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+                schedule_access(entry)
+
+            with self._schedule_store_errors(wanted):
+                current = self.schedules.get_with_revision(wanted)
+                if current is None:
+                    raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
+                entry, revision = current
+                authorize_dispatch(entry)
+            authorize = authorize_dispatch
+        else:
+            own = self._own_loops(principal)
+            if not wanted:
+                if not own:
+                    raise ControlPlaneError("loop_not_found", "This chat has no loops.")
+                if len(own) > 1:
+                    ids = ", ".join(loop.schedule_id for loop in own)
+                    raise ControlPlaneError(
+                        "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
+                    )
+                wanted = own[0].schedule_id
+            if not any(loop.schedule_id == wanted for loop in own):
+                raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
         with self._schedule_store_errors(wanted):
             deleted = self.schedules.delete(
                 wanted,
-                authorize=self._schedule_access_check(principal, removing=True),
-                expected_revision=None,
+                authorize=authorize,
+                expected_revision=revision,
             )
+        if _dispatch is not None and not deleted:
+            raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
         publish_automations_changed(self.pcm)
         return _ok({"stopped": deleted, "id": wanted})
 

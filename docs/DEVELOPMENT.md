@@ -1267,9 +1267,10 @@ An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
 `schedule_draft` proposals, `task_report` from the chat that owns the live
 attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
-`loop_stop` remains blocked. A self-reload waits until the current turn ends and
-preserves the provider session; another in-scope chat can reload only while
-idle. Existing plan, workspace and runtime guards still apply. Other
+An unattended loop wake can also use `loop_stop` for its own scheduler
+dispatch, and cannot stop another loop. A self-reload waits until the current
+turn ends and preserves the provider session; another in-scope chat can reload
+only while idle. Existing plan, workspace and runtime guards still apply. Other
 mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.

@@ -84,6 +84,8 @@ class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
+        self._managed_mcp_candidate = False
+        self.loop_dispatches: list[tuple[str, str]] = []
         self.vault_root_calls: list[str | None] = []
         self._config = cast(
             CiaoConfig,
@@ -220,10 +222,13 @@ class _ScheduleHost:
         unattended: bool = False,
         origin: str = "",
         _care_dispatch_token: object | None = None,
+        _loop_dispatch: tuple[str, str] | None = None,
     ) -> ChatStream:
         del images, is_retry
         self.started.append((chat_id, prompt, unattended))
         self.origins.append(origin)
+        if _loop_dispatch is not None:
+            self.loop_dispatches.append(_loop_dispatch)
         if _care_dispatch_token is not None:
             chat = self._chats[chat_id]
             chat.user_turn_ids[str(chat.user_turn_count)] = "new-care-turn"
@@ -2189,7 +2194,7 @@ async def test_a_loop_owned_run_does_not_wait(
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now: "wake")
+    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now, managed_mcp: "wake")
     entry = dataclasses.replace(_entry(), owner_chat_id="chat-1")
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await asyncio.wait_for(
