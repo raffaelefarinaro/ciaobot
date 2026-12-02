@@ -651,7 +651,7 @@ def isolated_ciao_env(install_root: Path, memory_dir: Path) -> Iterator[None]:
 def refuse_engine_model_calls(blocked: list[str]) -> Iterator[None]:
     """Fail any one-shot model call the engine makes on its own.
 
-    The extracting model must be the operator's command and nothing else. A few
+    Only the operator's chosen extractor may call a model. A few
     engine paths (a `[project]` fold, an opt-in reconcile, an LLM chat title)
     call a provider directly; during curated ingest they raise instead, and the
     attempt is recorded so the question is reported incomplete.
@@ -664,7 +664,7 @@ def refuse_engine_model_calls(blocked: list[str]) -> Iterator[None]:
         del args, kwargs
         blocked.append("run_oneshot")
         raise RuntimeError(
-            "curated ingest: the engine tried a model call outside --extract-cmd"
+            "curated ingest: the engine tried an unselected one-shot model call"
         )
 
     oneshot.run_oneshot = _refused  # type: ignore[assignment]
@@ -729,10 +729,10 @@ class CommandProvider:
     """Stand in for the chat's provider: run `--extract-cmd` for one turn.
 
     Receives the `AgentRequest` the engine built — the context capsule plus the
-    memory-pass prompt, the turn's environment (the agent control-plane URL and
-    token included, so `ciao memory update` and friends reach this install),
-    and the tools the engine would deny. The command runs in the workspace's
-    agent root, where the seeded `AGENTS.md` and skills are.
+    memory-pass prompt, the turn's environment, and the tools the engine would
+    deny. The command runs in the workspace's agent root, where the seeded
+    `AGENTS.md` and skills are. This command adapter does not transport the
+    managed MCP attachment or supply legacy agent CLI credentials.
     """
 
     current_session_id = None
@@ -991,12 +991,15 @@ class HeadlessEngine:
     """
 
     def __init__(
-        self, install_root: Path, *, extract_cmd: str, workdir: Path, timeout: float
+        self, install_root: Path, *, extract_cmd: str, workdir: Path, timeout: float,
+        extract_provider: str = "", extract_model: str = "",
     ) -> None:
         self.root = install_root
         self.extract_cmd = extract_cmd
         self.workdir = workdir
         self.timeout = timeout
+        self.extract_provider = extract_provider
+        self.extract_model = extract_model
         self.providers: list[CommandProvider] = []
 
     async def start(self) -> None:
@@ -1015,6 +1018,7 @@ class HeadlessEngine:
         from ciao.web.memory_pass import MemoryPassCoordinator
         from ciao.web.project_chats import ProjectChatManager
         from ciao.web.routes_agent import agent_dispatch_endpoint
+        from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
         from ciao.workspace_guide import guide_path
 
         engine = self
@@ -1026,6 +1030,8 @@ class HeadlessEngine:
 
         class HeadlessChatManager(ProjectChatManager):
             def _get_provider(self, chat_id: str) -> Any:  # type: ignore[override]
+                if engine.extract_provider:
+                    return super()._get_provider(chat_id)
                 provider = CommandProvider(
                     engine.extract_cmd,
                     self._agent_root_for_chat(chat_id),
@@ -1035,9 +1041,13 @@ class HeadlessEngine:
                 engine.providers.append(provider)
                 return provider
 
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+            def _insights_model_for(self, chat: Any, workspace: str) -> str:
+                return engine.extract_model or super()._insights_model_for(chat, workspace)
+
+        self._socket = socket.socket()
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen()
+        port = self._socket.getsockname()[1]
         runtime = self.root / ".runtime"
         runtime.mkdir(parents=True, exist_ok=True)
         config = CiaoConfig(
@@ -1050,6 +1060,7 @@ class HeadlessEngine:
         )
         self.config = config
         self.workspace = config.primary_workspace()
+        config.persist_workspace_registry()
         # The seed every install's agent root gets at startup (stock guide with
         # empty memory regions, stock skills and commands), minus the upstream
         # refresh, which is network.
@@ -1078,9 +1089,15 @@ class HeadlessEngine:
         self.project = pcm.create_project("General", self.workspace)
 
         agent_app = Starlette(
-            routes=[Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"])]
+            routes=[
+                Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]),
+                Route("/agent/mcp", ManagedMcpEndpoint()),
+            ]
         )
         agent_app.state.mcp_service = service
+        agent_app.state.mcp_manager = make_manager(service)
+        self._mcp_run = agent_app.state.mcp_manager.run()
+        await self._mcp_run.__aenter__()
         self._server = uvicorn.Server(
             uvicorn.Config(
                 agent_app,
@@ -1091,17 +1108,36 @@ class HeadlessEngine:
                 lifespan="off",
             )
         )
-        self._serve = asyncio.create_task(self._server.serve())
-        while not self._server.started:
-            if self._serve.done():
-                self._serve.result()
-                raise RuntimeError("the agent control plane did not start")
-            await asyncio.sleep(0.01)
+        self._serve = asyncio.create_task(self._server.serve(sockets=[self._socket]))
+        try:
+            while not self._server.started:
+                if self._serve.done():
+                    self._serve.result()
+                    raise RuntimeError("the agent control plane did not start")
+                await asyncio.sleep(0.01)
+        except BaseException:
+            self._server.should_exit = True
+            if not self._serve.done():
+                await self._serve
+            await self._mcp_run.__aexit__(None, None, None)
+            self._socket.close()
+            raise
 
     async def close(self) -> None:
-        await self._settle()
-        self._server.should_exit = True
-        await self._serve
+        try:
+            await self._settle()
+            await self.pcm.stop_provider_reaper()
+            for chat_id in list(self.pcm._providers):
+                provider = self.pcm._pop_provider(chat_id)
+                if not await self.pcm._disconnect_provider(chat_id, provider):
+                    raise RuntimeError("the native extractor could not disconnect")
+        finally:
+            self._server.should_exit = True
+            try:
+                await self._serve
+            finally:
+                await self._mcp_run.__aexit__(None, None, None)
+                self._socket.close()
 
     async def _settle(self) -> None:
         """Let detached hooks a turn spawned finish (as the engine's tests do)."""
@@ -1122,7 +1158,11 @@ class HeadlessEngine:
         pcm = self.pcm
         record: dict[str, Any] = {"status": "", "latency_ms": 0.0}
         with session_clock(when):
-            chat = pcm.create_chat(self.project.project_id, title=title)
+            chat = pcm.create_chat(
+                self.project.project_id, title=title,
+                provider=self.extract_provider or None,
+                model=self.extract_model or None,
+            )
             ctx = ChatContext.for_web(chat.chat_id)
             for prompt, reply in _session_pairs(turns):
                 self.transcripts.record_turn(
@@ -1157,7 +1197,20 @@ class HeadlessEngine:
             while True:
                 turn = pcm._streaming.drive_task(pass_chat.chat_id)
                 if turn is not None:
-                    await turn
+                    if not self.extract_provider:
+                        await turn
+                        await self._settle()
+                        state = (pass_chat.helper or {}).get("state")
+                        if state not in {"queued", "running"}:
+                            break
+                        continue
+                    try:
+                        await asyncio.wait_for(asyncio.shield(turn), timeout=self.timeout)
+                    except TimeoutError:
+                        await pcm.stop_chat(pass_chat.chat_id)
+                        await self._settle()
+                        record.update(status="failed", error=f"extractor timed out after {self.timeout:g}s")
+                        return record
                 await self._settle()
                 state = (pass_chat.helper or {}).get("state")
                 if state not in {"queued", "running"} or turn is None:
@@ -1185,6 +1238,8 @@ async def _curate(
     extract_cmd: str,
     workdir: Path,
     timeout: float,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Feed one question's haystack through the memory pass, oldest session first."""
     session_ids = list(entry["haystack_session_ids"])
@@ -1219,7 +1274,8 @@ async def _curate(
     )
 
     engine = HeadlessEngine(
-        install_root, extract_cmd=extract_cmd, workdir=workdir, timeout=timeout
+        install_root, extract_cmd=extract_cmd, workdir=workdir, timeout=timeout,
+        extract_provider=extract_provider, extract_model=extract_model,
     )
     blocked: list[str] = []
     passes: list[dict[str, Any]] = []
@@ -1283,7 +1339,7 @@ async def _curate(
     if failed:
         error = f"{len(failed)} of {len(passes)} memory passes failed: {failed[0].get('error', '')}"
     elif blocked:
-        error = f"the engine attempted {len(blocked)} model call(s) outside --extract-cmd"
+        error = f"the engine attempted {len(blocked)} unselected one-shot model call(s)"
     return {
         "haystack_sessions": len(unique),
         "sessions": len(passes),
@@ -1318,6 +1374,8 @@ def curated_index(
     *,
     extract_cmd: str,
     timeout: float,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any], str, dict[str, Any]]]:
     """Curate one question's haystack, then index only what the store kept.
 
@@ -1328,8 +1386,10 @@ def curated_index(
     `haystack` has the raw-ingest shape, keyed by note path, so the answer
     modes run unchanged.
     """
-    if not extract_cmd.strip():
-        raise ValueError("curated ingest needs --extract-cmd")
+    if bool(extract_cmd.strip()) == bool(extract_provider):
+        raise ValueError("curated ingest needs exactly one extractor")
+    if extract_model and not extract_provider:
+        raise ValueError("extract model requires a native provider")
     refuse_guide_above(workdir)
     install_root = workdir / "install"
     install_root.mkdir(parents=True, exist_ok=True)
@@ -1344,6 +1404,8 @@ def curated_index(
                 extract_cmd=extract_cmd,
                 workdir=workdir / "extract",
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             )
         )
     curation["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -1700,6 +1762,8 @@ def open_index(
     ingest: str = "raw",
     extract_cmd: str = "",
     timeout: float = 300.0,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any], str, dict[str, Any] | None]]:
     """The per-question index for either ingest, as `(conn, haystack, preamble, curation)`.
 
@@ -1718,6 +1782,8 @@ def open_index(
         entry,
         extract_cmd=extract_cmd,
         timeout=timeout,
+        extract_provider=extract_provider,
+        extract_model=extract_model,
     ) as (conn, haystack, preamble, curation):
         yield conn, haystack, preamble, curation
 
@@ -1782,6 +1848,8 @@ def retrieve_for_question(
     ingest: str = "raw",
     extract_cmd: str = "",
     timeout: float = 300.0,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Index one question's haystack and record the top-5 retrieval.
 
@@ -1800,6 +1868,8 @@ def retrieve_for_question(
                 ingest=ingest,
                 extract_cmd=extract_cmd,
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             ) as (conn, haystack, _preamble, curation):
                 row["latency_ms"]["index"] = round(
                     (time.perf_counter() - started) * 1000, 1
@@ -1833,6 +1903,8 @@ def run_question(
     temp_root: Path | None = None,
     ingest: str = "raw",
     extract_cmd: str = "",
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Retrieve, answer with `mode`, and judge one question."""
     row = _base_row(entry, dataset_sha256)
@@ -1847,6 +1919,8 @@ def run_question(
                 ingest=ingest,
                 extract_cmd=extract_cmd,
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             ) as (conn, haystack, preamble, curation):
                 row["latency_ms"]["index"] = round(
                     (time.perf_counter() - started) * 1000, 1
@@ -2339,7 +2413,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=300.0,
-        help="Seconds allowed per answer or judge command.",
+        help="Seconds allowed per answer, judge, or extraction turn.",
     )
     parser.add_argument(
         "--temp-dir",
@@ -2360,12 +2434,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--extract-cmd",
         default="",
         help=(
-            "Curated ingest only, required: the agent command that runs each memory "
+            "Curated ingest only: a local command that runs each memory "
             "pass. Placeholders {prompt_file}, {out_file}, {system_prompt_file}, "
             "{disallowed_tools}; it runs in the temp install's agent root with the "
             "pass's environment."
         ),
     )
+    parser.add_argument("--extract-provider", choices=("claude", "opencode"),
+                        default="", help="Run managed extraction through the native provider.")
+    parser.add_argument("--extract-model", default="",
+                        help="Native extraction model; defaults to the provider's insights model.")
     return parser
 
 
@@ -2375,15 +2453,19 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("pass --sample or --questions, not both")
     if args.sample is not None and args.sample < 1:
         raise SystemExit("--sample must be at least 1")
+    if args.extract_cmd.strip() and args.extract_provider:
+        raise SystemExit("pass --extract-cmd or --extract-provider, not both")
+    if args.extract_model and not args.extract_provider:
+        raise SystemExit("--extract-model requires --extract-provider")
     if args.ingest == "curated":
-        if not args.extract_cmd.strip():
-            raise SystemExit("--ingest curated needs --extract-cmd")
+        if not args.extract_cmd.strip() and not args.extract_provider:
+            raise SystemExit("--ingest curated needs --extract-cmd or --extract-provider")
         try:
             refuse_guide_above(Path(args.temp_dir or tempfile.gettempdir()))
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
-    elif args.extract_cmd:
-        raise SystemExit("--extract-cmd applies to --ingest curated only")
+    elif args.extract_cmd or args.extract_provider or args.extract_model:
+        raise SystemExit("extractor options apply to --ingest curated only")
 
     dataset_sha256 = verify_dataset(
         args.dataset, allow_other=args.allow_other_dataset
@@ -2422,6 +2504,8 @@ def main(argv: list[str] | None = None) -> int:
         curated = {
             "ingest": "curated",
             "extract_cmd": args.extract_cmd,
+            "extract_provider": args.extract_provider,
+            "extract_model": args.extract_model,
         }
 
     rows: list[dict[str, Any]] = []

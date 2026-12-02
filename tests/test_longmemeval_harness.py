@@ -665,6 +665,105 @@ def test_failed_memory_pass_makes_the_question_incomplete(tmp_path: Path) -> Non
     assert summary["curation"]["passes_failed"] == 1
 
 
+def test_managed_turn_does_not_fall_back_to_agent_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Inherited operator credentials must not make a managed turn's legacy CLI
+    # work. The command adapter does not provide a managed MCP transport either.
+    monkeypatch.setenv("CIAO_AGENT_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("CIAO_AGENT_TOKEN", "operator-token")
+    command = (
+        "if [ -n \"$CIAO_AGENT_URL\" ] || [ -n \"$CIAO_AGENT_TOKEN\" ]; then exit 42; fi; "
+        f"PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(sys.executable)} "
+        "-m ciao memory update --region profile --action add --entry 'My cat is Miso.' "
+        "> {out_file}"
+    )
+    row = HARNESS.retrieve_for_question(
+        DATASET[0], temp_root=tmp_path, ingest="curated",
+        extract_cmd=command, timeout=60,
+    )
+    assert row["error"].startswith("curate: 1 of 1 memory passes failed: command exited 1")
+    assert row["curation"]["passes_failed"] == 1
+
+
+def test_native_extractor_options_are_explicit_and_exclusive(tmp_path: Path) -> None:
+    common = ["--dataset", str(tmp_path / "missing"), "--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit, match="not both"):
+        HARNESS.main(common + [
+            "--ingest", "curated", "--extract-cmd", "true",
+            "--extract-provider", "claude",
+        ])
+    with pytest.raises(SystemExit, match="requires --extract-provider"):
+        HARNESS.main(common + ["--ingest", "curated", "--extract-model", "haiku"])
+    with pytest.raises(SystemExit, match="curated only"):
+        HARNESS.main(common + ["--extract-provider", "claude"])
+
+
+def test_native_extractor_uses_provider_service_and_real_mcp_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from ciao.models import ResultEvent
+    from ciao.providers.acp.provider import AcpProvider
+
+    seen = []
+
+    async def fake_acp(self, request, register_handle):
+        attachment = request.managed_mcp
+        assert attachment is not None
+        assert "CIAO_AGENT_TOKEN" not in request.extra_env
+        assert "CIAO_AGENT_URL" not in request.extra_env
+        assert attachment.workspace_lifetime
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await client.post(
+                attachment.url,
+                headers={
+                    "Authorization": f"Bearer {attachment.bearer}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+        assert response.status_code == 200
+        assert attachment.registry.is_discovered(attachment.bearer)
+        seen.append((request.provider, request.model))
+        attachment.registry.revoke(attachment.bearer)
+        yield ResultEvent(type="result", result="No changes.")
+
+    monkeypatch.setattr(AcpProvider, "run_streaming", fake_acp)
+    row = HARNESS.retrieve_for_question(
+        DATASET[0], temp_root=tmp_path, ingest="curated",
+        extract_provider="claude", extract_model="haiku", timeout=60,
+    )
+    assert row["error"] is None, row
+    assert seen == [("claude", "haiku")] * 3
+
+
+def test_native_extractor_timeout_stops_the_managed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from ciao.providers.acp.provider import AcpProvider
+    from ciao.web.project_chats import ProjectChatManager
+
+    closed = []
+
+    async def stalled_acp(self, request, register_handle):
+        try:
+            await asyncio.sleep(60)
+            yield None
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(AcpProvider, "run_streaming", stalled_acp)
+    monkeypatch.setattr(ProjectChatManager, "_STOP_GRACE_S", 0.1)
+    row = HARNESS.retrieve_for_question(
+        DATASET[0], temp_root=tmp_path, ingest="curated",
+        extract_provider="claude", timeout=0.2,
+    )
+    assert "extractor timed out" in row["error"]
+    assert closed == [True]
+
+
 def test_cli_curated_retrieval_only_end_to_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -746,7 +845,7 @@ async def test_engine_model_calls_are_refused() -> None:
     original = oneshot.run_oneshot
     with (
         HARNESS.refuse_engine_model_calls(blocked),
-        pytest.raises(RuntimeError, match="outside --extract-cmd"),
+        pytest.raises(RuntimeError, match="unselected one-shot model call"),
     ):
         await oneshot.run_oneshot("prompt")
     assert blocked == ["run_oneshot"]
