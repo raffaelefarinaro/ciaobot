@@ -94,6 +94,7 @@ from ciao.task_attempts import (
     build_prompt,
     build_resume_prompt,
     task_delegation_helper,
+    _workspace_lock as _attempt_workspace_lock,
 )
 from ciao.task_board import Actor, TaskBoardError, TaskBoardStore, TaskDocument
 from ciao.task_decisions import append_decision, clean_reason
@@ -2648,48 +2649,50 @@ class CiaoControlPlane:
                 "the task changed since this note was planned; nothing was written",
                 retryable=True,
             )
-        live = self._attempt_live(workspace, clean)
-        attempt_id = ""
-        linked_chat = ""
-        if actor == "agent":
-            # Same gate as `task report`: an agent note is that agent's word about
-            # its own work, so only the chat holding a live attempt may write one.
-            # A chat linked to the task with `task link-chat` may also write one,
-            # stamped with that chat and no attempt (#1334).
-            holds_live = live is not None and live.chat_id == chat_id
-            linked = bool(chat_id) and chat_id in document.record.linked_chats
-            if live is not None and holds_live:
-                attempt_id = live.attempt_id
-                linked_chat = live.chat_id
-            elif linked:
-                linked_chat = chat_id
-            else:
-                raise ControlPlaneError(
-                    "task_report_not_holder",
-                    "only the chat working on this task, or a chat linked to it with "
-                    "`task link-chat`, can add a progress note to it.",
+        try:
+            # Attempt settlement takes this same lock. Acquire it before the
+            # board's write lock, and never call a locking attempt mutation here.
+            with _attempt_workspace_lock(workspace, Path(self.config.state_path).parent):
+                live = self._attempt_live(workspace, clean)
+                attempt_id = ""
+                linked_chat = ""
+                if actor == "agent":
+                    holds_live = live is not None and live.chat_id == chat_id
+                    linked = bool(chat_id) and chat_id in document.record.linked_chats
+                    if live is not None and holds_live:
+                        attempt_id = live.attempt_id
+                        linked_chat = live.chat_id
+                    elif linked:
+                        linked_chat = chat_id
+                    else:
+                        raise ControlPlaneError(
+                            "task_report_not_holder",
+                            "only the chat working on this task, or a chat linked to it with "
+                            "`task link-chat`, can add a progress note to it.",
+                        )
+                if send and (live is None or not live.is_live):
+                    raise ControlPlaneError(
+                        "invalid_action",
+                        "there is no live attempt to send this progress note to.",
+                    )
+                written = self._task_call(
+                    workspace,
+                    lambda store: store.add_update(
+                        clean,
+                        expected_revision=document.revision,
+                        actor=actor,
+                        text=text.strip(),
+                        attempt_id=attempt_id,
+                        chat_id=linked_chat,
+                    ),
                 )
-        if send and (live is None or not live.is_live):
-            raise ControlPlaneError(
-                "invalid_action",
-                "there is no live attempt to send this progress note to.",
-            )
-        written = self._task_call(
-            workspace,
-            lambda store: store.add_update(
-                clean,
-                expected_revision=document.revision,
-                actor=actor,
-                text=text.strip(),
-                attempt_id=attempt_id,
-                chat_id=linked_chat,
-            ),
-        )
-        if live is not None and live.task_revision == document.revision:
-            live = self._attempt_call(
-                workspace,
-                lambda store: store.bind_revision(live.attempt_id, written.revision),
-            )
+                if live is not None and live.task_revision == document.revision:
+                    live = self._attempt_call(
+                        workspace,
+                        lambda store: store._bind_revision_locked(live.attempt_id, written.revision),
+                    )
+        except TaskAttemptError as exc:
+            raise _attempt_error(exc) from exc
         sent = False
         if send and live is not None:
             message = "Progress note on this task:\n\n" + text.strip()

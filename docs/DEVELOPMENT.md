@@ -1266,7 +1266,9 @@ Deterministic tests do not replace these runs or the platform and full-suite gat
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
 `schedule_draft` proposals, `task_report` from the chat that owns the live
-attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
+task attempt, `task_add_update` with a current revision and live-attempt
+or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
+person-typed turn.
 An unattended loop wake can also use `loop_stop` for its own scheduler
 dispatch, and cannot stop another loop. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload

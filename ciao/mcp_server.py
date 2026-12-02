@@ -1441,6 +1441,7 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
             p, task_id, expected_revision=expected_revision, text=text
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
