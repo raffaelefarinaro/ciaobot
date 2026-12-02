@@ -440,9 +440,9 @@ For one question, in a fresh temporary directory:
    with empty memory regions, the stock skills and commands), a
    `ProjectChatManager`, the transcript store, and the agent control plane
    (`CiaoMcpService` + `CiaoControlPlane`) served on an ephemeral loopback port
-   with the engine's own `/agent/v1/{op}` handler. The pass's `ciao memory
-   update`, `ciao vault search` and other agent commands reach this install and
-   nothing else.
+   with the engine's own `/agent/v1/{op}` and authenticated `/agent/mcp`
+   handlers. Native managed passes receive the engine's per-turn MCP attachment,
+   not CLI credentials.
 2. Sessions in date order (repeated ids coalesced, as in raw ingest). Each one is
    recorded as a chat in the workspace's General project, one turn per
    user/assistant exchange; only `role` and `content` are read, so `has_answer`
@@ -456,9 +456,7 @@ For one question, in a fresh temporary directory:
    observation, skill-review and rules sections) behind the engine's own context
    capsule, and settles through `on_turn_finished` (archived when clean, left in
    `attention` when not).
-4. `--proposals` is applied to whatever the pass queued, through the PWA's batch
-   route (`proposals_batch`), before the next session is archived.
-5. When every session is done, the workspace vault is indexed with
+4. When every session is done, the workspace vault is indexed with
    `fts_search.index_vault`. That index excludes `Logs/`, so the archived
    transcripts are not searchable: answering reads only the notes the passes
    wrote (plus the `Workspace/` queue and observation files, which the real
@@ -470,12 +468,10 @@ For one question, in a fresh temporary directory:
 
 Two seams are not engine code:
 
-- **The provider.** The engine would start a Claude or OpenCode session for the
-  pass. Here every chat's provider is a `CommandProvider` that runs
-  `--extract-cmd` with the prompt, environment and working directory the engine
-  built for that turn — the same operator-pointed mechanism as `--answer-cmd`.
-  It is the narrowest replaceable point: `start_stream`, the request builder,
-  the capsule and the settle logic around it all run as they do in a chat.
+- **The provider.** `--extract-provider` uses the normal `ProviderService` and
+  ACP managed MCP discovery, grant and cancellation path. Alternatively,
+  `--extract-cmd` substitutes a local command provider. The latter does not
+  transport the managed MCP attachment and is not evidence of managed parity.
 - **The clock.** `ciao.transcripts._now_iso` and the capsule's `datetime` are
   frozen at the session's LongMemEval date while it is recorded and its pass
   runs, so the transcript and the pass's `today=` line say when the
@@ -495,7 +491,19 @@ operator did not choose.
   mode: `tests/fixtures/longmemeval_raw_golden.jsonl` pins every raw row and
   every raw answer prompt, byte for byte, as the harness wrote them before
   curated ingest existed.
-- `--extract-cmd` — required. A shell command with placeholders, substituted
+- Choose exactly one of `--extract-provider claude|opencode` and `--extract-cmd`.
+  `--extract-model` optionally selects the native pass model; otherwise the
+  provider's insights model is used. For managed Claude extraction, replace the
+  former `claude -p` extraction command with:
+
+  ```bash
+  --ingest curated --extract-provider claude --extract-model haiku
+  ```
+
+  This uses the installed, authenticated Claude ACP provider, not the shell
+  command template. It has not been verified here against a live provider.
+  The usual provider setup and its model availability apply.
+- `--extract-cmd` — a local, nonmanaged shell command with placeholders, substituted
   literally and shell-quoted like `--answer-cmd`'s:
   - `{prompt_file}` — the capsule and the pass prompt, exactly as the engine
     built them;
@@ -505,12 +513,11 @@ operator did not choose.
   - `{disallowed_tools}` — the comma-separated tools the engine denies this turn.
 
   It runs in the temp install's agent root (where the seeded `AGENTS.md` and
-  `.claude/skills` are), with the turn's environment: `CIAO_WORKSPACE`,
-  `CIAO_VAULT_ROOT`, `CIAO_AGENT_URL` and `CIAO_AGENT_TOKEN` point at the temp
-  install, the engine's own `ciao` leads `PATH`, every inherited `CIAO_*` is
-  removed, and so is every `*_API_KEY`, as for the answer and judge commands.
-  It has to be an agent that can run shell commands and edit files: the pass
-  reads the transcript, writes notes and calls `ciao`. It runs in its own
+  `.claude/skills` are), with the turn's environment. Inherited `CIAO_*`
+  values and `*_API_KEY` values are removed. No managed MCP attachment or
+  legacy agent CLI credentials are passed to this command. Local deterministic
+  extractors can use permitted local file and memory utilities; they do not
+  exercise managed tools. It runs in its own
   process group, so a command that outlives `--timeout` is killed with
   everything it started. `HOME` is the operator's, so an agent CLI still loads
   its user-level configuration (for Claude Code: `~/.claude/CLAUDE.md`, user
@@ -518,54 +525,27 @@ operator did not choose.
   `CLAUDE.md` / `AGENTS.md` above its working directory, so curated ingest
   refuses a `--temp-dir` (or system temp) that has one in it or above it: under
   a live workspace the pass would load the operator's own guide and memory
-  regions. A Claude Code invocation along these lines should work, but **it has
-  not been run** for this page:
-
-  ```bash
-  --extract-cmd 'claude -p --model claude-haiku-5-5 --permission-mode bypassPermissions \
-    --strict-mcp-config --no-session-persistence \
-    --append-system-prompt "$(cat {system_prompt_file})" \
-    --disallowedTools {disallowed_tools} "$(cat {prompt_file})" > {out_file}'
-  ```
-
-- `--proposals accept|drop|leave` — required with `--ingest curated`; the run
-  refuses to start without it. A proposal waits for a person, so the run has to
-  say what that person does, after every pass:
-  - `accept` — accept every queued row whose accept is a deterministic write:
-    `[memory]`, `[profile]` (and legacy `[user]`), `[people]`.
-    Everything else (`[project]` folds a doc with a model call; `[review]`,
-    `[category]`, `[rehome]`, `[note_edit]`, `[repo]` and skill proposals need a
-    person's choice) stays queued and is counted as `unaccepted` by kind. Rows
-    marked `decide: you` are accepted too: this simulates an owner who says yes.
-  - `drop` — dismiss every queued row.
-  - `leave` — leave them queued. The queue is
-    `Workspace/Memory-Proposals.md` in the vault, which the real index searches,
-    so a left proposal is still findable by text; it is not in the regions.
-
-  Observations (`ciao observation-add`) are never promoted by the harness; the
-  nightly Workspace care run that would propose them after three sightings does
-  not run.
+  regions. The former `claude -p --strict-mcp-config` example lacks the
+  managed attachment and must not be used as a managed extractor.
 
 ### What it reports
 
-Every curated row carries `ingest`, `proposals`, `retrieved_note_paths` and a
+Every curated row carries `ingest`, `retrieved_note_paths` and a
 `curation` object:
 
 - `sessions`, `haystack_sessions`, `passes_ok`, `passes_failed`,
   `passes_skipped` (the engine skipped the pass, e.g. an empty transcript),
   `sessions_with_writes`, `extract_latency_ms`, and a per-session `passes` list
-  (status, latency, proposals filed, lines added; the error and stderr tail of a
+  (status, latency, lines added; the error and stderr tail of a
   failed pass).
-- `proposals` — filed, accepted, dropped, failed to resolve, unaccepted by kind,
-  pending at the end.
 - `store` and `baseline_store` (the fresh install before any session): notes,
   their characters and bytes; `Workspace/` files, characters and bytes; region
   characters and entry counts. `raw_chars` / `raw_bytes` are what raw ingest
   would have stored for the same haystack.
 - `evidence_retained` — whether any line a gold answer session's pass wrote is
   still in the store at the end (notes, `Workspace/` files or regions). Lines
-  are attributed by diffing the store before and after each session (proposal
-  handling included); blank lines, separators and bookkeeping frontmatter stamps
+  are attributed by diffing the store before and after each session; blank
+  lines, separators and bookkeeping frontmatter stamps
   (`updated:` and the like) are ignored, so re-stamping a note does not count.
   In `Workspace/` files only list entries count: the engine writes the queue's
   title, template text and timestamped batch headings whatever the pass said,
@@ -584,10 +564,10 @@ Every curated row carries `ingest`, `proposals`, `retrieved_note_paths` and a
 
 The printed summary adds a `Curated ingest` block: pass counts, mean store size,
 stored versus raw characters (with the fresh-install baseline subtracted for the
-ratio), proposal totals, the retained-evidence and evidence-in-context rates over
+ratio), the retained-evidence and evidence-in-context rates over
 answerable questions, and `knowledge-update` and abstention accuracy on their own
 lines. Per-type accuracy is the same table as raw ingest. Pass counts cover every
-question; store, proposal and evidence figures cover only questions whose
+question; store and evidence figures cover only questions whose
 curation completed, and the block says how many those are.
 
 A failed pass makes the question incomplete: the replay stops at that session
@@ -612,16 +592,14 @@ haystack, both with the deterministic fake extractor in
   file access of the user account, limited only by the CLI's permission mode.
   The harness cannot confine an arbitrary command; the capsule still tells the
   agent its file roots, but the command is trusted to stay in the temp install.
-- **One agent, not the provider.** The engine's provider adds its own
-  behaviour (the Claude SDK's preset system prompt, hooks, MCP wiring, retries).
-  `--extract-cmd` replaces all of it; how close a run is to a real pass depends
-  on how close that command is to the provider.
+- **Command mode is not the provider.** `--extract-cmd` replaces provider
+  behavior, including MCP wiring. Native mode uses the provider, but the
+  disposable harness and synthetic archive are still not a live workspace.
 - **Every session is a separate, attended chat in the General project.** Real
   chats belong to projects with canonical docs, are often longer, and can be
   auto-titled; none of that is simulated.
-- **No nightly curation.** The Workspace care run, which settles `decide:
-  nightly` proposals and promotes recurring observations, does not run.
-  `--proposals` stands in for its decisions and for the owner's.
+- **No nightly curation.** The Workspace care run does not run, and this harness
+  does not simulate a person's Queue decisions.
 - **Attribution is lexical.** A pass that rewrote a fact into a new line is
   credited to the session it was processing, even if the fact came from an
   older note it consolidated; a fact the pass kept by leaving an existing line
