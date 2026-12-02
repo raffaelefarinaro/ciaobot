@@ -103,7 +103,7 @@ edited text or sends mail.
 | POST | `/api/chats/{chat_id}/attachments` | Upload chat files; supported documents become Markdown in the active project folder; the browser receives bounded `file_refs`, not server paths |
 | GET | `/api/images/{ref}` | Read uploaded image blob |
 | GET | `/api/workspace-file` | Read allowed text file |
-| GET | `/api/workspace-file-path?path=...` | Canonical absolute identity of a path the standalone viewer opens (relative paths anchor to `workspace_root`, exact match only, text-viewer extensions). A caller holding a viewer path resolves it here before pinning it to a chat, because a pin anchors relative paths to the chat agent root. 400 bad path, 404 missing, 415 unsupported type |
+| GET | `/api/workspace-file-path?path=...` | Canonical absolute identity of a pinnable file (relative paths anchor to `workspace_root`, exact match only, text-viewer extensions and MP4). A caller holding a viewer path resolves it here before pinning it to a chat, because a pin anchors relative paths to the chat agent root. 400 bad path, 404 missing, 415 unsupported type |
 | GET | `/api/system-prompt` | The Ciaobot core (`ciao/system_prompt.md`) that every provider receives: OpenCode as a system instruction, ACP agents (Claude, Codex) at the head of each session's first prompt. `{text, chars}`. Read-only; shown in Chat details → Always loaded |
 | GET | `/api/chats/{chat_id}/file-path?path=...` | Resolve an allowlisted chat file to its canonical absolute identity, relative to the chat agent root; fuzzy-matched only inside the chat's agent and vault roots |
 | POST | `/api/chats/{chat_id}/file-paths/resolve` | Browser-only batch: canonical path or `null` for each mentioned file in a completed reply; exact matching only, read-only (see the chat-file contract) |
@@ -112,7 +112,7 @@ edited text or sends mail.
 | POST | `/api/workspace-file` | Write user-edited text file (allowlist + snapshot). Optional `expected_content`: the save happens only when the file exists and holds exactly that text, else 409 `{error, code: "file_changed"}` and nothing is written (the proposal Reject and Undo send the text they read); without it the save is unconditional |
 | GET | `/api/workspace-html` | Render an `.html` artifact as `text/html` in a sandboxing CSP (panel Preview) |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
-| GET | `/api/workspace-binary` | Read allowed binary file |
+| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
 | POST | `/api/libreoffice-install` | Install LibreOffice via Homebrew Cask (macOS); no restart needed |
 | POST | `/api/workspace-open` | Open a workspace file (or directory) with the OS default app on the machine running Ciao; loopback clients only (403 otherwise) |

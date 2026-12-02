@@ -2234,6 +2234,20 @@ async def test_stopping_a_released_attempt_is_refused_rather_than_rewriting_it(
 # ── Resume vs retry ─────────────────────────────────────────────────────
 
 
+async def test_candidate_delegation_and_resume_use_mcp_report_guidance(tmp_path: Path) -> None:
+    plane, pcm = _world(tmp_path)
+    pcm._managed_mcp_candidate = True
+    task = _create(plane, title="Candidate reporting")
+    first = _delegate(plane, task)
+    assert "task_report" in _starts(pcm)[0][1]
+    assert "ciao task report" not in _starts(pcm)[0][1]
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    await _act(plane, first["attempt"]["attempt_id"], "resume")
+    assert "task_report" in _starts(pcm)[-1][1]
+    assert "ciao task report" not in _starts(pcm)[-1][1]
+    await _end_turns(pcm)
+
+
 async def test_resume_continues_the_same_chat_under_the_same_attempt(
     tmp_path: Path,
 ) -> None:

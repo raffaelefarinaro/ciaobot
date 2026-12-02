@@ -26,6 +26,8 @@ The person reads this list in Memory · Unsure, one item at a time: its first se
 
 A line with no kind is a fact or change to a note, project doc or region. These kinds are allowed, and no others:
 
+In Managed MCP Care, apply approved region additions, replacements, removals and restores from this table with ciaobot MCP `memory_update`. The table's existing leave-ticked and undo rules still apply.
+
 | Line starts with | Meaning | A ticked line, in an unattended run |
 |---|---|---|
 | (no kind) | a fact or change whose destination or truth you doubted | write it to its destination (the `to:` note or region when the line has one and it follows the destination rule above; the quoted line when it has one), then delete the line; a `to:` that breaks the rule: leave the line ticked and report it |

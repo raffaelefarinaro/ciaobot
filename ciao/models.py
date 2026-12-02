@@ -133,6 +133,8 @@ class ManagedMcpAttachment:
     bearer: str = field(repr=False)
     registry: AgentSessionRegistry | None = field(default=None, repr=False, compare=False)
     on_turn_end: Callable[[bool], None] | None = field(default=None, repr=False, compare=False)
+    # Engine-side workspace registration at issuance; never sent to providers.
+    workspace_lifetime: str = ""
 
 
 @dataclass(slots=True)

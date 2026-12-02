@@ -39,7 +39,8 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
 def test_candidate_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     manager._managed_mcp_candidate = True
-    manager._mcp_service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=18443))
+    manager._config.pwa_port = 18443
+    manager._mcp_service = CiaoMcpService(manager._config)
     project = manager.create_project("Ciaobot", workspace="work")
     chat = manager.create_chat(project.project_id)
     request = manager.build_agent_request(chat, prompt="hello")
@@ -80,6 +81,11 @@ def test_candidate_core_changes_restored_session_guidance(
     assert "ciao task list" not in prefix
     assert "only they mark a task done" in prefix
     assert "Never route around permission checks" in prefix
+    assert "schedule_draft" in prefix
+    assert "schedules_list" in prefix
+    assert "edit, run, pause, resume or delete" in prefix
+    assert "returned href" in prefix
+    assert "signed-in browser" in prefix
     assert manager._stable_context_prefix(chat).find("discoverable ciaobot MCP tools") >= 0
 
 
@@ -88,7 +94,7 @@ def test_candidate_request_keeps_guidance_in_stable_capsule(
 ) -> None:
     manager = _make_manager(tmp_path)
     manager._managed_mcp_candidate = True
-    manager._mcp_service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state", pwa_port=18443))
+    manager._mcp_service = CiaoMcpService(manager._config)
     project = manager.create_project("Ciaobot", workspace="work")
     chat = manager.create_chat(project.project_id)
     _as_acp(monkeypatch, chat.provider)
