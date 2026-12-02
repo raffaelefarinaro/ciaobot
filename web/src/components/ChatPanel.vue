@@ -1435,6 +1435,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
+import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
@@ -3920,7 +3921,8 @@ const COMPOSER_FOCUS_MIN_WIDTH = 768
 // Startup may await slow assets; a newer interaction owns focus from then on.
 const startupFocusEvents = ['pointerdown', 'keydown', 'focusin'] as const
 let startupFocusCancelled = false
-function cancelStartupFocus(): void {
+function cancelStartupFocus(event?: Event): void {
+  if (event && isLandingLandmarkFocus(event)) return
   startupFocusCancelled = true
   for (const event of startupFocusEvents) {
     document.removeEventListener(event, cancelStartupFocus, true)
