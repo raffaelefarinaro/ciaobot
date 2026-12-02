@@ -80,6 +80,18 @@ describe('PinnedFilePanel', () => {
     return wrapper
   }
 
+  it('plays a pinned MP4 with native controls instead of loading it as text', async () => {
+    const wrapper = await mountPanel({ filePath: '/vault/intro preview.mp4' })
+    const video = wrapper.get('video')
+    expect(video.attributes('src')).toMatch(/^\/api\/workspace-binary\?path=%2Fvault%2Fintro%20preview\.mp4&/)
+    expect(video.element.controls).toBe(true)
+    expect(video.element.autoplay).toBe(false)
+    expect(fileFetchCount()).toBe(0)
+    await video.trigger('error')
+    expect(wrapper.get('[role="alert"]').text()).toContain('Could not play this video')
+    wrapper.unmount()
+  })
+
   it('uses a non-stealing focus scope for the pinned read popover', async () => {
     const wrapper = await mountPanel({ attach: true })
     const store = useProjectStore()
