@@ -1264,7 +1264,7 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` without an initial prompt, inactive
+`task_create`, `chat_create` (including an initial prompt), inactive
 `schedule_draft` proposals, synchronous `memory_update` on the workspace
 guide, and `note_create` in the workspace vault. Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
@@ -1283,7 +1283,10 @@ turn ends and preserves the provider session; another in-scope chat can reload
 only while idle. Existing plan, workspace and runtime guards still apply. For
 existing task edits or delegation, scoped `task_get` supplies the canonical
 `/tasks/{id}` editor link; the signed-in user edits or chooses a provider and
-model and delegates there. Other mutations and direct execution remain blocked.
+model and delegates there. A prompted child runs with its own mode, permissions
+and grant. If its launch fails after creation, `send_status: "unknown"` retains
+the child id; inspect that chat rather than retrying creation. Other mutations
+and direct execution remain blocked.
 This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.

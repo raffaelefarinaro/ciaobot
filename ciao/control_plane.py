@@ -1840,7 +1840,15 @@ class CiaoControlPlane:
         model: str | None = None,
         mode: str | None = None,
         prompt: str | None = None,
+        report_launch_failure: bool = False,
     ) -> dict[str, Any]:
+        if report_launch_failure:
+            source, source_project = self._chat_scope(principal)
+            if (getattr(source, "chat_id", None) != principal.chat_id
+                    or getattr(source, "project_id", None) != principal.project_id
+                    or getattr(source, "archived", False)
+                    or getattr(source_project, "archived", False)):
+                raise ControlPlaneError("chat_not_found", "The source chat is unavailable.")
         project = self._resolve_project(principal, project_id)
         requested_mode = mode
         mode = self._child_mode(principal, mode)
@@ -1859,11 +1867,18 @@ class CiaoControlPlane:
             result["requested_mode"] = requested_mode
         text = (prompt or "").strip()
         if text:
-            if self.pcm.queue_message(chat.chat_id, text, _evidence_excluded=True):
-                result["send_status"] = "queued"
-            else:
-                self.pcm.start_stream(chat.chat_id, text, _evidence_excluded=True)
-                result["send_status"] = "started"
+            try:
+                if self.pcm.queue_message(chat.chat_id, text, _evidence_excluded=True):
+                    result["send_status"] = "queued"
+                else:
+                    self.pcm.start_stream(chat.chat_id, text, _evidence_excluded=True)
+                    result["send_status"] = "started"
+            except Exception:
+                if not report_launch_failure:
+                    raise
+                # Creation has already committed; a failed admission may also
+                # have started work. Return the id, not a retryable error.
+                result["send_status"] = "unknown"
         return _ok(result)
 
     def chat_update(

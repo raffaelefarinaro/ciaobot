@@ -788,9 +788,10 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
             model=model,
             mode=mode,
             prompt=prompt,
+            **({"report_launch_failure": True} if _SURFACE_VAR.get() == "mcp" and (prompt or "").strip() else {}),
         ),
         mutating=True,
-        managed_write=not (prompt or "").strip(),
+        managed_write=True,
     )
 
 
