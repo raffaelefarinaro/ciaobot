@@ -38,9 +38,9 @@ for current commands; do not invent version-sensitive install or login syntax.
 For provider login or installation prefer the existing Settings flow. For MCP
 sign-in use [MCP servers](/settings/mcp) (Settings → MCP), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
-manual fallback and `ciao chat needs-action` details. For an operator-run command,
-offer a reviewed `ciao chat needs-action command --command-file FILE` suggestion
-or point to **Chat details → Open → Terminal**; the user runs it. See
+manual setup details. For an operator-run command,
+provide the command for review and point to **Chat details → Open → Terminal**;
+the user runs it. See
 `references/terminal.md` for the shell's boundaries.
 
 ## Capability areas
@@ -84,5 +84,5 @@ Close with: they can ask "what can Ciaobot do?" (or about any specific feature) 
 ## Where the details live
 
 - Workspace customization surface (env vars, workspaces registry, tool deny-lists, model routing): `CIAO_CUSTOMIZATION.md` in the workspace root.
-- Automations how-to: `ciao schedule` commands in `ciao help schedule`. Webhook triggers: `ciao webhook` commands in `ciao help webhook`, and the manage + sender recipes in `PWA_API.md`. Spawning chats: `ciao chat create`. Reaching another model: `ciao chat handover`. Vault read conventions are inline system-prompt policy.
+- Automation, webhook and chat workflows are in the relevant references above. Discover the attached ciaobot MCP tools for their arguments; use the signed-in app where a managed action is unavailable. Vault read conventions are inline system-prompt policy.
 - Canonical docs in the Ciaobot GitHub repo (`raffaelefarinaro/ciaobot`, also present in source checkouts): `README.md`, `docs/ARCHITECTURE.md`, and `PWA_API.md` (routes, auth, agent recipes).

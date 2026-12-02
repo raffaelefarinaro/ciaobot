@@ -7,7 +7,7 @@ description: "Build a self-contained interactive HTML page (an artifact) that Ci
 
 An artifact is one self-contained `.html` file in the workspace. Ciaobot renders it in the pinned panel next to the chat, with a Preview/Code toggle, and the user can open it full-window in a real browser.
 
-Write the file, then surface it: normally run `ciao file surface <path>`; in managed MCP mode call `file_surface` with the workspace-relative path instead. Writing alone paints an inline card; surfacing requests the panel. Inspect the reply rather than assuming it opened. If it has `"dismissed": true`, the user closed this artifact's panel earlier and it stays closed: tell them, and that they can pin it from the file viewer's ⋯ menu.
+Write the file, then call `file_surface` with the workspace-relative path. Writing alone paints an inline card; surfacing requests the panel. Inspect the reply rather than assuming it opened. If it has `"dismissed": true`, the user closed this artifact's panel earlier and it stays closed: tell them, and that they can pin it from the file viewer's ⋯ menu.
 
 ## Use an artifact when
 

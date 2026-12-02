@@ -62,8 +62,6 @@ def test_cli_reference_links_resolve_to_packaged_files() -> None:
 
 
 @pytest.mark.parametrize(("path", "topics"), [
-    ("ciao-capabilities/SKILL.md", ("schedule", "webhook")),
-    ("ciao-capabilities/references/automations.md", ("schedule", "webhook")),
     ("ciao-capabilities/references/memory.md", ("vault", "project", "chat")),
 ])
 def test_stock_skill_help_lookups_use_bounded_topics(path: str, topics: tuple[str, ...]) -> None:
@@ -318,9 +316,10 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     operations = {op for op in _cli_commands().values() if "_" in op}
     assert "vault_search" in operations
     managed_guidance = {
+        "commands/interrogation.md": {"vault_search"},
         "skills/html-artifact/SKILL.md": {"file_surface"},
         "skills/import-conversations/SKILL.md": {"vault_search", "memory_update", "memory_status", "note_create"},
-        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list"},
+        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list", "loop_start", "loop_list", "loop_stop", "webhook_list"},
         "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
         "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload", "chat_create"},
         "skills/ciao-capabilities/references/install-and-settings.md": {"chat_reload"},
@@ -345,13 +344,12 @@ def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
         return stock.joinpath(*path.split("/")).read_text(encoding="utf-8")
 
     artifact = content("html-artifact/SKILL.md")
-    assert "managed MCP" in artifact and "`file_surface`" in artifact
-    assert "ciao file surface" in artifact and '"dismissed": true' in artifact
+    assert "`file_surface`" in artifact and '"dismissed": true' in artifact
     automation = content("ciao-capabilities/references/automations.md")
     assert "`schedule_draft`" in automation and "`schedules_list`" in automation
-    assert "signed-in" in automation and "ciao schedule preview" in automation
+    assert "signed-in" in automation and "`loop_start`" in automation
     tasks = content("ciao-capabilities/references/tasks.md")
-    assert all(name in tasks for name in ("`task_create`", "`task_report`", "`task_add_update`", "signed-in", "ciao task report"))
+    assert all(name in tasks for name in ("`task_create`", "`task_report`", "`task_add_update`", "signed-in"))
     assert "currently blocked" not in tasks
     for path in ("models-and-extensions.md", "install-and-settings.md"):
         text = content("ciao-capabilities/references/" + path)
@@ -364,10 +362,25 @@ def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
     assert all(f"`{name}`" in memory for name in ("note_create", "memory_update", "vault_search"))
     assert "without CLI fallback" in memory
     imports = content("import-conversations/SKILL.md")
-    assert "In managed MCP" in imports
     assert all(f"`{name}`" in imports for name in ("vault_search", "memory_update", "memory_status", "note_create"))
     assert "without CLI fallback" in imports
-    assert "ciao memory update" in imports and "ciao note create" in imports
+    assert "ciao memory update" not in imports and "ciao note create" not in imports
+
+
+def test_managed_capabilities_use_scoped_tools_not_agent_cli() -> None:
+    stock = resources.files("ciao.stock").joinpath("skills", "ciao-capabilities")
+    main = stock.joinpath("SKILL.md").read_text(encoding="utf-8")
+    refs = stock.joinpath("references")
+    automation = refs.joinpath("automations.md").read_text(encoding="utf-8")
+    tasks = refs.joinpath("tasks.md").read_text(encoding="utf-8")
+    assert "ciao chat needs-action" not in main
+    assert "ciao schedule" not in automation and "ciao loop" not in automation
+    assert "`schedule_draft`" in automation and "signed-in" in automation
+    assert "ciao task " not in tasks and "`task_report`" in tasks
+    assert "signed-in task editor" in tasks
+    terminal = refs.joinpath("terminal.md").read_text(encoding="utf-8")
+    assert "Managed MCP cannot currently raise a suggested-command card" in terminal
+    assert "ciao chat needs-action" not in terminal
 
 
 def test_stock_instructions_only_mention_real_cli_commands() -> None:
@@ -690,7 +703,7 @@ def test_import_conversations_skill_states_its_bounds_and_the_own_session_rule()
     assert "verify:" in skill and "may not tick" in skill
     assert "Workspace/Unsure.md" in skill
     assert "Never copy a credential" in skill
-    assert "ciao memory update" in skill and "ciao note create" in skill
+    assert "`memory_update`" in skill and "`note_create`" in skill
     assert "third-party data" in skill
 
 
