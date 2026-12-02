@@ -296,6 +296,71 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("quiet_kind", ["usage", "config", "both"])
+async def test_managed_second_turn_quiet_setup_updates_do_not_resume_native_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, quiet_kind: str,
+) -> None:
+    def option(current: str) -> dict[str, Any]:
+        return {
+            "type": "select", "id": "model", "name": "Model", "category": "model",
+            "currentValue": current,
+            "options": [{"value": value, "name": value} for value in ("default", "chosen")],
+        }
+
+    updates = []
+    if quiet_kind in ("usage", "both"):
+        updates.append({"sessionUpdate": "usage_update", "used": 10, "size": 100})
+    if quiet_kind in ("config", "both"):
+        updates.append({"sessionUpdate": "config_option_update", "configOptions": [option("default")]})
+    updates.extend([
+        {"sessionUpdate": "session_info_update", "title": "Setup title"},
+        {"sessionUpdate": "config_option_update", "configOptions": [option("chosen")]},
+    ])
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        sessions=["sess-1"], config_options=[option("default")],
+        config_set_response=[option("chosen")], config_set_updates=updates,
+        spec_quiet_period_s=60, prompts=[_text_turn("first"), _text_turn("second")],
+    )
+    registry = AgentSessionRegistry()
+    original_open = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)
+    service.set_idle_checkpoint_hook(lambda: None)
+    monkeypatch.setattr(FakeAcpProvider, "session_meta", lambda self, request: {
+        "generation": request.managed_mcp.generation,
+    })
+    try:
+        for index in range(2):
+            token, principal = registry.issue(
+                chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+            )
+            attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+            request = _request(managed_mcp=attachment, resume_session="sess-1" if index else None)
+            request.model = "chosen" if index else "default"
+            request.prompt_entry_check = lambda: None
+            events = await _turn(service, request)
+            assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+            assert events[-1].result in ("first", "second")
+            assert await registry.verify_token(token, audience="mcp") is None
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 2
+        assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
+        assert any(event.type == "model_changed" and event.model == "chosen" for event in events)
+        if quiet_kind in ("usage", "both"):
+            assert events[-1].usage["context_used"] == "10"
+            assert events[-1].usage["context_size"] == "100"
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("update_phase", ["new_session", "config_set", "native_during_config"])
 async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, update_phase: str,

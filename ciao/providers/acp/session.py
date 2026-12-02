@@ -62,6 +62,7 @@ from ciao.redact import redact_text
 logger = logging.getLogger(__name__)
 
 _LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle", "child_round"})
+_SETUP_QUIET_METADATA = frozenset({"usage_update", "config_option_update", "current_mode_update"})
 _SETUP_METADATA = frozenset({
     "available_commands_update", "config_option_update", "current_mode_update", "session_info_update",
 })
@@ -522,8 +523,11 @@ class AcpSession:
             return
         if (
             self._in_setup_rpc and not self._late_open
-            and kind in _SETUP_METADATA
-            and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events)
+            and (
+                (not events and kind in _SETUP_QUIET_METADATA)
+                or (kind in _SETUP_METADATA
+                    and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events))
+            )
         ):
             # Forward setup metadata even if the write guard later refuses
             # the prompt. This metadata alone is not native work.
