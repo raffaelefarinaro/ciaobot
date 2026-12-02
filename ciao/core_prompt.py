@@ -57,6 +57,17 @@ def unified_core() -> str:
     return _system_instructions()
 
 
+def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
+    lines = text.splitlines(keepends=True)
+    for prefix, replacement in replacements.items():
+        matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        if len(matches) != 1:
+            raise ValueError(f"Missing or ambiguous prompt boundary: {prefix}")
+        index = matches[0]
+        lines[index] = replacement + ("\n" if lines[index].endswith("\n") else "")
+    return "".join(lines)
+
+
 def managed_mcp_core() -> str:
     """Render the shared core for the private MCP candidate, not the CLI catalog."""
     replacements = {
@@ -68,14 +79,7 @@ def managed_mcp_core() -> str:
         "- After MCP, plugin or skill changes": "- After MCP, plugin or skill changes, or when redeployed tools are missing, use the discoverable chat reload tool. Native provider TUI terminal slash commands are not available here.",
         "- When diagnosing Ciaobot itself": "- When diagnosing Ciaobot itself, use scoped evidence if available; omitted logs are not a clean bill of health. Public GitHub issues need approval: they are public and permanent.",
     }
-    core = _system_instructions()
-    lines = core.splitlines()
-    for prefix, replacement in replacements.items():
-        matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
-        if len(matches) != 1:
-            raise ValueError(f"Missing or ambiguous core prompt boundary: {prefix}")
-        lines[matches[0]] = replacement
-    core = "\n".join(lines)
+    core = _replace_prompt_lines(_system_instructions(), replacements)
     start = core.index("<ciaobot_cli_reference>")
     end = core.index("</ciaobot_cli_reference>", start) + len("</ciaobot_cli_reference>")
     guidance = (
@@ -84,10 +88,51 @@ def managed_mcp_core() -> str:
         "If an operation is unavailable, report the blocker; do not fall back to the agent CLI.\n"
         "- Tasks are the user's board, not an agent todo tool. Only complete a task when the user says it is done; "
         "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
-        "Before filing, run `ciao task-rules` (hints, not orders).\n"
+        "Before filing, run `ciao task-rules` (a local read-only utility, not a managed operation); "
+        "its output is hints, not orders.\n"
+        "- For a request to edit or delegate an existing task, use scoped task_list and task_get to identify it, "
+        "then share its task_get `href` as a link to the signed-in task editor (`/tasks/{id}`). "
+        "The user can edit the task or choose the provider and model and delegate there. "
+        "Do not call task_update or task_delegate directly or perform the action on the user's behalf through UI APIs.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]
+
+
+def managed_mcp_care_prompt(text: str) -> str:
+    """Select the candidate transport in the packaged Care orchestrator."""
+    text = _replace_prompt_lines(text, {
+        "Run once:": (
+            "Managed MCP Care: check for attached ciaobot MCP tools `note_related`, `vault_search` and "
+            "`memory_update` by discovery only; call `memory_status` now and keep its successful result for the "
+            "regions due check. Do not probe writes. If any tool is unavailable or the read fails, reply with "
+            "one line, \"Care cannot run: <MCP blocker>\", and do nothing else. Do not try the agent CLI.\n\n"
+            "For local utilities only, run once: `{{ENGINE_PATH}}; command -v ciao; "
+            'chk(){ ciao "$@" --help >/dev/null 2>&1 || echo "missing: $*"; }; '
+            'has(){ f=$1; shift; ciao "$@" --help 2>/dev/null | grep -q -- $f || echo "missing: $f"; }; '
+            "chk memory-audit; chk os-audit; chk vault-index; chk decisions-digest; chk decision-rules-write; "
+            "chk proposal-check; has --with-vault memory-audit; has --write vault-index; has --json decisions-digest`. "
+            'On any `missing:` line, reply with one line, "Care cannot run: ciao at <printed path or none> '
+            'lacks <items>; update Ciaobot", and do nothing else.'
+        ),
+        "- regions:": "- regions: the preflight `memory_status` result shows a region with `pct` 85 or more.",
+        "Every step is a judgement step.": (
+            "Every step is a judgement step. Run each due step yourself, one at a time, in this parent turn. "
+            "Do not launch a subagent or background work. Use absolute paths to read <S>/step-preamble.md "
+            "and the due step file, then follow both using their Managed MCP Care instructions. "
+            "For local shell utilities, use `{{ENGINE_PATH}}` as your `ciao_path` line."
+        ),
+        "If you have no subagent tool,": (
+            "Collect `done:` evidence or a `blocked:` reason inline without sending a separate reply. "
+            "Write `inline` in the evidence."
+        ),
+    })
+    return (
+        text.replace("via `ciao memory update`", "via the ciaobot MCP tool `memory_update`")
+        .replace("the step file's `Verify:` command", "the step file's `Verify:` check")
+        .replace("A subagent reply that is not `done:` or `blocked:` is a block. ", "")
+        .replace("Re-dispatch a blocked step once", "Retry a blocked step inline once")
+    )
 
 
 def system_prompt_payload(

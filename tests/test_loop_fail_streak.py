@@ -18,8 +18,8 @@ from typing import Any, cast
 import pytest
 
 from ciao import loop_wake
+from ciao.models import ResultEvent
 from ciao.schedules import RUN_STATE_FIELDS, ScheduleEntry, ScheduleManager, ScheduleStore
-from ciao.web import chat_streaming
 from ciao.web.chat_service import ScheduleRunOutcome, _schedule_dispatch_status
 from ciao.web.routes_api import _enrich_schedule
 from ciao.web.schedule_dispatch import ScheduleDispatcher, ScheduleDispatchHost
@@ -492,10 +492,36 @@ async def test_a_first_denied_run_still_notifies_normally(
     assert pushes[0][2] == "Denied once."
 
 
-def test_the_done_path_settles_the_stop_marker_after_the_announce() -> None:
-    """Seam: the reply announce is judged first, then the marker is spent."""
-    text = Path(chat_streaming.__file__).read_text(encoding="utf-8")
-    start = text.index("if not had_error and last_answer_text.strip():")
-    announce = text.index("self._host._announce_result_ready(", start)
-    settle = text.index("self._host._settle_stop_notice(chat_id)", start)
-    assert start < announce < settle
+async def test_the_done_path_settles_the_stop_marker_after_the_announce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm, chat, _pushes = _quiet_setup(tmp_path)
+    entry = _stop_entry(pcm, chat.chat_id)
+    events = _record_events(pcm, monkeypatch)
+    replies = iter(("Stopped it.", "Later answer."))
+    announce = pcm._announce_result_ready
+    attempts: list[tuple[str, bool]] = []
+
+    async def stream_chat(*args: Any, **kwargs: Any):
+        yield ResultEvent(type="result", result=next(replies))
+
+    def record_announce(chat_id: str, project_id: str, title: str, snippet: str) -> None:
+        attempts.append((snippet, chat_id in pcm._stop_notice_chats))
+        announce(chat_id, project_id, title, snippet)
+
+    monkeypatch.setattr(pcm, "stream_chat", stream_chat)
+    monkeypatch.setattr(pcm, "_announce_result_ready", record_announce)
+    pcm.note_loop_stopped(entry, "Bash")
+    stop_turn = pcm._streaming.drive_task(chat.chat_id)
+    assert stop_turn is not None
+    await asyncio.wait_for(stop_turn, 2)
+    assert chat.chat_id not in pcm._stop_notice_chats
+
+    pcm.start_stream(chat.chat_id, "How about now?")
+    next_turn = pcm._streaming.drive_task(chat.chat_id)
+    assert next_turn is not None
+    await asyncio.wait_for(next_turn, 2)
+    assert attempts == [("Stopped it.", True), ("Later answer.", False)]
+    assert [event["snippet"] for event in events if event["type"] == "chat_result_ready"] == [
+        STOP_BASH, "Later answer.",
+    ]

@@ -474,6 +474,270 @@ async def test_late_turn_with_only_usage_closes_silently(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("substantive", [False, True])
+async def test_private_idle_checkpoint_follows_late_delivery(
+    tmp_path: Path, substantive: bool
+) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        seen: list[Any] = []
+        checkpoint = asyncio.Event()
+        session._idle_checkpoint_hook = lambda: (seen.append("idle"), checkpoint.set())
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        update = _text("late") if substantive else {
+            "sessionUpdate": "usage_update", "used": 10, "size": 100
+        }
+        session.on_update({"sessionId": session.session_id, **update})
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert seen[-1] == "idle"
+        assert bool([e for e in seen if isinstance(e, ResultEvent)]) is substantive
+        assert all(event_to_json(e) is not None for e in seen[:-1])
+        journal = session._journal.path.read_text() if session._journal.path.exists() else ""
+        assert "idle" not in journal
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_private_idle_checkpoint_waits_for_end_notice(tmp_path: Path, monkeypatch: Any) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        checkpoint = asyncio.Event()
+        seen: list[Any] = []
+        session._idle_checkpoint_hook = lambda: (seen.append("idle"), checkpoint.set())
+
+        async def delayed(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+            session._deliver_end(event)
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", delayed)
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        session._end_background_work("child", "child", "", 0, None, subagent=True)
+        await entered.wait()
+        session.on_update({"sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 1, "size": 10})
+        await asyncio.sleep(0.06)
+        assert not checkpoint.is_set()
+        release.set()
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert any(isinstance(event, ShellFinishedEvent) for event in seen)
+        assert seen[-1] == "idle"
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_rechecks_new_work_before_delivery(tmp_path: Path) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        reached = asyncio.Event()
+        session._idle_checkpoint_hook = reached.set
+        session.on_update({"sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 1, "size": 10})
+        session._close_late()
+        session.on_update({"sessionId": session.session_id, **_text("new work")})
+        seen: list[Any] = []
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.wait_for(reached.wait(), 2)
+        assert any(isinstance(event, ResultEvent) and event.result == "new work" for event in seen)
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_registration_on_idle_waits_for_late_reader(tmp_path: Path) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        reached = asyncio.Event()
+        session._set_idle_checkpoint_hook(reached.set)
+        assert not reached.is_set()
+        reader = session.late_events()
+        pending = asyncio.create_task(anext(reader))
+        await asyncio.wait_for(reached.wait(), 2)
+        assert not pending.done()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teardown", ["stop", "close", "replacement", "disconnect", "exit"])
+async def test_checkpoint_fenced_by_session_teardown(
+    tmp_path: Path, teardown: str, monkeypatch: Any
+) -> None:
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        seen = asyncio.Event()
+        session._set_idle_checkpoint_hook(seen.set)
+        entered = asyncio.Event()
+
+        async def blocked(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", blocked)
+        session._end_background_work("child", "child", "", 0, None, subagent=True)
+        await entered.wait()
+        provider = OpencodeAcpProvider(tmp_path)
+        provider._session = session
+        provider._client.session = session
+        if teardown == "stop":
+            await session.cancel()
+        elif teardown == "close":
+            await session.close()
+        elif teardown == "replacement":
+            await provider._close_session()
+        elif teardown == "disconnect":
+            await provider.disconnect()
+        else:
+            session.on_agent_exit()
+            session._drop_background_shells()
+
+        async def watch() -> None:
+            async for _ in session.late_events():
+                pass
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.sleep(0.05)
+        assert not seen.is_set()
+        if teardown == "stop":
+            await _collect(harness)
+            await asyncio.wait_for(seen.wait(), 2)
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_foreground_stop_old_end_task_rechecks_new_execution_checkpoint(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        checkpoint = asyncio.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        session._set_idle_checkpoint_hook(checkpoint.set)
+        session._prompt_active = True
+
+        async def held_end(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", held_end)
+        session._end_background_work("old", "old", "", 0, None)
+        await entered.wait()
+        await session.cancel()
+
+        async def drain() -> None:
+            async for _ in session.late_events():
+                pass
+
+        reader = asyncio.create_task(drain())
+        session._prompt_active = False
+        await _collect(harness)
+        assert session.background_shells_running
+        assert not checkpoint.is_set()
+        release.set()
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert not session.background_shells_running
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_foreground_stop_old_end_task_does_not_signal_stopped_generation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        checkpoint = asyncio.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+        session._set_idle_checkpoint_hook(checkpoint.set)
+        session._prompt_active = True
+
+        async def held_end(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", held_end)
+        session._end_background_work("old", "old", "", 0, None)
+        await entered.wait()
+        next(iter(session._end_tasks)).add_done_callback(lambda _: finished.set())
+        await session.cancel()
+        session._prompt_active = False
+
+        async def drain() -> None:
+            async for _ in session.late_events():
+                pass
+
+        reader = asyncio.create_task(drain())
+        release.set()
+        await asyncio.wait_for(finished.wait(), 2)
+        await asyncio.sleep(0)
+        assert not checkpoint.is_set()
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_replacement_session_has_independent_checkpoint_lifetime(tmp_path: Path) -> None:
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    async with _started(tmp_path / "old") as old, _started(tmp_path / "new") as new:
+        old_signal = asyncio.Event()
+        new_signal = asyncio.Event()
+        old.session._set_idle_checkpoint_hook(old_signal.set)
+        provider = OpencodeAcpProvider(tmp_path)
+        provider._session = old.session
+        provider._client.session = old.session
+        await provider._close_session()
+        provider._session = new.session
+        provider._client.session = new.session
+        new.session._set_idle_checkpoint_hook(new_signal.set)
+
+        async def drain(session: AcpSession) -> None:
+            async for _ in session.late_events():
+                pass
+
+        old_reader = asyncio.create_task(drain(old.session))
+        new_reader = asyncio.create_task(drain(new.session))
+        await asyncio.wait_for(new_signal.wait(), 2)
+        assert not old_signal.is_set()
+        for reader in (old_reader, new_reader):
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+
+
+@pytest.mark.asyncio
 async def test_update_while_result_is_consumed_opens_late_turn(tmp_path: Path) -> None:
     """An update or permission that lands while the result is consumed must not sit unread."""
     async with _started(tmp_path, spec_quiet_period_s=0.2) as harness:
@@ -1276,6 +1540,58 @@ def _bare_session(tmp_path: Path, spec: Any = None) -> AcpSession:
         journal=SessionJournal(tmp_path / "journal.jsonl"),
         broker=PermissionBroker(lambda _event: None),
     )
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_waits_for_reassigned_child_without_transcript_result(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
+    from ciao.providers.acp.normalize import UpdateNormalizer
+
+    session = _bare_session(tmp_path, replace(OPENCODE, quiet_period_s=0.02))
+    root = "ses_e0815d817ffeh7L7ocNuPWytBu"
+    session.session_id = root
+    session._normalizer = UpdateNormalizer(OPENCODE, root)
+    provider = OpencodeAcpProvider(tmp_path)
+    checkpoint = asyncio.Event()
+    session._idle_checkpoint_hook = checkpoint.set
+    seen: list[Any] = []
+
+    async def watch() -> None:
+        async for event in session.late_events():
+            seen.append(event)
+
+    watcher = asyncio.create_task(watch())
+    fixture = Path(__file__).parent / "fixtures" / "acp" / "opencode_subagent_run.jsonl"
+    lines = [json.loads(line) for line in fixture.read_text().splitlines()]
+    created = next(line for line in lines if line.get("params", {}).get("status") == "created")
+    launch = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "completed")
+
+    def feed(frame: dict[str, Any]) -> None:
+        if frame.get("method") == "session/update":
+            session.on_update(frame["params"])
+        elif frame.get("method") == "opencode/session/child_update":
+            session.on_ext(frame["method"], frame["params"], provider.ext_update)
+
+    for frame in lines[:lines.index(created) + 1]:
+        feed(frame)
+    child_b = {**created["params"], "childSessionId": "ses_b", "title": "Other title"}
+    feed({**created, "params": child_b})
+    launch["params"]["update"]["rawOutput"]["metadata"]["sessionID"] = "ses_b"
+    feed(launch)
+    session._close_late()
+    feed({**created, "params": {**created["params"], "status": "completed"}})
+    await asyncio.sleep(0.1)
+    assert session.running_agents == 1
+    assert not checkpoint.is_set()
+    feed({**created, "params": {**child_b, "status": "completed"}})
+    await asyncio.wait_for(checkpoint.wait(), 2)
+    ends = [event for event in seen if isinstance(event, ShellFinishedEvent)]
+    assert len(ends) == 2
+    assert any(event.tool_use_id == f"child:{created['params']['childSessionId']}" for event in ends)
+    watcher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await watcher
 
 
 def _recording_hook(events: list[Any] | None = None):

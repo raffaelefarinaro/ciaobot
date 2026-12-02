@@ -28,6 +28,7 @@ from ciao.models import (
     COMPACT_COMMAND,
     AgentRequest,
     ManagedMcpAttachment,
+    PromptNotStartedEvent,
     ResultEvent,
     StreamEvent,
     SystemStatusEvent,
@@ -40,7 +41,9 @@ from ciao.cli_envelopes import CONTEXT_URI
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
-from ciao.providers.acp.session import AcpSession, ManagedMcpError, ModeNotApplied, SessionJournal, journal_file
+from ciao.providers.acp.session import (
+    AcpSession, ManagedMcpError, ModeNotApplied, PromptDispatchRefused, SessionJournal, journal_file,
+)
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
 from ciao.providers.base import (
@@ -58,6 +61,7 @@ logger = logging.getLogger(__name__)
 _CATALOG_TTL_S = 300.0
 _CATALOG_PROBE_TIMEOUT_S = 25.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
+_MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 # Successful probes only: a failed probe is retried on the next call.
@@ -283,7 +287,7 @@ class AcpProvider(BaseProvider):
         self._connection: AcpConnection | None = None
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
-        self._key: tuple[str, str, str] | None = None
+        self._key: tuple[bool, str, str, str] | None = None
         self._managed_attachment: ManagedMcpAttachment | None = None
         self._last_activity: float | None = None
         # Watches the agent process: when it exits, the running-shell count (now 0) is reported.
@@ -327,30 +331,36 @@ class AcpProvider(BaseProvider):
         request: AgentRequest,
         register_handle: Callable[[ActiveHandle | None], None],
     ) -> AsyncGenerator[StreamEvent, None]:
-        key = (provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
         attachment = request.managed_mcp
+        key = (attachment is not None, provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
         registry = attachment.registry if attachment is not None else None
         managed_started = False
         managed_completed = False
         notified = False
+        phase = "grant"
+        discovery_outcome: str | None = None
+        started_at = time.monotonic()
+
+        def set_phase(value: str) -> None:
+            nonlocal phase
+            phase = value
+
         handle = AcpHandle(None, attachment)
         if attachment is not None:
             register_handle(handle)
         try:
             if attachment is not None:
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    yield refusal
+                    return
                 if registry is None or not registry.clear_discovery(attachment.bearer):
                     raise ManagedMcpError("Managed MCP grant is unavailable.")
-                if self.background_work_outstanding:
-                    yield ResultEvent(
-                        type="result", is_error=True,
-                        result="Managed MCP cannot start another turn while background work is outstanding.",
-                    )
-                    return
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
             if attachment is not None:
                 self._managed_attachment = attachment
             if self._connection is None:
+                phase = "connection_start"
                 if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
                     adapter_install.install_in_progress, self.spec.binary
                 ):
@@ -369,7 +379,10 @@ class AcpProvider(BaseProvider):
                     # the PWA gets a fixed sentence built from the agent id only, plus the adapter
                     # installer's own sentence (written to be shown) when the adapter is not ready.
                     if attachment is not None:
-                        logger.warning("%s managed MCP agent did not start.", self.spec.id)
+                        logger.warning(
+                            "%s managed MCP agent did not start phase=connection_start elapsed_ms=%d connection_alive=false.",
+                            self.spec.id, int((time.monotonic() - started_at) * 1000),
+                        )
                     else:
                         logger.warning(
                             "%s agent did not start: %s\n%s",
@@ -382,22 +395,30 @@ class AcpProvider(BaseProvider):
                     return
             connection = self._connection
             assert connection is not None
-            deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
+            phase = "session_open"
             if attachment is None:
                 session, replaced = await self._session_for(connection, request)
             else:
-                session, replaced = await asyncio.wait_for(
-                    self._session_for(connection, request), timeout=_MANAGED_MCP_DISCOVERY_TIMEOUT_S
-                )
+                # Enter session setup on this task. A spawned waiter would
+                # leave a gap before setup detaches the checked old session.
+                async with asyncio.timeout(_MANAGED_MCP_SESSION_TIMEOUT_S):
+                    session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
             if attachment is not None:
+                phase = "discovery"
                 assert registry is not None
+                deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 while not registry.is_discovered(attachment.bearer):
-                    if not connection.alive or asyncio.get_running_loop().time() >= deadline:
+                    if not connection.alive:
+                        discovery_outcome = "disconnected"
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    if asyncio.get_running_loop().time() >= deadline:
+                        discovery_outcome = "timeout"
                         raise ManagedMcpError("Managed MCP discovery failed.")
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
                 prepend_stable_context(request)
             try:
+                phase = "config"
                 applied = await session.apply(
                     mode=request.mode, model=request.model, thinking=request.thinking_level
                 )
@@ -414,22 +435,56 @@ class AcpProvider(BaseProvider):
                 return
             for event in applied:
                 yield self._seen(event)
-            blocks = self._blocks(connection, request)
+            phase = "prepare_prompt"
             if attachment is not None:
-                assert registry is not None
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    # The grant is revoked in finally. Keep the native session
+                    # alive so its already-started work can finish and drain.
+                    self._managed_attachment = None
+                    yield refusal
+                    return
+            try:
+                blocks = self._blocks(connection, request)
+            except FileNotFoundError:
+                if request.prompt_entry_check is None or not request.images:
+                    raise
+                self._managed_attachment = None
+                yield PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
+                return
+
+            def dispatch_prompt(write: Callable[[], None]) -> None:
+                nonlocal phase, managed_started
+                phase = "begin_execution"
+                assert attachment is not None and registry is not None
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    self._managed_attachment = None  # Keep the native session alive for the late drain.
+                    raise PromptDispatchRefused(refusal)
                 if not registry.begin_execution(
                     attachment.bearer, unattended=request.unattended
                 ):
                     raise ManagedMcpError("Managed MCP execution could not start.")
                 managed_started = True
+                try:
+                    phase = "prompt"
+                    write()
+                except BaseException:
+                    # A write error need not prove the peer received no bytes.
+                    # Close the grant immediately and keep the normal error path.
+                    registry.end_execution(attachment.bearer)
+                    registry.revoke(attachment.bearer)
+                    managed_started = False
+                    raise
+
             handle.session = session
             if attachment is None:
                 register_handle(handle)
             try:
+                phase = "prompt"
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
                     unattended=request.unattended,
+                    dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
@@ -443,11 +498,17 @@ class AcpProvider(BaseProvider):
                         yield self._seen(event)
             finally:
                 handle.session = None
-        except Exception:
+        except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
             if attachment is not None:
-                logger.warning("%s managed MCP turn failed.", self.spec.id)
+                logger.warning(
+                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    self.spec.id, phase,
+                    discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    int((time.monotonic() - started_at) * 1000),
+                    str(self._connection is not None and self._connection.alive).lower(),
+                )
                 await self.disconnect()
             else:
                 logger.exception("%s turn failed", self.spec.id)
@@ -468,17 +529,33 @@ class AcpProvider(BaseProvider):
                     else:
                         await self.disconnect()
 
+    def _managed_entry_refusal(self, request: AgentRequest) -> StreamEvent | None:
+        if request.prompt_entry_check is not None:
+            if (refusal := request.prompt_entry_check()) is not None:
+                return refusal
+        if not (self.background_work_outstanding or (
+            self.idle_checkpoint_hook is not None and self.native_followups_unsettled
+        )):
+            return None
+        if request.prompt_entry_check is not None:
+            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
+        return ResultEvent(
+            type="result", is_error=True,
+            result="Managed MCP cannot start another turn while background work is outstanding.",
+        )
+
     def _seen(self, event: StreamEvent) -> StreamEvent:
         self._last_activity = time.monotonic()
         return event
 
-    async def _start(self, request: AgentRequest, key: tuple[str, str, str]) -> None:
+    async def _start(self, request: AgentRequest, key: tuple[bool, str, str, str]) -> None:
         self._client.connection = None
         self._connection = await AcpConnection.open(
             self.spec,
             cwd=self.workspace_root,
             env=type(self).process_env(request),
             client=self._client,
+            **({"guarded_prompts": True} if request.managed_mcp is not None else {}),
         )
         self._client.connection = self._connection
         self._key = key
@@ -493,7 +570,8 @@ class AcpProvider(BaseProvider):
             self._shells_changed()
 
     async def _session_for(
-        self, connection: AcpConnection, request: AgentRequest
+        self, connection: AcpConnection, request: AgentRequest,
+        phase_changed: Callable[[str], None] | None = None,
     ) -> tuple[AcpSession, bool]:
         resume = request.resume_session
         meta = self.session_meta(request)
@@ -505,7 +583,10 @@ class AcpProvider(BaseProvider):
                 return session, False
             if session.late_turn_open:
                 return session, False
-            logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
+            if request.managed_mcp is not None:
+                logger.info("Reloading %s managed MCP session: options changed", self.spec.id)
+            else:
+                logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
         broker = PermissionBroker(lambda _event: None)
         self._client.broker = broker
@@ -521,6 +602,7 @@ class AcpProvider(BaseProvider):
                 broker=broker,
                 session_meta=meta,
                 managed_mcp=request.managed_mcp,
+                phase_changed=phase_changed,
             )
         except BaseException:
             # The old session is already closed; unwire the broker so the client does
@@ -533,6 +615,13 @@ class AcpProvider(BaseProvider):
         self._session = opened
         self._broker = broker
         self._client.session = opened
+        if request.managed_mcp is not None and self.idle_checkpoint_hook is not None:
+            def settled() -> None:
+                hook = self.idle_checkpoint_hook
+                if self._session is opened and connection.alive and hook is not None:
+                    hook()
+
+            opened._set_idle_checkpoint_hook(settled)
         return opened, replaced
 
     def agent_accepts_images(self) -> bool | None:
@@ -632,6 +721,11 @@ class AcpProvider(BaseProvider):
     def background_work_outstanding(self) -> bool:
         session = self._session
         return session is not None and (session.late_turn_open or session.background_shells_running)
+
+    @property
+    def native_followups_unsettled(self) -> bool:
+        session = self._session
+        return session is not None and self.is_connected and session.late_followups_pending
 
     @property
     def seconds_since_activity(self) -> float:

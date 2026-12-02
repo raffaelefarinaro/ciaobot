@@ -19,8 +19,17 @@ from ciao.web.auth import is_loopback_client
 
 MAX_BODY_BYTES = 1_048_576
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
-
 _MCP_DESCRIPTIONS = {
+    "task_update": (
+        "Direct task editing is not available through managed MCP. Identify the task "
+        "with scoped task_list and task_get, then share task_get's href to the "
+        "signed-in task editor for the user to edit."
+    ),
+    "task_delegate": (
+        "Direct task delegation is not available through managed MCP. Identify the task "
+        "with scoped task_list and task_get, then share task_get's href to the "
+        "signed-in task editor, where the user can choose the provider and model and delegate."
+    ),
     "schedule": (
         'Use action="preview" to validate schedule fields and compute the next run without saving. '
         "Direct create, update operations are not permitted through managed MCP. For a new schedule, "

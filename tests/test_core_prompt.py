@@ -141,6 +141,18 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
     assert "ciao vault search" in append
 
 
+def test_managed_mcp_guides_task_edits_and_delegation_to_signed_editor():
+    from ciao.core_prompt import managed_mcp_core, unified_core
+
+    guidance = managed_mcp_core()
+    assert "task_get" in guidance
+    assert "/tasks/{id}" in guidance
+    assert "provider and model" in guidance
+    assert "task_update" in guidance and "task_delegate" in guidance
+    assert "/tasks/{id}" not in unified_core()
+    assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
+
+
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:
     payload = mi.system_prompt_payload("hello memory")
     assert payload is not None

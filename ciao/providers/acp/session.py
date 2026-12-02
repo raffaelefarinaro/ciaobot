@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,9 +37,11 @@ from ciao.models import (
     BridgeMode,
     ChildRoundEvent,
     ContextCompactedEvent,
+    ModelChangedEvent,
     PermissionRequestEvent,
     PermissionResolvedEvent,
     ResultEvent,
+    SessionTitleEvent,
     LATE_WAKE_NOTICE,
     ManagedMcpAttachment,
     ShellFinishedEvent,
@@ -49,7 +51,7 @@ from ciao.models import (
     ToolUseEvent,
 )
 from ciao.os_support.processes import process_table
-from ciao.providers.acp.connection import AcpConnection
+from ciao.providers.acp.connection import AcpConnection, PromptWrite
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
@@ -60,12 +62,22 @@ from ciao.redact import redact_text
 logger = logging.getLogger(__name__)
 
 _LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle", "child_round"})
+_SETUP_METADATA = frozenset({
+    "available_commands_update", "config_option_update", "current_mode_update", "session_info_update",
+})
 # Background shell commands held between a launch and its acknowledgement; a session has few.
 _SHELL_COMMANDS_LIMIT = 64
 # Longest a shell's output tail may take to read; a slow read gives up rather than hold the notice.
 SHELL_TAIL_READ_S = 5.0
 # A chat's model string is user-controlled, so a status line echoes at most this many characters.
 _STATUS_MODEL_CHARS = 80
+
+class _IdleCheckpoint:
+    """Private late-reader marker; never a provider or transcript event."""
+
+    def __init__(self, generation: int) -> None:
+        self.generation = generation
+
 
 _CONTENT_BLOCK: TypeAdapter[Any] = TypeAdapter(
     TextContentBlock
@@ -181,6 +193,13 @@ class ManagedMcpError(Exception):
     """Fixed diagnostic for a failed managed MCP session attachment."""
 
 
+class PromptDispatchRefused(Exception):
+    """The write hook declined before any prompt bytes were written."""
+
+    def __init__(self, event: StreamEvent) -> None:
+        self.event = event
+
+
 def _missing_session(exc: RequestError, session_id: str) -> bool:
     """Only an explicitly identified missing session can trigger replacement."""
     return (
@@ -212,6 +231,7 @@ class AcpSession:
         journal: SessionJournal,
         broker: PermissionBroker,
         session_meta: Mapping[str, Any] | None = None,
+        managed: bool = False,
     ) -> None:
         self._connection = connection
         self.spec = spec
@@ -219,6 +239,9 @@ class AcpSession:
         self.config_options = config_options
         self._journal = journal
         self._broker = broker
+        self._managed = managed
+        self._in_setup_rpc = False
+        self._setup_events: list[StreamEvent] = []
         meta = dict(session_meta or {})
         self.meta_key = json.dumps(meta, sort_keys=True)
         self._meta = meta
@@ -226,7 +249,14 @@ class AcpSession:
         self._seed_values()
         self._lock = asyncio.Lock()
         self._queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
-        self._late_queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
+        self._late_queue: asyncio.Queue[StreamEvent | _IdleCheckpoint] = asyncio.Queue()
+        self._idle_checkpoint_hook: Callable[[], None] | None = None
+        self._idle_generation = 0
+        self._idle_checkpoint_pending: int | None = None
+        self._idle_checkpoint_waiting: int | None = None
+        self._idle_checkpoint_enabled = True
+        self._idle_checkpoint_closed = False
+        self._late_followups_pending = False
         self._prompt_active = False
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
@@ -272,6 +302,7 @@ class AcpSession:
         broker: PermissionBroker,
         session_meta: Mapping[str, Any] | None = None,
         managed_mcp: ManagedMcpAttachment | None = None,
+        phase_changed: Callable[[str], None] | None = None,
     ) -> tuple[AcpSession, bool]:
         """Returns ``(session, replaced)``. ``replaced`` when ``resume`` was given but a new session had to be created."""
         meta = dict(session_meta or {})
@@ -284,6 +315,7 @@ class AcpSession:
             journal=SessionJournal(journal_file(journal_dir, spec.id, provisional)),
             broker=broker,
             session_meta=meta,
+            managed=managed_mcp is not None,
         )
         # The client forwards updates here while load replays, before ``open`` returns.
         # Cleared on every exit: after open, routing belongs to the provider's client slot,
@@ -296,9 +328,10 @@ class AcpSession:
                 if not isinstance(capabilities, Mapping) or capabilities.get("http") is not True:
                     raise ManagedMcpError("Managed MCP HTTP attachment is not supported.")
             try:
-                session_id, replaced, options, replay = await session._establish(
-                    cwd, resume, additional_dirs, meta, managed_mcp
-                )
+                with session._setup_update_scope():
+                    session_id, replaced, options, replay = await session._establish(
+                        cwd, resume, additional_dirs, meta, managed_mcp, phase_changed
+                    )
             except Exception:
                 if managed_mcp is None:
                     raise
@@ -323,6 +356,7 @@ class AcpSession:
         additional_dirs: Sequence[str],
         meta: Mapping[str, Any],
         managed_mcp: ManagedMcpAttachment | None,
+        phase_changed: Callable[[str], None] | None,
     ) -> tuple[str, bool, list[dict[str, Any]], list[dict[str, Any]]]:
         arguments: dict[str, Any] = dict(meta)
         if managed_mcp is not None:
@@ -333,10 +367,14 @@ class AcpSession:
         if self._cap_object("sessionCapabilities", "additionalDirectories"):
             arguments["additional_directories"] = [str(path) for path in additional_dirs]
         if resume and self._cap_flag("loadSession"):
+            if phase_changed is not None:
+                phase_changed("session_load")
             response, replay = await self._try_load(cwd, resume, arguments, managed_mcp is not None)
             if response is not None:
                 return resume, False, _config_options(response), replay
         elif resume and self._cap_object("sessionCapabilities", "resume"):
+            if phase_changed is not None:
+                phase_changed("session_resume")
             try:
                 response = await self._connection.conn.resume_session(
                     session_id=resume, cwd=str(cwd), **arguments
@@ -347,6 +385,8 @@ class AcpSession:
                 response = None
             if response is not None:
                 return resume, False, _config_options(response), []
+        if phase_changed is not None:
+            phase_changed("session_new")
         if resume:
             created = await self._connection.conn.new_session(cwd=str(cwd), **arguments)
             return created.session_id, True, _config_options(created), []
@@ -459,6 +499,16 @@ class AcpSession:
         else:
             # A child can start under an existing Agent row without a transcript event.
             self._report_shells()
+            self._queue_idle_checkpoint()
+
+    @contextlib.contextmanager
+    def _setup_update_scope(self) -> Iterator[None]:
+        """Collect managed metadata only while an open or config RPC is in flight."""
+        self._in_setup_rpc = self._managed
+        try:
+            yield
+        finally:
+            self._in_setup_rpc = False
 
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         self._finish_shells(events)
@@ -469,6 +519,15 @@ class AcpSession:
                 self._queue.put_nowait(event)
                 self._text.feed(event)
                 self._journal_event(event)
+            return
+        if (
+            self._in_setup_rpc and not self._late_open
+            and kind in _SETUP_METADATA
+            and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events)
+        ):
+            # Forward setup metadata even if the write guard later refuses
+            # the prompt. This metadata alone is not native work.
+            self._setup_events.extend(events)
             return
         self._touch_late(events, substantive=kind not in _LATE_QUIET)
 
@@ -528,7 +587,16 @@ class AcpSession:
         # A task per shell: one slow read never holds up another shell's settle.
         task = loop.create_task(self._read_tail_then_deliver(event, output_path))
         self._end_tasks.add(task)
-        task.add_done_callback(self._end_tasks.discard)
+        generation = self._idle_generation
+        task.add_done_callback(lambda done: self._end_task_done(done, generation))
+
+    def _end_task_done(self, task: asyncio.Task[None], generation: int) -> None:
+        self._end_tasks.discard(task)
+        if generation == self._idle_generation or (
+            self._idle_checkpoint_enabled
+            and self._idle_checkpoint_waiting == self._idle_generation
+        ):
+            self._queue_idle_checkpoint()
 
     async def _read_tail_then_deliver(self, event: ShellFinishedEvent, path: str) -> None:
         try:
@@ -601,6 +669,7 @@ class AcpSession:
                 self._end_shell(call_id, shell, None)
 
     def _touch_late(self, events: list[StreamEvent], *, substantive: bool) -> None:
+        self._late_followups_pending = True
         if not self._late_speaking and any(
             isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None for event in events
         ):
@@ -678,6 +747,45 @@ class AcpSession:
         event = self._end_late()
         if event is not None:
             self._late_queue.put_nowait(event)
+        self._queue_idle_checkpoint()
+
+    def _queue_idle_checkpoint(self) -> None:
+        """Place a private checkpoint after all currently queued late events."""
+        if (
+            self._idle_checkpoint_hook is None
+            or not self._idle_checkpoint_enabled
+            or self._idle_checkpoint_pending is not None
+            or self._prompt_active
+            or self._late_open
+        ):
+            return
+        if self.background_shells_running:
+            self._idle_checkpoint_waiting = self._idle_generation
+            return
+        self._idle_checkpoint_waiting = None
+        self._idle_checkpoint_pending = self._idle_generation
+        self._late_queue.put_nowait(_IdleCheckpoint(self._idle_generation))
+
+    def _invalidate_idle_checkpoints(self, *, closed: bool = False) -> None:
+        """Fence queued markers and completion callbacks from the old lifetime."""
+        self._idle_generation += 1
+        self._idle_checkpoint_pending = None
+        self._idle_checkpoint_waiting = None
+        self._idle_checkpoint_enabled = False
+        self._idle_checkpoint_closed = self._idle_checkpoint_closed or closed
+        self._late_followups_pending = False
+
+    def _set_idle_checkpoint_hook(self, hook: Callable[[], None] | None) -> None:
+        """Observe this session's idle checkpoints via its existing late reader.
+
+        A checkpoint is a point-in-time observation, not a reservation of the
+        session. The caller must recheck ownership and work before reuse.
+        """
+        self._idle_checkpoint_hook = hook
+        if hook is not None:
+            self._queue_idle_checkpoint()
+        else:
+            self._idle_checkpoint_waiting = None
 
     def _end_late(self, *, stopped: bool = False) -> ResultEvent | None:
         """Close the open late turn and journal its result. Returns that result when it had text.
@@ -808,6 +916,8 @@ class AcpSession:
             offered = self._offered(self.spec.thought_config_id)
             if not offered or thinking in offered:
                 events.extend(await self._set_option(self.spec.thought_config_id, thinking))
+        events.extend(self._setup_events)
+        self._setup_events.clear()
         return events
 
     async def _set_option(
@@ -818,7 +928,8 @@ class AcpSession:
         failed = False
         response = None
         try:
-            response = await self._connection.conn.set_config_option(config_id, self.session_id, value)
+            with self._setup_update_scope():
+                response = await self._connection.conn.set_config_option(config_id, self.session_id, value)
         except RequestError as exc:
             # The adapter's error text can carry paths and settings, so only its type is logged.
             logger.warning("%s could not set %s (%s).", self.spec.id, config_id, type(exc).__name__)
@@ -852,8 +963,9 @@ class AcpSession:
         *,
         display: str,
         unattended: bool,
+        dispatch: PromptWrite | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        return self._prompt(blocks, display=display, unattended=unattended)
+        return self._prompt(blocks, display=display, unattended=unattended, dispatch=dispatch)
 
     async def _prompt(
         self,
@@ -861,17 +973,38 @@ class AcpSession:
         *,
         display: str,
         unattended: bool,
+        dispatch: PromptWrite | None,
     ) -> AsyncGenerator[StreamEvent, None]:
+        if self._managed and dispatch is None:
+            raise ManagedMcpError("A managed ACP prompt requires guarded dispatch.")
         async with self._lock:
-            self._normalizer.resume_children()
-            self._prompt_active = True
+            async def run() -> Any:
+                if dispatch is None:
+                    return await self._run_prompt(blocks)
+
+                written = False
+
+                def begin(write: Callable[[], None]) -> None:
+                    def start() -> None:
+                        nonlocal written
+                        write()
+                        written = True
+                        self._begin_prompt(display, unattended=unattended)
+
+                    dispatch(start)
+
+                with self._connection.guard_prompt_write(self.session_id, begin):
+                    response = await self._run_prompt(blocks)
+                if not written:
+                    raise ManagedMcpError("Managed MCP prompt did not reach guarded dispatch.")
+                return response
+
             try:
-                if self._late_open:
-                    self._close_late()
-                self._broker.unattended = unattended
-                self._journal.user(display)
-                self._text = TurnText()
-                task = asyncio.create_task(self._run_prompt(blocks))
+                if dispatch is None:
+                    self._begin_prompt(display, unattended=unattended)
+                # Until the guarded write, updates still belong to the native
+                # late reader and the new user prompt has no journal row.
+                task = asyncio.create_task(run())
                 try:
                     while True:
                         while True:
@@ -899,6 +1032,10 @@ class AcpSession:
                             yield incoming.result()
                         else:
                             await self._requeue(incoming)
+                    exc = None if task.cancelled() else task.exception()
+                    if isinstance(exc, PromptDispatchRefused):
+                        yield exc.event
+                        return
                     result = self._turn_result(task)
                     self._journal_event(result)
                     yield result
@@ -910,6 +1047,18 @@ class AcpSession:
             finally:
                 self._prompt_active = False
                 self._flush_deferred_ends()
+                self._queue_idle_checkpoint()
+
+    def _begin_prompt(self, display: str, *, unattended: bool) -> None:
+        if not self._idle_checkpoint_closed:
+            self._idle_checkpoint_enabled = True
+        self._normalizer.resume_children()
+        self._prompt_active = True
+        if self._late_open:
+            self._close_late()
+        self._broker.unattended = unattended
+        self._journal.user(display)
+        self._text = TurnText()
 
     async def _requeue(self, incoming: asyncio.Task[StreamEvent]) -> None:
         if not incoming.done():
@@ -999,6 +1148,7 @@ class AcpSession:
         turn when it had text, for the transcript. With nothing running this is a no-op that
         sends no ``session/cancel``.
         """
+        self._invalidate_idle_checkpoints()
         background = self._late_open or not self._prompt_active
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
@@ -1022,6 +1172,7 @@ class AcpSession:
             try:
                 self._late_queue.get_nowait()
             except asyncio.QueueEmpty:
+                self._idle_checkpoint_pending = None
                 return
 
     def late_events(self) -> AsyncGenerator[StreamEvent, None]:
@@ -1030,6 +1181,23 @@ class AcpSession:
     async def _late_events(self) -> AsyncGenerator[StreamEvent, None]:
         while True:
             event = await self._late_queue.get()
+            if isinstance(event, _IdleCheckpoint):
+                if event.generation != self._idle_generation or not self._idle_checkpoint_enabled:
+                    continue
+                self._idle_checkpoint_pending = None
+                if not self._late_queue.empty():
+                    self._queue_idle_checkpoint()
+                elif not (self._prompt_active or self._late_open or self.background_shells_running):
+                    self._late_followups_pending = False
+                    hook = self._idle_checkpoint_hook
+                    if hook is not None:
+                        try:
+                            hook()
+                        except Exception:
+                            logger.exception("ACP idle checkpoint hook failed")
+                else:
+                    self._queue_idle_checkpoint()
+                continue
             if isinstance(event, ShellFinishedEvent):
                 # Dequeued: the drain hands it to the host, which owns the notice from here on.
                 self._ended_shells.pop(event.tool_use_id, None)
@@ -1054,6 +1222,7 @@ class AcpSession:
 
     def on_agent_exit(self) -> None:
         """The connection's exit watcher publishes zero; stop accepting child notifications."""
+        self._invalidate_idle_checkpoints(closed=True)
         self._normalizer.stop_children()
         self._agents_reported = 0
 
@@ -1078,6 +1247,11 @@ class AcpSession:
         """True while background work runs, or its end notice is still on its way."""
         return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
 
+    @property
+    def late_followups_pending(self) -> bool:
+        """Work or late events not yet handed across the ordered idle checkpoint."""
+        return self.background_shells_running or self._late_open or self._late_followups_pending
+
     def _drop_background_shells(self) -> None:
         """Stop watching every background shell: no end notice follows, and launch commands still awaiting an ack go too."""
         if self._shell_task is not None:
@@ -1094,6 +1268,7 @@ class AcpSession:
 
     async def close(self) -> None:
         """``session/close`` when the agent advertises it, then nothing else."""
+        self._invalidate_idle_checkpoints(closed=True)
         self._close_late()
         self._drop_background_shells()
         if self._cap_object("sessionCapabilities", "close") and self.session_id:
@@ -1106,6 +1281,7 @@ class AcpSession:
         user's own CLI history; otherwise ``session/close``. A failure is logged with its
         exception type only, and never raised: the caller's result does not depend on it.
         """
+        self._invalidate_idle_checkpoints(closed=True)
         self._close_late()
         self._ended_shells.clear()
         if not self.session_id:

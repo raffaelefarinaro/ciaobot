@@ -343,8 +343,11 @@ def attach_stub_mcp(manager):
     ``AgentSurfaceUnavailableError`` without one, so any test that dispatches a
     turn needs a service the way a running server always has one.
     """
+    from ciao.mcp_server import AgentSessionRegistry
+
     manager._mcp_service = SimpleNamespace(
         agent_url="http://127.0.0.1:8443/agent/v1/",
+        registry=AgentSessionRegistry(),
         credentials_for_chat=lambda chat, project: (
             "http://127.0.0.1:8443/agent/v1/",
             "tok-test",
