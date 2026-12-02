@@ -2,8 +2,8 @@
 
 Mirror of ``test_workspace_image`` for the binary download variant: no
 workspace sandbox (any file on disk is served), the allowlist covers
-PDFs/ZIPs/office docs, and the response sets ``Content-Disposition: inline``
-with the original filename so PDFs preview in a tab and other types download
+PDFs/ZIPs/office docs/MP4, and the response sets ``Content-Disposition: inline``
+with the original filename so PDFs and MP4s preview in a tab and other types download
 with a sensible name.
 """
 
@@ -73,6 +73,25 @@ def test_zip_returns_zip_mime(workspace: Path) -> None:
     resp = client.get("/api/workspace-binary", params={"path": "docs/bundle.zip"})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/zip")
+
+
+@pytest.mark.parametrize("filename", ["intro preview.MP4", "イントロ.mp4"])
+def test_mp4_serves_byte_ranges_for_inline_playback(workspace: Path, filename: str) -> None:
+    path = workspace / "docs" / filename
+    path.write_bytes(b"0123456789")
+    client = _make_client(workspace)
+
+    response = client.get(
+        "/api/workspace-binary",
+        params={"path": f"docs/{filename}"},
+        headers={"Range": "bytes=2-5"},
+    )
+
+    assert response.status_code == 206
+    assert response.content == b"2345"
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.headers["content-range"] == "bytes 2-5/10"
+    assert response.headers["content-disposition"].startswith("inline;")
 
 
 def test_mhtml_returns_saved_page_bytes(workspace: Path) -> None:

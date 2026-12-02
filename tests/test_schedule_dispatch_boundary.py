@@ -557,6 +557,96 @@ def _curation_entry(*, archive_policy: str = "manual") -> ScheduleEntry:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "canonical", "user", "manual", "wrong-system", "replacement", "stale-registry", "busy-registry", "child",
+])
+async def test_care_memory_write_uses_real_dispatch_and_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    from ciao.agent_surface import AgentDispatcher
+    from ciao.control_plane import CiaoControlPlane
+    from ciao.mcp_server import CiaoMcpService
+    from ciao.models import ManagedMcpAttachment
+    from tests.test_memory_per_root import _write_guide
+
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    _write_guide(config.agent_root("personal"), memory=[], profile=[])
+    host = _ScheduleHost(tmp_path, [])
+    host._config = config
+    manager = attach_stub_mcp(workspace_manager(tmp_path, config))
+    manager._chats = host._chats
+    manager._projects = host._projects
+    manager._broker = host._broker
+    monkeypatch.setattr(host, "start_stream", manager.start_stream)
+    _capture_run_records(monkeypatch)
+    service = CiaoMcpService(config)
+    plane = CiaoControlPlane(config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
+    service.bind(plane)
+    write_memory = plane.memory_update
+
+    def checked_write(*args, **kwargs):
+        assert active_registry_owner(config.state_path.parent) is not None
+        return write_memory(*args, **kwargs)
+
+    monkeypatch.setattr(plane, "memory_update", checked_write)
+    dispatcher = AgentDispatcher(service)
+    results = []
+
+    async def fake_stream_chat(chat_id, prompt, **kwargs):
+        chat = manager.get_chat(chat_id)
+        stream = manager._broker.get(chat_id)
+        assert chat is not None and stream is not None
+        token, principal = service.registry.issue(
+            chat_id=chat_id, project_id=chat.project_id, workspace="personal",
+            provider=chat.provider, audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=True)
+        stream.managed_mcp = ManagedMcpAttachment(service.mcp_url, principal.token_id, token, service.registry)
+        if case == "replacement":
+            old = config.workspace("personal")
+            assert old is not None
+            config.workspaces["personal"] = dataclasses.replace(old, lifetime_id="replacement-lifetime")
+            config.persist_workspace_registry()
+        if case == "stale-registry":
+            with acquire_workspace_registry(config) as owner:
+                assert owner.current is not None
+                owner.replace(owner.current.replace(b"personal", b"personal-old"), expected=owner.current)
+        async def update():
+            return await dispatcher.dispatch(token, "memory_update", {
+                "region": "memory", "action": "add", "entry": "scheduler integration",
+            }, surface="mcp")
+        if case == "busy-registry":
+            with acquire_workspace_registry(config):
+                _, result = await update()
+        else:
+            _, result = await update()
+        results.append(result)
+        service.registry.end_execution(token)
+        yield ResultEvent(type="result", result="finished", is_error=False)
+
+    monkeypatch.setattr(manager, "stream_chat", fake_stream_chat)
+    entry = dataclasses.replace(
+        _curation_entry(), scope="user" if case == "user" else "system",
+        schedule_id="other@personal" if case == "wrong-system" else "system-memory-curation@personal",
+        last_dispatch_id="" if case == "manual" else "care-integration",
+    )
+    await ScheduleDispatcher(cast(ScheduleDispatchHost, host)).dispatch_schedule(
+        entry, entry.prompt, "opus", "auto", "claude",
+    )
+    if case == "child":
+        child = manager.start_stream("chat-1", "child follow-up", unattended=True, origin="background_run")
+        async for _ in child.subscribe():
+            pass
+    assert [item["ok"] for item in results] == (
+        [True, False] if case == "child" else [case == "canonical"]
+    )
+    guide = (config.agent_root("personal") / "CLAUDE.md").read_text()
+    assert ("scheduler integration" in guide) == (case in {"canonical", "child"})
+
+
 def _system_entry(*, scope: str = "system") -> ScheduleEntry:
     return dataclasses.replace(_entry(), scope=scope)
 

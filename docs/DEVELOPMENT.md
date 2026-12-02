@@ -1110,9 +1110,10 @@ and V1 route fallbacks retired; provider inventory has a separate probe.
 The private managed-MCP candidate is invoked only in an isolated disposable
 engine with `python -c 'from ciao.main import main; main(managed_mcp_candidate=True)'`.
 It uses the normal listener and chat path, not a CLI flag or persisted setting.
-The adapter must advertise ACP HTTP MCP support and discover the scoped
-`ciaobot` server within ten seconds; failure stops the turn without a CLI
-fallback. Do not point this experiment at a live workspace.
+The adapter must advertise ACP HTTP MCP support. Managed session setup has a
+30-second limit; once it returns, the scoped `ciaobot` server must be discovered
+within ten seconds. Failure stops the turn without a CLI fallback. Do not point
+this experiment at a live workspace.
 
 #### Managed-MCP provider evidence helper (#3822)
 
@@ -1263,13 +1264,26 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` without an initial prompt, and inactive
-`schedule_draft` proposals. Existing plan, workspace and runtime guards still
-apply. Other mutations and direct execution remain blocked. This candidate is
+`task_create`, `chat_create` without an initial prompt, inactive
+`schedule_draft` proposals, `task_report` from the chat that owns the live
+attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
+`loop_stop` remains blocked. A self-reload waits until the current turn ends and
+preserves the provider session; another in-scope chat can reload only while
+idle. Existing plan, workspace and runtime guards still apply. Other
+mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
+
+The candidate's packaged Workspace Care prompt preflights the scoped
+`memory_status`, `note_related`, `vault_search` and `memory_update` tools.
+Only the status read is called during preflight. Active Care steps use those
+tools for managed operations; audits, index rebuilds, decision-rule utilities
+and proposal checks still use the local CLI. The parent runs and verifies the
+same checklist inline in the initial dispatch, where the existing Care write
+grant applies. Native child MCP support has not been verified.
+
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit

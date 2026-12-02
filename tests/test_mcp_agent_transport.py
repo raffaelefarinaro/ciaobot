@@ -18,6 +18,68 @@ from mcp import types
 from ciao.web.app import create_app
 from tests.test_mcp_server import _service
 from tests.test_agent_surface import _task_service
+from tests.test_task_delegation import _world, _create, _delegate, _attempt_store, _end_turns
+
+
+@pytest.mark.asyncio
+async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Report through MCP")
+    delegated = _delegate(plane, task)
+    service, _ = _service(tmp_path)
+    service.control_plane = plane
+    dispatcher = AgentDispatcher(service)
+
+    async def call(chat, workspace="personal", unattended=False, op="task_report", arguments=None):
+        token, _ = service.registry.issue(
+            chat_id=chat, project_id="project-home", workspace=workspace,
+            provider="claude", audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=unattended)
+        return await dispatcher.dispatch(token, op, arguments or {
+            "task_id": task["id"], "outcome": "done", "summary": "## Result\nFinished.",
+        }, surface="mcp")
+
+    status, denied = await call("another-chat")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], workspace="work")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], unattended=True)
+    assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    pcm.chats[delegated["chat_id"]].mode = "plan"
+    status, denied = await call(delegated["chat_id"])
+    assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
+    pcm.chats[delegated["chat_id"]].mode = "auto"
+    status, denied = await call(delegated["chat_id"], op="task_add_update", arguments={
+        "task_id": task["id"], "expected_revision": task["revision"], "text": "note",
+    })
+    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
+    status, denied = await call(delegated["chat_id"], op="task_delegate", arguments={
+        "task_id": task["id"], "expected_revision": task["revision"],
+    })
+    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
+    status, result = await call(delegated["chat_id"])
+    assert status == 200 and result["ok"]
+    attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
+    assert (attempt.outcome, attempt.summary) == ("done", "## Result\nFinished.")
+    await _end_turns(pcm)
+    assert _attempt_store(plane).get(delegated["attempt"]["attempt_id"]).state == "ready_for_review"
+
+
+def test_delegation_prompt_candidate_uses_mcp_reporting_only() -> None:
+    from ciao.task_attempts import build_prompt, build_resume_prompt
+
+    args = dict(title="Task", status="todo", due="", project_id="", task_id="abc",
+                task_revision="rev", relative_path="task.md", body="Work")
+    for prompt in (build_prompt(**args, managed_mcp=True),
+                   build_resume_prompt(title="Task", state="stopped", task_id="abc",
+                                       managed_mcp=True)):
+        assert "task_report" in prompt
+        assert "Markdown" in prompt
+        assert "ciao task report" not in prompt
+        assert "ciao task add-update" not in prompt
+    assert "ciao task report" in build_prompt(**args)
 
 
 @pytest.mark.asyncio
@@ -157,6 +219,79 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
     assert rows[-1]["surface"] == "mcp"
     assert "SECRET_SENTINEL" not in json.dumps(rows)
     assert "SECRET_SENTINEL" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_only_active_initial_care_execution_can_update_memory(tmp_path) -> None:
+    from ciao.web.chat_broker import CareDispatchToken, ChatStream, ExecutionIdentity, FIRST_EXECUTION
+    from tests.test_workspace_archive import _config
+
+    service, plane = _service(tmp_path)
+    config = _config(tmp_path)
+    config.persist_workspace_registry()
+    workspace = config.workspace("personal")
+    assert workspace is not None
+    plane.config = config
+    token, _ = service.registry.issue(
+        chat_id="chat", project_id="project", workspace="personal",
+        provider="provider", audience="mcp",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=True)
+    stream = ChatStream()
+    stream.admitted_turn = (0, "turn-id")
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
+    chat = SimpleNamespace(
+        project_id="project", provider="provider", user_turn_count=1,
+        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"},
+        turn_reference=lambda index: (index, "turn-id"),
+    )
+    stops = [0]
+    dispatch = CareDispatchToken("personal", workspace.lifetime_id, chat, 0, 0)
+    stream.care_dispatch_token = dispatch
+    plane.pcm = SimpleNamespace(
+        get_chat=lambda _: chat, get_project=lambda _: SimpleNamespace(workspace="personal"),
+        _broker=SimpleNamespace(get=lambda _: stream), _stop_count=lambda _: stops[0],
+    )
+    dispatcher = AgentDispatcher(service)
+
+    async def update():
+        return (await dispatcher.dispatch(token, "memory_update", {
+            "region": "memory", "action": "add", "entry": "care",
+        }, surface="mcp"))[1]
+
+    assert (await update())["ok"] is True
+    stream.managed_mcp.bearer = "wrong"
+    assert (await update())["ok"] is False
+    stream.managed_mcp.bearer = token
+    stream.care_dispatch_token = None
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    stream.care_dispatch_token = CareDispatchToken("other", workspace.lifetime_id, chat, 0, 0)
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    chat.user_turn_unattended.clear()
+    assert (await update())["ok"] is False
+    chat.user_turn_unattended["0"] = True
+    plane.mode = "plan"
+    assert (await update())["error"]["code"] == "plan_mode_read_only"
+    plane.mode = "auto"
+    stream.execution = ExecutionIdentity(2, stream.admitted_turn)
+    assert (await update())["ok"] is False
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    chat.user_turn_count = 2
+    assert (await update())["ok"] is False
+    chat.user_turn_count = 1
+    stream.user_stopped = True
+    assert (await update())["ok"] is False
+    stream.user_stopped = False
+    stops[0] += 1
+    assert (await update())["ok"] is False
+    stops[0] -= 1
+    service.registry.stop_execution(token)
+    assert (await update())["ok"] is False
+    assert len(plane.memory_updates) == 1
 
 
 @pytest.mark.asyncio
