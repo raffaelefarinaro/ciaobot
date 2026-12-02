@@ -699,69 +699,68 @@ def test_native_extractor_options_are_explicit_and_exclusive(tmp_path: Path) -> 
         HARNESS.main(common + ["--extract-provider", "claude"])
 
 
-def test_native_extractor_uses_provider_service_and_real_mcp_endpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import httpx
-    from ciao.models import ResultEvent
-    from ciao.providers.acp.provider import AcpProvider
-
-    seen = []
-
-    async def fake_acp(self, request, register_handle):
-        attachment = request.managed_mcp
-        assert attachment is not None
-        assert "CIAO_AGENT_TOKEN" not in request.extra_env
-        assert "CIAO_AGENT_URL" not in request.extra_env
-        assert attachment.workspace_lifetime
-        async with httpx.AsyncClient(trust_env=False) as client:
-            response = await client.post(
-                attachment.url,
-                headers={
-                    "Authorization": f"Bearer {attachment.bearer}",
-                    "Accept": "application/json, text/event-stream",
-                },
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            )
-        assert response.status_code == 200
-        assert attachment.registry.is_discovered(attachment.bearer)
-        seen.append((request.provider, request.model))
-        attachment.registry.revoke(attachment.bearer)
-        yield ResultEvent(type="result", result="No changes.")
-
-    monkeypatch.setattr(AcpProvider, "run_streaming", fake_acp)
-    row = HARNESS.retrieve_for_question(
-        DATASET[0], temp_root=tmp_path, ingest="curated",
-        extract_provider="claude", extract_model="haiku", timeout=60,
-    )
-    assert row["error"] is None, row
-    assert seen == [("claude", "haiku")] * 3
-
-
-def test_native_extractor_timeout_stops_the_managed_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("timeout", [False, True], ids=["complete", "cancel"])
+def test_native_extractor_real_acp_grant_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout: bool
 ) -> None:
     import asyncio
-    from ciao.providers.acp.provider import AcpProvider
+    from ciao.providers.acp.agents import ClaudeAcpProvider
     from ciao.web.project_chats import ProjectChatManager
+    from tests.acp_helpers import read_calls, write_scenario
 
-    closed = []
-
-    async def stalled_acp(self, request, register_handle):
-        try:
-            await asyncio.sleep(60)
-            yield None
-        finally:
-            closed.append(True)
-
-    monkeypatch.setattr(AcpProvider, "run_streaming", stalled_acp)
-    monkeypatch.setattr(ProjectChatManager, "_STOP_GRACE_S", 0.1)
-    row = HARNESS.retrieve_for_question(
-        DATASET[0], temp_root=tmp_path, ingest="curated",
-        extract_provider="claude", timeout=0.2,
+    spec, calls = write_scenario(
+        tmp_path, provider_id="claude",
+        initialize={"mcpCapabilities": {"http": True}},
+        discover_managed_mcp=True,
+        prompts=[{"steps": [{"await_cancel": True}]}] if timeout else [
+            {"steps": [{"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Memory updated."},
+            }}]},
+        ],
+        record_env=["CIAO_AGENT_TOKEN", "CIAO_AGENT_URL"],
     )
-    assert "extractor timed out" in row["error"]
-    assert closed == [True]
+    monkeypatch.setattr(ClaudeAcpProvider, "spec", spec)
+    monkeypatch.setattr(ProjectChatManager, "_STOP_GRACE_S", 0.1)
+    monkeypatch.setenv("CIAO_AGENT_TOKEN", "outside-token")
+    monkeypatch.setenv("CIAO_AGENT_URL", "http://127.0.0.1:1")
+
+    async def run() -> None:
+        root = tmp_path / "install"
+        root.mkdir()
+        engine = HARNESS.HeadlessEngine(
+            root, extract_cmd="", workdir=tmp_path / "extract",
+            timeout=8 if timeout else 30,
+            extract_provider="claude", extract_model="haiku",
+        )
+        with HARNESS.isolated_ciao_env(root, tmp_path / "fts"):
+            await engine.start()
+            try:
+                result = await engine.ingest_session(
+                    "synthetic", SESSIONS[0], HARNESS.parse_session_date(DATES[0]),
+                )
+                assert result["status"] == ("failed" if timeout else "ok"), result
+                if timeout:
+                    assert "extractor timed out" in result["error"]
+                log = read_calls(calls)
+                creation = next(c for c in log if c["method"] == "session/new")
+                token = creation["params"]["mcpServers"][0]["headers"][0]["value"].removeprefix("Bearer ")
+                assert await engine.pcm._mcp_service.registry.verify_token(token, audience="mcp") is None
+                update = next(c for c in log if c["method"] == "mcp/memory_update")
+                assert update["params"]["result"]["ok"] is True, update
+                assert "fake test" in HARNESS.regions_block(engine.guide)
+                init = next(c for c in log if c["method"] == "initialize")["params"]
+                assert init["env"] == {"CIAO_AGENT_TOKEN": None, "CIAO_AGENT_URL": None}
+                pid = init["pid"]
+                if timeout:
+                    assert any(c["method"] == "session/cancel" for c in log)
+            finally:
+                await engine.close()
+            assert engine.pcm._providers == {}
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    asyncio.run(run())
 
 
 def test_cli_curated_retrieval_only_end_to_end(
