@@ -1117,6 +1117,83 @@ this experiment at a live workspace.
 
 #### Managed-MCP provider evidence helper (#3822)
 
+For a separate **provider-free readiness probe** of the normal packaged entry,
+use a canonical path to an intact `.app`, a full matching source commit, and a
+new private scratch root:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py normal-probe --root "$ROOT" \
+  --app "$APP" --port 18543 --candidate-sha "$SHA"
+```
+
+This checks the strict app seal and bundled engine signatures, records the
+observed ad-hoc or signed-unattested tier, and launches `bin/ciao run
+--app-engine` with the app readiness pipe and a disposable workspace pointer.
+Setup writes the requested HTTP port to the scratch workspace `.env`; the
+engine starts from the scratch home without the hidden port override, as in the
+ordinary Mac launch.
+The pipe, ready record and pinned HTTPS startup response must agree on the
+process and generation. Readiness-only mode sends no credentials. Both modes
+tear down the owned process group before returning, including on SIGTERM or
+SIGINT during launch or cleanup.
+Add `--authenticated-check` for a one-shot synthetic scenario: sign in with
+the private scratch token, verify the signed session, create a scratch project
+and an empty Codex-labelled chat, and validate its authenticated readback using
+the existing checkpoint predicate. It starts no provider and sends no chat
+turn. Before each request it checks the generation and verifies the TLS leaf on
+the request connection; it uses only direct loopback HTTPS, refuses redirects,
+and prints neither credentials nor readback content. This is **not managed-MCP
+or provider acceptance**, and the normal mode does not expose the private
+candidate's interactive evidence socket.
+
+`normal-smoke` runs one bounded provider smoke on the normal packaged engine. It
+requires an explicit provider, `--expect-surface cli|mcp`, trusted absolute
+`--provider-path` directories and scratch/app/port/commit arguments. It
+validates account routing without opening or copying credential files: Codex
+requires `--codex-home`; Claude keeps scratch HOME and uses the real USER, with
+optional `--claude-config-dir`; OpenCode requires `--opencode-db` or the
+explicit `--opencode-data-home` (or both), and accepts optional
+`--opencode-config-dir`. The data-home option points `XDG_DATA_HOME` at the
+existing OpenCode data and credential store; config, cache and state otherwise
+default under scratch HOME. These point to operator-selected existing
+paths, and would permit the provider's own normal cache/session/refresh writes.
+They are not a request for a new login. Never copy credentials into scratch.
+For example, pass `--root "$ROOT" --app "$APP" --port 18543 --candidate-sha
+"$SHA" --provider codex --expect-surface cli --provider-path "$BIN_DIR"
+--codex-home "$CODEX_HOME"` to `normal-smoke`; the default lifetime is 300
+seconds and `--lifetime` is checked from the start and throughout pinned
+requests. The harness does not initiate the prompt request after expiry.
+Setup, process cleanup, and handling of a request already sent can extend
+beyond that budget. Provider account paths and configuration are
+operator-trusted: agents are not filesystem-sandboxed, and their own
+configuration and provider services may have side effects.
+
+Optionally pass `--model opencode/big-pickle` (or another explicit model ID) to
+select a model only for the synthetic scratch chat; it does not change provider
+defaults. The harness checks the signed configured model before and after the
+turn and rejects a mismatched effective model when the signed transcript reports
+one. Missing effective-model metadata is not proof of which model ran, and a
+reported value may reflect the engine's configured-model fallback. Fixed
+diagnostics can distinguish reported authentication or credit/quota failures
+from missing operation evidence; those classifications are hints, not account
+attestations, and never print provider error text.
+
+The harness signs in via pinned loopback HTTPS, creates a fresh synthetic chat,
+records its empty before-state, and submits exactly one synthetic turn asking
+for `context_get`. It requires exactly one successful receipt for that chat and
+surface, no other managed dispatches during the case, and a signed transcript
+whose single successful assistant answer matches the chat and provider, with
+matching successful persisted state and session. MCP expectation also refuses
+any CLI dispatch. Missing, ambiguous, changed, timed-out or failed evidence
+blocks the run. The successful result is **only this isolated smoke**, not a
+general operation-to-wire attribution or full managed-MCP acceptance. The
+normal packaged default may not offer MCP; selecting MCP does not enable it.
+
+Scratch logs and setup files remain private and should
+be removed by the operator when no longer needed. Abrupt supervisor death
+cannot guarantee cleanup. No signer identity or Developer ID attestation is
+claimed by the reported seal tier.
+
 `scripts/managed-mcp-acceptance.py` supervises a packaged candidate and
 summarizes observations; it is **not** an automated provider acceptance run.
 Use a package with `bin/ciao`, `bin/python3.12`, and `provenance.json` whose
