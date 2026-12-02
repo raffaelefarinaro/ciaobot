@@ -2276,11 +2276,7 @@ def _resolve_pin_path(config, raw_path: str, *, agent_root: Path | None = None) 
     resolved = _resolve_workspace_path(roots, raw_path, allow_fuzzy=False)
     if isinstance(resolved, Response):
         return resolved
-    if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
-        # The panel renders the text viewer, so a pin has to name a file that
-        # viewer can serve: same rule, same 415 as `/api/workspace/file`. This
-        # reuses the existing viewer permissions rather than inventing a
-        # sandbox or wider access for pins.
+    if resolved.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
     return resolved
 
@@ -3849,7 +3845,7 @@ async def workspace_file_path(request: Request) -> Response:
     result = _resolve_workspace_path(_allowed_roots(config), raw, allow_fuzzy=False)
     if isinstance(result, Response):
         return result
-    if result.suffix.lower() not in _WORKSPACE_FILE_EXTS:
+    if result.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
     return JSONResponse({"path": result.as_posix()}, headers={"Cache-Control": "no-store"})
 
@@ -5298,11 +5294,15 @@ def _entity_types_body(
 # the text and image viewers stay strictly typed. Same (unrestricted) path
 # contract as ``workspace_file``/``workspace_image``: any allowlisted-extension
 # file on disk is served, relative paths anchoring to the workspace. The browser
-# decides whether to render inline (PDF) or save (everything else) based on
-# the inferred MIME type. Saved-page archives are forced to download so their
+# decides whether to render inline or save based on the inferred MIME type.
+# Saved-page archives are forced to download so their
 # packaged HTML cannot execute under the PWA origin, and so is every document
 # format kept only as the original of a chat attachment's Markdown copy.
-_WORKSPACE_INLINE_BINARY_EXTS = frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"})
+_WORKSPACE_VIDEO_EXTS = frozenset({".mp4"})
+_WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_VIDEO_EXTS
+_WORKSPACE_INLINE_BINARY_EXTS = (
+    frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"}) | _WORKSPACE_VIDEO_EXTS
+)
 _WORKSPACE_BINARY_EXTS = (
     _WORKSPACE_INLINE_BINARY_EXTS | {".mht", ".mhtml"} | (ANYDOC_EXTENSIONS - {".csv"})
 )
@@ -5406,6 +5406,7 @@ async def workspace_binary(request: Request) -> Response:
         if media_type is None:
             _FALLBACK_MIMES = {
                 ".pdf": "application/pdf",
+                ".mp4": "video/mp4",
                 ".zip": "application/zip",
                 ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -5413,18 +5414,17 @@ async def workspace_binary(request: Request) -> Response:
             }
             media_type = _FALLBACK_MIMES.get(resolved.suffix.lower(), "application/octet-stream")
 
-    # `inline` lets PDFs preview in a tab; everything else is an explicit
-    # download. Custom frame headers let supported previews embed inside the
-    # PWA's same-origin file viewer iframe.
+    # Custom frame headers let supported previews embed inside the PWA.
     disposition = "inline" if source_ext in _WORKSPACE_INLINE_BINARY_EXTS else "attachment"
     headers = {
-        "Content-Disposition": f'{disposition}; filename="{filename}"',
         "X-Frame-Options": "SAMEORIGIN",
         "Content-Security-Policy": _EMBEDDED_PREVIEW_CSP,
     }
     return FileResponse(
         resolved,
         media_type=media_type,
+        filename=filename,
+        content_disposition_type=disposition,
         headers=headers,
     )
 

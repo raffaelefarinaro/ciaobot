@@ -14,6 +14,7 @@ the prose files confined to that workspace and runs this off the event loop.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -230,6 +231,7 @@ def create_note(
     body: str,
     path: str,
     today: date,
+    before_write: Callable[[], None] | None = None,
 ) -> CreatedNote:
     """Write one new note and return where it landed."""
     entry = resolve_type(load_entity_types(registry_root), note_type)
@@ -243,6 +245,8 @@ def create_note(
     target, rel = plan_destination(notes_root, folder, title)
     stamp = today.isoformat()
     text = render_note(entry.id, title.strip(), description, clean_tags, body, today=stamp)
+    if before_write is not None:
+        before_write()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8", newline="") as handle:

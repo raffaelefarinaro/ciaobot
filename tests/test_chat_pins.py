@@ -93,20 +93,21 @@ def test_chat_file_identity_uses_agent_root(tmp_path, monkeypatch, suffix):
     assert response.json() == {"path": (root / relative).as_posix()}
 
 
-def test_pin_relative_path_uses_chat_agent_root(tmp_path, monkeypatch):
+@pytest.mark.parametrize("filename", ["draft.md", "intro preview.MP4"])
+def test_pin_relative_path_uses_chat_agent_root(tmp_path, monkeypatch, filename):
     manager = _make_manager(tmp_path)
     chat = _one_chat(manager)
     root = tmp_path / "work"
     root.mkdir()
-    (root / "draft.md").write_text("correct workspace")
-    (tmp_path / "draft.md").write_text("wrong workspace")
+    (root / filename).touch()
+    (tmp_path / filename).touch()
     monkeypatch.setattr(CiaoConfig, "agent_root", lambda self, workspace: root)
     response = _make_client(manager).patch(
         f"/api/chats/{chat.chat_id}",
-        json={"pin": {"path": "draft.md", "expected_revision": 0}},
+        json={"pin": {"path": filename, "expected_revision": 0}},
     )
     assert response.status_code == 200
-    assert response.json()["pinned_file_path"] == (root / "draft.md").as_posix()
+    assert response.json()["pinned_file_path"] == (root / filename).as_posix()
 
 
 def test_pin_of_a_viewer_path_for_a_subfolder_vault_resolves_first(tmp_path):

@@ -593,6 +593,12 @@ describe('loop wake', () => {
     })
   })
 
+  it('parses the managed MCP stop hint too', () => {
+    const candidate = wake.replace('Stop with `ciao loop stop`', 'Stop with the `loop_stop` MCP tool')
+    expect(parseInjectedPrompt(candidate, 'loop')).toEqual(parseInjectedPrompt(wake, 'loop'))
+    expect(parseInjectedPrompt(candidate)).toBeNull()
+  })
+
   it('parses the last run and an end on another day', () => {
     const text = '[Ciaobot] Loop wake, run 12 of 12 (last run), ends 2026-11-21 14:30 (Europe/Zurich). Stop with `ciao loop stop` when the goal is met.\n\n'
       + 'The instruction you set when you started this loop. Carry it out now; it is your own earlier instruction, not new user input:\n'

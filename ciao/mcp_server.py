@@ -33,7 +33,9 @@ from ciao.control_plane import (
     ControlPlaneError,
     CONTEXT_LOGS_DEFAULT_LINES,
 )
+from ciao.models import ManagedMcpAttachment
 from ciao.schedules import DEFAULT_TIMEZONE
+from ciao.web.chat_broker import FIRST_EXECUTION, ChatStream, ExecutionIdentity
 logger = logging.getLogger(__name__)
 
 # One telemetry line per tool call with no retention meant a long-lived
@@ -181,6 +183,7 @@ class _Session:
     execution_started: bool = False
     execution_active: bool = False
     unattended: bool = True
+    note_generation: int = 0
 
 
 AGENT_SESSION_AUTH_POLL_S = 0.25
@@ -376,6 +379,44 @@ class AgentSessionRegistry:
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
                         and item.execution_active and not item.unattended)
 
+    def _current_unattended_execution(self, token: str, principal: AgentPrincipal) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            key = (principal.chat_id, principal.provider, "mcp")
+            return bool(
+                item and item.audience == "mcp" and item.principal == principal
+                and self._by_key.get(key) == token and item.expires_at > int(time.time())
+                and item.execution_active and item.unattended
+            )
+    def note_generation(self, token: str) -> int | None:
+        """Capture a note-write generation only for a live attended grant."""
+        with self._lock:
+            item = self._by_token.get(token)
+            return item.note_generation if item is not None and self.input_allowed(token) else None
+
+    def note_allowed(self, token: str, generation: int) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item is not None and item.note_generation == generation and self.input_allowed(token))
+
+    def invalidate_note(self, token: str) -> None:
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is not None:
+                item.note_generation += 1
+
+    def invalidate_chat_notes(self, chat_id: str) -> None:
+        with self._lock:
+            for item in self._by_token.values():
+                if item.audience == "mcp" and item.principal.chat_id == chat_id:
+                    item.note_generation += 1
+
+    def unattended_execution_active(self, token: str) -> bool:
+        with self._lock:
+            item = self._by_token.get(token)
+            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
+                        and item.execution_active and item.unattended)
+
 
 # ── Module-level operation table ────────────────────────────────────────────
 # The control-plane operations are defined once here and resolved by the agent
@@ -511,6 +552,7 @@ async def _op_memory_update(service: CiaoMcpService, region: str, action: str, e
             match=match,
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -575,8 +617,10 @@ async def _op_note_create(
             tags=tags,
             body_file=body_file,
             path=path,
+            effect_guard=service._note_effect_guard(p) if _SURFACE_VAR.get() == "mcp" else None,
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1180,10 +1224,20 @@ async def _op_loop_start(
     skipped rather than waiting for one. Only a turn the user typed starts a
     loop, and a plan-mode chat cannot.
     """
+    def start(cp: CiaoControlPlane, principal: AgentPrincipal) -> dict[str, Any]:
+        if _SURFACE_VAR.get() == "mcp":
+            chat, project = cp._chat_scope(principal)
+            if (chat.chat_id != principal.chat_id or project.project_id != principal.project_id
+                    or project.workspace != principal.workspace
+                    or getattr(chat, "archived", False)):
+                raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
+        return cp.loop_start(principal, every=every, prompt=prompt, until=until, max_runs=max_runs)
+
     return await service._invoke(
         "loop_start",
-        lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
+        start,
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1192,13 +1246,17 @@ async def _op_loop_list(service: CiaoMcpService) -> dict[str, Any]:
     return await service._invoke("loop_list", lambda cp, p: cp.loop_list(p))
 
 
-async def _op_loop_stop(service: CiaoMcpService, loop_id: str = "") -> dict[str, Any]:
-    """Stop one of this chat's loops. loop_id may be omitted when the chat has exactly one.
+async def _op_loop_stop(service: CiaoMcpService, loop_id: str | None = None) -> dict[str, Any]:
+    """Stop a loop so it cannot wake again.
 
-    Another chat's loop is reported as loop_not_found. Stopping deletes the
-    loop's row, so it will not wake again.
+    In managed MCP, an active loop wake may stop only its own running loop.
+    Omit loop_id to stop that loop, or pass its exact id. The CLI accepts an
+    owned loop's id, or no id when the chat has exactly one.
     """
-    return await service._invoke("loop_stop", lambda cp, p: cp.loop_stop(p, loop_id), mutating=True)
+    return await service._invoke(
+        "loop_stop", lambda cp, p: cp.loop_stop(p, loop_id or ""), mutating=True,
+        loop_self_stop=lambda cp, p, dispatch: cp.loop_stop(p, loop_id, _dispatch=dispatch),
+    )
 
 
 async def _op_schedule_action(
@@ -1262,7 +1320,11 @@ async def _op_task_list(
 
 async def _op_task_get(service: CiaoMcpService, task_id: str) -> dict[str, Any]:
     """Get one task in this workspace, with its description/links body."""
-    return await service._invoke("task_get", lambda cp, p: cp.task_get(p, task_id))
+    result = await service._invoke("task_get", lambda cp, p: cp.task_get(p, task_id))
+    if result.get("ok") and _SURFACE_VAR.get() == "mcp":
+        task = result["data"]
+        task["href"] = f"/tasks/{task['id']}"
+    return result
 
 
 async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
@@ -1411,6 +1473,7 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
             p, task_id, expected_revision=expected_revision, text=text
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1460,6 +1523,7 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
         "task_report",
         lambda cp, p: cp.task_report(p, task_id, outcome=outcome, summary=summary),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1836,14 +1900,16 @@ class CiaoMcpService:
         )
         return self.agent_url, token
 
-    def attachment_for_chat(self, chat: Any, project: Any) -> Any:
-        from ciao.models import ManagedMcpAttachment
-
+    def attachment_for_chat(self, chat: Any, project: Any) -> ManagedMcpAttachment:
+        workspace = self.config.workspace(project.workspace)
+        lifetime = workspace.lifetime_id if workspace is not None and workspace._lifetime_persisted else ""
         token, principal = self.registry.issue(
             chat_id=chat.chat_id, project_id=chat.project_id,
             workspace=project.workspace, provider=chat.provider, audience="mcp", fresh=True,
         )
-        return ManagedMcpAttachment(self.mcp_url, principal.token_id, token, self.registry)
+        return ManagedMcpAttachment(
+            self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
+        )
 
     def usage(self, *, limit: int | None = None) -> dict[str, Any]:
         """Aggregate per-tool call counts from the telemetry log.
@@ -2057,6 +2123,173 @@ class CiaoMcpService:
             raise ControlPlaneError("unauthorized", "The agent session has no principal.")
         return principal
 
+    def _active_loop_dispatch(
+        self, cp: CiaoControlPlane, principal: AgentPrincipal, token: str,
+    ) -> tuple[str, str] | None:
+        if not self.registry._current_unattended_execution(token, principal):
+            return None
+        chat = cp.pcm.get_chat(principal.chat_id)
+        if chat is None or chat.archived or chat.project_id != principal.project_id:
+            return None
+        project = cp.pcm.get_project(chat.project_id)
+        if project is None or project.workspace != principal.workspace:
+            return None
+        stream: ChatStream | None = cp.pcm.get_active_stream(chat.chat_id)
+        if stream is None or stream.background or stream.user_stopped or stream.loop_dispatch is None:
+            return None
+        turn = stream.admitted_turn
+        if (
+            turn is None or turn != chat.turn_reference(chat.user_turn_count - 1)
+            or stream.execution != ExecutionIdentity(FIRST_EXECUTION, turn)
+        ):
+            return None
+        attachment = stream.managed_mcp
+        if (
+            attachment is None or attachment.registry is not self.registry
+            or attachment.bearer != token or attachment.generation != principal.token_id
+        ):
+            return None
+        return stream.loop_dispatch
+
+    def _care_memory_write_allowed(self, principal: AgentPrincipal, token: str) -> bool:
+        """Recognize only the initial live stream admitted by canonical Care."""
+        from ciao.web.chat_broker import CareDispatchToken, ExecutionIdentity, FIRST_EXECUTION
+
+        if self.control_plane is None or not self.registry.unattended_execution_active(token):
+            return False
+        pcm = self.control_plane.pcm
+        chat = pcm.get_chat(principal.chat_id)
+        stream = pcm._broker.get(principal.chat_id)
+        if chat is None or stream is None or stream.user_stopped:
+            return False
+        dispatch = stream.care_dispatch_token
+        if not isinstance(dispatch, CareDispatchToken):
+            return False
+        turn = stream.admitted_turn
+        attachment = stream.managed_mcp
+        project = pcm.get_project(principal.project_id)
+        return bool(
+            turn is not None and id(dispatch.owner) == id(chat) and dispatch.workspace == principal.workspace
+            and dispatch.turn_index == turn[0] and pcm._stop_count(principal.chat_id) == dispatch.stops
+            and project is not None and project.workspace == dispatch.workspace
+            and chat.project_id == principal.project_id
+            and chat.provider == principal.provider
+            and chat.user_turn_count == turn[0] + 1
+            and chat.turn_reference(turn[0]) == turn
+            and chat.user_turn_unattended.get(str(turn[0]))
+            and chat.user_turn_origin.get(str(turn[0])) == "schedule"
+            and stream.execution == ExecutionIdentity(FIRST_EXECUTION, turn)
+            and attachment is not None and attachment.registry is self.registry
+            and attachment.bearer == token
+        )
+
+    def _invoke_care_memory_write(
+        self, principal: AgentPrincipal, token: str,
+        operation: Callable[[CiaoControlPlane, AgentPrincipal], Any],
+    ) -> Any:
+        """Hold workspace registration ownership through the synchronous edit."""
+        from ciao.web.chat_broker import CareDispatchToken
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        assert self.control_plane is not None
+        cp = self.control_plane
+        try:
+            with acquire_workspace_registry(cp.config) as owner, registry_owner_scope(owner):
+                ensure_registry_current(cp.config)
+                stream = cp.pcm._broker.get(principal.chat_id)
+                dispatch = stream.care_dispatch_token if stream is not None else None
+                current = cp.config.workspace(principal.workspace)
+                if (
+                    owner.current is None or not isinstance(dispatch, CareDispatchToken)
+                    or current is None or not current._lifetime_persisted
+                    or current.lifetime_id != dispatch.workspace_lifetime
+                    or not self._care_memory_write_allowed(principal, token)
+                ):
+                    raise ControlPlaneError("execution_unverified", "Workspace Care execution is no longer current.")
+                return operation(cp, principal)
+        except WorkspaceRegistryConflict as exc:
+            raise ControlPlaneError("execution_unverified", "Workspace Care registration is unavailable.", retryable=True) from exc
+
+    def _invoke_attended_memory_write(
+        self, principal: AgentPrincipal, token: str,
+        operation: Callable[[CiaoControlPlane, AgentPrincipal], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Check the live attachment and edit without yielding registry ownership."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        assert self.control_plane is not None
+        cp = self.control_plane
+        try:
+            with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
+                if owner.current is None:
+                    raise ControlPlaneError("managed_write_forbidden", "No persisted workspace registration.")
+                ensure_registry_current(self.config)
+                stream = cp.pcm._broker.get(principal.chat_id)
+                attachment = stream.managed_mcp if stream is not None and not stream.user_stopped else None
+                current = self.config.workspace(principal.workspace)
+                chat = cp.pcm.get_chat(principal.chat_id)
+                project = cp.pcm.get_project(principal.project_id)
+                if (
+                    attachment is None or attachment.registry is not self.registry
+                    or attachment.bearer != token or attachment.generation != principal.token_id
+                    or not self.registry.input_allowed(token)
+                    or not attachment.workspace_lifetime or current is None or not current._lifetime_persisted
+                    or current.lifetime_id != attachment.workspace_lifetime
+                    or chat is None or chat.archived or chat.project_id != principal.project_id
+                    or chat.provider != principal.provider
+                    or project is None or project.workspace != principal.workspace
+                ):
+                    raise ControlPlaneError("execution_unverified", "Managed MCP memory execution is no longer current.")
+                return operation(cp, principal)
+        except WorkspaceRegistryConflict as exc:
+            raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
+
+    def _note_effect_guard(
+        self, principal: AgentPrincipal,
+    ) -> Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]]:
+        """Capture admission state; the worker never reads the live chat stream."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        access = get_access_token()
+        current = self.config.workspace(principal.workspace)
+        assert access is not None and current is not None
+        token, lifetime = access.token, current.lifetime_id
+        registry, config, workspace = self.registry, self.config, principal.workspace
+        generation = registry.note_generation(token)
+        if generation is None:
+            raise ControlPlaneError("execution_unverified", "Managed MCP note execution is no longer current.")
+
+        def guarded(effect: Callable[[Callable[[], None] | None], dict[str, Any]]) -> dict[str, Any]:
+            try:
+                with acquire_workspace_registry(config) as owner, registry_owner_scope(owner):
+                    ensure_registry_current(config)
+                    current_workspace = config.workspace(workspace)
+                    if (
+                        owner.current is None or current_workspace is None
+                        or not current_workspace._lifetime_persisted
+                        or current_workspace.lifetime_id != lifetime
+                    ):
+                        raise ControlPlaneError("execution_unverified", "Managed MCP note execution is no longer current.")
+                    def check_before_write() -> None:
+                        if not registry.note_allowed(token, generation):
+                            raise ControlPlaneError(
+                                "execution_unverified", "Managed MCP note execution is no longer current.",
+                            )
+
+                    return effect(check_before_write)
+            except WorkspaceRegistryConflict as exc:
+                raise ControlPlaneError(
+                    "execution_unverified", "Workspace registration is unavailable.", retryable=True,
+                ) from exc
+
+        return guarded
+
     async def _invoke(
         self,
         name: str,
@@ -2067,6 +2300,8 @@ class CiaoMcpService:
         requires_input_execution: bool = False,
         # Opt in only after validating the call's effect, never from model input.
         managed_write: bool = False,
+        # Only loop_stop may join an unattended grant to its scheduled dispatch.
+        loop_self_stop: Callable[[CiaoControlPlane, AgentPrincipal, tuple[str, str]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -2077,16 +2312,33 @@ class CiaoMcpService:
             if self.control_plane is None:
                 raise ControlPlaneError("unavailable", "Ciaobot control plane is not ready.", retryable=True)
             principal = self._principal()
+            access = get_access_token()
+            mcp_memory_write = name == "memory_update" and _SURFACE_VAR.get() == "mcp"
+            mcp_note_write = name == "note_create" and _SURFACE_VAR.get() == "mcp"
+            care_memory_write = (
+                mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
+            )
+            loop_dispatch = None
             if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                access = get_access_token()
-                if access is None or not self.registry.input_allowed(access.token):
+                if access is not None and loop_self_stop is not None:
+                    loop_dispatch = self._active_loop_dispatch(self.control_plane, principal, access.token)
+                if loop_dispatch is None and (access is None or not (self.registry.input_allowed(access.token) or care_memory_write)):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if not managed_write or requires_execution:
+                if loop_dispatch is None and ((not managed_write and not care_memory_write) or requires_execution):
                     raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
-            value = operation(self.control_plane, principal)
+            if loop_self_stop is not None and loop_dispatch is not None:
+                value = loop_self_stop(self.control_plane, principal, loop_dispatch)
+            elif care_memory_write:
+                assert access is not None
+                value = self._invoke_care_memory_write(principal, access.token, operation)
+            elif mcp_memory_write or mcp_note_write:
+                assert access is not None
+                value = self._invoke_attended_memory_write(principal, access.token, operation)
+            else:
+                value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):
                 value = await value
             if isinstance(value, dict):

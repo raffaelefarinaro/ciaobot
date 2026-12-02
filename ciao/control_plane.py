@@ -94,6 +94,7 @@ from ciao.task_attempts import (
     build_prompt,
     build_resume_prompt,
     task_delegation_helper,
+    _workspace_lock as _attempt_workspace_lock,
 )
 from ciao.task_board import Actor, TaskBoardError, TaskBoardStore, TaskDocument
 from ciao.task_decisions import append_decision, clean_reason
@@ -1280,6 +1281,7 @@ class CiaoControlPlane:
         tags: list[str] | None = None,
         body_file: str = "",
         path: str = "",
+        effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create one vault note with canonical frontmatter in this workspace's vault.
 
@@ -1319,7 +1321,7 @@ class CiaoControlPlane:
                 )
         today = date.today()
 
-        def _run() -> dict[str, Any]:
+        def _run(before_write: Callable[[], None] | None) -> dict[str, Any]:
             try:
                 created = nc.create_note(
                     notes_root,
@@ -1331,6 +1333,7 @@ class CiaoControlPlane:
                     body=body,
                     path=path,
                     today=today,
+                    before_write=before_write,
                 )
             except nc.NoteCreateError as exc:
                 raise ControlPlaneError(exc.code, str(exc)) from exc
@@ -1338,8 +1341,11 @@ class CiaoControlPlane:
                 raise ControlPlaneError("note_path_invalid", str(exc)) from exc
             return created.as_dict()
 
+        def _effect() -> dict[str, Any]:
+            return effect_guard(_run) if effect_guard is not None else _run(None)
+
         reported: dict[str, Any] = await run_read(
-            f"note-create:{notes_root}:{title}", _run, coalesce=False
+            f"note-create:{notes_root}:{title}", _effect, coalesce=False
         )
         return _ok(reported)
 
@@ -2663,48 +2669,50 @@ class CiaoControlPlane:
                 "the task changed since this note was planned; nothing was written",
                 retryable=True,
             )
-        live = self._attempt_live(workspace, clean)
-        attempt_id = ""
-        linked_chat = ""
-        if actor == "agent":
-            # Same gate as `task report`: an agent note is that agent's word about
-            # its own work, so only the chat holding a live attempt may write one.
-            # A chat linked to the task with `task link-chat` may also write one,
-            # stamped with that chat and no attempt (#1334).
-            holds_live = live is not None and live.chat_id == chat_id
-            linked = bool(chat_id) and chat_id in document.record.linked_chats
-            if live is not None and holds_live:
-                attempt_id = live.attempt_id
-                linked_chat = live.chat_id
-            elif linked:
-                linked_chat = chat_id
-            else:
-                raise ControlPlaneError(
-                    "task_report_not_holder",
-                    "only the chat working on this task, or a chat linked to it with "
-                    "`task link-chat`, can add a progress note to it.",
+        try:
+            # Attempt settlement takes this same lock. Acquire it before the
+            # board's write lock, and never call a locking attempt mutation here.
+            with _attempt_workspace_lock(workspace, Path(self.config.state_path).parent):
+                live = self._attempt_live(workspace, clean)
+                attempt_id = ""
+                linked_chat = ""
+                if actor == "agent":
+                    holds_live = live is not None and live.chat_id == chat_id
+                    linked = bool(chat_id) and chat_id in document.record.linked_chats
+                    if live is not None and holds_live:
+                        attempt_id = live.attempt_id
+                        linked_chat = live.chat_id
+                    elif linked:
+                        linked_chat = chat_id
+                    else:
+                        raise ControlPlaneError(
+                            "task_report_not_holder",
+                            "only the chat working on this task, or a chat linked to it with "
+                            "`task link-chat`, can add a progress note to it.",
+                        )
+                if send and (live is None or not live.is_live):
+                    raise ControlPlaneError(
+                        "invalid_action",
+                        "there is no live attempt to send this progress note to.",
+                    )
+                written = self._task_call(
+                    workspace,
+                    lambda store: store.add_update(
+                        clean,
+                        expected_revision=document.revision,
+                        actor=actor,
+                        text=text.strip(),
+                        attempt_id=attempt_id,
+                        chat_id=linked_chat,
+                    ),
                 )
-        if send and (live is None or not live.is_live):
-            raise ControlPlaneError(
-                "invalid_action",
-                "there is no live attempt to send this progress note to.",
-            )
-        written = self._task_call(
-            workspace,
-            lambda store: store.add_update(
-                clean,
-                expected_revision=document.revision,
-                actor=actor,
-                text=text.strip(),
-                attempt_id=attempt_id,
-                chat_id=linked_chat,
-            ),
-        )
-        if live is not None and live.task_revision == document.revision:
-            live = self._attempt_call(
-                workspace,
-                lambda store: store.bind_revision(live.attempt_id, written.revision),
-            )
+                if live is not None and live.task_revision == document.revision:
+                    live = self._attempt_call(
+                        workspace,
+                        lambda store: store._bind_revision_locked(live.attempt_id, written.revision),
+                    )
+        except TaskAttemptError as exc:
+            raise _attempt_error(exc) from exc
         sent = False
         if send and live is not None:
             message = "Progress note on this task:\n\n" + text.strip()
@@ -3516,6 +3524,7 @@ class CiaoControlPlane:
             previous_attempts=self._previous_attempts(workspace, record.id),
             instructions=note,
             task_rules=rules,
+            managed_mcp=getattr(self.pcm, "_managed_mcp_candidate", False),
         )
         attempt_id = uuid.uuid4().hex
         # Two revisions are in play from here, and they are not the same one. The
@@ -4517,6 +4526,7 @@ class CiaoControlPlane:
             task_id=document.record.id,
             detail=attempt.detail,
             updates=pending,
+            managed_mcp=getattr(self.pcm, "_managed_mcp_candidate", False),
         )
         running = self._attempt_call(
             workspace, lambda store: store.reopen(attempt.attempt_id)
@@ -5907,27 +5917,60 @@ class CiaoControlPlane:
     def loop_list(self, principal: AgentPrincipal) -> dict[str, Any]:
         return _ok([self._loop_payload(entry) for entry in self._own_loops(principal)])
 
-    def loop_stop(self, principal: AgentPrincipal, loop_id: str = "") -> dict[str, Any]:
+    def loop_stop(
+        self, principal: AgentPrincipal, loop_id: str | None = None, *, _dispatch: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Stop one of this chat's loops. Its row is deleted, as an ended loop's is."""
-        own = self._own_loops(principal)
         wanted = (loop_id or "").strip()
-        if not wanted:
-            if not own:
-                raise ControlPlaneError("loop_not_found", "This chat has no loops.")
-            if len(own) > 1:
-                ids = ", ".join(loop.schedule_id for loop in own)
-                raise ControlPlaneError(
-                    "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
-                )
-            wanted = own[0].schedule_id
-        if not any(loop.schedule_id == wanted for loop in own):
-            raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
+        schedule_access = self._schedule_access_check(principal, removing=True)
+        authorize = schedule_access
+        revision = None
+        if _dispatch is not None:
+            schedule_id, dispatch_id = _dispatch
+            if loop_id is not None and loop_id != schedule_id:
+                raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+            wanted = schedule_id
+
+            def authorize_dispatch(entry: ScheduleEntry) -> None:
+                if (
+                    entry.schedule_id != schedule_id
+                    or entry.owner_chat_id != principal.chat_id
+                    or entry.web_chat_id != principal.chat_id
+                    or not is_interval(entry)
+                    or entry.last_dispatch_id != dispatch_id
+                    or entry.last_status != "running"
+                ):
+                    raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+                schedule_access(entry)
+
+            with self._schedule_store_errors(wanted):
+                current = self.schedules.get_with_revision(wanted)
+                if current is None:
+                    raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
+                entry, revision = current
+                authorize_dispatch(entry)
+            authorize = authorize_dispatch
+        else:
+            own = self._own_loops(principal)
+            if not wanted:
+                if not own:
+                    raise ControlPlaneError("loop_not_found", "This chat has no loops.")
+                if len(own) > 1:
+                    ids = ", ".join(loop.schedule_id for loop in own)
+                    raise ControlPlaneError(
+                        "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
+                    )
+                wanted = own[0].schedule_id
+            if not any(loop.schedule_id == wanted for loop in own):
+                raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
         with self._schedule_store_errors(wanted):
             deleted = self.schedules.delete(
                 wanted,
-                authorize=self._schedule_access_check(principal, removing=True),
-                expected_revision=None,
+                authorize=authorize,
+                expected_revision=revision,
             )
+        if _dispatch is not None and not deleted:
+            raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
         publish_automations_changed(self.pcm)
         return _ok({"stopped": deleted, "id": wanted})
 
