@@ -6,6 +6,8 @@ Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look
 
 For Managed MCP Care, use the active steps' transport instructions in place of the managed CLI examples in this guide and Writing documents and regions. The active checklist determines what you may do; the general examples do not add operations to the run.
 
+For attended managed MCP turns, use the discoverable `vault_search`, `note_related`, `note_create`, `memory_status` and `memory_update` tools instead of managed CLI examples below. Follow their scoped authorization and report refusals without CLI fallback. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
+
 Write only under the `vault=<path>` root in `<ciao-context>`. Existing notes may have been misfiled by an older curator; their location never overrides the configured vault.
 
 Read-only recall is handled inline by the system prompt (`ciao vault search`, answer from vault evidence only). This skill covers writes and curation. The daily Workspace care schedule owns its unattended rules and decides what is due; follow that prompt for the run. Perform mutating vault passes sequentially.
