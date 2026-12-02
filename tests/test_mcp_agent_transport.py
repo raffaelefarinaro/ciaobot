@@ -5,6 +5,9 @@ import httpx
 import json
 import asyncio
 import logging
+import threading
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -18,6 +21,259 @@ from mcp import types
 from ciao.web.app import create_app
 from tests.test_mcp_server import _service
 from tests.test_agent_surface import _task_service
+from tests.test_task_delegation import (
+    _world, _create, _delegate, _attempt_store, _end_turns, _tasks_dir,
+    _register_agent_chat, _principal,
+)
+
+
+@pytest.mark.asyncio
+async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Report through MCP")
+    delegated = _delegate(plane, task)
+    service, _ = _service(tmp_path)
+    service.control_plane = plane
+    dispatcher = AgentDispatcher(service)
+
+    async def call(chat, workspace="personal", unattended=False, op="task_report", arguments=None):
+        token, _ = service.registry.issue(
+            chat_id=chat, project_id="project-home", workspace=workspace,
+            provider="claude", audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=unattended)
+        return await dispatcher.dispatch(token, op, arguments or {
+            "task_id": task["id"], "outcome": "done", "summary": "## Result\nFinished.",
+        }, surface="mcp")
+
+    status, denied = await call("another-chat")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], workspace="work")
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(delegated["chat_id"], unattended=True)
+    assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    pcm.chats[delegated["chat_id"]].mode = "plan"
+    status, denied = await call(delegated["chat_id"])
+    assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
+    pcm.chats[delegated["chat_id"]].mode = "auto"
+    status, denied = await call(delegated["chat_id"], op="task_delegate", arguments={
+        "task_id": task["id"], "expected_revision": task["revision"],
+    })
+    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
+    status, result = await call(delegated["chat_id"])
+    assert status == 200 and result["ok"]
+    attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
+    assert (attempt.outcome, attempt.summary) == ("done", "## Result\nFinished.")
+    await _end_turns(pcm)
+    assert _attempt_store(plane).get(delegated["attempt"]["attempt_id"]).state == "ready_for_review"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["stopped", "failed"])
+async def test_progress_write_serializes_with_attempt_settlement(tmp_path, monkeypatch, state) -> None:
+    from ciao.task_board import TaskBoardStore
+    from dataclasses import replace
+
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Concurrent progress")
+    delegated = _delegate(plane, task)
+    attempt_id = delegated["attempt"]["attempt_id"]
+    revision = plane.workspace_task_get("personal", task["id"])["revision"]
+    principal = replace(_principal(), chat_id=delegated["chat_id"])
+    authorized = threading.Event()
+    settling = threading.Event()
+    settled = threading.Event()
+    observed = []
+    live_read = plane._attempt_live
+    original_write = TaskBoardStore.add_update
+
+    def pause_after_read(workspace, task_id):
+        live = live_read(workspace, task_id)
+        authorized.set()
+        assert settling.wait(2)
+        settled.wait(0.3)
+        return live
+
+    def observe_write(store, *args, **kwargs):
+        observed.append(_attempt_store(plane).get(attempt_id).state)
+        return original_write(store, *args, **kwargs)
+
+    monkeypatch.setattr(plane, "_attempt_live", pause_after_read)
+    monkeypatch.setattr(TaskBoardStore, "add_update", observe_write)
+
+    def settle():
+        assert authorized.wait(2)
+        settling.set()
+        try:
+            _attempt_store(plane).finish(attempt_id, state)
+        finally:
+            settled.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        settlement = pool.submit(settle)
+        write = pool.submit(
+            plane.task_add_update, principal, task["id"],
+            expected_revision=revision, text="Concurrent note",
+        )
+        assert write.result(timeout=5)["ok"]
+        settlement.result(timeout=5)
+    assert observed == ["running"]
+    assert _attempt_store(plane).get(attempt_id).state == state
+    monkeypatch.setattr(plane, "_attempt_live", live_read)
+    current = plane.workspace_task_get("personal", task["id"])
+    with pytest.raises(ControlPlaneError) as denied:
+        plane.task_add_update(principal, task["id"], expected_revision=current["revision"],
+                              text="After settlement")
+    assert denied.value.code == "task_report_not_holder"
+    linked = plane.workspace_task_link_chat(
+        "personal", task["id"], expected_revision=current["revision"],
+        chat_id=delegated["chat_id"],
+    )
+    result = plane.task_add_update(
+        principal, task["id"], expected_revision=linked["revision"], text="Linked note",
+    )
+    assert result["ok"]
+    await _end_turns(pcm)
+
+
+@pytest.mark.asyncio
+async def test_progress_revision_bound_before_attempt_reopens(tmp_path, monkeypatch) -> None:
+    from ciao import control_plane
+    from ciao.task_attempts import TaskAttemptStore
+    from ciao.task_board import TaskBoardStore
+    from dataclasses import replace
+
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Reopened progress")
+    delegated = _delegate(plane, task)
+    attempt_id = delegated["attempt"]["attempt_id"]
+    principal = replace(_principal(), chat_id=delegated["chat_id"])
+    revision = plane.workspace_task_get("personal", task["id"])["revision"]
+    board_written = threading.Event()
+    reopened = threading.Event()
+    actual_lock = control_plane._attempt_workspace_lock
+    add_update = TaskBoardStore.add_update
+    bind_revision = TaskAttemptStore.bind_revision
+    late_bind = []
+
+    def after_append(store, *args, **kwargs):
+        result = add_update(store, *args, **kwargs)
+        board_written.set()
+        return result
+
+    @contextlib.contextmanager
+    def wait_after_unlock(*args, **kwargs):
+        with actual_lock(*args, **kwargs):
+            yield
+        assert reopened.wait(3)
+
+    def observe_bind(store, *args, **kwargs):
+        if reopened.is_set():
+            late_bind.append(True)
+        return bind_revision(store, *args, **kwargs)
+
+    monkeypatch.setattr(TaskBoardStore, "add_update", after_append)
+    monkeypatch.setattr(control_plane, "_attempt_workspace_lock", wait_after_unlock)
+    monkeypatch.setattr(TaskAttemptStore, "bind_revision", observe_bind)
+
+    def settle_and_reopen():
+        assert board_written.wait(3)
+        store = _attempt_store(plane)
+        store.finish(attempt_id, "stopped")
+        store.reopen(attempt_id)
+        reopened.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        settlement = pool.submit(settle_and_reopen)
+        write = pool.submit(plane.task_add_update, principal, task["id"],
+                            expected_revision=revision, text="Progress")
+        result = write.result(timeout=6)
+        settlement.result(timeout=6)
+    assert result["ok"]
+    assert not late_bind
+    attempt = _attempt_store(plane).get(attempt_id)
+    assert attempt.state == "running"
+    assert attempt.task_revision == result["data"]["revision"]
+    await _end_turns(pcm)
+
+
+def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
+    from ciao.task_attempts import build_prompt, build_resume_prompt
+
+    args = dict(title="Task", status="todo", due="", project_id="", task_id="abc",
+                task_revision="rev", relative_path="task.md", body="Work")
+    for prompt in (build_prompt(**args, managed_mcp=True),
+                   build_resume_prompt(title="Task", state="stopped", task_id="abc",
+                                       managed_mcp=True)):
+        assert "task_report" in prompt
+        assert "Markdown" in prompt
+        assert "ciao task report" not in prompt
+        assert "ciao task add-update" not in prompt
+        assert "task_get" in prompt
+        assert "task_add_update" in prompt
+        assert "expected_revision" in prompt
+    assert "ciao task report" in build_prompt(**args)
+
+
+@pytest.mark.asyncio
+async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Progress through MCP")
+    delegated = _delegate(plane, task)
+    service, _ = _service(tmp_path)
+    service.control_plane = plane
+    dispatcher = AgentDispatcher(service)
+
+    async def call(chat, op, arguments, *, workspace="personal", unattended=False, active=True):
+        token, _ = service.registry.issue(chat_id=chat, project_id="project-home",
+                                          workspace=workspace, provider="claude",
+                                          audience="mcp", fresh=True)
+        assert service.registry.mark_discovered(token)
+        if active:
+            assert service.registry.begin_execution(token, unattended=unattended)
+        return await dispatcher.dispatch(token, op, arguments, surface="mcp")
+
+    chat = delegated["chat_id"]
+    status, result = await call(chat, "task_get", {"task_id": task["id"]})
+    assert status == 200
+    revision = result["data"]["revision"]
+    args = {"task_id": task["id"], "expected_revision": revision, "text": "## Milestone\nDone."}
+    for kwargs, code in (({"active": False}, "execution_unverified"),
+                         ({"unattended": True}, "execution_unverified")):
+        status, denied = await call(chat, "task_add_update", args, **kwargs)
+        assert status == 422 and denied["error"]["code"] == code
+    pcm.chats[chat].mode = "plan"
+    status, denied = await call(chat, "task_add_update", args)
+    assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
+    pcm.chats[chat].mode = "auto"
+    status, denied = await call("another-chat", "task_add_update", args)
+    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    status, denied = await call(chat, "task_add_update", args, workspace="work")
+    assert status == 422 and not denied["ok"]
+    status, result = await call(chat, "task_add_update", args)
+    assert status == 200 and result["ok"]
+    body = (_tasks_dir(plane) / f"{task['id']}.md").read_text()
+    assert "## Milestone" in body and "Done." in body
+    status, denied = await call(chat, "task_add_update", args)
+    assert status == 422 and denied["error"]["code"] == "task_revision_conflict"
+    _register_agent_chat(pcm)
+    linked_task = _create(plane, title="Linked chat progress")
+    linked = plane.workspace_task_link_chat(
+        "personal", linked_task["id"], expected_revision=linked_task["revision"],
+        chat_id="chat-agent",
+    )
+    moved = plane.workspace_task_update(
+        "personal", linked_task["id"], expected_revision=linked["revision"],
+        changes={"status": "in_progress"}, actor="user",
+    )
+    linked_args = {"task_id": linked_task["id"], "expected_revision": moved["revision"],
+                   "text": "Linked progress"}
+    status, result = await call("chat-agent", "task_add_update", linked_args)
+    assert status == 200 and result["ok"], result
+    body = (_tasks_dir(plane) / f"{linked_task['id']}.md").read_text()
+    assert "Linked progress" in body and "chat `chat-agent`" in body
+    await _end_turns(pcm)
 
 
 @pytest.mark.asyncio
@@ -127,7 +383,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                             assert "task_get" in item.description and "href" in item.description
                             assert "signed-in" in item.description
                             assert item.description != source.description
-                        else:
+                        elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
                     result = await session.call_tool("context_get", {})
@@ -166,6 +422,79 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_active_initial_care_execution_can_update_memory(tmp_path) -> None:
+    from ciao.web.chat_broker import CareDispatchToken, ChatStream, ExecutionIdentity, FIRST_EXECUTION
+    from tests.test_workspace_archive import _config
+
+    service, plane = _service(tmp_path)
+    config = _config(tmp_path)
+    config.persist_workspace_registry()
+    workspace = config.workspace("personal")
+    assert workspace is not None
+    plane.config = config
+    token, _ = service.registry.issue(
+        chat_id="chat", project_id="project", workspace="personal",
+        provider="provider", audience="mcp",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=True)
+    stream = ChatStream()
+    stream.admitted_turn = (0, "turn-id")
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
+    chat = SimpleNamespace(
+        project_id="project", provider="provider", user_turn_count=1,
+        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"},
+        turn_reference=lambda index: (index, "turn-id"),
+    )
+    stops = [0]
+    dispatch = CareDispatchToken("personal", workspace.lifetime_id, chat, 0, 0)
+    stream.care_dispatch_token = dispatch
+    plane.pcm = SimpleNamespace(
+        get_chat=lambda _: chat, get_project=lambda _: SimpleNamespace(workspace="personal"),
+        _broker=SimpleNamespace(get=lambda _: stream), _stop_count=lambda _: stops[0],
+    )
+    dispatcher = AgentDispatcher(service)
+
+    async def update():
+        return (await dispatcher.dispatch(token, "memory_update", {
+            "region": "memory", "action": "add", "entry": "care",
+        }, surface="mcp"))[1]
+
+    assert (await update())["ok"] is True
+    stream.managed_mcp.bearer = "wrong"
+    assert (await update())["ok"] is False
+    stream.managed_mcp.bearer = token
+    stream.care_dispatch_token = None
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    stream.care_dispatch_token = CareDispatchToken("other", workspace.lifetime_id, chat, 0, 0)
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    chat.user_turn_unattended.clear()
+    assert (await update())["ok"] is False
+    chat.user_turn_unattended["0"] = True
+    plane.mode = "plan"
+    assert (await update())["error"]["code"] == "plan_mode_read_only"
+    plane.mode = "auto"
+    stream.execution = ExecutionIdentity(2, stream.admitted_turn)
+    assert (await update())["ok"] is False
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    chat.user_turn_count = 2
+    assert (await update())["ok"] is False
+    chat.user_turn_count = 1
+    stream.user_stopped = True
+    assert (await update())["ok"] is False
+    stream.user_stopped = False
+    stops[0] += 1
+    assert (await update())["ok"] is False
+    stops[0] -= 1
+    service.registry.stop_execution(token)
+    assert (await update())["ok"] is False
+    assert len(plane.memory_updates) == 1
+
+
+@pytest.mark.asyncio
 async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> None:
     from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
 
@@ -192,6 +521,18 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
+                    descriptions = {item.name: item.description for item in tools.tools}
+                    schedule = descriptions["schedule"]
+                    action = descriptions["schedule_action"]
+                    assert schedule is not None and action is not None
+                    assert 'action="preview"' in schedule
+                    assert "schedule_draft" in schedule and "schedules_list" in schedule
+                    assert "signed-in browser" in schedule and "href" in schedule
+                    assert "create, update" in schedule and "not permitted" in schedule
+                    assert "schedules_list" in action and "href" in action
+                    assert "run, pause, resume, or delete" in action
+                    assert "signed-in browser" in action and "not permitted" in action
+                    assert 'call "preview"' in service.operation_table["schedule"].description
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
                     assert "command" not in tool.inputSchema["properties"]

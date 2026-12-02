@@ -80,6 +80,11 @@ def test_candidate_core_changes_restored_session_guidance(
     assert "ciao task list" not in prefix
     assert "only they mark a task done" in prefix
     assert "Never route around permission checks" in prefix
+    assert "schedule_draft" in prefix
+    assert "schedules_list" in prefix
+    assert "edit, run, pause, resume or delete" in prefix
+    assert "returned href" in prefix
+    assert "signed-in browser" in prefix
     assert manager._stable_context_prefix(chat).find("discoverable ciaobot MCP tools") >= 0
 
 

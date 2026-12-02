@@ -59,8 +59,14 @@ carried by the session.
   and a browser or DNS-rebound page can also be local. A browser session cookie
   and a CLI-audience grant confer no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
-  before SDK dispatch. Discovery and calls recheck the live grant. The SDK runs
-  stateless JSON responses in the app lifespan; unsupported methods at the exact
+  before SDK dispatch. Discovery and calls recheck the live grant.
+  Unattended MCP write exceptions are `loop_stop` for the exact scheduler-owned
+  loop dispatch and `memory_update` during the initial
+  canonical workspace-scoped system Care dispatch: the live bearer, execution,
+  admitted turn, persisted workspace lifetime and stop generation must still
+  match that dispatch. Registry ownership is held through the synchronous edit.
+  Follow-ups and other unattended runs do not inherit it.
+  The SDK uses stateless JSON responses in the app lifespan; unsupported methods at the exact
   endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
   There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
 - `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,

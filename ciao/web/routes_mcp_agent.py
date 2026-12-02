@@ -30,6 +30,18 @@ _MCP_DESCRIPTIONS = {
         "with scoped task_list and task_get, then share task_get's href to the "
         "signed-in task editor, where the user can choose the provider and model and delegate."
     ),
+    "schedule": (
+        'Use action="preview" to validate schedule fields and compute the next run without saving. '
+        "Direct create, update operations are not permitted through managed MCP. For a new schedule, "
+        "use schedule_draft and share its href in chat for the person to review and create in the "
+        "signed-in browser. For an existing schedule, use schedules_list and share its href for "
+        "the person to edit in the signed-in browser."
+    ),
+    "schedule_action": (
+        "Direct schedule actions are not permitted through managed MCP. To run, pause, resume, or delete "
+        "a schedule, use schedules_list to find it and share its href in chat for the person to "
+        "perform the action in the signed-in browser."
+    ),
 }
 
 

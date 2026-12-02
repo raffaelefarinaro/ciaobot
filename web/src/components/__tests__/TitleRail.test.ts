@@ -19,7 +19,7 @@ function item(chatId: string, overrides: Partial<ChatFields> = {}): RailItem {
   return { id: chatId, title: f.title, subtitle: f.project, mark: chatTierMark(f.tier), titlePending: f.titlePending, label: railItemLabel(f) }
 }
 
-type RailProps = { items: RailItem[]; currentId: string; groupLabel?: string }
+type RailProps = { items: RailItem[]; currentId: string; groupLabel?: string; busy?: boolean }
 function mountRail(options: { props: RailProps; attachTo?: HTMLElement }) {
   return mount(TitleRail, { ...options, props: { groupLabel: 'Chats in this workspace', ...options.props } })
 }
@@ -303,6 +303,69 @@ describe('TitleRail', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { delta: 1200, expected: 'c', initial: 200 },
+    { delta: -1200, expected: 'a', initial: 0 },
+  ])('keeps the $expected wheel target through queued resize scroll and rendered padding', async ({ delta, expected, initial }) => {
+    vi.useFakeTimers()
+    let notifyResize!: ResizeObserverCallback
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notifyResize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    const header = document.createElement('header')
+    header.className = 'pane-header'
+    header.dataset.railHost = ''
+    const column = document.createElement('div')
+    column.dataset.railColumn = ''
+    header.append(column)
+    document.body.append(header)
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'b' },
+      attachTo: header,
+    })
+    try {
+      const strip = geometry(wrapper)
+      const root = wrapper.get('.title-rail').element as HTMLElement
+      root.getBoundingClientRect = () => ({ left: 0, right: 200 } as DOMRect)
+      let columnLeft = 0
+      column.getBoundingClientRect = () => ({ left: columnLeft, width: 100 } as DOMRect)
+      strip.scrollLeft = 100
+      strip.dispatchEvent(new WheelEvent('wheel', { deltaX: delta, cancelable: true, bubbles: true }))
+      expect(strip.scrollLeft).toBe(initial)
+      // The browser can deliver a scroll and another wheel under the new width
+      // before ResizeObserver; padding then changes geometry again on render.
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 })
+      wrapper.findAll('.title-rail-item').forEach((w, i) => {
+        const width = () => root.style.paddingRight === '50px' ? 300 : 400
+        Object.defineProperty(w.element, 'offsetLeft', { configurable: true, get: () => i * width() })
+        Object.defineProperty(w.element, 'offsetWidth', { configurable: true, get: width })
+      })
+      strip.dispatchEvent(new Event('scroll'))
+      strip.dispatchEvent(new WheelEvent('wheel', { deltaX: Math.sign(delta) * 10, cancelable: true, bubbles: true }))
+      notifyResize([], {} as ResizeObserver)
+      await wrapper.vm.$nextTick()
+      await wrapper.vm.$nextTick()
+      expect(root.style.paddingRight).toBe('100px')
+      expect(strip.scrollLeft).toBe(expected === 'c' ? 800 : 0)
+      vi.advanceTimersByTime(RAIL_SETTLE_MS)
+      expect(wrapper.emitted('select')).toEqual([[expected]])
+      // Once the gesture has settled, resize observations still recenter.
+      strip.scrollLeft = 150
+      columnLeft = 25
+      notifyResize([], {} as ResizeObserver)
+      await wrapper.vm.$nextTick()
+      await wrapper.vm.$nextTick()
+      expect(root.style.paddingRight).toBe('50px')
+      expect(strip.scrollLeft).toBe(250)
+    } finally {
+      wrapper.unmount()
+      header.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('a sideways nudge short of halfway springs back to the current title', () => {
     vi.useFakeTimers()
     seed(['a', 'b', 'c'])
@@ -322,6 +385,118 @@ describe('TitleRail', () => {
 
     expect(scrollTo).toHaveBeenCalledWith({ left: 100, behavior: 'smooth' })
     expect(wrapper.emitted('select')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps a previous-chat wheel target when a second wheel follows a narrower resize', async () => {
+    vi.useFakeTimers()
+    let notifyResize!: ResizeObserverCallback
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notifyResize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    const header = document.createElement('header')
+    header.className = 'pane-header'
+    document.body.append(header)
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'c' },
+      attachTo: header,
+    })
+    try {
+      const strip = geometry(wrapper)
+      strip.scrollLeft = 200
+      strip.dispatchEvent(new WheelEvent('wheel', { deltaX: -1000, cancelable: true }))
+      expect(strip.scrollLeft).toBe(100)
+      Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 50 })
+      wrapper.findAll('.title-rail-item').forEach((w, i) => {
+        Object.defineProperty(w.element, 'offsetLeft', { configurable: true, value: i * 50 })
+        Object.defineProperty(w.element, 'offsetWidth', { configurable: true, value: 50 })
+      })
+      strip.dispatchEvent(new Event('scroll'))
+      strip.dispatchEvent(new WheelEvent('wheel', { deltaX: -10, cancelable: true }))
+      notifyResize([], {} as ResizeObserver)
+      await wrapper.vm.$nextTick()
+      expect(strip.scrollLeft).toBe(50)
+      vi.advanceTimersByTime(RAIL_SETTLE_MS)
+      expect(wrapper.emitted('select')).toEqual([['b']])
+    } finally {
+      wrapper.unmount()
+      header.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('ignores wheel momentum while a switch is busy', () => {
+    vi.useFakeTimers()
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'b', busy: true },
+      attachTo: document.body,
+    })
+    const strip = geometry(wrapper)
+    strip.scrollLeft = 100
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaX: 1200, cancelable: true, bubbles: true }))
+    vi.advanceTimersByTime(RAIL_SETTLE_MS)
+    expect(strip.scrollLeft).toBe(100)
+    expect(wrapper.emitted('select')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('accumulates small wheel deltas and clamps them to the adjacent item', () => {
+    vi.useFakeTimers()
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'b' },
+      attachTo: document.body,
+    })
+    const strip = geometry(wrapper)
+    strip.scrollLeft = 100
+    for (const delta of [30, 30, -10]) {
+      strip.dispatchEvent(new WheelEvent('wheel', { deltaX: delta, cancelable: true }))
+    }
+    expect(strip.scrollLeft).toBe(150)
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaX: 1000, cancelable: true }))
+    expect(strip.scrollLeft).toBe(200)
+    vi.advanceTimersByTime(RAIL_SETTLE_MS)
+    expect(wrapper.emitted('select')).toEqual([['c']])
+    wrapper.unmount()
+  })
+
+  it('a pointer drag takes over a pending wheel without selecting during the hold', () => {
+    vi.useFakeTimers()
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'b' },
+      attachTo: document.body,
+    })
+    const root = wrapper.get('.title-rail').element as HTMLElement
+    const strip = geometry(wrapper)
+    strip.scrollTo = vi.fn() as unknown as typeof strip.scrollTo
+    root.setPointerCapture = () => {}
+    strip.scrollLeft = 100
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaX: 1000, cancelable: true }))
+    root.dispatchEvent(pointer('pointerdown', 100, 10, 'mouse'))
+    root.dispatchEvent(pointer('pointermove', 300, 10, 'mouse'))
+    vi.advanceTimersByTime(RAIL_SETTLE_MS)
+    expect(wrapper.emitted('select')).toBeUndefined()
+    root.dispatchEvent(pointer('pointerup', 300, 10, 'mouse'))
+    vi.advanceTimersByTime(RAIL_SLIDE_MS)
+    expect(wrapper.emitted('select')).toEqual([['a']])
+    wrapper.unmount()
+  })
+
+  it('a click does not cancel a pending wheel gesture', () => {
+    vi.useFakeTimers()
+    const wrapper = mountRail({
+      props: { items: [item('a'), item('b'), item('c')], currentId: 'b' },
+      attachTo: document.body,
+    })
+    const root = wrapper.get('.title-rail').element as HTMLElement
+    const strip = geometry(wrapper)
+    strip.scrollLeft = 100
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaX: 1000, cancelable: true }))
+    root.dispatchEvent(pointer('pointerdown', 100, 10, 'mouse'))
+    root.dispatchEvent(pointer('pointerup', 100, 10, 'mouse'))
+    vi.advanceTimersByTime(RAIL_SETTLE_MS)
+    expect(wrapper.emitted('select')).toEqual([['c']])
     wrapper.unmount()
   })
 
