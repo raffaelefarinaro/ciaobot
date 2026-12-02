@@ -1292,7 +1292,11 @@ async def _op_task_list(
 
 async def _op_task_get(service: CiaoMcpService, task_id: str) -> dict[str, Any]:
     """Get one task in this workspace, with its description/links body."""
-    return await service._invoke("task_get", lambda cp, p: cp.task_get(p, task_id))
+    result = await service._invoke("task_get", lambda cp, p: cp.task_get(p, task_id))
+    if result.get("ok") and _SURFACE_VAR.get() == "mcp":
+        task = result["data"]
+        task["href"] = f"/tasks/{task['id']}"
+    return result
 
 
 async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",

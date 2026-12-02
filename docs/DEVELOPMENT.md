@@ -1272,8 +1272,11 @@ person-typed turn.
 An unattended loop wake can also use `loop_stop` for its own scheduler
 dispatch, and cannot stop another loop. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
-only while idle. Existing plan, workspace and runtime guards still apply. Other
-mutations and direct execution remain blocked. This candidate is
+only while idle. Existing plan, workspace and runtime guards still apply. For
+existing task edits or delegation, scoped `task_get` supplies the canonical
+`/tasks/{id}` editor link; the signed-in user edits or chooses a provider and
+model and delegates there. Other mutations and direct execution remain blocked.
+This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
