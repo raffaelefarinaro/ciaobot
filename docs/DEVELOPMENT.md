@@ -1115,14 +1115,175 @@ The adapter must advertise ACP HTTP MCP support. Managed session setup has a
 within ten seconds. Failure stops the turn without a CLI fallback. Do not point
 this experiment at a live workspace.
 
+#### Managed-MCP provider evidence helper (#3822)
+
+For a separate **provider-free readiness probe** of the normal packaged entry,
+use a canonical path to an intact `.app`, a full matching source commit, and a
+new private scratch root:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py normal-probe --root "$ROOT" \
+  --app "$APP" --port 18543 --candidate-sha "$SHA"
+```
+
+This checks the strict app seal and bundled engine signatures, records the
+observed ad-hoc or signed-unattested tier, and launches `bin/ciao run
+--app-engine` with the app readiness pipe and a disposable workspace pointer.
+Setup writes the requested HTTP port to the scratch workspace `.env`; the
+engine starts from the scratch home without the hidden port override, as in the
+ordinary Mac launch.
+The pipe, ready record and pinned HTTPS startup response must agree on the
+process and generation. Readiness-only mode sends no credentials. Both modes
+tear down the owned process group before returning, including on SIGTERM or
+SIGINT during launch or cleanup.
+Add `--authenticated-check` for a one-shot synthetic scenario: sign in with
+the private scratch token, verify the signed session, create a scratch project
+and an empty Codex-labelled chat, and validate its authenticated readback using
+the existing checkpoint predicate. It starts no provider and sends no chat
+turn. Before each request it checks the generation and verifies the TLS leaf on
+the request connection; it uses only direct loopback HTTPS, refuses redirects,
+and prints neither credentials nor readback content. This is **not managed-MCP
+or provider acceptance**, and the normal mode does not expose the private
+candidate's interactive evidence socket.
+
+`normal-smoke` runs one bounded provider smoke on the normal packaged engine. It
+requires an explicit provider, `--expect-surface cli|mcp`, trusted absolute
+`--provider-path` directories and scratch/app/port/commit arguments. It
+validates account routing without opening or copying credential files: Codex
+requires `--codex-home`; Claude keeps scratch HOME and uses the real USER, with
+optional `--claude-config-dir`; OpenCode requires `--opencode-db` or the
+explicit `--opencode-data-home` (or both), and accepts optional
+`--opencode-config-dir`. The data-home option points `XDG_DATA_HOME` at the
+existing OpenCode data and credential store; config, cache and state otherwise
+default under scratch HOME. These point to operator-selected existing
+paths, and would permit the provider's own normal cache/session/refresh writes.
+They are not a request for a new login. Never copy credentials into scratch.
+For example, pass `--root "$ROOT" --app "$APP" --port 18543 --candidate-sha
+"$SHA" --provider codex --expect-surface cli --provider-path "$BIN_DIR"
+--codex-home "$CODEX_HOME"` to `normal-smoke`; the default lifetime is 300
+seconds and `--lifetime` is checked from the start and throughout pinned
+requests. The harness does not initiate the prompt request after expiry.
+Setup, process cleanup, and handling of a request already sent can extend
+beyond that budget. Provider account paths and configuration are
+operator-trusted: agents are not filesystem-sandboxed, and their own
+configuration and provider services may have side effects.
+
+Optionally pass `--model opencode/big-pickle` (or another explicit model ID) to
+select a model only for the synthetic scratch chat; it does not change provider
+defaults. The harness checks the signed configured model before and after the
+turn and rejects a mismatched effective model when the signed transcript reports
+one. Missing effective-model metadata is not proof of which model ran, and a
+reported value may reflect the engine's configured-model fallback. Fixed
+diagnostics can distinguish reported authentication or credit/quota failures
+from missing operation evidence; those classifications are hints, not account
+attestations, and never print provider error text.
+
+The harness signs in via pinned loopback HTTPS, creates a fresh synthetic chat,
+records its empty before-state, and submits exactly one synthetic turn asking
+for `context_get`. It requires exactly one successful receipt for that chat and
+surface, no other managed dispatches during the case, and a signed transcript
+whose single successful assistant answer matches the chat and provider, with
+matching successful persisted state and session. MCP expectation also refuses
+any CLI dispatch. Missing, ambiguous, changed, timed-out or failed evidence
+blocks the run. The successful result is **only this isolated smoke**, not a
+general operation-to-wire attribution or full managed-MCP acceptance. The
+normal packaged default may not offer MCP; selecting MCP does not enable it.
+
+Scratch logs and setup files remain private and should
+be removed by the operator when no longer needed. Abrupt supervisor death
+cannot guarantee cleanup. No signer identity or Developer ID attestation is
+claimed by the reported seal tier.
+
+`scripts/managed-mcp-acceptance.py` supervises a packaged candidate and
+summarizes observations; it is **not** an automated provider acceptance run.
+Use a package with `bin/ciao`, `bin/python3.12`, and `provenance.json` whose
+`source.commit` is the full candidate SHA. Choose a currently unused loopback
+port and a **nonexistent direct child** of Python's system temporary directory.
+For example, set `ROOT` to such a path, `ENGINE` to the package, and `SHA` to
+its full commit, then run:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py start --root "$ROOT" --engine "$ENGINE" \
+  --port 18543 --lifetime 1800 --candidate-sha "$SHA"
+python3 scripts/managed-mcp-acceptance.py stop --root "$ROOT"
+```
+
+The start command prints the loopback URL and private scratch sign-in file.
+The macOS supervisor reserves the loopback listener and passes it to the engine;
+signed evidence readback goes through its private Unix socket while it retains
+that listener. The engine is a new session/process-group leader. On stop, expiry
+or engine exit, the supervisor terminates and verifies that group before
+writing `stopped`; a cleanup failure leaves that marker absent. Do not use
+this harness for terminal sessions, installers, or other children that create
+their own session: they can escape the group and are not covered by that
+verification. Abrupt supervisor death cannot guarantee cleanup. A printed URL
+is not a durable identity: after the supervisor stops the port can be reused,
+so do not submit the scratch password to an old browser tab. Stop it when
+finished or let the bounded lifetime expire. For real Claude or Codex login, explicitly opt in with
+`--use-current-provider-account`; this gives those provider children the
+current account's home, not a copied credential. Provider executable directories
+may be added with repeated `--provider-path /absolute/directory`. The option
+does not configure OpenCode login. Do not copy login secrets, prompts, canaries,
+private paths or raw telemetry into receipts or screenshots. Inspect and remove
+only the verified scratch root after the child has stopped.
+
+Use the signed-in browser to create synthetic chats and perform the intended
+interactions manually; never auto-approve consequential actions. While the
+supervisor is active, take a private checkpoint of an open request-input action:
+
+```bash
+python3 scripts/managed-mcp-acceptance.py checkpoint --root "$ROOT" \
+  --provider claude --chat "$CHAT" --action-id "$ACTION" \
+  --starting-turns 1 --output question-checkpoint.json
+python3 scripts/managed-mcp-acceptance.py evidence --root "$ROOT" \
+  --provider claude --chat "$CHAT" --operation request_input --outcome answer \
+  --expected-turns 2 --checkpoint question-checkpoint.json --output receipt.json
+```
+
+For reload comparison, omit `--action-id` when taking a checkpoint, then use
+`--operation chat_reload --outcome none` and the appropriate expected turn count
+in `evidence`. A nonempty session ID is kept only in the private checkpoint;
+the receipt reports equality, difference, or null if unavailable. Equality is
+only signed chat readback, not proof the provider resumed or that reload took
+effect. Checkpoints and receipts are new filenames within the scratch root.
+Evidence exits 2 for blocked and 1 for a detected CLI dispatch; it never emits
+an acceptance pass. A question disappearing and a turn count changing do not
+distinguish answer from dismissal or prove exactly one continuation.
+
+Independent real-provider evidence is still required for Claude, Codex and
+OpenCode on the same candidate: first-turn recall, reversible task creation
+with unique state readback, concurrent same-cwd chat attribution, native
+resume/reload, file panel, unattended loop/read and write denial, reload timing,
+Care and task-report handoff, approval denial and one-time allow, and actual
+provider form answer/dismiss plus native questions. Capture redacted browser
+and provider-event evidence and correlate token issuance, chat, turn, action
+revision, engine invocation and persisted state. Confirm adapter versions,
+authentication, latency and any Codex native-subagent dependency separately.
+This helper cannot establish those correlations, approval or effect readback;
+missing evidence, unavailable providers and quota/timeouts remain blocked.
+Deterministic tests do not replace these runs or the platform and full-suite gates.
+
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` without an initial prompt, and inactive
-`schedule_draft` proposals. Existing plan, workspace and runtime guards still
-apply. Other mutations and direct execution remain blocked. This candidate is
+`task_create`, `chat_create` without an initial prompt, inactive
+`schedule_draft` proposals, `task_report` from the chat that owns the live
+attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
+`loop_stop` remains blocked. A self-reload waits until the current turn ends and
+preserves the provider session; another in-scope chat can reload only while
+idle. Existing plan, workspace and runtime guards still apply. Other
+mutations and direct execution remain blocked. This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
+
+The candidate's packaged Workspace Care prompt preflights the scoped
+`memory_status`, `note_related`, `vault_search` and `memory_update` tools.
+Only the status read is called during preflight. Active Care steps use those
+tools for managed operations; audits, index rebuilds, decision-rule utilities
+and proposal checks still use the local CLI. The parent runs and verifies the
+same checklist inline in the initial dispatch, where the existing Care write
+grant applies. Native child MCP support has not been verified.
+
 Keep V2 internal credential resources covered in both absolute and
 workspace-relative spellings when a custom runtime root is configured.
 Keep form constraints and explicit

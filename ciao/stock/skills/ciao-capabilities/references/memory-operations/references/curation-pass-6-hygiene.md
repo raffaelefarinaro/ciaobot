@@ -2,6 +2,8 @@
 
 Dispatched weekly. It rebuilds the index, audits the vault, fixes the findings a rule below settles without judgment, and leaves the rest for a person. This step may use about 40 tool calls and fix at most 25 notes per run.
 
+In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` with `query`, and for orphan lookup use ciaobot MCP `note_related` with vault-relative `path`, in place of the managed CLI lookups below. The index rebuild, audit and proposal check are local CLI utilities.
+
 ## Inputs
 - `ciao vault-index --write` and `ciao os-audit --json --scope workspace` (both read the configured vault; exit 1 from the audit means findings exist, exit 2 means its evidence is unreliable).
 - In the audit's JSON, `vault_hygiene` holds four lists: `frontmatter_errors` (`{source, kind, message}`, kind `missing_frontmatter`, `malformed_frontmatter`, `missing_type`, `invalid_type` or `unknown_type`; an `unknown_type` message ends `use '<canonical>'` when the vocabulary has one), `broken_markdown_links` (`{source, target, resolved, kind}`, kind `missing_target` or `outside_vault`), `orphans` (note paths nothing links to) and `duplicates` (lists of paths in one folder under one name). `skill_audit.issues` holds `skill_over_budget` (`{skill, path, size_bytes, max_bytes}`) and `missing_skill_md`. Paths are relative to the vault the audit read; skip any outside this workspace. Region findings belong to the regions step: leave them.

@@ -752,6 +752,16 @@ def frame_execution(payload: dict) -> ExecutionIdentity | None:
 FIRST_EXECUTION = 1
 
 
+class CareDispatchToken(NamedTuple):
+    """Engine-owned provenance captured before the canonical Care admission."""
+
+    workspace: str
+    workspace_lifetime: str
+    owner: object
+    turn_index: int
+    stops: int
+
+
 class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 

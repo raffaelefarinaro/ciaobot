@@ -952,6 +952,7 @@ async def _run_server_locked(
         config.state_path.parent,
         include_system=True,
         workspace_names=config.workspace_names,
+        managed_mcp_candidate=managed_mcp_candidate,
     )
 
     # Create ProjectChatManager

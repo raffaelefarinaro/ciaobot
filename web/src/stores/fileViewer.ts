@@ -17,7 +17,7 @@ import { useProjectStore } from './projects'
 // The viewer has one reading surface: the current on-disk preview (which also
 // becomes the editing surface when editing is available).
 
-export type FileViewerKind = 'text' | 'image' | 'pdf' | 'html' | 'folder'
+export type FileViewerKind = 'text' | 'image' | 'pdf' | 'video' | 'html' | 'folder'
 // Artifacts render by default and show their source on demand. Code view is
 // also the only place they can be edited, since editing needs the source.
 export type HtmlArtifactView = 'preview' | 'code'
@@ -25,6 +25,7 @@ export type HtmlArtifactView = 'preview' | 'code'
 export function fileViewerKindForPath(filePath: string): FileViewerKind {
   const cleaned = filePath.replace(/:\d+$/, '').toLowerCase()
   if (/\.(pdf|pptx)$/i.test(cleaned)) return 'pdf'
+  if (cleaned.endsWith('.mp4')) return 'video'
   if (/\.html?$/i.test(cleaned)) return 'html'
   return 'text'
 }
@@ -280,8 +281,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         if (/\.pptx$/i.test(resolvedPath.replace(/:\d+$/, ''))) void checkLibreofficeStatus()
         return true
       }
-      if (kind.value === 'html') {
-        // The frame loads /api/workspace-html on its own, keyed off loadToken.
+      if (kind.value === 'html' || kind.value === 'video') {
+        // The preview loads its own URL, keyed off loadToken.
         content.value = ''
         return true
       }
