@@ -87,7 +87,7 @@ from ciao.workspaces import (
 )
 # Kept as an alias: several call sites predate the shared module.
 _WORKSPACE_NAME_RE = WORKSPACE_NAME_RE
-from ciao.core_prompt import durable_memory_guide_path, unified_core
+from ciao.core_prompt import durable_memory_guide_path, managed_mcp_core
 from ciao.care_report import (
     GUIDE_PATH as CARE_GUIDE_PATH,
     LEGACY_STEP_FILES as LEGACY_CARE_STEP_FILES,
@@ -3783,7 +3783,7 @@ async def workspace_dir(request: Request) -> Response:
 
 async def system_prompt(request: Request) -> Response:
     """The Ciaobot core every provider receives in its context capsule (read-only)."""
-    text = unified_core()
+    text = managed_mcp_core()
     return JSONResponse({"text": text, "chars": len(text)})
 
 
