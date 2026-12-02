@@ -11,7 +11,7 @@ import { useProjectStore } from '../stores/projects'
 import { useWebhookStore } from '../stores/webhooks'
 import type { Schedule, WebhookTrigger } from '../lib/types'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
-import { connectedRender, json, neverSettles } from './settingsGeneralFixture'
+import { connectedRender as renderConnected, json, neverSettles, type ConnectedStory } from './settingsGeneralFixture'
 import { skillFixtureList } from './skillsFixture'
 import { unsureFixtureList } from './unsureFixture'
 
@@ -24,6 +24,13 @@ const meta = {
 } satisfies Meta<typeof SchedulePanel>
 export default meta
 type Story = StoryObj<typeof meta>
+
+// The routes and seeded rows below belong to personal, regardless of a previous story's workspace.
+const seedPersonal = (seed?: (pinia: Pinia) => void) => (pinia: Pinia) => {
+  useProjectStore(pinia).activeWorkspace = 'personal'
+  seed?.(pinia)
+}
+const connectedRender = (story: ConnectedStory) => renderConnected({ ...story, seed: seedPersonal(story.seed) })
 
 const schedules = (respond: () => Response | Promise<never>) => ({ method: 'GET' as const, path: '/api/schedules', respond })
 const webhooks = (respond: () => Response | Promise<never>) => ({ method: 'GET' as const, path: '/api/webhooks?workspace=personal', respond })
@@ -63,7 +70,7 @@ function routedPanel(seed: (pinia: Pinia) => void, path = '/', width?: number) {
       const host = ref<HTMLElement>()
       const fixture = shallowRef<ConnectedFixture>()
       onMounted(() => {
-        fixture.value = mountConnected(host.value!, { component: SchedulePanel, seed, routerRoutes: automationRoutes(SchedulePanel) })
+        fixture.value = mountConnected(host.value!, { component: SchedulePanel, seed: seedPersonal(seed), routerRoutes: automationRoutes(SchedulePanel) })
         if (path !== '/') void fixture.value.router.replace(path)
       })
       onBeforeUnmount(() => fixture.value?.dispose())
@@ -80,7 +87,7 @@ function routedSidebar(seed: (pinia: Pinia) => void, path = '/schedules') {
       const host = ref<HTMLElement>()
       const fixture = shallowRef<ConnectedFixture>()
       onMounted(() => {
-        fixture.value = mountConnected(host.value!, { component: Sidebar, seed, routerRoutes: automationRoutes(Sidebar) })
+        fixture.value = mountConnected(host.value!, { component: Sidebar, seed: seedPersonal(seed), routerRoutes: automationRoutes(Sidebar) })
         void fixture.value.router.replace(path)
       })
       onBeforeUnmount(() => fixture.value?.dispose())

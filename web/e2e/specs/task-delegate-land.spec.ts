@@ -104,5 +104,32 @@ for (const viewport of [{ width: 1280, height: 900, phone: false }, { width: 390
       await expect(page.locator('.task-detail-sheet')).toHaveCount(0)
       await expect(page.locator('.task-open').first()).toBeVisible()
     })
+
+    test('delegation preserves landing focus when chat assets load slowly', async ({ page }, testInfo) => {
+      await isolate(page, `delegate-slow-assets-${testInfo.workerIndex}-${viewport.width}`)
+      await answerDelegation(page)
+      await boot(page, '/tasks', '.task-view')
+      await page.locator('.task-card-head').first().click()
+      await page.locator('.task-delegate-actions button', { hasText: 'Delegate to agent' }).click()
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      await page.route('**/api/agent-assets**', async route => {
+        await gate
+        await route.continue()
+      })
+      try {
+        await page.locator('.task-delegate-sheet').getByRole('button', { name: 'Delegate', exact: true }).click()
+        await expect(page).toHaveURL(new RegExp(`/chat/${DELEGATED_CHAT}$`))
+        await expect(page.getByRole('group', { name: 'Message composer' })).toBeFocused()
+        const assetsLoaded = page.waitForResponse(response => response.url().includes('/api/agent-assets'))
+        release()
+        await assetsLoaded
+        await expectFocusLanded(page, viewport.phone)
+        await page.goBack()
+        await expect(page).toHaveURL(/\/tasks$/)
+      } finally {
+        release()
+      }
+    })
   })
 }
