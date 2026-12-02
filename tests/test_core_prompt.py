@@ -310,7 +310,7 @@ def test_disclosed_memory_procedures_remain_available() -> None:
         "`README.md` first, then `<folder-name>.md`",
         "relative Markdown links",
         "preserve its frontmatter",
-        "`ciao file surface",
+        "`file_surface`",
     ):
         assert instruction in procedures, instruction
 

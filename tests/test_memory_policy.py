@@ -126,7 +126,8 @@ def test_stock_prompts_route_categories_to_the_vocabulary_block() -> None:
 
 def test_the_memory_skill_says_where_a_note_goes_and_who_adds_a_category() -> None:
     role = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "Make each new note with `ciao note create" in role
+    assert "Make each new note with `note_create`" in role
+    assert "discovered typed arguments" in role
     assert "files it in the category's folder" in role
     assert "put a new-category question on the Unsure list" in role
     # The list is read, never memorized: a category added in Settings must reach
