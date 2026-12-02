@@ -192,13 +192,22 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
   await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
-  let attempts = 0
+  let chunkUrl = ''
+  let chunkStarted!: () => void
+  const chunkRequest = new Promise<void>(resolve => { chunkStarted = resolve })
+  let duplicateStarted!: () => void
+  const duplicateRequest = new Promise<void>(resolve => { duplicateStarted = resolve })
+  let allowReload = false
+  let reloadRequests = 0
   await page.route(/\/assets\/SettingsSidebarNav-.*\.js$/, async route => {
-    attempts++
-    if (attempts === 1) {
+    chunkUrl = route.request().url()
+    chunkStarted()
+    if (route.request().resourceType() === 'fetch') duplicateStarted()
+    if (!allowReload) {
       await gate
       await route.abort()
     } else {
+      reloadRequests++
       await route.continue()
     }
   })
@@ -206,7 +215,12 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
     await boot(page)
     await page.getByRole('link', { name: 'settings', exact: true }).click()
     await expect(page.getByRole('status').filter({ hasText: 'Loading settings navigation' })).toBeVisible()
+    await chunkRequest
+    // A second request for the same asset must not escape the failure phase.
+    const duplicate = page.evaluate(url => fetch(url).then(() => true, () => false), chunkUrl)
+    await duplicateRequest
     release()
+    expect(await duplicate).toBe(false)
     const error = page.getByRole('alert').filter({ hasText: 'Settings navigation could not load' })
     await expect(error).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('settings-nav-error.png') })
@@ -216,9 +230,10 @@ test('a slow or failed Settings navigation chunk offers confirmed reload', async
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(error).toBeVisible()
     await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
+    allowReload = true
     await dialog.getByRole('button', { name: 'Reload', exact: true }).click()
     await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
-    expect(attempts).toBeGreaterThan(1)
+    expect(reloadRequests).toBeGreaterThan(0)
   } finally {
     release()
   }

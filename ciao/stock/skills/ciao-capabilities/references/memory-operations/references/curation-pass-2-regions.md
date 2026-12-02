@@ -1,5 +1,7 @@
 # Step regions: consolidate bounded regions
 
+In Managed MCP Care, use ciaobot MCP `memory_status` for every region usage read below, including Verify. For each edit use ciaobot MCP `memory_update` with `region`, `action` (`replace` or `remove`), `match` (the existing entry) and `entry` (replacement only), instead of the CLI edit below.
+
 ## Inputs
 - `ciao memory status`: usage per region of this workspace's `AGENTS.md` (`ciao:memory`, `ciao:profile`). Dispatched when a region's `pct` is 85 or more.
 - The undo log `<vault>/Workspace/Memory-Consolidations.md` (create it if missing).

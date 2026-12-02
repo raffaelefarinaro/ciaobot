@@ -170,6 +170,12 @@
               :title="`Preview of ${basename}`"
               style="border: none; flex: 1; min-height: 500px; display: block; border-radius: 4px;"
             ></iframe>
+            <FileVideoPreview
+              v-else-if="store.kind === 'video'"
+              :file-path="store.path"
+              :filename="basename"
+              :reload-token="store.loadToken"
+            />
             <HtmlArtifactViewer
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
@@ -379,6 +385,7 @@ import { handleAppLinkClick } from '../lib/appLinks'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import CommentComposePopover from './CommentComposePopover.vue'
+import FileVideoPreview from './FileVideoPreview.vue'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
@@ -1362,7 +1369,7 @@ function downloadFile(): void {
   a.download = name || 'download'
   if (store.kind === 'image') {
     a.href = store.imageUrl || `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (store.kind === 'pdf') {
+  } else if (store.kind === 'pdf' || store.kind === 'video') {
     a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
   } else if (store.kind === 'html') {
     // Straight from the endpoint: an artifact in Preview view has never
@@ -1386,12 +1393,13 @@ async function shareFile(): Promise<void> {
   const name = cleaned.split('/').pop() || 'file.txt'
   try {
     let file: File
-    if (store.kind === 'image' || store.kind === 'pdf' || store.kind === 'html') {
+    const binary = store.kind === 'pdf' || store.kind === 'video'
+    if (store.kind === 'image' || binary || store.kind === 'html') {
       const endpoint = store.kind === 'image' ? '/api/workspace-image'
-        : store.kind === 'pdf' ? '/api/workspace-binary' : '/api/workspace-file'
+        : binary ? '/api/workspace-binary' : '/api/workspace-file'
       const url = store.kind === 'image' && store.imageUrl
         ? store.imageUrl
-        : `${endpoint}?path=${encodeURIComponent(cleaned)}${store.kind === 'pdf' ? '&raw=1' : ''}`
+        : `${endpoint}?path=${encodeURIComponent(cleaned)}${binary ? '&raw=1' : ''}`
       const response = await fetch(url, { credentials: 'same-origin' })
       if (!response.ok) throw new Error('Could not load the file to share.')
       const blob = await response.blob()
@@ -1414,7 +1422,8 @@ watch(
     // A served image has no workspace path: re-opening it as one on stream end
     // would replace the picture with a file-not-found error.
     // A folder is not a file to reload either: it would replace the listing with a file-not-found error.
-    if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && wasStreaming && !isStreaming) {
+    // Do not interrupt playback of a video when a chat turn ends.
+    if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && store.kind !== 'video' && wasStreaming && !isStreaming) {
       store.open(path, store.line, chatId)
     }
   }

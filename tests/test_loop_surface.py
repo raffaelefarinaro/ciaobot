@@ -38,6 +38,8 @@ NOON_UTC = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 def _chat(**overrides: object) -> SimpleNamespace:
     fields: dict[str, object] = dict(
         chat_id=CHAT,
+        project_id="project-work",
+        archived=False,
         mode="auto",
         user_turn_count=1,
         user_turn_origin={"0": ""},
@@ -60,6 +62,9 @@ class _Pcm:
 
     def get_project(self, project_id: str) -> SimpleNamespace | None:
         return self.projects.get(project_id)
+
+    def get_active_stream(self, chat_id: str) -> None:
+        return None
 
     def list_projects(self, workspace: str | None = None) -> list[SimpleNamespace]:
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
@@ -86,6 +91,99 @@ def _start(plane: CiaoControlPlane, principal: AgentPrincipal | None = None, **o
     values: dict[str, object] = dict(every="5m", until="90m", prompt="check the build", max_runs=None)
     values.update(overrides)
     return plane.loop_start(principal or _principal(), **values)
+
+
+@pytest.mark.asyncio
+async def test_managed_loop_start_is_attended_bounded_and_stop_remains_blocked(tmp_path: Path) -> None:
+    plane, store = _plane(tmp_path)
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    dispatcher = AgentDispatcher(service)
+    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp")
+    token, _ = service.registry.issue(**scope)
+    assert service.registry.mark_discovered(token)
+    args = {"every": "5m", "prompt": "check the build", "max_runs": 3}
+
+    async def call(op: str, arguments: dict) -> dict:
+        return (await dispatcher.dispatch(token, op, arguments, surface="mcp"))[1]
+
+    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
+    assert service.registry.begin_execution(token, unattended=False)
+    plane.pcm.chats[CHAT].mode = "plan"
+    assert (await call("loop_start", args))["error"]["code"] == "plan_mode_read_only"
+    plane.pcm.chats[CHAT].mode = "auto"
+    plane.pcm.chats[CHAT].user_turn_origin = {"0": "webhook"}
+    assert (await call("loop_start", args))["error"]["code"] == "unattended_forbidden"
+    plane.pcm.chats[CHAT].user_turn_origin = {"0": ""}
+    assert (await call("loop_start", {**args, "every": "0m"}))["error"]["code"] == "invalid_every"
+    assert (await call("loop_start", {**args, "until": "30m"}))["error"]["code"] == "loop_invalid"
+    assert not store.list_entries()
+
+    created = await call("loop_start", args)
+    assert created["ok"] is True
+    entry = store.get(created["data"]["id"])
+    assert entry is not None
+    assert (entry.owner_chat_id, entry.workspace, entry.interval_minutes, entry.max_runs) == (CHAT, WORK, 5, 3)
+    assert entry.prompt == "check the build"
+    created_at = datetime.fromisoformat(entry.created_at.replace("Z", "+00:00"))
+    expires_at = datetime.fromisoformat(entry.expires_at.replace("Z", "+00:00"))
+    assert expires_at - created_at == timedelta(minutes=20)
+    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["error"]["code"] == "managed_write_forbidden"
+    assert store.get(entry.schedule_id) is not None
+    service.registry.end_execution(token)
+    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
+    token, _ = service.registry.issue(**scope, fresh=True)
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=True)
+    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
+    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["error"]["code"] == "execution_unverified"
+    assert store.get(entry.schedule_id) is not None
+    assert len(store.list_entries()) == 1
+
+
+@pytest.mark.asyncio
+async def test_managed_loop_start_rejects_missing_source_chat(tmp_path: Path) -> None:
+    plane, store = _plane(tmp_path, chats={})
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    _, result = await AgentDispatcher(service).dispatch(
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+    )
+    assert result["ok"] is False
+    assert result["error"]["code"] == "chat_not_found"
+    assert not store.list_entries()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["moved", "foreign", "missing_project", "archived"])
+async def test_managed_loop_start_rejects_stale_source_scope(tmp_path: Path, state: str) -> None:
+    plane, store = _plane(tmp_path)
+    if state in {"moved", "foreign"}:
+        plane.pcm.chats[CHAT].project_id = "other"
+        plane.pcm.projects["other"] = SimpleNamespace(
+            project_id="other", workspace="elsewhere" if state == "foreign" else WORK
+        )
+    elif state == "missing_project":
+        plane.pcm.projects.clear()
+    else:
+        plane.pcm.chats[CHAT].archived = True
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    _, result = await AgentDispatcher(service).dispatch(
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+    )
+    assert result["ok"] is False
+    assert not store.list_entries()
 
 
 # ---- the chat comes from the token, and both bounds are stored ------------

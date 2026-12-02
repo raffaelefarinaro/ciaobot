@@ -15,7 +15,7 @@ const feedback = ref('')
 const copying = ref(false)
 let disposed = false
 
-watch(() => [props.action.id, props.action.revision], () => {
+watch([() => props.action.id, () => props.action.revision], () => {
   draft.value = props.action.draft ? cloneMailDraft(props.action.draft) : null
   errors.value = {}
   feedback.value = ''

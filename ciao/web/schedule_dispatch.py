@@ -46,7 +46,7 @@ from ciao.schedule_command import CommandRun, run_schedule_command
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.web import chat_service
 from ciao.web.chat_broker import (
-    FIRST_EXECUTION, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
+    FIRST_EXECUTION, CareDispatchToken, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
     ExecutionIdentity, TurnReference, frame_execution,
 )
 from ciao.web.memory_pass import (
@@ -1056,7 +1056,10 @@ class ScheduleDispatcher:
                 stops = self._host._stop_count(target_id)
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
-                care_token = object() if queue_workspace is not None else None
+                care_token = (
+                    CareDispatchToken(_sched_exec_workspace, queue_workspace.lifetime_id, start_revision, start_index, stops)
+                    if queue_workspace is not None and start_revision is not None else None
+                )
                 descriptor = (
                     provider_registry.get(start_revision.provider)
                     if care_token is not None and start_revision is not None else None
