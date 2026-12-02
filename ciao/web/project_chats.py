@@ -9127,6 +9127,7 @@ class ProjectChatManager:
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
+        _loop_dispatch: tuple[str, str] | None = None,
         _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
@@ -9185,6 +9186,8 @@ class ProjectChatManager:
 
             stream.exclude_queue_starter = prompt == QUEUE_DRAFT_STARTER
         stream.care_dispatch_token = _care_dispatch_token
+        if unattended and origin == "loop" and not compact:
+            stream.loop_dispatch = _loop_dispatch
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1

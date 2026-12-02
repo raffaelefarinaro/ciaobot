@@ -46,7 +46,7 @@ from ciao.schedule_command import CommandRun, run_schedule_command
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.web import chat_service
 from ciao.web.chat_broker import (
-    FIRST_EXECUTION, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
+    FIRST_EXECUTION, CareDispatchToken, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
     ExecutionIdentity, TurnReference, frame_execution,
 )
 from ciao.web.memory_pass import (
@@ -261,6 +261,7 @@ class ScheduleDispatchHost(Protocol):
     _projects: dict[str, ProjectInfo]
     _providers: dict[str, ProviderService]
     _broker: ChatStreamBroker
+    _managed_mcp_candidate: bool
     schedule_store: ScheduleStore | None
 
     @property
@@ -315,6 +316,7 @@ class ScheduleDispatchHost(Protocol):
         unattended: bool = ...,
         origin: str = ...,
         _care_dispatch_token: object | None = ...,
+        _loop_dispatch: tuple[str, str] | None = ...,
     ) -> ChatStream: ...
 
     async def _schedule_run_needs_user(
@@ -1019,7 +1021,9 @@ class ScheduleDispatcher:
 
         stream_origin = "schedule"
         if loop_owned:
-            prompt = loop_wake.loop_wake_prompt(entry, now=datetime.now(UTC))
+            prompt = loop_wake.loop_wake_prompt(
+                entry, now=datetime.now(UTC), managed_mcp=self._host._managed_mcp_candidate,
+            )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is
         # announced: only while it is do its own turns stay quiet
@@ -1052,7 +1056,10 @@ class ScheduleDispatcher:
                 stops = self._host._stop_count(target_id)
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
-                care_token = object() if queue_workspace is not None else None
+                care_token = (
+                    CareDispatchToken(_sched_exec_workspace, queue_workspace.lifetime_id, start_revision, start_index, stops)
+                    if queue_workspace is not None and start_revision is not None else None
+                )
                 descriptor = (
                     provider_registry.get(start_revision.provider)
                     if care_token is not None and start_revision is not None else None
@@ -1064,6 +1071,11 @@ class ScheduleDispatcher:
                 if care_token is not None:
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
+                    )
+                elif loop_owned and entry.owner_chat_id == target_id and _sched_schedule_id and _sched_dispatch_id:
+                    stream = self._host.start_stream(
+                        target_id, prompt, unattended=True, origin=stream_origin,
+                        _loop_dispatch=(_sched_schedule_id, _sched_dispatch_id),
                     )
                 else:
                     stream = self._host.start_stream(target_id, prompt, unattended=True, origin=stream_origin)

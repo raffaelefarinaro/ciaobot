@@ -605,7 +605,7 @@ grant; discovery readiness belongs to the live grant and is marked only after
 a successful list response is sent. Provider attachment and activation are not
 part of this transport slice. External MCP configuration and
 credentials remain provider-owned; Ciaobot neither reads nor edits them and keeps no MCP inventory or status.
-`ciao chat reload` (`ProjectChatManager.reload_provider`) drops a chat's provider the same way the idle sweep does, so the next turn respawns it and resumes the same session with changed MCP servers, plugins and skills; on the calling chat the drive loop does it when the turn ends and runs one hidden `RELOAD_CONTINUE_PROMPT` turn, and it is refused (`chat_busy`) while background agents or a question form hold the provider.
+`ciao chat reload` (`ProjectChatManager.reload_provider`) drops a chat's provider the same way the idle sweep does, so the next turn respawns it and resumes the same session with changed MCP servers, plugins and skills; on the calling chat the drive loop does it when the turn ends and runs one hidden `RELOAD_CONTINUE_PROMPT` turn, and it is refused (`chat_busy`) while background agents or a question form hold the provider. Managed MCP exposes the same operation only during an active attended grant, with the same plan-mode and workspace guards.
 Claude workspace allowlists continue to constrain reachability. Self-disconnecting operations
 defer until their caller chat drains.
 
