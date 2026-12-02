@@ -359,6 +359,9 @@ def test_managed_stock_guidance_is_conditional_and_preserves_cli() -> None:
         text = content("ciao-capabilities/references/" + path)
         assert "`chat_reload`" in text and "currently blocked" not in text
         assert "report a refusal" in text.lower()
+    settings = content("ciao-capabilities/references/install-and-settings.md")
+    assert "the agent can raise a device-code card" not in settings
+    assert "Follow the link shown in the terminal" in settings
     models = content("ciao-capabilities/references/models-and-extensions.md")
     assert "`chat_create`" in models and 'send_status: "unknown"' in models
     assert "native background work" in models
