@@ -222,6 +222,79 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_active_initial_care_execution_can_update_memory(tmp_path) -> None:
+    from ciao.web.chat_broker import CareDispatchToken, ChatStream, ExecutionIdentity, FIRST_EXECUTION
+    from tests.test_workspace_archive import _config
+
+    service, plane = _service(tmp_path)
+    config = _config(tmp_path)
+    config.persist_workspace_registry()
+    workspace = config.workspace("personal")
+    assert workspace is not None
+    plane.config = config
+    token, _ = service.registry.issue(
+        chat_id="chat", project_id="project", workspace="personal",
+        provider="provider", audience="mcp",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=True)
+    stream = ChatStream()
+    stream.admitted_turn = (0, "turn-id")
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
+    chat = SimpleNamespace(
+        project_id="project", provider="provider", user_turn_count=1,
+        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"},
+        turn_reference=lambda index: (index, "turn-id"),
+    )
+    stops = [0]
+    dispatch = CareDispatchToken("personal", workspace.lifetime_id, chat, 0, 0)
+    stream.care_dispatch_token = dispatch
+    plane.pcm = SimpleNamespace(
+        get_chat=lambda _: chat, get_project=lambda _: SimpleNamespace(workspace="personal"),
+        _broker=SimpleNamespace(get=lambda _: stream), _stop_count=lambda _: stops[0],
+    )
+    dispatcher = AgentDispatcher(service)
+
+    async def update():
+        return (await dispatcher.dispatch(token, "memory_update", {
+            "region": "memory", "action": "add", "entry": "care",
+        }, surface="mcp"))[1]
+
+    assert (await update())["ok"] is True
+    stream.managed_mcp.bearer = "wrong"
+    assert (await update())["ok"] is False
+    stream.managed_mcp.bearer = token
+    stream.care_dispatch_token = None
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    stream.care_dispatch_token = CareDispatchToken("other", workspace.lifetime_id, chat, 0, 0)
+    assert (await update())["ok"] is False
+    stream.care_dispatch_token = dispatch
+    chat.user_turn_unattended.clear()
+    assert (await update())["ok"] is False
+    chat.user_turn_unattended["0"] = True
+    plane.mode = "plan"
+    assert (await update())["error"]["code"] == "plan_mode_read_only"
+    plane.mode = "auto"
+    stream.execution = ExecutionIdentity(2, stream.admitted_turn)
+    assert (await update())["ok"] is False
+    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+    chat.user_turn_count = 2
+    assert (await update())["ok"] is False
+    chat.user_turn_count = 1
+    stream.user_stopped = True
+    assert (await update())["ok"] is False
+    stream.user_stopped = False
+    stops[0] += 1
+    assert (await update())["ok"] is False
+    stops[0] -= 1
+    service.registry.stop_execution(token)
+    assert (await update())["ok"] is False
+    assert len(plane.memory_updates) == 1
+
+
+@pytest.mark.asyncio
 async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> None:
     from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
 
