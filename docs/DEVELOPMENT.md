@@ -1265,7 +1265,10 @@ Deterministic tests do not replace these runs or the platform and full-suite gat
 
 An active attended execution grant permits these scoped managed writes:
 `task_create`, `chat_create` without an initial prompt, inactive
-`schedule_draft` proposals, `task_report` from the chat that owns the live
+`schedule_draft` proposals, synchronous `memory_update` on the workspace
+guide. Memory edits require the current stream's grant attachment and the same
+persisted workspace lifetime as at issuance. Also permitted are `task_report`
+from the chat that owns the live
 task attempt, `task_add_update` with a current revision and live-attempt
 or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
 person-typed turn.

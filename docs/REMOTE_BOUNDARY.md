@@ -60,6 +60,10 @@ carried by the session.
   and a CLI-audience grant confer no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
+  Attended `memory_update` requires the exact grant attached to the current,
+  unstopped stream and the same persisted workspace lifetime captured when
+  that attachment was issued. Workspace registry ownership is held through
+  the synchronous edit.
   Unattended MCP write exceptions are `loop_stop` for the exact scheduler-owned
   loop dispatch and `memory_update` during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
