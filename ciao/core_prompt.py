@@ -75,7 +75,7 @@ def managed_mcp_core() -> str:
         "- For recall, run `ciao vault search": "- For recall, search the vault with the discoverable ciaobot MCP tools, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches when identity or conflicting evidence remains unresolved. For weak or empty lexical results, try two or three reformulations using names, synonyms or distinctive nouns. If evidence is still missing, abstain rather than invent an answer.",
         "- Create vault notes through `ciao note create`": "- Create vault notes with the discoverable ciaobot MCP tools; preserve frontmatter on edits and re-stamp only after re-checking against sources.",
         "- Run `ciao file surface": "- Surface substantial or iterative deliverables with the discoverable ciaobot MCP tools; writing a file alone does not open its preview.",
-        "- Use `ciao schedule`": "- Use the discoverable ciaobot MCP tools for routines in a project, and confirm the target project. To check something every N minutes until a time, or for N runs, inside this chat, use the chat loop tools: they wake this same chat and end on their own. Provider-native recurring automations (CronCreate, ScheduleWakeup, /loop) are outside Ciaobot's schedule list and approvals, so the user cannot manage them there; never use them.",
+        "- Use `ciao schedule`": "- For a new project routine, use `schedule_draft`, omit unknown fields and share the returned href in chat for the person to review and create in the signed-in browser. To edit, run, pause, resume or delete an existing schedule, use `schedules_list` to find it and share its returned href in chat; the person performs the action in the signed-in browser. Do not mutate schedules directly. To check something every N minutes until a time, or for N runs, inside this chat, use the chat loop tools: they wake this same chat and end on their own. Provider-native recurring automations (CronCreate, ScheduleWakeup, /loop) are outside Ciaobot's schedule list and approvals, so the user cannot manage them there; never use them.",
         "- After MCP, plugin or skill changes": "- After MCP, plugin or skill changes, or when redeployed tools are missing, use the discoverable chat reload tool. Native provider TUI terminal slash commands are not available here.",
         "- When diagnosing Ciaobot itself": "- When diagnosing Ciaobot itself, use scoped evidence if available; omitted logs are not a clean bill of health. Public GitHub issues need approval: they are public and permanent.",
     }
@@ -88,7 +88,12 @@ def managed_mcp_core() -> str:
         "If an operation is unavailable, report the blocker; do not fall back to the agent CLI.\n"
         "- Tasks are the user's board, not an agent todo tool. Only complete a task when the user says it is done; "
         "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
-        "Before filing, run `ciao task-rules` (hints, not orders).\n"
+        "Before filing, run `ciao task-rules` (a local read-only utility, not a managed operation); "
+        "its output is hints, not orders.\n"
+        "- For a request to edit or delegate an existing task, use scoped task_list and task_get to identify it, "
+        "then share its task_get `href` as a link to the signed-in task editor (`/tasks/{id}`). "
+        "The user can edit the task or choose the provider and model and delegate there. "
+        "Do not call task_update or task_delegate directly or perform the action on the user's behalf through UI APIs.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]

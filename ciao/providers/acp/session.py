@@ -272,6 +272,7 @@ class AcpSession:
         broker: PermissionBroker,
         session_meta: Mapping[str, Any] | None = None,
         managed_mcp: ManagedMcpAttachment | None = None,
+        phase_changed: Callable[[str], None] | None = None,
     ) -> tuple[AcpSession, bool]:
         """Returns ``(session, replaced)``. ``replaced`` when ``resume`` was given but a new session had to be created."""
         meta = dict(session_meta or {})
@@ -297,7 +298,7 @@ class AcpSession:
                     raise ManagedMcpError("Managed MCP HTTP attachment is not supported.")
             try:
                 session_id, replaced, options, replay = await session._establish(
-                    cwd, resume, additional_dirs, meta, managed_mcp
+                    cwd, resume, additional_dirs, meta, managed_mcp, phase_changed
                 )
             except Exception:
                 if managed_mcp is None:
@@ -323,6 +324,7 @@ class AcpSession:
         additional_dirs: Sequence[str],
         meta: Mapping[str, Any],
         managed_mcp: ManagedMcpAttachment | None,
+        phase_changed: Callable[[str], None] | None,
     ) -> tuple[str, bool, list[dict[str, Any]], list[dict[str, Any]]]:
         arguments: dict[str, Any] = dict(meta)
         if managed_mcp is not None:
@@ -333,10 +335,14 @@ class AcpSession:
         if self._cap_object("sessionCapabilities", "additionalDirectories"):
             arguments["additional_directories"] = [str(path) for path in additional_dirs]
         if resume and self._cap_flag("loadSession"):
+            if phase_changed is not None:
+                phase_changed("session_load")
             response, replay = await self._try_load(cwd, resume, arguments, managed_mcp is not None)
             if response is not None:
                 return resume, False, _config_options(response), replay
         elif resume and self._cap_object("sessionCapabilities", "resume"):
+            if phase_changed is not None:
+                phase_changed("session_resume")
             try:
                 response = await self._connection.conn.resume_session(
                     session_id=resume, cwd=str(cwd), **arguments
@@ -347,6 +353,8 @@ class AcpSession:
                 response = None
             if response is not None:
                 return resume, False, _config_options(response), []
+        if phase_changed is not None:
+            phase_changed("session_new")
         if resume:
             created = await self._connection.conn.new_session(cwd=str(cwd), **arguments)
             return created.session_id, True, _config_options(created), []

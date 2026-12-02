@@ -41,6 +41,20 @@ describe('file viewer kind detection', () => {
     expect(fileViewerKindForPath('Workspace/legacy.HTM')).toBe('html')
     expect(fileViewerKindForPath('Workspace/report.html:12')).toBe('html')
   })
+
+  test('opens a chat MP4 in the standalone viewer without a text fetch', async () => {
+    vi.mocked(api.get).mockResolvedValue({ path: '/install/work/intro preview.MP4' })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const store = useFileViewerStore()
+    await store.open('intro preview.MP4', null, 'chat-work')
+
+    expect(store.kind).toBe('video')
+    expect(store.path).toBe('/install/work/intro preview.MP4')
+    expect(isPinnableFilePath(store.path)).toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('html artifacts', () => {

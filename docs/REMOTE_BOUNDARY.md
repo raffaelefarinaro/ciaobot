@@ -64,7 +64,8 @@ carried by the session.
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
   the synchronous edit.
-  The sole unattended MCP write exception is `memory_update` during the initial
+  Unattended MCP write exceptions are `loop_stop` for the exact scheduler-owned
+  loop dispatch and `memory_update` during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still
   match that dispatch. Registry ownership is held through the synchronous edit.

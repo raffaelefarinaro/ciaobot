@@ -261,6 +261,7 @@ class ScheduleDispatchHost(Protocol):
     _projects: dict[str, ProjectInfo]
     _providers: dict[str, ProviderService]
     _broker: ChatStreamBroker
+    _managed_mcp_candidate: bool
     schedule_store: ScheduleStore | None
 
     @property
@@ -315,6 +316,7 @@ class ScheduleDispatchHost(Protocol):
         unattended: bool = ...,
         origin: str = ...,
         _care_dispatch_token: object | None = ...,
+        _loop_dispatch: tuple[str, str] | None = ...,
     ) -> ChatStream: ...
 
     async def _schedule_run_needs_user(
@@ -1019,7 +1021,9 @@ class ScheduleDispatcher:
 
         stream_origin = "schedule"
         if loop_owned:
-            prompt = loop_wake.loop_wake_prompt(entry, now=datetime.now(UTC))
+            prompt = loop_wake.loop_wake_prompt(
+                entry, now=datetime.now(UTC), managed_mcp=self._host._managed_mcp_candidate,
+            )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is
         # announced: only while it is do its own turns stay quiet
@@ -1067,6 +1071,11 @@ class ScheduleDispatcher:
                 if care_token is not None:
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
+                    )
+                elif loop_owned and entry.owner_chat_id == target_id and _sched_schedule_id and _sched_dispatch_id:
+                    stream = self._host.start_stream(
+                        target_id, prompt, unattended=True, origin=stream_origin,
+                        _loop_dispatch=(_sched_schedule_id, _sched_dispatch_id),
                     )
                 else:
                     stream = self._host.start_stream(target_id, prompt, unattended=True, origin=stream_origin)
