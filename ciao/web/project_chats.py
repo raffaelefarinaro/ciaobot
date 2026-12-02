@@ -273,7 +273,6 @@ from markdown_it.token import Token
 
 from ciao.os_support.media_types import guess_type as guess_media_type
 from ciao import cli_envelopes, project_folder_move, repo_link, repo_location
-from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
 from ciao.config import (
     CLAUDE_MODELS,
     DEFAULT_WORKSPACE_NAME,
@@ -289,7 +288,6 @@ from ciao.context.capsule import (
 from ciao.context.capsule import (
     context_digest as stable_context_digest,
 )
-from ciao.core_prompt import unified_core
 from ciao.entity_types import load_entity_types
 from ciao.frontmatter import split_frontmatter
 from ciao.model_tiers import is_tier
@@ -1469,10 +1467,8 @@ class ProjectChatManager:
         transcript_store: TranscriptStore,
         path: Path | None = None,
         schedule_store: ScheduleStore | None = None,
-        managed_mcp_candidate: bool = False,
     ) -> None:
         self._config = config
-        self._managed_mcp_candidate = managed_mcp_candidate
         self._state = state_store
         self._transcripts = transcript_store
         self._path = path
@@ -6032,9 +6028,8 @@ class ProjectChatManager:
             self._providers[chat_id].set_continuation_hook(partial(self._continuation_started, chat_id))
             # The chat rows mark running background shells; the count is pushed when it changes.
             self._providers[chat_id].set_shells_hook(partial(self._publish_running_shells, chat_id))
-            if self._managed_mcp_candidate:
-                service = self._providers[chat_id]
-                service.set_idle_checkpoint_hook(partial(self._native_followups_settled, chat_id, service))
+            service = self._providers[chat_id]
+            service.set_idle_checkpoint_hook(partial(self._native_followups_settled, chat_id, service))
             # Only on creation: the kind must describe the provider object that
             # is actually in the map, not whatever the chat row says later.
             self._provider_kind[chat_id] = provider_name
@@ -6055,8 +6050,7 @@ class ProjectChatManager:
         it to ``_schedule_provider_cleanup``.
         """
         self.actions_runtime.invalidate_input(chat_id)
-        if getattr(self, "_managed_mcp_candidate", False):
-            self._background_followup_owners.pop(chat_id, None)
+        self._background_followup_owners.pop(chat_id, None)
         self._provider_last_used.pop(chat_id, None)
         self._provider_disconnect_failures.pop(chat_id, None)
         self._provider_kind.pop(chat_id, None)
@@ -6091,7 +6085,7 @@ class ProjectChatManager:
         """
         if self._streaming.teardown_unsettled(chat_id):
             return True
-        if getattr(self, "_managed_mcp_candidate", False) and self._background_followups_blocked(chat_id):
+        if self._background_followups_blocked(chat_id):
             return True
         if self._provider_background_busy(chat_id, self._providers.get(chat_id)):
             return True
@@ -6195,8 +6189,7 @@ class ProjectChatManager:
         if chat is None:
             return False
         if (
-            getattr(self, "_managed_mcp_candidate", False)
-            and self._background_followup_owner(chat) is not None
+            self._background_followup_owner(chat) is not None
             and self._background_followups_blocked(chat_id)
         ):
             return True
@@ -6661,7 +6654,7 @@ class ProjectChatManager:
             shared_brain_block=shared_block,
             permission_mode=chat.mode,
             core=self._core_for_chat(chat),
-            managed_mcp=self._managed_mcp_candidate,
+            managed_mcp=True,
         )
         if capsule:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
@@ -6675,10 +6668,8 @@ class ProjectChatManager:
         # Non-ACP drivers still send the core as a system prompt; C2b/D2 delete this condition.
         if descriptor is None or not descriptor.acp_spec_path:
             return ""
-        if self._managed_mcp_candidate:
-            from ciao.core_prompt import managed_mcp_core
-            return managed_mcp_core()
-        return unified_core()
+        from ciao.core_prompt import managed_mcp_core
+        return managed_mcp_core()
 
     def _needs_stable_context(self, chat: ChatInfo) -> bool:
         digest, session_key = self._stable_context_marker(chat)
@@ -6730,7 +6721,7 @@ class ProjectChatManager:
             linked_repo_line=repo_line,
             shared_brain_block=shared_block,
             core=self._core_for_chat(chat),
-            managed_mcp=self._managed_mcp_candidate,
+            managed_mcp=True,
         )
         if not capsule:
             return ""
@@ -7323,7 +7314,6 @@ class ProjectChatManager:
         # turns this into a durable error turn in the transcript.
         service = self._mcp_service
         project = self._projects.get(chat.project_id)
-        agent_url = ""
         if service is None or project is None:
             if require_mcp:
                 logger.error(
@@ -7337,12 +7327,9 @@ class ProjectChatManager:
                     "cannot start a turn. Finish first-run setup or restart "
                     "Ciaobot, then try again."
                 )
-        else:
-            agent_url = str(getattr(service, "agent_url", "") or "")
-
         extra_env = self._build_extra_env(chat)
         managed_mcp = None
-        if service is not None and project is not None and self._managed_mcp_candidate and require_mcp:
+        if service is not None and project is not None and require_mcp:
             managed_mcp = service.attachment_for_chat(chat, project)
             self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
@@ -7352,13 +7339,6 @@ class ProjectChatManager:
                     chat.chat_id, managed_mcp.generation, success=success
                 ),
             )
-        elif service is not None and project is not None and not self._managed_mcp_candidate:
-            # Every chat is CLI since S6: the token+URL reach the foreground
-            # shell so ``ciao <noun> <verb>`` can call the control plane.
-            _url, token = service.credentials_for_chat(chat, project)
-            extra_env[AGENT_URL_ENV] = agent_url
-            extra_env[AGENT_TOKEN_ENV] = token
-
         return AgentRequest(
             prompt=full_prompt,
             model=self._runtime_model_for_chat(chat),
@@ -7675,8 +7655,6 @@ class ProjectChatManager:
         return None
 
     def _native_followups_unsettled(self, chat_id: str) -> bool:
-        if not getattr(self, "_managed_mcp_candidate", False):
-            return False
         service = self._providers.get(chat_id)
         return bool(service is not None and getattr(service, "native_followups_unsettled", False))
 
@@ -7697,8 +7675,7 @@ class ProjectChatManager:
 
     def _should_defer_background_followups(self, chat: ChatInfo) -> bool:
         return (
-            self._managed_mcp_candidate
-            and self._background_followup_scope(chat) is not None
+            self._background_followup_scope(chat) is not None
             and (
                 self._background_followup_owner(chat) is not None
                 or self._background_followups_blocked(chat.chat_id)
@@ -7777,8 +7754,6 @@ class ProjectChatManager:
         stream.publish_pending()
 
     def _resume_background_followups(self, chat_id: str) -> None:
-        if not getattr(self, "_managed_mcp_candidate", False):
-            return
         chat = self._chats.get(chat_id)
         if chat is None or self._restart_draining or self._shutting_down:
             return
@@ -7831,8 +7806,7 @@ class ProjectChatManager:
     def _recheck_edited_followup_queue(self, chat_id: str) -> None:
         # Editing, removing or reordering a held head can make the batch runnable.
         if (
-            getattr(self, "_managed_mcp_candidate", False)
-            and chat_id in self._background_followup_owners and _has_running_loop()
+            chat_id in self._background_followup_owners and _has_running_loop()
         ):
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
 
@@ -8269,9 +8243,8 @@ class ProjectChatManager:
         self._restart_draining = False
         self._drain_owner = ""
         self._events.publish({"type": "server_restart_cancelled"})
-        if getattr(self, "_managed_mcp_candidate", False):
-            for chat_id in tuple(self._background_followup_owners):
-                self._resume_background_followups(chat_id)
+        for chat_id in tuple(self._background_followup_owners):
+            self._resume_background_followups(chat_id)
         return True
 
     @property
@@ -8839,8 +8812,7 @@ class ProjectChatManager:
         self._publish_retry(chat)
         if _has_running_loop():
             self._spawn_detached(self._memory_pass_turn_finished(chat_id), f"memory-pass-{chat_id}")
-            if getattr(self, "_managed_mcp_candidate", False):
-                asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
+            asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
@@ -9460,7 +9432,7 @@ class ProjectChatManager:
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if (
-            self._managed_mcp_candidate and chat_meta is not None and not (unattended or compact or is_retry)
+            chat_meta is not None and not (unattended or compact or is_retry)
             and (_queued_followup is not None or include_draft
                  or (origin in {"", "retry"} and not _evidence_excluded))
         ):
@@ -10466,14 +10438,13 @@ class ProjectChatManager:
                 nearest = min(self._shell_notice_due.get((chat_id, e.tool_use_id), now) for e in pending)
                 await asyncio.sleep(max(nearest - now, 0.0))
                 continue
-            if getattr(self, "_managed_mcp_candidate", False):
-                stream = self._broker.get(chat_id)
-                if self._native_followups_unsettled(chat_id) or (
-                    stream is not None and not stream.background and not stream.accepting_queue
-                ):
-                    # A checkpoint or foreground terminal will re-arm the window.
-                    self._shell_finished_flushes.pop(chat_id, None)
-                    return
+            stream = self._broker.get(chat_id)
+            if self._native_followups_unsettled(chat_id) or (
+                stream is not None and not stream.background and not stream.accepting_queue
+            ):
+                # A checkpoint or foreground terminal will re-arm the window.
+                self._shell_finished_flushes.pop(chat_id, None)
+                return
             due_ids = {e.tool_use_id for e in due}
             self._shell_finished_pending[chat_id] = [e for e in pending if e.tool_use_id not in due_ids]
             for call_id in due_ids:
@@ -10933,7 +10904,7 @@ class ProjectChatManager:
         stream = self._broker.get(chat_id)
         if stream is not None:
             stream.resolve_permission(request_id, session_id)
-        if cleared and getattr(self, "_managed_mcp_candidate", False) and _has_running_loop():
+        if cleared and _has_running_loop():
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
 
@@ -11086,7 +11057,7 @@ class ProjectChatManager:
         stream = self._broker.get(chat_id)
         if stream is not None:
             stream.resolve_question(request_id, session_id)
-        if cleared and getattr(self, "_managed_mcp_candidate", False) and _has_running_loop():
+        if cleared and _has_running_loop():
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
 
@@ -11347,8 +11318,7 @@ class ProjectChatManager:
         # back to "") and permanently refuse the archive-proposal helper and the
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
-        if getattr(self, "_managed_mcp_candidate", False):
-            self._background_followup_owners.pop(chat_id, None)
+        self._background_followup_owners.pop(chat_id, None)
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)

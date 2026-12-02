@@ -159,7 +159,6 @@ class ChatStreamingHost(Protocol):
     _events: EventsHub
     _snapshots: SnapshotStore
     _shutting_down: bool
-    _managed_mcp_candidate: bool
 
     def _save(self, *, reason: str = ...) -> None: ...
 
@@ -1240,7 +1239,6 @@ class ChatStreaming:
 
                 if (
                     not had_error and not stream.user_stopped
-                    and getattr(self._host, "_managed_mcp_candidate", False)
                 ):
                     self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = stream.drain_one()
@@ -1411,8 +1409,7 @@ class ChatStreaming:
                 stream.followup_entry = None
                 stream.followup_position = None
                 if (
-                    getattr(self._host, "_managed_mcp_candidate", False)
-                    and chat_meta2 is not None and next_pending.get("evidence_excluded") is False
+                    chat_meta2 is not None and next_pending.get("evidence_excluded") is False
                     and turn_origin in {"", "retry"}
                 ):
                     stream.followup_scope = self._host._background_followup_scope(chat_meta2)
@@ -1607,11 +1604,10 @@ class ChatStreaming:
                 self._host._memory_pass_turn_finished(chat_id),
                 f"memory-pass-{chat_id}",
             )
-            if getattr(self._host, "_managed_mcp_candidate", False):
-                self._host._background_followup_terminal(
-                    chat_id, park=had_error or question_paused or refresh_cancelled
-                    or (not_started is not None and not_started.reason == "scope_changed"),
-                )
+            self._host._background_followup_terminal(
+                chat_id, park=had_error or question_paused or refresh_cancelled
+                or (not_started is not None and not_started.reason == "scope_changed"),
+            )
             if refresh_cancelled:
                 raise asyncio.CancelledError
 

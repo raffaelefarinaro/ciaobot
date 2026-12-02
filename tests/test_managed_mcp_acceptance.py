@@ -1077,7 +1077,7 @@ def test_bootstrap_scopes_account_override_to_expected_provider_children(monkeyp
     assert Claude().session_meta(None)["claudeCode"]["options"] == {
         "other": True, "settingSources": [], "strictMcpConfig": True,
     }
-    assert calls == [{"managed_mcp_candidate": True}]
+    assert calls == [{}]
 
 
 def test_receipt_counts_only_correlated_real_engine_rows():

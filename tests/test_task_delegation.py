@@ -2236,7 +2236,6 @@ async def test_stopping_a_released_attempt_is_refused_rather_than_rewriting_it(
 
 async def test_candidate_delegation_and_resume_use_mcp_report_guidance(tmp_path: Path) -> None:
     plane, pcm = _world(tmp_path)
-    pcm._managed_mcp_candidate = True
     task = _create(plane, title="Candidate reporting")
     first = _delegate(plane, task)
     assert "task_report" in _starts(pcm)[0][1]

@@ -97,11 +97,9 @@ async def test_startup_persists_normalized_registry_only_after_lock(
 
     async def run_server_locked(
         _config, *, supervised: bool = False, startup_id=None, engine_pid=None,
-        managed_mcp_candidate: bool = False,
     ) -> int:
         assert startup_id == "test-startup-id"
         assert engine_pid == os.getpid()
-        assert not managed_mcp_candidate
         events.append("run")
         return 0
 

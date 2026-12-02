@@ -14,7 +14,7 @@ from typing import cast
 import pytest
 
 from ciao import provider_registry
-from ciao.core_prompt import unified_core
+from ciao.core_prompt import managed_mcp_core, unified_core
 from ciao.models import ContextCompactedEvent, ResultEvent
 from ciao.mcp_server import CiaoMcpService
 from ciao.web.chat_broker import ChatStream
@@ -36,9 +36,8 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     monkeypatch.setattr(provider_registry, "get", fake_get)
 
 
-def test_candidate_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
+def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
-    manager._managed_mcp_candidate = True
     manager._config.pwa_port = 18443
     manager._mcp_service = CiaoMcpService(manager._config)
     project = manager.create_project("Ciaobot", workspace="work")
@@ -70,9 +69,10 @@ def test_candidate_core_changes_restored_session_guidance(
     project = manager.create_project("Ciaobot", workspace="work")
     chat = manager.create_chat(project.project_id)
     _as_acp(monkeypatch, chat.provider)
-    _commit_first_turn(manager, chat)
-    assert not manager._needs_stable_context(chat)
-    manager._managed_mcp_candidate = True
+    with monkeypatch.context() as old_core:
+        old_core.setattr("ciao.core_prompt.managed_mcp_core", unified_core)
+        _commit_first_turn(manager, chat)
+        assert not manager._needs_stable_context(chat)
     assert manager._needs_stable_context(chat)
     prefix = manager._build_prompt_prefix(chat)
     assert "discoverable ciaobot MCP tools" in prefix
@@ -93,7 +93,6 @@ def test_candidate_request_keeps_guidance_in_stable_capsule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager = _make_manager(tmp_path)
-    manager._managed_mcp_candidate = True
     manager._mcp_service = CiaoMcpService(manager._config)
     project = manager.create_project("Ciaobot", workspace="work")
     chat = manager.create_chat(project.project_id)
@@ -130,8 +129,8 @@ def test_acp_chat_first_turn_prompt_starts_with_context_and_core(
 
     assert prefix.startswith("[CIAO_CONTEXT_BEGIN]")
     # The core is the first stable fact, ahead of the workspace line.
-    assert "<ciao-context>\n" + unified_core() in prefix
-    assert prefix.index(unified_core()) < prefix.index("workspace=work")
+    assert "<ciao-context>\n" + managed_mcp_core() in prefix
+    assert prefix.index(managed_mcp_core()) < prefix.index("workspace=work")
 
 
 def test_acp_chat_second_turn_omits_core(
@@ -156,11 +155,11 @@ def test_editing_the_core_resends_the_stable_block(
     project = manager.create_project("Ciaobot", workspace="work")
     chat = manager.create_chat(project.project_id)
     _as_acp(monkeypatch, chat.provider)
-    monkeypatch.setattr("ciao.core_prompt._system_instructions", lambda: "core a")
+    monkeypatch.setattr("ciao.core_prompt.managed_mcp_core", lambda: "core a")
     _commit_first_turn(manager, chat)
     assert not manager._needs_stable_context(chat)
 
-    monkeypatch.setattr("ciao.core_prompt._system_instructions", lambda: "core b")
+    monkeypatch.setattr("ciao.core_prompt.managed_mcp_core", lambda: "core b")
 
     assert manager._needs_stable_context(chat)
 

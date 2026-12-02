@@ -410,7 +410,6 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
         chat_busy=pcm.chat_stream_active, owner_alive=lambda _: True,
     )
     service = pcm._mcp_service = CiaoMcpService(config)
-    pcm._managed_mcp_candidate = True
     service.bind(CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=schedules))
     dispatcher = AgentDispatcher(service)
     now = datetime.now(UTC)

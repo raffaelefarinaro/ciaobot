@@ -69,7 +69,7 @@ def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
 
 
 def managed_mcp_core() -> str:
-    """Render the shared core for the private MCP candidate, not the CLI catalog."""
+    """Render the managed-chat core using the scoped MCP surface."""
     replacements = {
         "- Use `ciao` for managed Ciaobot operations:": "- Use the discoverable ciaobot MCP tools for managed Ciaobot operations. They enforce workspace scope, plan mode and unattended checks. Never route around permission checks or refusals through UI APIs or state-file edits. Authorized edits to ordinary note content and workspace files still use native file tools; follow the installed `ciao-capabilities` reference for memory and vault writes.",
         "- For recall, run `ciao vault search": "- For recall, search the vault with the discoverable ciaobot MCP tools, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches when identity or conflicting evidence remains unresolved. For weak or empty lexical results, try two or three reformulations using names, synonyms or distinctive nouns. If evidence is still missing, abstain rather than invent an answer.",
@@ -100,7 +100,7 @@ def managed_mcp_core() -> str:
 
 
 def managed_mcp_care_prompt(text: str) -> str:
-    """Select the candidate transport in the packaged Care orchestrator."""
+    """Route the packaged Care orchestrator through scoped MCP."""
     text = _replace_prompt_lines(text, {
         "Run once:": (
             "Managed MCP Care: check for attached ciaobot MCP tools `note_related`, `vault_search` and "
