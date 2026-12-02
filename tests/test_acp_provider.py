@@ -189,6 +189,7 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
     )
     chat.provider, chat.model, chat.session_id = "fake", "fake-model", "existing"
     mcp, _ = _service(tmp_path)
+    mcp.config.workspace = manager._config.workspace
     manager._managed_mcp_candidate = True
     manager._mcp_service = mcp
     manager._agent_root_for_chat(chat.chat_id).mkdir(exist_ok=True)
