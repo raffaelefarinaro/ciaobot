@@ -689,10 +689,14 @@ class TaskAttemptStore:
         a caller that forgets it.
         """
         with _workspace_lock(self._workspace, self._runtime_dir):
-            records = change(self._read())
-            records = self._trim(records)
-            self._write(records)
-            return records
+            return self._mutate_locked(change)
+
+    def _mutate_locked(self, change: Callable[[dict[str, TaskAttempt]], dict[str, TaskAttempt]]) -> dict[str, TaskAttempt]:
+        """Mutate while the caller holds this workspace's attempt lock."""
+        records = change(self._read())
+        records = self._trim(records)
+        self._write(records)
+        return records
 
     # -- reads --------------------------------------------------------
 
@@ -900,6 +904,13 @@ class TaskAttemptStore:
         progress note), so the binding follows the engine's own writes and never a
         user edit.
         """
+        return self._bind_revision(attempt_id, task_revision, locked=False)
+
+    def _bind_revision_locked(self, attempt_id: str, task_revision: str) -> TaskAttempt:
+        """Bind a revision while the caller holds the attempt workspace lock."""
+        return self._bind_revision(attempt_id, task_revision, locked=True)
+
+    def _bind_revision(self, attempt_id: str, task_revision: str, *, locked: bool) -> TaskAttempt:
         clean = _check_revision(task_revision)
         now = self._now()
 
@@ -914,7 +925,7 @@ class TaskAttemptStore:
             return records
 
         rebound_attempts: list[TaskAttempt] = []
-        self._mutate(change)
+        (self._mutate_locked if locked else self._mutate)(change)
         return rebound_attempts[0]
 
     def continue_turn(self, attempt_id: str) -> TaskAttempt:
@@ -1362,6 +1373,11 @@ PROGRESS_COMMAND = (
     "  ciao task add-update {task_id} --revision <the revision that get returned> "
     "--text-file <file.md>"
 )
+MCP_PROGRESS_COMMAND = (
+    "call the ciaobot MCP task_get tool with task_id `{task_id}`, then call "
+    "task_add_update with that task_id, the returned revision as expected_revision, "
+    "and the progress note as inline Markdown text"
+)
 
 #: The instruction, in full. Explicit about the two things a finishing agent gets
 #: wrong: the turn's end is not the report, and closing the task is the user's
@@ -1480,14 +1496,11 @@ def build_prompt(
     """
     instruction = DELEGATION_INSTRUCTION
     if managed_mcp:
-        instruction = instruction.split(
-            "When you reach a milestone, hit a blocker, or finish a distinct step,"
-        )[0].rstrip()
         instruction = instruction.replace("The summary file is Markdown:", "The summary is Markdown:")
     header = [
         instruction.format(
             report=(MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id),
-            progress=PROGRESS_COMMAND.format(task_id=task_id),
+            progress=(MCP_PROGRESS_COMMAND if managed_mcp else PROGRESS_COMMAND).format(task_id=task_id),
         ),
         "",
         f"Title: {title}",
@@ -1624,6 +1637,13 @@ def build_resume_prompt(
         + (MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id)
         + ". A turn that ends without a report is shown as unfinished.",
     ]
+    if managed_mcp:
+        lines += [
+            "",
+            "When you reach a milestone, hit a blocker, or finish a distinct step, "
+            "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
+            + ". A progress note does not complete the task.",
+        ]
     if updates:
         lines += ["", *_progress_lines(updates)]
     return "\n".join(lines)

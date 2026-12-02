@@ -1264,13 +1264,30 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` without an initial prompt, inactive
-`schedule_draft` proposals, `task_report` from the chat that owns the live
-attempt, `chat_reload`, and bounded `loop_start` on a person-typed turn.
-`loop_stop` remains blocked. A self-reload waits until the current turn ends and
-preserves the provider session; another in-scope chat can reload only while
-idle. Existing plan, workspace and runtime guards still apply. Other
-mutations and direct execution remain blocked. This candidate is
+`task_create`, `chat_create` (including an initial prompt), inactive
+`schedule_draft` proposals, synchronous `memory_update` on the workspace
+guide, and `note_create` in the workspace vault. Memory edits and note creation
+require the current stream's grant attachment and the same persisted workspace
+lifetime as at issuance. Note creation rechecks the active attended grant and
+note-only generation immediately before its first filesystem mutation, under
+workspace registry ownership. Replacing or finishing the source stream,
+replacing its attachment, and changing chat scope invalidate queued effects;
+Stop prevents an unstarted effect, not one already started. Also permitted are `task_report`
+from the chat that owns the live
+task attempt, `task_add_update` with a current revision and live-attempt
+or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
+person-typed turn.
+An unattended loop wake can also use `loop_stop` for its own scheduler
+dispatch, and cannot stop another loop. A self-reload waits until the current
+turn ends and preserves the provider session; another in-scope chat can reload
+only while idle. Existing plan, workspace and runtime guards still apply. For
+existing task edits or delegation, scoped `task_get` supplies the canonical
+`/tasks/{id}` editor link; the signed-in user edits or chooses a provider and
+model and delegates there. A prompted child runs with its own mode, permissions
+and grant. If its launch fails after creation, `send_status: "unknown"` retains
+the child id; inspect that chat rather than retrying creation. Other mutations
+and direct execution remain blocked.
+This candidate is
 **not workflow-parity ready**: a subsequent turn is refused while known
 background work is outstanding, and each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the

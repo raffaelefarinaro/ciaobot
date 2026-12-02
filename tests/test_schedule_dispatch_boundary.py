@@ -84,6 +84,8 @@ class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
+        self._managed_mcp_candidate = False
+        self.loop_dispatches: list[tuple[str, str]] = []
         self.vault_root_calls: list[str | None] = []
         self._config = cast(
             CiaoConfig,
@@ -220,10 +222,13 @@ class _ScheduleHost:
         unattended: bool = False,
         origin: str = "",
         _care_dispatch_token: object | None = None,
+        _loop_dispatch: tuple[str, str] | None = None,
     ) -> ChatStream:
         del images, is_retry
         self.started.append((chat_id, prompt, unattended))
         self.origins.append(origin)
+        if _loop_dispatch is not None:
+            self.loop_dispatches.append(_loop_dispatch)
         if _care_dispatch_token is not None:
             chat = self._chats[chat_id]
             chat.user_turn_ids[str(chat.user_turn_count)] = "new-care-turn"
@@ -2189,7 +2194,7 @@ async def test_a_loop_owned_run_does_not_wait(
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now: "wake")
+    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now, managed_mcp: "wake")
     entry = dataclasses.replace(_entry(), owner_chat_id="chat-1")
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await asyncio.wait_for(
@@ -2252,28 +2257,10 @@ def _acp_child_feed(tmp_path: Path):
     import json
 
     from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
-    from ciao.providers.acp.normalize import UpdateNormalizer
-    from ciao.providers.acp.session import AcpSession
-    from ciao.providers.acp.shell_liveness import ShellLiveness
+    from tests.acp_helpers import offline_session
 
     provider = OpencodeAcpProvider(tmp_path)
-    normalizer = UpdateNormalizer(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
-    session = AcpSession.__new__(AcpSession)
-    session.shells_hook = None
-    session._shells_reported = 0
-    session._agents_reported = 0
-    session._shells = ShellLiveness()
-    session._shell_task = None
-    session._shell_commands = {}
-    session._normalizer = normalizer
-    session.session_id = normalizer.session_id
-    session._replaying = False
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.continuation_hook = None
-    session._late_speaking = False
-    session._prompt_active = False
+    session = offline_session(OPENCODE, "ses_e0815d817ffeh7L7ocNuPWytBu")
     projected: list[object] = []
     session._touch_late = lambda events, *, substantive: projected.extend(events)  # type: ignore[method-assign]
 

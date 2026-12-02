@@ -1,15 +1,31 @@
-"""Helpers for tests that drive the scripted ACP agent in ``tests/fixtures/acp``."""
+"""Helpers for tests of ACP sessions and the scripted agent in ``tests/fixtures/acp``."""
 
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
+from ciao.providers.acp.connection import AcpConnection
+from ciao.providers.acp.permissions import PermissionBroker
+from ciao.providers.acp.session import AcpSession, SessionJournal
 from ciao.providers.acp.spec import AgentSpec
 
 FAKE_AGENT = Path(__file__).parent / "fixtures" / "acp" / "fake_agent.py"
+
+
+def offline_session(spec: AgentSpec, session_id: str, *, journal: Any = None) -> AcpSession:
+    """Initialize a real session for tests that feed updates without starting an agent."""
+    return AcpSession(
+        cast(AcpConnection, SimpleNamespace()),
+        spec,
+        session_id=session_id,
+        config_options=[],
+        journal=cast(SessionJournal, journal if journal is not None else SimpleNamespace()),
+        broker=PermissionBroker(lambda _event: None),
+    )
 
 
 def write_scenario(tmp_path: Path, **scenario: Any) -> tuple[AgentSpec, Path]:

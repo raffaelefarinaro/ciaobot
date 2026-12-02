@@ -544,10 +544,16 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # was wiped by the reconnecting history reload.
                 try:
                     draft_intent = {"_memory_draft_intent": "foreground"} if getattr(target_chat, "memory_draft", None) else {}
-                    pcm.start_stream(
-                        chat_id, text, images=images or None, send_id=send_id,
-                        **origin_kwargs, **draft_intent,
+                    queued = pcm.queue_background_followup(
+                        chat_id, text, images or None, send_id=send_id,
+                        entry_id=str(msg["entry_id"]) if msg.get("entry_id") else None,
+                        **origin_kwargs,
                     )
+                    if queued is None:
+                        pcm.start_stream(
+                            chat_id, text, images=images or None, send_id=send_id,
+                            **origin_kwargs, **draft_intent,
+                        )
                 except RestartDrainingError as exc:
                     # Not a chat failure — the server is draining for
                     # restart. Tell the client so it can show the restart
@@ -571,7 +577,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # breaking only ends this connection, and the reconnecting
                 # client replays the buffered user_echo from the live stream.
                 try:
-                    await websocket.send_json({"type": "status", "message": "thinking"})
+                    await websocket.send_json(queued or {"type": "status", "message": "thinking"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 # The attach loop picks the new stream up on its next tick;

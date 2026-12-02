@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from itsdangerous import URLSafeTimedSerializer
 
-from ciao.config import CiaoConfig
+from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -88,6 +88,50 @@ def _finish_socket_probe(ws, manager, probe):
         if tasks:
             await asyncio.wait_for(asyncio.gather(*tasks), 5)
     ws.portal.call(finish)
+
+
+@pytest.mark.parametrize("draft", [False, True])
+def test_managed_socket_queues_during_native_settlement(admission_case, monkeypatch, draft):
+    manager, chat, _ = admission_case
+    manager._managed_mcp_candidate = True
+    chat.session_id = "background-session"
+    if draft:
+        name = manager._projects[chat.project_id].workspace
+        workspace = manager._config.workspaces.setdefault(name, WorkspaceConfig(name, "vault"))
+        chat.memory_draft = (workspace.lifetime_id, "capture")
+    expected_draft = chat.memory_draft
+    service = SimpleNamespace(
+        native_followups_unsettled=True, background_work_outstanding=False, can_drain=False,
+    )
+    manager._providers[chat.chat_id] = service
+    probe = _socket_probe(manager, chat, monkeypatch)
+    client = signed_in(TestClient(_storage_app(manager)))
+    with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        frame = {"type": "message", "text": "wait for native", "send_id": "queued-send"}
+        ws.send_json(frame)
+        accepted = _bounded_frame(ws)
+        assert accepted["type"] == "queued" and accepted["waiting"] is True
+        assert accepted["send_id"] == "queued-send"
+        assert not probe.calls and chat.user_turn_count == 0
+        assert chat.memory_draft == expected_draft
+
+        ws.send_json(frame)
+        assert _bounded_frame(ws)["duplicate"] is True
+        assert [entry["id"] for entry in chat.pending_queue] == [accepted["id"]]
+
+        async def settle():
+            service.native_followups_unsettled = False
+            manager._native_followups_settled(chat.chat_id)
+            await asyncio.wait_for(probe.entered.wait(), 2)
+
+        ws.portal.call(settle)
+        assert manager.get_active_stream(chat.chat_id).include_memory_draft is draft
+        assert chat.memory_draft == expected_draft
+        frames = _frames_until(ws, lambda frames: frames[-1]["type"] == "user_echo")
+        assert frames[-1]["entry_id"] == accepted["id"]
+        assert frames[-1]["send_id"] == "queued-send"
+        assert probe.calls == ["wait for native"]
+        _finish_socket_probe(ws, manager, probe)
 
 
 def test_storage_failure_reports_error_without_active_turn(admission_case, storage_fault, monkeypatch):
@@ -188,6 +232,7 @@ def _app(started: list[tuple[str, str]]) -> Starlette:
         get_active_stream=lambda _cid: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -474,6 +519,7 @@ def _duplicate_app(started: list[dict]) -> Starlette:
         get_active_stream=lambda _cid: None,
         find_turn_by_send_id=find_turn_by_send_id,
         has_pending_send=lambda _cid, _sid: False,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -942,6 +988,7 @@ def _origin_app(calls: list, stream: ChatStream | None = None) -> Starlette:
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
         queue_message=queue_message,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])

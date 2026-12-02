@@ -46,6 +46,7 @@
  * that resolve it** rather than silently rewritten.
  */
 import TaskNoteFeed from './TaskNoteFeed.vue'
+import { focusLandingLandmark } from '../lib/landingFocus'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { routeLocationKey, routerKey } from 'vue-router'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
@@ -1273,7 +1274,8 @@ async function keepFocus(chatId: string): Promise<void> {
   if (projectStore.activeChatId !== chatId) return
   const active = document.activeElement
   if (active && active !== document.body && active.isConnected) return
-  pane.querySelector<HTMLElement>('.composer-bar')?.focus({ preventScroll: true })
+  const landmark = pane.querySelector<HTMLElement>('.composer-bar')
+  if (landmark) focusLandingLandmark(landmark)
 }
 
 /** One lifecycle gesture on a card's attempt. */

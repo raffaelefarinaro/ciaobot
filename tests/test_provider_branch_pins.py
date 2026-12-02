@@ -26,6 +26,7 @@ ENV_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
 
 def _bare_manager() -> ProjectChatManager:
     manager = ProjectChatManager.__new__(ProjectChatManager)
+    manager._mcp_service = None
     manager._stop_notice_chats = set()
     manager._held_stop_notes = {}
     manager.schedule_store = None
