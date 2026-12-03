@@ -5,6 +5,7 @@
       'pane-header--no-center': !hasCenter,
       'pane-header--tag-title': !hasTitle && !!pageTag,
       'pane-header--compact-page': !hasTitle && !!pageTag,
+      'pane-header--compact-desktop': compactDesktop,
       'pane-header--page-actions': !!$slots.actions,
       'pane-header--overflow': phoneOverflow,
     }"
@@ -67,6 +68,8 @@ import { useHistoryNav } from '../composables/useHistoryNav'
 const props = withDefaults(defineProps<{
   /** Short marker for the current view: 'home', 'settings', 'automations', … */
   pageTag?: string
+  /** Keep the accessible page heading without desktop header chrome. */
+  compactDesktop?: boolean
   /** Phones only: Back and the bell move into the view's own overflow menu, so
    *  this header hides them. Other views keep both. */
   phoneOverflow?: boolean
@@ -178,7 +181,8 @@ const hasCenter = computed(() => !!props.pageTag)
 /* The expanded desktop sidebar already names these pages. Keep their h2 in
    the accessibility tree, but spend header space only on real actions. */
 @media (min-width: 769px) {
-  :global(.chat-layout.sidebar-open .pane-header--compact-page) {
+  :global(.chat-layout.sidebar-open .pane-header--compact-page),
+  .pane-header--compact-desktop {
     height: 0;
     min-height: 0;
     padding: 0;
@@ -187,7 +191,8 @@ const hasCenter = computed(() => !!props.pageTag)
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: 0;
   }
-  :global(.chat-layout.sidebar-open .pane-header--compact-page .page-tag) {
+  :global(.chat-layout.sidebar-open .pane-header--compact-page .page-tag),
+  .pane-header--compact-desktop .page-tag {
     position: absolute;
     width: 1px;
     height: 1px;

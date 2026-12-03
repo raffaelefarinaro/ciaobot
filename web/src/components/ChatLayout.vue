@@ -60,7 +60,7 @@
                nothing (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Skeleton of the home screen this will become (lane header
                    with the status row inside it, housekeeping tile, chat
@@ -92,7 +92,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
@@ -185,7 +185,7 @@
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Same skeleton as the split-view copy above; only one is ever
                    mounted, so the two must stay identical. -->
@@ -215,7 +215,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
