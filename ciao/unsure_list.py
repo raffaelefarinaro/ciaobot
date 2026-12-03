@@ -402,6 +402,15 @@ def parse_list(text: str) -> list[dict[str, Any]]:
     return items
 
 
+def actionable(item: dict[str, Any]) -> bool:
+    """Whether this parsed item specifies the operation shown by the review UI."""
+    if item["malformed"] or not item["proposal"].strip():
+        return False
+    if item["kind"] in ("drop", "restore"):
+        return item["qualifier"] in DESTINATION_REGIONS
+    return item["kind"] in ("", "observation") and bool(item["destination"]) and bool(item["destination_ok"])
+
+
 def _is_link(info: os.stat_result) -> bool:
     if stat_module.S_ISLNK(info.st_mode):
         return True
@@ -601,6 +610,8 @@ def change_line(
             match = _ITEM.match(line)
             if match is None:
                 raise UnsureError("this line has no tick box", 400, "bad_request")
+            if op == "tick" and not actionable(parse_item(line)):
+                raise UnsureError("this item does not specify a complete supported change; discuss it instead", 422, "incomplete_change")
             mark = "x" if op == "tick" else " "
             pieces[index] = f"{match.group(1)}{mark}{pieces[index][match.end(2):]}"
         updated = "\n".join(pieces)

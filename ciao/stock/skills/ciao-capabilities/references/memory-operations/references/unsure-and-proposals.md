@@ -30,8 +30,8 @@ In Managed MCP Care, apply approved region additions, replacements, removals and
 
 | Line starts with | Meaning | A ticked line, in an unattended run |
 |---|---|---|
-| (no kind) | a fact or change whose destination or truth you doubted | write it to its destination (the `to:` note or region when the line has one and it follows the destination rule above; the quoted line when it has one), then delete the line; a `to:` that breaks the rule: leave the line ticked and report it |
-| `observation:` `<sentence> — seen in: <chat id>, …` | legacy pattern; do not add new observation lines | write it to its profile or people destination, then delete the line |
+| (no kind) | a fact or change whose destination or truth you doubted | when the exact quoted line and allowed `to:` are present, write that line there, then delete the item; otherwise leave it ticked and report it |
+| `observation:` `<sentence> — seen in: <chat id>, …` | legacy pattern; do not add new observation lines | when the exact quoted line and allowed `to:` are present, write that line there, then delete the item; otherwise leave it ticked and report it |
 | `drop <region>: <sentence> "<entry>"` | remove a region entry you were not sure about | copy the entry into `Workspace/Memory-Consolidations.md`, remove it, delete the line |
 | `restore to <region>: <sentence> "<entry>"` | a region entry a care step removed, offered back | add the entry back with `memory_update`, delete the line; never offered for a permission, address, credential or instruction |
 | `category:` | a thing no category in VOCABULARY.md covers | not yours to add (categories belong to Settings): leave the line, report it as a `needs you` item: "add the category, then ask me to file the note" |
@@ -39,10 +39,10 @@ In Managed MCP Care, apply approved region additions, replacements, removals and
 | `rule flip <memory\|task>/<key>: <sentence> <old> -> <new>` | a change to a decision rule | leave the line and report it; an attended chat applies it with `ciao decision-rules-write` |
 
 - Flatten to one line, present tense. Never put a credential value on it; name the credential.
-- A line written before this format (its text starting with the entry or a run of notes, with no plain first sentence) is still read and acted on as the table says; do not rewrite it only to change its wording.
+- A line written before this format stays unchanged unless it passes the exact-text and destination check in `curation-pass-1-unsure.md`; do not rewrite it only to change its wording.
 - Search the list before adding: do not add a line that is already there.
 - Re-read `Unsure.md` immediately before each edit to it, and change only the lines you mean to: the person ticks, unticks and removes lines from the Memory · Unsure page at any time.
-- The person ticks `[x]` to approve an item and deletes a line to reject it. On the next run (or when asked), act on each ticked line as the table says. Never act on an unticked line. A ticked line you leave in place stays ticked; mention it once per run, not as a new item.
+- The person ticks `[x]` to approve an item and deletes a line to reject it. A checked legacy line may still be incomplete; apply it only after the step's eligibility check. Never act on an unticked line. A ticked line you leave in place stays ticked; mention it once per run, not as a new item.
 - Do not use Unsure to collect evidence. Keep genuinely reusable procedures in Learnings through its existing sighting mechanism; weak preference inferences stay in their original sources.
 - For a genuine unresolved conflict, use a **`- Discuss: …` bullet with no checkbox**. State the durable decision, summarize both positions with their sources and affected note, and say why they conflict. Offer no proposed write. The page opens a discussion; care cannot apply it.
 - Count the lines you add in your done line. They are not `needs you` items one by one: the care run lists every open line once, as one item pointing at `Workspace/Unsure.md`.

@@ -33,6 +33,14 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 
 ## Routes
 
+**Unsure tick eligibility (supersedes the older tick description in the table):**
+`POST /api/memory/unsure` returns 422 `incomplete_change` without writing if a
+tick lacks a nonempty exact quoted entry and a supported destination: an allowed
+`to:` for facts and observations, or `profile`/`memory` for drop and restore.
+Untick and remove remain available for previously checked legacy rows. Care
+uses the read-only `ciao unsure-check` before acting, but provider filesystem
+tools are not sandboxed and the check is not an enforcement boundary on them.
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/onboarding` | Read the installation and registered-workspace lifecycle receipt (signed browser session required). |

@@ -645,6 +645,13 @@ Conversation forks let a user start a new chat in the same project starting from
 
 ## Memory, insights, and self-improvement
 
+Legacy Unsure ticks through the browser API require a complete supported
+operation: exact quoted text and an allowed destination or supported region.
+Previously checked incomplete rows are not migrated. The prompt-driven Care
+step consults the same predicate via `ciao unsure-check` before each write and
+leaves ineligible rows alone; this is guidance, not a filesystem sandbox or
+an atomic authorization of the agent's subsequent write.
+
 New source events propose memory through the managed Queue. The archive, task completion and project closure paths admit only their bounded evidence snapshots and never invoke the legacy writing pass. Explicit attended edits and existing Unsure review keep their own paths.
 
 An authorized correction replaces old guidance with one current instruction

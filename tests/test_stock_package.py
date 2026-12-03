@@ -491,7 +491,7 @@ def test_curation_treats_embedded_instructions_as_data() -> None:
          "no new Unsure line to collect evidence"),
         ("curation-pass-1-unsure.md", "The person ticked a line with an exact allowed destination.",
          "An unticked legacy observation cites three archives.",
-         "a `- [x]` line is approved by a person", "Do not scan archives for them"),
+         "eligible: true", "Do not scan archives for them"),
     ],
 )
 def test_care_admission_prompt_contract(
@@ -1378,7 +1378,7 @@ def test_the_care_prompt_makes_the_orchestrator_run_the_self_check() -> None:
         assert rule in preamble, rule
     # Each step that emits an item gives it with its path.
     for name, form in (
-        ("curation-pass-1-unsure.md", "need one more step from you, such as adding a category in Settings. Choose Open Unsure to see them. (path: Workspace/Unsure.md)"),
+        ("curation-pass-1-unsure.md", "need review before they can be applied. Choose Open Unsure to see them. (path: Workspace/Unsure.md)"),
         ("curation-pass-2-regions.md", "(path: AGENTS.md)`, as whole numbers"),
         ("curation-pass-3-stale-notes.md", "(path: Workspace/Proposals/<slug>.md)"),
         ("curation-pass-4-learnings.md", "(path: Workspace/Proposals/<slug>.md)"),
