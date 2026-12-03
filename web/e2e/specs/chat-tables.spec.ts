@@ -35,6 +35,31 @@ async function openTables(page: Page, session: string) {
   return page.locator('.message-content .markdown-table-scroll')
 }
 
+test('wide user-message tables stay inside the bubble and scroll with the keyboard', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await isolate(page, `user-table-${testInfo.workerIndex}`)
+  const wide = `| One | Two | Three | Four | Five | Six | Seven | Eight | Nine | Ten |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Last column |`
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    { role: 'user', content: wide, turn_index: 0 },
+  ] }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const region = page.locator('.message.user .markdown-table-scroll')
+  await expect(region).toBeVisible()
+  await quiesce(page)
+  const geometry = await region.evaluate(el => ({
+    right: el.getBoundingClientRect().right,
+    contentRight: el.closest('.message-content')!.getBoundingClientRect().right,
+    scrollable: el.scrollWidth > el.clientWidth,
+  }))
+  expect(geometry.right).toBeLessThanOrEqual(geometry.contentRight + 1)
+  expect(geometry.scrollable).toBe(true)
+  await region.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => region.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+})
+
 for (const width of [1280, 390]) {
   test(`prose columns share the available width at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 })
