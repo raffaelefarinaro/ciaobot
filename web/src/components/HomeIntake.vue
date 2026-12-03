@@ -25,7 +25,7 @@
       aria-label="Start a new chat"
       @submit.prevent="onSubmit"
       @dragover.prevent="onDragOver"
-      @dragleave.self="composer.handleNativeFileDragLeave"
+      @dragleave="onDragLeave"
       @drop.prevent="onDrop"
     >
       <ComposerDropOverlay
@@ -456,8 +456,17 @@ function onDragOver(event: DragEvent): void {
   hoverZone.value = dropOverlay.value?.zoneAt(event) ?? null
 }
 
+function onDragLeave(event: DragEvent): void {
+  const form = event.currentTarget as HTMLElement
+  if (event.relatedTarget instanceof Node && form.contains(event.relatedTarget)) return
+  composer.handleNativeFileDragLeave()
+}
+
 function onDrop(event: DragEvent): void {
-  if (starting.value) return
+  if (starting.value) {
+    composer.handleNativeFileDragLeave()
+    return
+  }
   void composer.handleDrop(event, dropOverlay.value?.zoneAt(event))
 }
 
@@ -482,6 +491,8 @@ onMounted(() => {
   window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
   window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
+  window.addEventListener('dragend', composer.handleNativeFileDragLeave)
+  window.addEventListener('blur', composer.handleNativeFileDragLeave)
   const params = new URLSearchParams(window.location.search)
   const id = params.get('shared')
   if (id) {
@@ -537,6 +548,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
   window.removeEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
   window.removeEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
+  window.removeEventListener('dragend', composer.handleNativeFileDragLeave)
+  window.removeEventListener('blur', composer.handleNativeFileDragLeave)
 })
 
 /** Upload staged items into the new chat's pending attachments. */
