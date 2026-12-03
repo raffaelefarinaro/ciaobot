@@ -3,10 +3,14 @@
     <p class="mud-meta">
       <span class="mud-kind" :class="{ 'mud-kind--chat': effect.chat }" :title="kindTitle">{{ discussionOnly ? 'conflict' : item.malformed ? 'line' : kindLabel(item.kind) }}</span>
       <span v-if="metaLine" class="mud-meta-text">{{ metaLine }}</span>
-      <span v-if="item.checked" class="mud-state">Approved</span>
+      <span v-if="item.checked" class="mud-state">Previously checked</span>
     </p>
 
-    <h3 :id="titleId" class="mud-title" tabindex="-1">{{ item.title }}</h3>
+    <section v-if="sources.length" class="mud-section" :aria-labelledby="`${titleId}-from`">
+      <h4 :id="`${titleId}-from`" class="mud-label">Sources</h4>
+      <ReviewSources :sources="sources" :vault-root="vaultRoot" />
+    </section>
+    <h3 :id="titleId" class="mud-title" tabindex="-1">{{ headline }}</h3>
     <p v-if="more" class="mud-more">{{ more }}</p>
 
     <section v-if="item.reason" class="mud-section" :aria-labelledby="`${titleId}-why`">
@@ -25,13 +29,8 @@
       </p>
     </section>
 
-    <section v-if="sources.length && !compact" class="mud-section" :aria-labelledby="`${titleId}-from`">
-      <h4 :id="`${titleId}-from`" class="mud-label">Where it came from</h4>
-      <ReviewSources :sources="sources" :vault-root="vaultRoot" />
-    </section>
-
     <section class="mud-section" :aria-labelledby="`${titleId}-approve`">
-      <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? 'Discussion only' : item.checked ? 'Now that you approved it' : 'If you approve' }}</h4>
+      <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? 'Needs an answer' : 'Proposed change' }}</h4>
       <div class="mud-effect">
         <p v-if="effect.line" class="mud-effect-line">
           <span v-if="effect.lineRole !== 'write'" class="mud-effect-role">{{ effect.lineRole === 'remove' ? 'Removed:' : 'Put back:' }}</span>
@@ -55,10 +54,6 @@
       </div>
     </section>
 
-    <section v-if="sources.length && compact" class="mud-section mud-section--end" :aria-labelledby="`${titleId}-from`">
-      <h4 :id="`${titleId}-from`" class="mud-label">Where it came from</h4>
-      <ReviewSources :sources="sources" :vault-root="vaultRoot" />
-    </section>
   </div>
 </template>
 
@@ -95,8 +90,20 @@ const effect = computed(() => approveEffect(props.item))
 const rule = computed(() => ruleChange(props.item))
 const more = computed(() => unsureMore(props.item))
 const reason = computed(() => reasonParts(props.item.reason, props.listPath))
-const sources = computed(() => unsureSources(props.item))
 const vaultRoot = computed(() => unsureVaultRoot(props.listPath))
+const leadingLink = computed(() => /^\[([^\]]+)\]\(([^)]+)\)\s*[:—–-]\s*(.+)$/.exec(props.item.title))
+const headline = computed(() => leadingLink.value?.[3] ?? props.item.title)
+const sources = computed(() => {
+  const result = unsureSources(props.item)
+  const match = leadingLink.value
+  if (match) {
+    const part = reasonParts(`[${match[1]}](${match[2]})`, props.listPath)[0]
+    if (part?.path && part.path.startsWith(`${vaultRoot.value}/`)) {
+      result.unshift({ kind: 'note', path: part.path.slice(vaultRoot.value.length + 1) })
+    }
+  }
+  return result
+})
 const whereFile = computed(() => (effect.value.whereIsNote ? vaultFile(props.listPath, effect.value.where) : ''))
 const whereLead = computed(() => {
   switch (effect.value.lineRole) {

@@ -188,7 +188,7 @@ describe('MemorySkillsPanel', () => {
     // http(s) link opens in a new tab, a script link is plain words.
     const chips = wrapper.findAll('.rvs li')
     expect(chips[0].get('a').attributes('href')).toBe('/chat/chat-a290cb48')
-    expect(chips[2].get('button').text()).toBe('Workspace/Care-Report.md')
+    expect(chips[2].get('button').text()).toBe('Care-Report.md')
     expect(chips[3].get('a').attributes('href')).toBe('https://example.com/x')
     expect(chips[4].find('a, button').exists()).toBe(false)
   })

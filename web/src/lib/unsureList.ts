@@ -65,13 +65,14 @@ export function kindLabel(kind: UnsureKind): string {
  * a repository's AGENTS.md and a decision-rule flip are left for an attended
  * chat (curation-pass-1-unsure.md), so Approve opens that chat instead.
  */
-export function appliesUnattended(item: Pick<UnsureItem, 'kind' | 'malformed'>): boolean {
-  if (item.malformed) return false
-  return item.kind !== 'category' && item.kind !== 'repo' && item.kind !== 'rule'
+export function appliesUnattended(item: UnsureItem): boolean {
+  if (item.malformed || !item.proposal?.trim()) return false
+  if (item.kind === 'drop' || item.kind === 'restore') return ['profile', 'memory'].includes(item.qualifier)
+  return (item.kind === '' || item.kind === 'observation') && !!item.destination && item.destination_ok
 }
 
-export function isDiscussionOnly(item: Pick<UnsureItem, 'raw' | 'malformed'>): boolean {
-  return item.malformed && /^- Discuss: \S/.test(item.raw)
+export function isDiscussionOnly(item: UnsureItem): boolean {
+  return !appliesUnattended(item)
 }
 
 /** Why an item that cannot be applied unattended needs a chat, in plain words. */
@@ -236,11 +237,8 @@ export function approveEffect(item: UnsureItem): ApproveEffect {
       how: 'This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.',
     }
   }
-  if (item.malformed) {
-    if (isDiscussionOnly(item)) {
-      return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'Open a chat to resolve the conflict. Nothing is saved until you decide.' }
-    }
-    return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'This line is not in the list\'s format, so care will not act on it. Approve opens a chat about it.' }
+  if (!appliesUnattended(item)) {
+    return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'This item does not specify a complete change. Discuss it in an unsent chat draft before deciding what to do.' }
   }
   switch (item.kind) {
     case 'drop':

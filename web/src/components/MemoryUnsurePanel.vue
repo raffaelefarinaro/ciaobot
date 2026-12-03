@@ -98,8 +98,15 @@
           Nothing else is waiting.
         </p>
         <div v-if="approved.length" class="mu-approved-note">
-          <p class="mu-approved-text">{{ approved.length }} approved, saved by the next Workspace care run.</p>
+          <p class="mu-approved-text">{{ approved.length }} previously checked. Care may still act on checked lines.</p>
+          <ul class="mu-sublist">
+            <li v-for="item in approved" :key="item.id">
+              <span>{{ item.title }}</span>
+              <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`Undo approval: ${item.title}`" @click="unapprove(item)">Undo approval</button>
+            </li>
+          </ul>
           <button
+            v-if="approved.every(appliesUnattended)"
             type="button"
             class="rq-link"
             :disabled="care.starting || careRunning"
@@ -141,7 +148,7 @@
             </li>
             <li v-if="approvedRows.length" class="mu-group" role="group" aria-labelledby="mu-approved-title">
               <div id="mu-approved-title" class="mu-group-title" role="presentation">
-                Approved, not saved yet <span class="mu-group-count">{{ approvedRows.length }}</span>
+                Previously checked <span class="mu-group-count">{{ approvedRows.length }}</span>
               </div>
               <ul class="mu-sublist" role="presentation">
                 <li
@@ -182,10 +189,10 @@
           <div class="rq-detail-actions">
             <template v-if="selected.checked">
               <p class="mu-approved-text">
-                {{ effectOf(selected).chat ? 'Approved. It still needs a chat to apply it.' : 'Approved: saved by the next Workspace care run.' }}
+                {{ isDiscussionOnly(selected) ? 'Previously checked. The change is unclear; care may still act on this line. Undo approval to prevent it being treated as approved.' : 'Approved: saved by the next Workspace care run.' }}
               </p>
               <button
-                v-if="!effectOf(selected).chat"
+                v-if="!effectOf(selected).chat && approved.every(appliesUnattended)"
                 type="button"
                 class="rq-btn"
                 :disabled="care.starting || careRunning"
@@ -362,7 +369,7 @@ function locked(item: UnsureItem): boolean {
 }
 /** Approve opens a chat for what care cannot apply, so only a tick waits on care. */
 function approveLocked(item: UnsureItem): boolean {
-  return approveEffect(item).blocked || (appliesUnattended(item) && locked(item))
+  return appliesUnattended(item) && locked(item)
 }
 function primaryAction(item: UnsureItem): string {
   if (isDiscussionOnly(item)) return 'Discuss'
@@ -425,15 +432,15 @@ function focusCurrent(): void {
 
 // ── Acting ──────────────────────────────────────────────────────────────────
 async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void> {
+  if (op === 'approve' && !appliesUnattended(item)) {
+    deckRef.value?.reset()
+    await discussItem(item)
+    return
+  }
   // A destination the engine refuses is never approved, by a swipe, a key or a click.
   if (op === 'approve' && approveEffect(item).blocked) {
     deckRef.value?.reset()
     say('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.')
-    return
-  }
-  if (op === 'approve' && !appliesUnattended(item)) {
-    deckRef.value?.reset()
-    await discussItem(item)
     return
   }
   if (locked(item)) {
@@ -569,7 +576,6 @@ function onWindowKeydown(event: KeyboardEvent): void {
   if (key === 'skip') { skip(); return }
   if (item.checked) { say('This one is already approved.'); return }
   if (key === 'approve') {
-    if (approveEffect(item).blocked) { say('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.'); return }
     if (!appliesUnattended(item)) { void discussItem(item); return }
     fling('approve')
     return

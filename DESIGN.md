@@ -194,6 +194,11 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - For a saved automation's prompt proposal, show the current prompt and prefill the editable proposed prompt. **Save prompt** changes only that field and never dispatches a run. Keep local edits on failure and ask for a fresh proposal when the automation has changed.
 - If an automation leaves an empty chat with a recorded failure, show the failure and a link to the automation in place of first-message suggestions. Opening the automation does not run it.
 - Use **Discuss** for an unresolved conflict with no proposed approval. Give the button, keyboard shortcut and swipe the same meaning.
+- Unsure distinguishes **Needs an answer** from **Proposed change**. Only a
+  complete supported change names its exact text, destination and timing for
+  approval; incomplete legacy items open an unsent discussion draft. Sources
+  lead the detail on both widths. Previously checked ambiguous items must not
+  be described as a specific approved change.
 - **Make recovery plain.** Explain what happened and what the person can do next. Preserve the route, draft and a usable focus target when a write fails; do not steal focus back after the person has moved elsewhere. Back and × take the same save path where both close an editor.
 - **Verify access.** Keep core workflows keyboard-operable, with visible focus and 44×44 CSS px touch targets. Honor zoom, font scale and reduced motion; state and progress stay legible when still. Use [browser QA](web/README.md#testing) for verification. Follow native conventions where clearer: Mac setup keeps the wordmark and form, without terminal instructions or the tour.
 
