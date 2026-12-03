@@ -20,7 +20,7 @@ import unicodedata
 import uuid
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from datetime import UTC, datetime, timedelta
@@ -1232,6 +1232,9 @@ class ChatInfo:
     # `{path, branch, is_worktree, exists}`. Kept only for chats in a linked
     # project (see `repo_location.py`).
     repo_location: dict = field(default_factory=dict)
+    # Process-local fence for deferred archive requests. Also changes for
+    # compaction and queue admission, which need not increment user_turn_count.
+    archive_activity_generation: int = field(default=0, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.title_origin not in TITLE_ORIGINS:
@@ -1604,7 +1607,7 @@ class ProjectChatManager:
         # A loop run that hit one is not a quiet run, whatever its text says.
         self._unattended_denials: set[str] = set()
         self._archive_locks: dict[str, asyncio.Lock] = {}
-        # Only tracked while an archive is in flight, including lock waiters.
+        # Only tracked while an ordinary archive is in flight, including lock waiters.
         self._archive_send_generation: dict[str, int] = {}
         # Callers currently holding or waiting on each archive lock, so
         # the lock is only dropped once the last one is done with it.
@@ -5775,15 +5778,15 @@ class ProjectChatManager:
     # ── Session management ───────────────────────────────────────────────
 
     def _read_archive_inputs(
-        self, ctx: ChatContext, chat: ChatInfo
+        self, ctx: ChatContext, chat: ChatInfo, *, staging_directory: Path | None = None,
     ) -> ArchiveOutcome | None:
         """Disk half of archiving one chat, safe to run off the event loop.
 
         Everything here is file I/O keyed by this chat's own context — read the
         turn count, then render and write the markdown archive. It touches no
         shared in-memory state and no asyncio primitives, which is what lets
-        ``archive_chat`` hand it to a worker thread. The turn count has to be
-        taken before ``archive_session`` consumes the in-progress transcript.
+        ``archive_chat`` hand it to a worker thread. The live transcript is
+        retained until the metadata commit.
         """
         turn_count = self._transcripts.peek_turn_count(ctx, chat.provider)
         evidence = ""
@@ -5800,10 +5803,13 @@ class ProjectChatManager:
             provider=chat.provider,
             queue_evidence=receive_evidence,
             consume_current=False,
+            staging_directory=staging_directory,
         )
         return ArchiveOutcome(result, turn_count, evidence) if result is not None else None
 
-    async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None:
+    async def archive_chat(
+        self, chat_id: str, *, commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> ArchiveOutcome | None:
         """Serialize concurrent archive requests for one chat."""
         lock = self._archive_locks.setdefault(chat_id, asyncio.Lock())
         self._archive_send_generation.setdefault(chat_id, 0)
@@ -5823,7 +5829,7 @@ class ProjectChatManager:
                 if chat is None or chat.archived:
                     return None
                 with self._chat_lifecycle_guard(chat_id):
-                    return await self._archive_chat_unlocked(chat_id)
+                    return await self._archive_chat_unlocked(chat_id, commit_guard=commit_guard)
         finally:
             remaining = self._archive_lock_users.get(chat_id, 1) - 1
             if remaining <= 0:
@@ -5833,7 +5839,9 @@ class ProjectChatManager:
             else:
                 self._archive_lock_users[chat_id] = remaining
 
-    async def _archive_chat_unlocked(self, chat_id: str) -> ArchiveOutcome | None:
+    async def _archive_chat_unlocked(
+        self, chat_id: str, *, commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> ArchiveOutcome | None:
         """Archive a chat's transcript and mark it as archived.
 
         Also disconnects any live provider and reclaims provider-side session
@@ -5848,27 +5856,48 @@ class ProjectChatManager:
         if chat is None:
             return None
         send_generation = self._archive_send_generation[chat_id]
-        # Held and pending shell notices of an archived chat are not announced: its turns are closed.
-        self._forget_shell_wake_state(chat_id)
-        self._stop_counts.pop(chat_id, None)
         ctx = ChatContext.for_web(chat_id)
-        # Reading a large session JSONL and rendering the markdown transcript
-        # is the expensive part. On the loop that froze every other request and
-        # every streaming turn until it finished, so it runs in a worker
-        # thread. Awaited before anything else happens, so the chat_archived
-        # event still fires in the same place it always did.
-        outcome = await asyncio.to_thread(self._read_archive_inputs, ctx, chat)
-        result = outcome.path if outcome is not None else None
-        # The await above is a suspension point, so the chat may have been
-        # deleted while the transcript was being written. Marking a row that is
-        # no longer in the registry archived (and publishing chat_archived for
-        # it) would resurrect a deleted chat in the PWA sidebar.
-        if self._chats.get(chat_id) is not chat:
-            return None
-        # The entry guard already ran, but a Stop or send can land across the
-        # await above. Refuse before the first mutation so a refusal never
-        # leaves the MCP token revoked on a chat that stays alive.
-        self._refuse_unsettled_teardown([chat_id])
+        if commit_guard is None:
+            self._forget_shell_wake_state(chat_id)
+            self._stop_counts.pop(chat_id, None)
+            outcome = await asyncio.to_thread(self._read_archive_inputs, ctx, chat)
+            if self._chats.get(chat_id) is not chat:
+                return None
+            self._refuse_unsettled_teardown([chat_id])
+        else:
+            with commit_guard():
+                archive_dir = self._transcripts.archive_dir(ctx, chat.provider)
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            # Keep a refused render out of the published archive directory's
+            # Markdown listings. The private staging directory is on the same
+            # filesystem, so promotion doesn't need to copy the transcript.
+            with tempfile.TemporaryDirectory(prefix=".archive-", dir=archive_dir) as staging:
+                outcome = await asyncio.to_thread(
+                    self._read_archive_inputs, ctx, chat, staging_directory=Path(staging),
+                )
+                with commit_guard():
+                    self._refuse_unsettled_teardown([chat_id])
+                    if outcome is None:
+                        raise ChatTeardownConflict("No completed transcript is available to archive.")
+                    result = archive_dir / outcome.path.name
+                    already_exists = result.exists()
+                    outcome.path.replace(result)
+                    outcome = dataclasses.replace(outcome, path=result)
+                    # No await between revalidation and the metadata commit.
+                    # After this point sends see the archived row.
+                    try:
+                        self._save_archive_metadata(chat, result, guarded=True)
+                    except Exception:
+                        if not chat.archived and not already_exists:
+                            try:
+                                result.unlink(missing_ok=True)
+                            except OSError:
+                                logger.exception("Could not remove uncommitted archive for %s", chat_id)
+                        raise
+
+            # Held and pending shell notices of an archived chat are not announced.
+            self._forget_shell_wake_state(chat_id)
+            self._stop_counts.pop(chat_id, None)
         self._revoke_mcp_chat(chat_id)
         if chat.retry_status:
             self._clear_chat_retry(chat)
@@ -5878,26 +5907,8 @@ class ProjectChatManager:
         await self._disconnect_provider(chat_id, provider)
         await self._reclaim_provider_sessions_async(chat)
         self._unlink_chat_images(chat)
-        old_archive_path = chat.archive_path
-        chat.archived = True
-        if result is not None:
-            try:
-                chat.archive_path = result.relative_to(self._config.workspace_root).as_posix()
-            except ValueError:
-                chat.archive_path = str(result)
-        try:
-            self._save()
-        except Exception:
-            # A failed write can have committed before reporting an error.
-            # Restore only when the persisted row proves it is still live.
-            try:
-                row = self._read_latest_payload().get("chats", {}).get(chat_id)
-            except (OSError, ValueError):
-                row = None
-            if isinstance(row, dict) and row.get("archived") is False:
-                chat.archived = False
-                chat.archive_path = old_archive_path
-            raise
+        if commit_guard is None:
+            self._save_archive_metadata(chat, outcome.path if outcome is not None else None)
         # A send admitted during transcript rendering or provider cleanup may
         # have appended to the live copy. Never delete that newer transcript.
         if outcome is not None and self._archive_send_generation.get(chat_id) == send_generation:
@@ -5911,6 +5922,11 @@ class ProjectChatManager:
         self._drop_owned_loops(chat_id, "archived")
         # The archived chat is read-only history: it carries no actions.
         self._clear_chat_actions(chat)
+        if commit_guard is not None:
+            try:
+                self._save()
+            except OSError:
+                logger.exception("Could not save archive cleanup for %s", chat_id)
         self._events.publish({
             "type": "chat_archived",
             "chat_id": chat_id,
@@ -5925,6 +5941,34 @@ class ProjectChatManager:
         ):
             publish_automations_changed(self)
         return outcome
+
+    def _save_archive_metadata(self, chat: ChatInfo, result: Path | None, *, guarded: bool = False) -> None:
+        old_archive_path = chat.archive_path
+        chat.archived = True
+        if result is not None:
+            try:
+                chat.archive_path = result.relative_to(self._config.workspace_root).as_posix()
+            except ValueError:
+                chat.archive_path = str(result)
+        try:
+            self._save()
+        except Exception:
+            # A failed write can have committed before reporting an error.
+            # Restore only when the persisted row proves it is still live.
+            try:
+                row = self._read_latest_payload().get("chats", {}).get(chat.chat_id)
+            except (OSError, ValueError):
+                row = None
+            if isinstance(row, dict) and row.get("archived") is False:
+                chat.archived = False
+                chat.archive_path = old_archive_path
+            elif (
+                guarded and isinstance(row, dict) and row.get("archived") is True
+                and row.get("archive_path") == chat.archive_path
+            ):
+                logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)
+                return
+            raise
 
     # ── Archive pipeline seams ────────────────────────────────────────────
 
@@ -7616,6 +7660,9 @@ class ProjectChatManager:
         """
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
+        chat = self._chats.get(chat_id)
+        if chat is not None and chat.archived:
+            return False
         stream = self._broker.get(chat_id)
         if stream is None or stream.background or not stream.accepting_queue:
             # Background drain streams have no drive loop to flush a queue;
@@ -7629,6 +7676,8 @@ class ProjectChatManager:
             text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
             evidence_excluded=_evidence_excluded,
         )
+        if chat is not None:
+            chat.archive_activity_generation += 1
         stream.publish({
             "type": "queued",
             "id": resolved_id,
@@ -7752,6 +7801,7 @@ class ProjectChatManager:
         live = self.queue_message(chat_id, text, images, resolved_id, origin, send_id)
         if not live:
             self._defer_background_followups(chat, [entry])
+            chat.archive_activity_generation += 1
             if stream is not None:
                 if stream.background:
                     stream.publish_queue_state(chat.pending_queue)
@@ -7860,6 +7910,8 @@ class ProjectChatManager:
         """
         stream = self._broker.get(chat_id)
         chat = self._chats.get(chat_id)
+        if chat is None or chat.archived:
+            return False
         wanted = set(entry_ids)
         if (
             chat is not None and self._should_defer_background_followups(chat)
@@ -7870,19 +7922,16 @@ class ProjectChatManager:
         ):
             return False
         if stream is not None and not stream.background:
-            if chat is None:
-                return False
             waiting = [e for e in chat.pending_queue if e.get("id") in wanted]
             if not waiting:
                 return False
             moved = {id(e) for e in waiting}
             chat.pending_queue = [e for e in chat.pending_queue if id(e) not in moved]
             stream.adopt_waiting(waiting)
+            chat.archive_activity_generation += 1
             self._save()
             stream.publish_pending()
             return True
-        if chat is None:
-            return False
         selected = [e for e in chat.pending_queue if e.get("id") in wanted]
         if not selected:
             return False
@@ -9433,6 +9482,8 @@ class ProjectChatManager:
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
         chat_meta = self._chats.get(chat_id)
+        if chat_meta is not None and chat_meta.archived:
+            raise ValueError("Cannot send messages to an archived chat")
         include_draft = chat_meta is not None and chat_meta.memory_draft is not None
         if include_draft and (
             unattended or compact or _evidence_excluded
@@ -9586,6 +9637,8 @@ class ProjectChatManager:
             raise
 
         # Nothing external owns the new stream until the single registry commit.
+        if chat_meta is not None:
+            chat_meta.archive_activity_generation += 1
         if chat_meta is not None and turn_index is not None:
             stream.admitted_turn = chat_meta.turn_reference(turn_index)
         if self._retry_generations.get(chat_id, 0) != generation:
@@ -11350,6 +11403,8 @@ class ProjectChatManager:
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)
+        if chat is not None:
+            chat.archive_activity_generation += 1
         if chat is not None and chat.retry_status == "pending":
             self.stop_chat_retry(chat_id)
         stream = self._broker.get(chat_id)

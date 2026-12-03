@@ -60,10 +60,15 @@ carried by the session.
   and a CLI-audience grant confer no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
-  Attended `memory_update` requires the exact grant attached to the current,
+  Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
-  the synchronous edit.
+  the synchronous admission. Managed `chat_archive` only queues the caller's
+  own chat on a person-typed turn outside plan mode. The deferred request
+  must still match the workspace lifetime and the same successfully completed
+  turn with no Stop, newer send, queued messages, or outstanding background
+  work. The engine checks again under registry ownership at the metadata
+  commit, before disconnecting the provider or consuming the live transcript.
   Unattended MCP write exceptions are `loop_stop` for the exact scheduler-owned
   loop dispatch and `memory_update` during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,

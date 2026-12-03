@@ -667,6 +667,7 @@ class TranscriptStore:
         provider: str = "claude",
         queue_evidence: Callable[[str], None] | None = None,
         consume_current: bool = True,
+        staging_directory: Path | None = None,
     ) -> Path | None:
         transcript = self._load_current(ctx, provider)
         if not transcript or not transcript.get("turns"):
@@ -677,8 +678,10 @@ class TranscriptStore:
         transcript["last_effective_model"] = last_effective_model or active_model
         transcript["session_id"] = transcript.get("session_id") or session_id
         body = self._render_markdown(transcript)
-        archive_dir = self._archive_dir(ctx, provider)
-        archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_dir = staging_directory
+        if archive_dir is None:
+            archive_dir = self._archive_dir(ctx, provider)
+            archive_dir.mkdir(parents=True, exist_ok=True)
         started_at = str(transcript.get("started_at") or ended_at).replace(":", "-")
         session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
         path = archive_dir / f"{started_at}-{session_slug}.md"

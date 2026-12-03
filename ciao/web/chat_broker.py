@@ -811,6 +811,7 @@ class ChatStream:
         "loop_dispatch",
         "admitted_turn",
         "execution",
+        "completed_execution",
         "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
@@ -886,6 +887,7 @@ class ChatStream:
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
         self.execution: ExecutionIdentity | None = None
+        self.completed_execution: ExecutionIdentity | None = None
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
         # Cleared by the drive loop the moment it decides this stream is over.

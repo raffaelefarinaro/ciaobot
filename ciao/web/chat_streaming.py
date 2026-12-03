@@ -67,6 +67,7 @@ from ciao.web.chat_broker import (
     ChatStream,
     ChatStreamBroker,
     EventsHub,
+    ExecutionIdentity,
     apply_file_touches_to_payload,
     event_to_json,
     excludes_queue_evidence,
@@ -666,6 +667,7 @@ class ChatStreaming:
         hidden_turn = False
         retry_armed = False
         not_started: PromptNotStartedEvent | None = None
+        completed_execution: ExecutionIdentity | None = None
 
         def _arm_retry(*args: Any, **kwargs: Any) -> bool:
             # A compaction is a command, and a hidden continuation is not a
@@ -686,6 +688,7 @@ class ChatStreaming:
                 # carry-over even when it is empty (#2139 review).
                 turn_answer_ready = False
                 turn_succeeded = False
+                terminal_succeeded = False
                 # The turn index the answer is filed under.
                 turn_verify_index: int | None = None
                 executing_chat = self._host._chats.get(chat_id)
@@ -710,7 +713,7 @@ class ChatStreaming:
                     run_origin: str = current_origin,
                 ) -> None:
                     nonlocal turn_assistant_text, turn_answer_text, turn_answer_ready
-                    nonlocal turn_succeeded, turn_verify_index
+                    nonlocal turn_succeeded, terminal_succeeded, turn_verify_index
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
@@ -959,6 +962,7 @@ class ChatStreaming:
                                 # re-announce the previous turn's answer.
                                 last_assistant_text = ""
                                 last_answer_text = ""
+                                terminal_succeeded = False
                             elif event.is_error:
                                 had_error = True
                                 result_text = event.result or ""
@@ -1006,6 +1010,7 @@ class ChatStreaming:
                                 )
                                 turn_answer_ready = True
                                 turn_succeeded = True
+                                terminal_succeeded = not event.recovered_with_pending
 
                 turn_task: asyncio.Task | None = None
                 if stream.user_stopped:
@@ -1417,6 +1422,8 @@ class ChatStreaming:
                         stream.followup_entry = next_pending
                 compact = False
                 hidden_turn = False
+            if terminal_succeeded and not (had_error or question_paused or compact or not_started):
+                completed_execution = execution
         finally:
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
@@ -1504,6 +1511,8 @@ class ChatStreaming:
                     drain_chat.pending_queue = [*drain_chat.pending_queue, *draining]
                     self._save_at_turn_end(chat_id)
                     stream.publish_queue_state(drain_chat.pending_queue)
+            if not refresh_cancelled and not (current is not None and current.cancelling()):
+                stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
             done: dict[str, Any] = {
@@ -2441,6 +2450,8 @@ class ChatStreaming:
                     stream = ChatStream(background=True)
                     stream.admitted_turn = drain_turn
                     stream.start_execution(drain_turn)
+                    if drain_chat is not None:
+                        drain_chat.archive_activity_generation += 1
                     self._host._broker.register(chat_id, stream)
                     self._host._events.publish(
                         {
