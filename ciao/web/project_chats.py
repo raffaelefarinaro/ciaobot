@@ -5880,20 +5880,26 @@ class ProjectChatManager:
                     if outcome is None:
                         raise ChatTeardownConflict("No completed transcript is available to archive.")
                     result = archive_dir / outcome.path.name
-                    already_exists = result.exists()
-                    outcome.path.replace(result)
-                    outcome = dataclasses.replace(outcome, path=result)
+                    # Claim an unused path atomically so a rerender cannot
+                    # overwrite a prior archive, even if the save is refused.
+                    while True:
+                        try:
+                            os.link(outcome.path, result)
+                            break
+                        except FileExistsError:
+                            result = archive_dir / f"{outcome.path.stem}-{uuid.uuid4().hex}.md"
                     # No await between revalidation and the metadata commit.
                     # After this point sends see the archived row.
                     try:
                         self._save_archive_metadata(chat, result, guarded=True)
                     except Exception:
-                        if not chat.archived and not already_exists:
+                        if not chat.archived:
                             try:
                                 result.unlink(missing_ok=True)
                             except OSError:
                                 logger.exception("Could not remove uncommitted archive for %s", chat_id)
                         raise
+                    outcome = dataclasses.replace(outcome, path=result)
 
             # Held and pending shell notices of an archived chat are not announced.
             self._forget_shell_wake_state(chat_id)

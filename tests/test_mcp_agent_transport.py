@@ -32,7 +32,8 @@ from tests.test_task_delegation import (
 
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
                                   "send_during_render", "queue_then_remove", "unattended",
-                                  "workspace_changed", "background_during_render", "metadata_failure"])
+                                  "workspace_changed", "background_during_render", "metadata_failure",
+                                  "collision_success", "collision_metadata_failure"])
 async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkeypatch, case) -> None:
     from ciao.models import AgentRequest, ChatContext, ResultEvent
 
@@ -111,8 +112,18 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
     monkeypatch.setattr(pcm, "_read_archive_inputs", render)
     monkeypatch.setattr(pcm, "_disconnect_provider", disconnect)
     monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
-    if case == "metadata_failure":
+    if case in {"metadata_failure", "collision_metadata_failure"}:
         monkeypatch.setattr(pcm, "_save", fail_archive_commit)
+    prior_archive = None
+    if case in {"collision_success", "collision_metadata_failure"}:
+        record("Earlier prompt", "Earlier reply")
+        prior_outcome = actual_read(ctx, chat)
+        assert prior_outcome is not None
+        prior_archive = prior_outcome.path
+        prior_bytes = prior_archive.read_bytes()
+        prior_archive_path = prior_archive.relative_to(config.workspace_root).as_posix()
+        chat.archive_path = prior_archive_path
+        pcm._save()
     record("Archive this chat", "Final reply")
     live_bytes = current.read_bytes()
     first = pcm.start_stream(chat_id, "Archive this chat")
@@ -165,7 +176,8 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         finish_first.set()
         await wait_until(lambda: first.done)
         if case in {"success", "stop_during_render", "send_during_render", "workspace_changed",
-                    "background_during_render", "metadata_failure"}:
+                    "background_during_render", "metadata_failure", "collision_success",
+                    "collision_metadata_failure"}:
             await asyncio.wait_for(rendering.wait(), 5)
             if case == "send_during_render":
                 second = pcm.start_stream(chat_id, "New request")
@@ -183,18 +195,29 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             finish_render.set()
         await wait_until(lambda: action["status"] in {"completed", "failed"})
         stored = json.loads(pcm._path.read_text())["chats"][chat_id]
-        if case == "success":
+        archives = set(pcm._transcripts.archive_dir(ctx, chat.provider).glob("*.md"))
+        if prior_archive is not None:
+            assert prior_archive.read_bytes() == prior_bytes
+        if case in {"success", "collision_success"}:
             assert action["status"] == "completed"
             assert chat.archived and stored["archived"]
             assert not current.exists()
             archive, = postprocessed
             assert "Final reply" in archive.read_text()
+            assert stored["archive_path"] == archive.relative_to(config.workspace_root).as_posix()
+            if prior_archive is not None:
+                assert archive != prior_archive
+                assert archives == {archive, prior_archive}
         else:
             assert action["status"] == "failed"
             assert not chat.archived and not stored["archived"]
             assert current.read_bytes() == live_bytes
             assert not postprocessed
-            assert not list(pcm._transcripts.archive_dir(ctx, chat.provider).glob("*.md"))
+            if prior_archive is None:
+                assert not archives
+            else:
+                assert chat.archive_path == stored["archive_path"] == prior_archive_path
+                assert archives == {prior_archive}
     finally:
         finish_first.set()
         finish_second.set()
