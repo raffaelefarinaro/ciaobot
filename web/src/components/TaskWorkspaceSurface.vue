@@ -2937,8 +2937,9 @@ async function deleteTask(reviewRevision = '') {
 
 const deleteReview = computed(() => {
   if (overlay.value) return props.deleteReview
-  const revision = currentRoute?.query.reviewDelete
-  const reviewWorkspace = currentRoute?.query.reviewWorkspace
+  if (!routeTaskId.value) return undefined
+  const revision = currentRoute?.query?.reviewDelete
+  const reviewWorkspace = currentRoute?.query?.reviewWorkspace
   return typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision) && typeof reviewWorkspace === 'string'
     ? { revision, workspace: reviewWorkspace }
     : undefined
