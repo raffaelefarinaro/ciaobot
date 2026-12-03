@@ -397,6 +397,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # bound to this chat, so ids only ever match its own queue.
                 # Shape and size are checked here.
                 raw_ids = msg.get("entry_ids")
+                interrupt = msg.get("interrupt", False)
                 if (
                     isinstance(raw_ids, list)
                     and 0 < len(raw_ids) <= _MAX_QUEUE_FRAME_IDS
@@ -404,9 +405,14 @@ async def ws_chat(websocket: WebSocket) -> None:
                         isinstance(x, str) and 0 < len(x) <= _MAX_QUEUE_ENTRY_ID_LEN
                         for x in raw_ids
                     )
+                    and isinstance(interrupt, bool)
+                    and (not interrupt or len(raw_ids) == 1)
                 ):
                     try:
-                        await pcm.send_queued_now(chat_id, raw_ids)
+                        if interrupt:
+                            await pcm.stop_and_send_queued(chat_id, raw_ids[0])
+                        else:
+                            await pcm.send_queued_now(chat_id, raw_ids)
                     except RestartDrainingError as exc:
                         # "Send now" can start a turn; same answer as a message.
                         try:

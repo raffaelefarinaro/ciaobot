@@ -2255,6 +2255,25 @@ async def test_a_plain_stop_parks_the_whole_queue(tmp_path: Path) -> None:
     assert [e["id"] for e in last_state] == ["q-a", "q-b"]
     assert [e.get("type") for e in captured if e.get("type") == "steer_fallback"] == []
 
+async def test_stop_and_send_only_sends_the_selected_queued_message(tmp_path: Path) -> None:
+    release_holder: dict[str, asyncio.Event] = {}
+    provider = _SteerProvider(on_stop=lambda: release_holder["event"].set())
+    pcm, chat, stream, release, turn_calls, _, consumer = await _start_blocked_turn(tmp_path, provider)
+    release_holder["event"] = release
+    pcm.queue_message(chat.chat_id, "leave this waiting", entry_id="q-first")
+    pcm.queue_message(chat.chat_id, "send this one", entry_id="q-second", send_id="chosen-send")
+
+    assert not await pcm.stop_and_send_queued(chat.chat_id, "missing")
+    assert not stream.user_stopped
+    assert await pcm.stop_and_send_queued(chat.chat_id, "q-second")
+    await asyncio.wait_for(consumer, timeout=5.0)
+    await _wait_for(lambda: pcm.get_active_stream(chat.chat_id) is None)
+
+    assert turn_calls == ["initial", "send this one"]
+    assert [entry["id"] for entry in chat.pending_queue] == ["q-first"]
+    assert pcm.find_turn_by_send_id(chat.chat_id, "chosen-send") is not None
+    assert not await pcm.stop_and_send_queued(chat.chat_id, "q-second")
+
 
 
 
