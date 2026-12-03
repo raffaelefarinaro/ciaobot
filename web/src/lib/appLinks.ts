@@ -51,6 +51,7 @@ const SETTINGS_HREFS = [
 
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])
 const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
+const TASK_DELETE_REVIEW_HREF = /^\/tasks\/([0-9a-f]{32})\?reviewDelete=([0-9a-f]{64})&reviewWorkspace=([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/
 const SCHEDULE_DRAFT_HREF = /^\/automations\/drafts\/([0-9a-f]{32})$/
 const QUEUE_QUESTION_HREF = /^\/memory\/queue\?question=q-[0-9a-f]{32}$/
 export function parseScheduleDraftHref(href: string): string | null {
@@ -83,6 +84,7 @@ export function isAppRouteHref(href: string): boolean {
   const raw = (href || '').trim()
   return APP_ROUTE_HREFS.has(raw)
     || parseTaskHref(raw) !== null
+    || TASK_DELETE_REVIEW_HREF.test(raw)
     || parseScheduleHref(raw) !== null
     || parseScheduleDraftHref(raw) !== null
     || parseChatHref(raw) !== null
@@ -122,13 +124,19 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
   void (async () => {
     if (before && !(await before())) return
     const { router } = await import('../router')
-    const taskId = parseTaskHref(href)
+    const deleteReview = TASK_DELETE_REVIEW_HREF.exec(href.trim())
+    const taskId = deleteReview?.[1] ?? parseTaskHref(href)
     const scheduleId = parseScheduleHref(href)
     const draftId = parseScheduleDraftHref(href)
     const name = router.currentRoute.value.name
     if (taskId && name !== 'tasks' && name !== 'task-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
-      useItemPeekStore().openTask(taskId)
+      const peek = useItemPeekStore()
+      if (deleteReview) {
+        peek.openTask(taskId, { revision: deleteReview[2]!, workspace: deleteReview[3]! })
+      } else {
+        peek.openTask(taskId)
+      }
       return
     }
     if (scheduleId && name !== 'schedules' && name !== 'schedule-detail') {

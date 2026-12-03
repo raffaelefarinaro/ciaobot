@@ -20,6 +20,11 @@ from ciao.web.auth import is_loopback_client
 MAX_BODY_BYTES = 1_048_576
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
 _MCP_DESCRIPTIONS = {
+    "task_delete": (
+        "Prepare a signed Ciaobot confirmation for permanent task deletion when the person asks. "
+        "Use the task id and current revision from task_get, then share the returned href. "
+        "This tool does not delete the task. The person must confirm deletion in Ciaobot."
+    ),
     "task_action": (
         "Complete an ordinary task when the person explicitly says it is done. Use "
         'action="complete", the revision from task_get, and the person’s reason. '
