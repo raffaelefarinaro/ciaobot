@@ -9,7 +9,7 @@ Weekly retry: guide-review=1
 Interrupted last run: guide-review
 - [x] unsure: apply ticked Unsure lines (2 ticked) — applied 2, left 0 ticked; verify: 0 `- [x]` lines left
 - [x] regions: consolidate regions at or above 85% (memory 91%) — memory 91% -> 72%, 3 entries logged in Memory-Consolidations.md; verify: memory.pct 72, profile.pct 40
-- [x] stale: re-check stale notes (4 listed, weekly due) — checked 4 notes, re-checked in full 3 (People/Rae.md, Projects/Atlas.md, People/Ana.md), fixed 1, Unsure 1; verify: none of the 3 re-checked paths still listed, 4 lines dated today in .care-stale-checked
+- [x] stale: re-check stale notes (4 eligible today) — checked 4 notes, re-checked in full 3 (People/Rae.md, Projects/Atlas.md, People/Ana.md), fixed 1, Unsure 1; verify: none of the 3 re-checked paths still listed, 4 lines dated today in .care-stale-checked
 - [x] hygiene: rebuild the index and fix what is safe (weekly due) — fixed 3 of 3 findings, left 0, proposals 0; verify: INDEX.md rewritten today, 0 of the 3 fixed findings in the re-audit, 3 -> 0
 - [!] guide-review: review the AGENTS.md body (weekly due) — blocked: AGENTS.md unreadable
 

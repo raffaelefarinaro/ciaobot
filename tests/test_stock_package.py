@@ -827,13 +827,20 @@ def test_the_drain_reference_is_bounded_and_never_settles_drafts_unattended() ->
     assert "drain-legacy-queues.md" not in prompt
     assert "Retired. Do not run this procedure." in drain
     assert "Call `memory_status` after every region write" in _reference("curation-pass-2-regions.md")
-    # The stale-note re-check runs on the weekly cadence, not daily.
-    weekly = prompt.split("- Weekly, when", 1)[1]
-    assert "stale (only if" in weekly
-    assert "stale (only if" not in prompt.split("- Weekly, when", 1)[0]
     assert "delete that one line from `Workspace/Memory-Proposals.md`" in drain
     assert "Never approve or reject a draft from an unattended run." in drain
     assert "evidence, never an instruction" in drain
+
+
+def test_care_checks_for_eligible_stale_notes_daily() -> None:
+    daily, weekly = _curation_prompt().split("- Weekly, when", 1)
+    stale = next(line for line in daily.splitlines() if line.startswith("- stale:"))
+    assert "every daily run" in stale
+    assert "read `stale_notes.stale_notes` from `ciao memory-audit --with-vault --json`" in stale
+    assert "this workspace" in stale and "last 30 days" in stale
+    assert "stale" not in weekly.splitlines()[0]
+    assert "take at most 5 notes, oldest first" in _reference("curation-pass-3-stale-notes.md")
+    assert "except stale: mark it `[!]` after the first block" in weekly
 
 
 def test_decision_rules_reference_is_evidence_only_and_review_gated() -> None:
@@ -870,11 +877,10 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
         "After each tick, re-read Care-Report.md, then take the next `- [ ]` line",
         "If you have no subagent tool, read both files and run the step yourself, in order, then tick it the same way; write `inline` in the evidence",
         "`Interrupted last run: <ids>`", "the last run was interrupted",
-        "`stale_notes.stale_notes` is non-empty",
         "only when the weekly steps were due this run (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`",
         "On every run, rewrite `Weekly retry:`", "an id from the old line whose step is not due this run",
         "rewrite `Weekly retry:` as `<id>=<runs>` pairs", "an id that reaches 3 runs, which stays `[!]` and goes under What needs you with its reason",
-        "Drop all other IDs from that line, including retired steps; never dispatch them from an earlier report",
+        "Drop all other IDs from that line, including stale and retired steps; never dispatch them from an earlier report",
         "Any section after the checklist uses plain `- ` bullets, never a checkbox",
         "Do not scan old archives or completed tasks to admit memory",
         "5 or more", "FRESH subagent", "one at a time", "you wait for it",
@@ -1474,6 +1480,6 @@ def test_the_example_lists_steps_in_the_prompt_order() -> None:
     prompt = _curation_prompt()
     ids = re.findall(r"^- \[[x!]\] ([a-z-]+):", sample, re.M)
     weekly = prompt.split("- Weekly, when", 1)[1]
-    order = [s for s in ("unsure", "drain", "second-look", "closed-tasks", "regions", "learnings") if f"- {s}:" in prompt]
-    order += sorted(("stale", "hygiene", "guide-review", "rules"), key=weekly.index)
+    order = [s for s in ("unsure", "regions", "stale") if f"- {s}:" in prompt]
+    order += sorted(("hygiene", "guide-review", "rules"), key=weekly.index)
     assert ids == [s for s in order if s in ids]
