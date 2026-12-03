@@ -131,12 +131,14 @@ async def test_invalidation_discards_in_flight_probe_without_crossing_provider_o
     provider_module._catalog_cache[other_workspace_key] = (0.0, [{"model": "old-workspace-model"}])
     try:
         FakeCatalogProvider.invalidate_model_catalog()
+        after_invalidation = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+        await asyncio.sleep(0)
         release.set()
 
         assert await pending == []
         assert provider_module._catalog_cache[other_key][1] == [{"model": "other-model"}]
         assert other_workspace_key not in provider_module._catalog_cache
-        assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+        assert await after_invalidation == _ROWS
     finally:
         provider_module._catalog_cache.pop(other_key, None)
         provider_module._catalog_cache.pop(other_workspace_key, None)
@@ -156,6 +158,60 @@ async def test_catalog_failure_yields_empty_list(monkeypatch, tmp_path: Path, ca
 
 
 @pytest.mark.asyncio
+async def test_concurrent_catalog_reads_share_a_failed_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    probe = AsyncMock()
+
+    async def time_out_then_recover(root):
+        if probe.await_count == 1:
+            entered.set()
+            await release.wait()
+            raise TimeoutError
+        return _ROWS
+
+    probe.side_effect = time_out_then_recover
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    second = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await asyncio.gather(first, second) == [[], []]
+    assert probe.await_count == 1
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+    assert probe.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_catalog_caller_cancellation_does_not_cancel_the_shared_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_probe(root):
+        entered.set()
+        await release.wait()
+        return _ROWS
+
+    probe = AsyncMock(side_effect=held_probe)
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+    assert probe.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     monkeypatch, tmp_path: Path, caplog
 ) -> None:
@@ -168,7 +224,7 @@ async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     first = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert first == []
     assert "timed out" in caplog.text
-    # The per-key lock is released and a timed-out probe is not cached: a second call probes again.
+    # A completed timed-out probe is not cached: a later call probes again.
     second = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert second == []
     assert _session_news(calls) == 2
@@ -186,6 +242,48 @@ async def test_catalog_keeps_rows_when_closing_the_probe_session_fails(
     monkeypatch.setattr(AcpSession, "close", broken_close)
 
     assert await FakeCatalogProvider.model_catalog(_workspace(tmp_path), force=True) == _ROWS
+
+
+@pytest.mark.asyncio
+async def test_catalog_keeps_rows_when_the_probe_session_never_closes(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    monkeypatch.setattr(provider_module, "_CATALOG_PROBE_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 6.0)
+
+    async def hanging_discard(self) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AcpSession, "discard", hanging_discard)
+
+    assert await FakeCatalogProvider.model_catalog(_workspace(tmp_path), force=True) == _ROWS
+
+
+@pytest.mark.asyncio
+async def test_catalog_request_deadline_does_not_cancel_an_invalidated_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_probe(root):
+        entered.set()
+        await release.wait()
+        return _ROWS
+
+    probe = AsyncMock(side_effect=held_probe)
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    try:
+        FakeCatalogProvider.invalidate_model_catalog()
+        monkeypatch.setattr(provider_module, "_CATALOG_REQUEST_TIMEOUT_S", 0.05)
+        assert await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 1) == []
+        assert not first.done()
+        assert probe.await_count == 1
+    finally:
+        release.set()
+        assert await first == []
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
 
 
 @pytest.mark.asyncio
