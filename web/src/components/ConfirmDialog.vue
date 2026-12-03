@@ -35,6 +35,7 @@
               </button>
             </DialogClose>
             <button
+              ref="confirmButton"
               class="confirm-action"
               :class="request?.destructive ? 'confirm-action--danger' : 'confirm-action--primary'"
               type="button"
@@ -64,6 +65,7 @@ import DecisionReason from './DecisionReason.vue'
 
 const request = pendingConfirm
 const cancelButton = ref<HTMLButtonElement | null>(null)
+const confirmButton = ref<HTMLButtonElement | null>(null)
 
 const reasonText = ref('')
 watch(request, () => { reasonText.value = '' })
@@ -84,7 +86,11 @@ function onOpenChange(open: boolean) {
 function onOpenAutoFocus(event: Event) {
   event.preventDefault()
   nextTick(() => {
-    if (request.value) cancelButton.value?.focus()
+    if (request.value) {
+      const target = request.value.initialFocus === 'confirm' && !request.value.destructive
+        ? confirmButton : cancelButton
+      target.value?.focus()
+    }
   })
 }
 
