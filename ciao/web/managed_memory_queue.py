@@ -16,9 +16,10 @@ from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.memory_queue_apply import NoteApplicationConflict, create_managed_note
 from ciao.memory_queue_capture import SourceRef, visible_proposal
 from ciao.memory_queue_external_care import read_external_care
-from ciao.memory_queue_intake import registered_queue
+from ciao.memory_queue_intake import registered_queue, registered_queue_or_none
 from ciao.memory_queue_question import QuestionAnswer, QuestionConflict, QuestionId, QuestionRevision, QueueQuestion
 from ciao.memory_queue_review import NOTE_TITLE_CHARS, STATEMENT_CHARS, ReviewConflict
+from ciao.unsure_list import UnsureError, is_line_id
 from ciao.web.routes_api import host_browser_request
 from ciao.workspaces import WorkspaceRegistryConflict
 
@@ -90,9 +91,19 @@ def _question(row: QueueQuestion, current_bindings: set[str]) -> dict:
 
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str, questions_after: str | None,
-    question_id: str | None, change: _Change | None,
+    question_id: str | None, question_item_id: str | None, change: _Change | None,
     allowed: Callable[[], bool], on_host: bool,
 ) -> dict | JSONResponse:
+    if question_item_id is not None:
+        if question_id is not None or not is_line_id(question_item_id):
+            raise ValueError("Invalid exact question lookup.")
+        with registered_queue_or_none(config, workspace) as store:
+            bound = store.question_for_item(question_item_id, current_only=True) if store is not None else None
+            return {
+                "workspace": workspace.name, "next_after": None, "next_questions_after": None,
+                "note_creation_on_host": on_host, "captures": [], "proposals": [],
+                "questions": [_question(bound, {question_item_id})] if bound is not None else [],
+            }
     with registered_queue(config, workspace) as store:
         if isinstance(change, _ReadLinked):
             if not allowed():
@@ -174,9 +185,10 @@ def _queue_request(
 async def managed_memory_queue(request: Request) -> JSONResponse:
     config = request.app.state.config
     question_id = request.query_params.get("question_id") if request.method in {"GET", "HEAD"} else None
+    question_item_id = request.query_params.get("question_item_id") if request.method in {"GET", "HEAD"} else None
     workspace = config.workspace(request.query_params.get("workspace", ""))
     if workspace is None:
-        if question_id is not None:
+        if question_id is not None or question_item_id is not None:
             return _not_found()
         return JSONResponse({"error": "A registered workspace is required."}, status_code=400, headers=_HEADERS)
     change: _Change | None = None
@@ -214,7 +226,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 change = _Decision.model_validate(body)
         payload = await asyncio.to_thread(
             _queue_request, config, workspace, request.query_params.get("after", ""),
-            request.query_params.get("questions_after"), question_id, change, allowed, on_host,
+            request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
         )
     except asyncio.CancelledError:
         cancelled.set()
@@ -227,7 +239,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
         return JSONResponse({"error": "The Queue changed. Refresh and try again."}, status_code=409, headers=_HEADERS)
     except (ValueError, RecursionError):
         return JSONResponse({"error": "Invalid Queue request."}, status_code=400, headers=_HEADERS)
-    except OSError:
+    except (OSError, UnsureError):
         if isinstance(change, _CreateNote):
             return JSONResponse(
                 {"error": "Publication could not be confirmed. Retry with the same title to check the saved operation."},

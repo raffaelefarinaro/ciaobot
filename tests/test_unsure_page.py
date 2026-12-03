@@ -243,6 +243,10 @@ def test_route_requires_a_session_and_a_known_workspace(setup: SimpleNamespace) 
 
 def test_route_changes_one_line_and_answers_the_list(setup: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
     path = _write(setup.vault, LIST.replace(PLAIN, COMPLETE))
+    lookup = setup.client.get(
+        "/api/memory/managed-queue", params={"workspace": "personal", "question_item_id": ul.line_id(COMPLETE)},
+    )
+    assert lookup.status_code == 200 and lookup.json()["questions"] == []
     caplog.set_level(logging.DEBUG)
     resp = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(COMPLETE)})
     assert resp.status_code == 200
@@ -333,7 +337,7 @@ def test_a_hard_linked_list_is_refused_and_its_twin_untouched(tmp_path: Path) ->
 
 def test_route_answers_busy_quickly_while_the_lock_is_held(setup: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _write(setup.vault, LIST)
-    monkeypatch.setattr(ul.change_line, "__kwdefaults__", {"lock_timeout_s": 0.3})
+    monkeypatch.setattr(ul.change_line, "__kwdefaults__", {**ul.change_line.__kwdefaults__, "lock_timeout_s": 0.3})
     held = threading.Event()
     release = threading.Event()
 

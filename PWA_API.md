@@ -1435,6 +1435,11 @@ question regardless of its page or either cursor. It returns the same page
 shape with just that question, empty `captures` and `proposals`, and both
 cursors null. An unknown question or workspace returns `404`; malformed IDs
 return `400`.
+`GET /api/memory/managed-queue?workspace=<name>&question_item_id=<line-id>`
+uses the same shape and ignores both cursors. It returns the current question
+for that exact unticked Unsure line in the selected workspace, or `questions:[]`
+if there is no current binding. Pass only one question selector. An invalid line
+ID returns `400`; an unreadable binding returns `503`.
 `POST /api/memory/managed-queue` with `{action:"answer_question",question_id,revision,choice,comment}`
 records one answer and returns the updated row. Use a listed choice ID or supply a
 nonempty comment (up to 2,000 characters); a comment-only answer has `choice:""`.
@@ -1445,6 +1450,9 @@ If a bound line changed or was checked or removed before a first answer, the
 request returns `409` with `code:"unsure_line_changed"`. The question remains
 available with `binding_current:false`.
 An answer neither stages a proposal nor edits a vault file.
+Legacy Unsure `tick` and `remove` refuse an exact attached line with `409`
+`question_pending` or `question_answered`; use the linked card. If the question
+receipt cannot be checked, these operations return `503` `question_unavailable`.
 
 For `kind:"external_care"`, the Managed Queue list's `evidence` is a review
 notice. An explicit signed-session `POST /api/memory/managed-queue` with

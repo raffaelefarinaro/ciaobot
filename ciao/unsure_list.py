@@ -23,7 +23,7 @@ import os
 import re
 import stat as stat_module
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -580,7 +580,8 @@ def _end_of(pieces: list[str], stop: int) -> int:
 
 
 def change_line(
-    vault_root: Path, op: str, target: str, *, lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S
+    vault_root: Path, op: str, target: str, *, lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S,
+    before_change: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Tick, untick or remove the item line whose id is `target`.
 
@@ -590,7 +591,8 @@ def change_line(
     atomically, so a concurrent append is never lost. Raises :class:`UnsureError`
     (`line_changed` when no line has that id any more, `bad_request` for an
     unknown action or a tick on a plain bullet) or
-    :class:`ciao.file_kernel.QueueLockError`. Returns the list after the write.
+    :class:`ciao.file_kernel.QueueLockError`. An optional guard can refuse the
+    write once the exact line has been found. Returns the list after the write.
     """
     if op not in ("tick", "untick", "remove") or not is_line_id(target):
         raise UnsureError("op and id are required", 400, "bad_request")
@@ -604,6 +606,8 @@ def change_line(
         if not found:
             raise _changed()
         index, line = found[0]
+        if before_change is not None:
+            before_change()
         if op == "remove":
             del pieces[index]
         else:

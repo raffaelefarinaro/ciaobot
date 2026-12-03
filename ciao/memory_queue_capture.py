@@ -58,7 +58,7 @@ from ciao.os_support.folder_io import (
 from ciao.os_support.locks import lock_exclusive
 from ciao.os_support.private import is_private_descriptor_strict
 from ciao.redact import redact_text
-from ciao.unsure_list import PAGE_LOCK_TIMEOUT_S, UNSURE_RELATIVE, UnsureError, read_list
+from ciao.unsure_list import PAGE_LOCK_TIMEOUT_S, UNSURE_RELATIVE, UnsureError, is_line_id, read_list
 
 if TYPE_CHECKING:
     from ciao.config import WorkspaceConfig
@@ -543,13 +543,34 @@ class CaptureStore:
         bound = {row.item_id for row in questions if row.item_id is not None}
         return bound & self._unsure_ids() if bound else set()
 
-    def _unsure_ids(self) -> set[str]:
+    def _unsure_ids(self, *, strict: bool = False) -> set[str]:
         if self._vault_root is None:
             return set()
         try:
             return {item["id"] for item in read_list(self._vault_root)["items"] if not item["checked"]}
         except UnsureError:
+            if strict:
+                raise
             return set()
+
+    def _bound_question_id(self, item_id: str) -> str:
+        # One card per exact line in the lifetime, including retries after answering.
+        key = hashlib.sha256(f"{self._lifetime_id}\0{item_id}".encode()).hexdigest()[:32]
+        return f"q-{key}"
+
+    def question_for_item(self, item_id: str, *, current_only: bool = False) -> QueueQuestion | None:
+        """Look up this lifetime's receipt for an exact Unsure line without paging."""
+        if not is_line_id(item_id):
+            raise ValueError("Invalid Unsure line ID.")
+        try:
+            row = self.read_question(self._bound_question_id(item_id))
+        except FileNotFoundError:
+            return None
+        if row.item_id != item_id:
+            raise OSError("Invalid Memory Queue question binding.")
+        if current_only and item_id not in self._unsure_ids(strict=True):
+            return None
+        return row
 
     @contextmanager
     def _lock_unsure(self, item_id: str | None) -> Iterator[None]:
@@ -576,9 +597,7 @@ class CaptureStore:
             "sources": tuple(sources), "item_id": item_id,
         })
         if row.item_id is not None:
-            # One card per exact line in the lifetime, including retries after answering.
-            key = hashlib.sha256(f"{self._lifetime_id}\0{row.item_id}".encode()).hexdigest()[:32]
-            row = row.model_copy(update={"id": f"q-{key}"})
+            row = row.model_copy(update={"id": self._bound_question_id(row.item_id)})
         with self._locked() as directory:
             try:
                 existing = self._read_question(directory, row.id)
