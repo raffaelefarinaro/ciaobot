@@ -12,6 +12,7 @@ import sys
 import socket
 import threading
 from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -532,6 +533,41 @@ async def test_managed_discovery_disconnected_is_distinct(
     assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
     await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_session_can_use_the_agent_startup_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S", 0.01)
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        load_delay=0.2, prompts=[_text_turn("done")],
+    )
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(
+        FakeAcpProvider.spec, managed_session_timeout_s=2.0,
+    ))
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+
+    async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(opened_then_discover))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(resume_session="existing", managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 1
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        await service.disconnect()
 
 
 @pytest.mark.asyncio
