@@ -40,7 +40,7 @@ def registered_queue(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator
             or current.lifetime_id != workspace.lifetime_id
         ):
             raise WorkspaceRegistryConflict("Memory Queue workspace registration changed.")
-        yield CaptureStore(Path(owner.key), current)
+        yield CaptureStore(Path(owner.key), current, vault_root=config.workspace_vault_root(current.name))
 
 
 def capture_event(
