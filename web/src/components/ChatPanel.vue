@@ -951,6 +951,13 @@
               @click="sendNow($event, [q.id])"
             >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
             <button
+              v-if="view.isStreaming"
+              type="button"
+              class="queued-stop-and-send"
+              title="Stop the current reply and send only this message"
+              @click="sendNow($event, [q.id], true)"
+            >Stop &amp; send now</button>
+            <button
               class="queued-action"
               :disabled="i === 0"
               title="Move up"
@@ -1944,9 +1951,9 @@ function queuedExcerpt(text: string): string {
 // The clicked button is replaced once the chip changes state, which would drop
 // keyboard focus to the page. Hand it to the chip (or the composer when the
 // chip is gone) so the next Tab starts from a sensible place.
-function sendNow(event: Event, ids: string[]) {
+function sendNow(event: Event, ids: string[], interrupt = false) {
   const chip = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.queued-chip') ?? null
-  store.sendQueuedNow(chat.value.chat_id, ids)
+  store.sendQueuedNow(chat.value.chat_id, ids, interrupt)
   void nextTick(() => {
     if (chip?.isConnected) chip.focus()
     else inputEl.value?.focus()
@@ -7122,8 +7129,10 @@ details[open] > .activity-summary::before {
 .queued-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  flex: 1 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .queued-label {
   font-size: var(--text-xs);
@@ -7136,12 +7145,15 @@ details[open] > .activity-summary::before {
 .queued-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 0;
-  flex-shrink: 0;
+  min-width: 0;
   margin-left: auto;
 }
 .queued-send-all,
-.queued-send-now {
+.queued-send-now,
+.queued-stop-and-send {
   background: none;
   color: var(--accent);
   border: none;
@@ -7153,7 +7165,8 @@ details[open] > .activity-summary::before {
   flex-shrink: 0;
 }
 .queued-send-all:hover,
-.queued-send-now:hover { background: var(--bg2); }
+.queued-send-now:hover,
+.queued-stop-and-send:hover { background: var(--bg2); }
 .queued-send-all:disabled,
 .queued-send-now:disabled { opacity: 0.4; cursor: not-allowed; }
 .queued-action,
@@ -7177,6 +7190,7 @@ details[open] > .activity-summary::before {
 .queued-remove:disabled { opacity: 0.3; cursor: not-allowed; }
 .queued-send-all:focus-visible,
 .queued-send-now:focus-visible,
+.queued-stop-and-send:focus-visible,
 .queued-action:focus-visible,
 .queued-remove:focus-visible {
   outline: 2px solid var(--accent);
@@ -7184,7 +7198,8 @@ details[open] > .activity-summary::before {
 }
 @media (pointer: coarse) {
   .queued-send-all,
-  .queued-send-now {
+  .queued-send-now,
+  .queued-stop-and-send {
     min-height: 44px;
   }
   .queued-action,

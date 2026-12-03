@@ -5796,15 +5796,16 @@ export const useProjectStore = defineStore('projects', () => {
    * entries leave through `user_echo` or the next `queue_state`, so nothing
    * is changed optimistically.
    */
-  function sendQueuedNow(chatId: string, entryIds: string[]): void {
+  function sendQueuedNow(chatId: string, entryIds: string[], interrupt = false): void {
     const ws = sockets.value[chatId]
     if (ws?.readyState !== WebSocket.OPEN) return
     const wanted = new Set(entryIds)
     const chosen = (queuedMessages.value[chatId] || []).filter(q => wanted.has(q.id))
-    if (!chosen.length) return
+    if (!chosen.length || (interrupt && chosen.length !== 1)) return
     ws.send(JSON.stringify({
       type: 'queue_send_now',
       entry_ids: chosen.map(q => q.id),
+      ...(interrupt ? { interrupt: true } : {}),
     }))
   }
 

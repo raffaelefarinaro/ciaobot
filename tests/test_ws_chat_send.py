@@ -391,6 +391,10 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
         calls.append(("send_queued_now", chat_id, entry_ids))
         return True
 
+    async def stop_and_send_queued(chat_id: str, entry_id: str) -> bool:
+        calls.append(("stop_and_send_queued", chat_id, entry_id))
+        return True
+
     def queue_message(chat_id, text, images=None, entry_id=None, **kwargs) -> bool:
         calls.append(("queue_message", text, entry_id, kwargs))
         return True
@@ -403,6 +407,7 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
         has_pending_send=lambda _cid, _sid: False,
         queue_message=queue_message,
         send_queued_now=send_queued_now,
+        stop_and_send_queued=stop_and_send_queued,
         start_stream=lambda *_a, **_k: None,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -444,6 +449,14 @@ def test_queue_send_now_frame() -> None:
     assert calls == [("send_queued_now", "chat-1", ["e1"])]
 
 
+def test_queue_send_now_interrupt_frame_targets_one_entry() -> None:
+    calls: list = []
+    client = signed_in(TestClient(_steer_app(calls, None)))
+    with client.websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "queue_send_now", "entry_ids": ["e2"], "interrupt": True})
+    assert calls == [("stop_and_send_queued", "chat-1", "e2")]
+
+
 def test_queue_send_now_frame_rejects_malformed_input() -> None:
     calls: list = []
     client = signed_in(TestClient(_steer_app(calls, None)))
@@ -451,6 +464,8 @@ def test_queue_send_now_frame_rejects_malformed_input() -> None:
         '{"type":"queue_send_now","entry_ids":"e1"}',
         '{"type":"queue_send_now","entry_ids":[1,{"a":1}]}',
         '{"type":"queue_send_now","entry_ids":[]}',
+        '{"type":"queue_send_now","entry_ids":["e1","e2"],"interrupt":true}',
+        '{"type":"queue_send_now","entry_ids":["e1"],"interrupt":"true"}',
         '{"type":"queue_send_now","entry_ids":["' + "x" * 300 + '"]}',
         '{"type":"queue_send_now","entry_ids":' + str(["e"] * 500).replace("'", '"') + '}',
         '{"type":"queue_send_now"}',

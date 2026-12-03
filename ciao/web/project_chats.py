@@ -7904,6 +7904,48 @@ class ProjectChatManager:
         stream.reload_continue = True
         return True
 
+    async def stop_and_send_queued(self, chat_id: str, entry_id: str) -> bool:
+        """Park the queue with Stop, then start only the chosen entry."""
+        if self._restart_draining:
+            raise RestartDrainingError()
+        chat = self._chats.get(chat_id)
+        if chat is None or chat.archived:
+            return False
+        stream = self._broker.get(chat_id)
+        entries = chat.pending_queue + (stream.pending if stream is not None else [])
+        if not any(entry.get("id") == entry_id for entry in entries):
+            return False
+        if stream is None:
+            if self._streaming.pending_stop_handoff(chat_id) is not None:
+                return False
+            return await self.send_queued_now(chat_id, [entry_id])
+        if stream.user_stopped:
+            return False
+
+        turn_count = chat.user_turn_count
+        stop_count = self._stop_count(chat_id)
+        project_id = chat.project_id
+        project = self._projects.get(project_id)
+        if project is None:
+            return False
+        workspace = project.workspace
+        config = self._config.workspace(workspace)
+        lifetime = config.lifetime_id if config is not None else None
+        await self.stop_chat(chat_id)
+        current_config = self._config.workspace(workspace)
+        if (
+            self._chats.get(chat_id) is not chat
+            or chat.project_id != project_id
+            or self._projects.get(project_id) is not project
+            or project.workspace != workspace
+            or (current_config.lifetime_id if current_config is not None else None) != lifetime
+            or self._broker.get(chat_id) is not None
+            or chat.user_turn_count > turn_count
+            or self._stop_count(chat_id) != stop_count + 1
+        ):
+            return False
+        return await self.send_queued_now(chat_id, [entry_id])
+
     async def send_queued_now(self, chat_id: str, entry_ids: list[str]) -> bool:
         """Send waiting entries now, or move them into the live queue.
 
