@@ -7,6 +7,7 @@ ticks, unticks or removes one line, named by a hash of its exact text.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -28,6 +29,7 @@ PLAIN = (
     "— unsure because two notes disagree; source: People/Mo.md; 2026-11-23"
 )
 DROP = '- [ ] drop memory: "Prefers terse replies" — unsure because it may be stale; source: care run; 2026-11-20'
+COMPLETE = PLAIN.replace("He said he was leaving.", 'He said he was leaving. "Mo works at Acme."').replace("; source:", "; to: People/Mo.md; source:")
 OBSERVATION = (
     "- [x] observation: You like short status updates. — seen in: c1, c2 "
     "— unsure because seen in two chats; source: c2; 2026-11-21"
@@ -105,15 +107,16 @@ def _write(vault: Path, text: str) -> Path:
 
 
 def test_tick_untick_and_remove_change_only_that_line(tmp_path: Path) -> None:
-    path = _write(tmp_path, LIST)
-    body = ul.change_line(tmp_path, "tick", ul.line_id(PLAIN))
-    assert path.read_text(encoding="utf-8") == LIST.replace(PLAIN, PLAIN.replace("- [ ]", "- [x]", 1))
+    original = LIST.replace(PLAIN, COMPLETE)
+    path = _write(tmp_path, original)
+    body = ul.change_line(tmp_path, "tick", ul.line_id(COMPLETE))
+    assert path.read_text(encoding="utf-8") == original.replace(COMPLETE, COMPLETE.replace("- [ ]", "- [x]", 1))
     assert body["counts"] == {"waiting": 6, "ticked": 2}
-    ticked = PLAIN.replace("- [ ]", "- [x]", 1)
+    ticked = COMPLETE.replace("- [ ]", "- [x]", 1)
     ul.change_line(tmp_path, "untick", ul.line_id(ticked))
-    assert path.read_text(encoding="utf-8") == LIST
+    assert path.read_text(encoding="utf-8") == original
     body = ul.change_line(tmp_path, "remove", ul.line_id(DROP))
-    assert path.read_text(encoding="utf-8") == LIST.replace(DROP + "\n", "")
+    assert path.read_text(encoding="utf-8") == original.replace(DROP + "\n", "")
     assert all(i["raw"] != DROP for i in body["items"])
 
 
@@ -149,10 +152,10 @@ def test_a_failed_write_leaves_the_file_as_it_was(tmp_path: Path, monkeypatch: p
 
 
 def test_a_change_waits_for_an_append_holding_the_lock_and_keeps_its_line(tmp_path: Path) -> None:
-    path = _write(tmp_path, LIST)
+    path = _write(tmp_path, LIST.replace(PLAIN, COMPLETE))
     done = threading.Event()
     with queue_lock(path):
-        worker = threading.Thread(target=lambda: (ul.change_line(tmp_path, "tick", ul.line_id(PLAIN)), done.set()))
+        worker = threading.Thread(target=lambda: (ul.change_line(tmp_path, "tick", ul.line_id(COMPLETE)), done.set()))
         worker.start()
         time.sleep(0.2)
         # The page's write is waiting on the lock this append holds.
@@ -239,13 +242,17 @@ def test_route_requires_a_session_and_a_known_workspace(setup: SimpleNamespace) 
 
 
 def test_route_changes_one_line_and_answers_the_list(setup: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
-    path = _write(setup.vault, LIST)
+    path = _write(setup.vault, LIST.replace(PLAIN, COMPLETE))
+    lookup = setup.client.get(
+        "/api/memory/managed-queue", params={"workspace": "personal", "question_item_id": ul.line_id(COMPLETE)},
+    )
+    assert lookup.status_code == 200 and lookup.json()["questions"] == []
     caplog.set_level(logging.DEBUG)
-    resp = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(PLAIN)})
+    resp = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(COMPLETE)})
     assert resp.status_code == 200
     assert resp.json()["counts"] == {"waiting": 6, "ticked": 2}
     assert "- [x] Should I remember" in path.read_text(encoding="utf-8")
-    stale = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(PLAIN)})
+    stale = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(COMPLETE)})
     assert stale.status_code == 409
     assert stale.json() == {"error": "the list changed; reload it", "code": "line_changed"}
     assert "Mo now works" not in caplog.text
@@ -270,7 +277,7 @@ def test_route_takes_no_path_and_rejects_bad_bodies(setup: SimpleNamespace) -> N
 def test_only_newlines_end_a_line_for_the_reader_and_the_writer(tmp_path: Path, separator: str) -> None:
     # A separator inside a line keeps it one line: it can be acted on, it
     # cannot hide a second item, and a tick lands on its own box only.
-    hidden = f"- [ ] Is this one item?{separator}- [ ] Or a hidden second one? — unsure because test; source: chat-1; 2026-11-27"
+    hidden = f'- [ ] Is this one item?{separator}- [ ] Or a hidden second one? "Exact." — unsure because test; to: profile; source: chat-1; 2026-11-27'
     text = f"# Unsure\n\n{hidden}\n{PLAIN}\n"
     path = _write(tmp_path, text)
     items = ul.parse_list(text)
@@ -287,8 +294,8 @@ def test_crlf_lines_keep_their_ending(tmp_path: Path) -> None:
     text = f"# Unsure\r\n\r\n{PLAIN}\r\n{DROP}\r\n"
     path = _write(tmp_path, "")
     path.write_bytes(text.encode("utf-8"))
-    ul.change_line(tmp_path, "tick", ul.line_id(PLAIN))
-    assert path.read_bytes().decode("utf-8") == text.replace("- [ ] Should", "- [x] Should", 1)
+    ul.change_line(tmp_path, "tick", ul.line_id(DROP))
+    assert path.read_bytes().decode("utf-8") == text.replace("- [ ] drop", "- [x] drop", 1)
 
 
 def test_identical_lines_are_told_apart_and_only_one_changes(tmp_path: Path) -> None:
@@ -330,7 +337,7 @@ def test_a_hard_linked_list_is_refused_and_its_twin_untouched(tmp_path: Path) ->
 
 def test_route_answers_busy_quickly_while_the_lock_is_held(setup: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _write(setup.vault, LIST)
-    monkeypatch.setattr(ul.change_line, "__kwdefaults__", {"lock_timeout_s": 0.3})
+    monkeypatch.setattr(ul.change_line, "__kwdefaults__", {**ul.change_line.__kwdefaults__, "lock_timeout_s": 0.3})
     held = threading.Event()
     release = threading.Event()
 
@@ -575,6 +582,68 @@ def test_the_route_hands_the_page_the_destination_flag(setup: SimpleNamespace) -
         ("../../.ssh/authorized_keys", False),
         ("People/Mo.md", True),
     ]
+
+
+@pytest.mark.parametrize("line", [
+    PLAIN,
+    '- [ ] Question? "Exact." — unsure because x; source: chat-1',
+    '- [ ] Question? — unsure because x; to: profile; source: chat-1',
+    '- [ ] Question? "Exact." — unsure because x; to: Workspace/Unsure.md; source: chat-1',
+    '- [ ] drop elsewhere: "Exact." — unsure because x',
+    '- [ ] category: "Exact." — unsure because x; to: profile',
+])
+def test_direct_tick_refuses_incomplete_or_unsupported_changes(setup: SimpleNamespace, line: str) -> None:
+    path = _write(setup.vault, "# Unsure\n" + line + "\n")
+    before = path.read_bytes()
+    resp = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(line)})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "incomplete_change"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("line", [
+    COMPLETE, DROP, RESTORE,
+    '- [ ] observation: Keep this? "Exact." — unsure because x; to: memory; source: chat-1',
+])
+def test_direct_tick_accepts_complete_supported_changes(setup: SimpleNamespace, line: str) -> None:
+    path = _write(setup.vault, "# Unsure\n" + line + "\n")
+    response = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "tick", "id": ul.line_id(line)})
+    assert response.status_code == 200
+    assert line.replace("[ ]", "[x]", 1) in path.read_text(encoding="utf-8")
+
+
+def test_checked_ambiguous_row_can_be_unticked(setup: SimpleNamespace) -> None:
+    checked = PLAIN.replace("[ ]", "[x]")
+    path = _write(setup.vault, "# Unsure\n" + checked + "\n")
+    response = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "untick", "id": ul.line_id(checked)})
+    assert response.status_code == 200
+    assert PLAIN in path.read_text(encoding="utf-8")
+
+
+def test_care_checker_classifies_checked_rows_without_changing_the_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ciao import cli
+
+    valid = '- [x] Remember this? "Exact." — unsure because x; to: profile; source: chat-1'
+    ambiguous = PLAIN.replace("[ ]", "[x]")
+    path = _write(tmp_path, f"# Unsure\n{valid}\n{ambiguous}\n")
+    before = path.read_bytes()
+    assert cli.main(["unsure-check", "--vault-root", str(tmp_path)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [(row["raw"], row["eligible"]) for row in data["items"]] == [(valid, True), (ambiguous, False)]
+    assert path.read_bytes() == before
+
+
+def test_care_checker_refuses_linked_list(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ciao import cli
+
+    outside = tmp_path / "outside.md"
+    outside.write_text(PLAIN, encoding="utf-8")
+    vault = tmp_path / "vault"
+    (vault / "Workspace").mkdir(parents=True)
+    (vault / "Workspace" / "Unsure.md").symlink_to(outside)
+    assert cli.main(["unsure-check", "--vault-root", str(vault)]) == 2
+    assert not capsys.readouterr().out
+    assert outside.read_text(encoding="utf-8") == PLAIN
 
 
 def test_a_line_id_has_nothing_after_it() -> None:

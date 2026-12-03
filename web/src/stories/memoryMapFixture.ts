@@ -246,7 +246,19 @@ function unsureBody(mode: UnsureMode) {
  */
 export function unsureRoutes(mode: UnsureMode = 'loaded'): FixtureRoute[] {
   const [first, ...rest] = UNSURE_FIXTURE_ITEMS
+  const items = unsureBody(mode).items
+  const queuePage = { workspace: mapWorkspace, questions: [], captures: [], proposals: [] }
   return [
+    {
+      method: 'GET',
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}`,
+      respond: () => response(queuePage),
+    },
+    ...items.map(item => ({
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}&question_item_id=${encodeURIComponent(item.id)}`,
+      respond: () => response(queuePage),
+    })),
     {
       method: 'GET',
       path: `/api/memory/unsure?workspace=${mapWorkspace}`,

@@ -13,17 +13,20 @@ from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao import memory_queue_capture, unsure_list
 from ciao.memory_queue_capture import CaptureStore, _partition_name
-from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event
+from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event, registered_queue
+from ciao.memory_queue_question import QuestionConflict
 from ciao.models import AgentRequest, ChatContext, ResultEvent
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.transcripts import transcript_has_human_turn
+from ciao.unsure_list import line_id
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.schedule_dispatch import _review_managed_queue
 from ciao.web.transcript_service import _messages_from_archived_transcript
-from ciao.workspaces import active_registry_owner, acquire_workspace_registry
+from ciao.workspaces import WorkspaceRegistryBusy, active_registry_owner, acquire_workspace_registry
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
 from tests.test_shared_brain_graph import approved_identity
 from tests.test_workspace_archive import _app, _manager
@@ -32,6 +35,217 @@ from tests.test_workspace_archive import _app, _manager
 @pytest.fixture(autouse=True)
 def isolated_login_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ciao.web.routes_auth._login_attempts", {})
+
+
+def test_managed_queue_question_records_one_workspace_scoped_answer(tmp_path: Path) -> None:
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    unsure = config.workspace_vault_root("work") / "Workspace" / "Unsure.md"
+    unsure.parent.mkdir(parents=True, exist_ok=True)
+    original = "# Unsure\n\n- [ ] Keep this setting?\n"
+    unsure.write_text(original, encoding="utf-8")
+    item_id = line_id("- [ ] Keep this setting?")
+    choices = [{"id": "keep", "label": "Keep"}, {"id": "remove", "label": "Remove"}]
+    sources = [{"path": "Workspace/Unsure.md", "label": "Unsure list"}]
+    with registered_queue(config, workspace) as store:
+        question = store.ask_question("Keep this setting?", choices=choices, sources=sources, item_id=item_id)
+        with pytest.raises(QuestionConflict):
+            store.ask_question("A different question about the same line?", item_id=item_id)
+    path = "/api/memory/managed-queue?workspace=work"
+    other = "/api/memory/managed-queue?workspace=personal"
+    payload = {"action": "answer_question", "question_id": question.id, "revision": 1,
+               "choice": "keep", "comment": "For now."}
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+    assert client.get(path).status_code == 401
+    assert client.get(f"{path}&question_item_id={item_id}").status_code == 401
+    assert client.post(path, json=payload).status_code == 401
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    assert client.post(path, json=payload, headers={"Origin": "https://example.test"}).status_code == 403
+    assert client.get(other).json()["questions"] == []
+    assert client.post(other, json=payload).status_code == 404
+    expected = {"id": question.id, "revision": 1, "status": "open", "question": "Keep this setting?",
+                "choices": choices, "sources": sources, "item_id": item_id, "answer": None, "binding_current": True}
+    assert client.get(path).json()["questions"] == [expected]
+    exact = client.get(f"{path}&question_item_id={item_id}&questions_after=ignored")
+    assert exact.status_code == 200 and exact.headers["Cache-Control"] == "no-store"
+    assert exact.json() == {
+        "workspace": "work", "next_after": None, "next_questions_after": None,
+        "note_creation_on_host": client.get(path).json()["note_creation_on_host"],
+        "questions": [expected], "captures": [], "proposals": [],
+    }
+    assert client.get(f"{other}&question_item_id={item_id}").json()["questions"] == []
+    assert client.get(f"{path}&question_item_id=../invalid").status_code == 400
+    assert client.get(f"{path}&question_item_id={item_id}&question_id={question.id}").status_code == 400
+    legacy = "/api/memory/unsure"
+    decision = {"workspace": "work", "id": item_id}
+    for op in ("tick", "remove"):
+        refused = client.post(legacy, json={**decision, "op": op})
+        assert refused.status_code == 409 and refused.json()["code"] == "question_pending"
+    assert unsure.read_text(encoding="utf-8") == original
+    assert client.post(path, json={**payload, "choice": "unknown"}).status_code == 400
+    assert client.post(path, json={**payload, "comment": "x" * 2001}).status_code == 400
+    assert client.post(path, json={**payload, "revision": 2}).status_code == 409
+
+    response = client.post(path, json=payload)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    answered = {**expected, "revision": 2, "status": "answered", "answer": {"choice": "keep", "comment": "For now."}}
+    assert response.json() == answered
+    assert client.get(f"{path}&question_id={question.id}").json()["questions"] == [answered]
+    assert client.get(f"{path}&question_item_id={item_id}").json()["questions"] == [answered]
+    refused = client.post(legacy, json={**decision, "op": "remove"})
+    assert refused.status_code == 409 and refused.json()["code"] == "question_answered"
+    assert client.post(path, json=payload).json() == answered
+    conflict = client.post(path, json={**payload, "choice": "remove"})
+    assert conflict.status_code == 409 and conflict.json()["question"] == answered
+    assert client.get(path).json()["questions"] == [answered]
+    assert client.get(path).json()["proposals"] == []
+    assert unsure.read_text(encoding="utf-8") == original
+    with registered_queue(config, workspace) as store:
+        receipt = store.read_question(question.id).answer
+        assert receipt is not None and receipt.model_dump() == answered["answer"]
+        old = "- [ ] An old item?"
+        unsure.write_text(f"{original}\n{old}\n", encoding="utf-8")
+        old_question = store.ask_question("Still needed?", item_id=line_id(old))
+    unsure.write_text(f"{original}\n{old.replace('[ ]', '[x]')}\n", encoding="utf-8")
+    stale = client.post(path, json={**payload, "question_id": old_question.id, "choice": "", "comment": "Yes"})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "unsure_line_changed"
+    old_row = next(row for row in client.get(path).json()["questions"] if row["id"] == old_question.id)
+    assert old_row["binding_current"] is False and old_row["status"] == "open" and old_row["answer"] is None
+    assert client.get(f"{path}&question_id={old_question.id}").json()["questions"] == [old_row]
+    assert client.get(f"{path}&question_item_id={line_id(old)}").json()["questions"] == []
+    stale = client.post(legacy, json={"workspace": "work", "op": "remove", "id": line_id(old)})
+    assert stale.status_code == 409 and stale.json()["code"] == "line_changed"
+    assert client.post(legacy, json={"workspace": "work", "op": "remove", "id": line_id(old.replace("[ ]", "[x]"))}).status_code == 200
+
+
+def test_bound_question_receipt_failure_protects_exact_unsure_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, config, _, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    unsure = config.workspace_vault_root("work") / "Workspace" / "Unsure.md"
+    unsure.parent.mkdir(parents=True, exist_ok=True)
+    bound = "- [ ] Bound?"
+    ordinary = '- [ ] Observation: Keep the default? "Use the default." — unsure because shared; to: Defaults.md; source: chat-1; 2026-11-27'
+    original = f"# Unsure\n\n{bound}\n{ordinary}\n"
+    unsure.write_text(original, encoding="utf-8")
+    with registered_queue(config, workspace) as store:
+        question = store.ask_question("Still needed?", item_id=line_id(bound))
+    receipt = config.state_path.parent / "memory-queue" / _partition_name(workspace.lifetime_id) / f"{question.id}.json"
+    client = TestClient(create_app(config))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    lookup = f"/api/memory/managed-queue?workspace=work&question_item_id={line_id(bound)}"
+    saved = receipt.read_text(encoding="utf-8")
+    # An existing receipt with the wrong binding is corrupt even if it parses.
+    receipt.write_text(saved.replace(line_id(bound), line_id(ordinary)), encoding="utf-8")
+    assert client.get(lookup).status_code == 503
+    refused = client.post("/api/memory/unsure", json={"workspace": "work", "op": "remove", "id": line_id(bound)})
+    assert refused.status_code == 503 and refused.json()["code"] == "question_unavailable"
+    assert unsure.read_text(encoding="utf-8") == original
+    write = unsure_list.write_queue_atomically
+
+    def write_while_registered(path: Path, updated: str) -> None:
+        with pytest.raises(WorkspaceRegistryBusy), registered_queue(config, workspace) as store:
+            store.ask_question("Concurrent question?", item_id=line_id(ordinary))
+        write(path, updated)
+
+    monkeypatch.setattr(unsure_list, "write_queue_atomically", write_while_registered)
+    assert client.post("/api/memory/unsure", json={"workspace": "work", "op": "tick", "id": line_id(ordinary)}).status_code == 200
+    assert unsure.read_text(encoding="utf-8") == original.replace(ordinary, ordinary.replace("[ ]", "[x]"))
+    with registered_queue(config, workspace) as store, pytest.raises(FileNotFoundError):
+        store.ask_question("Concurrent question?", item_id=line_id(ordinary))
+    receipt.write_text(saved, encoding="utf-8")
+    unsure.unlink()
+    unsure.mkdir()
+    assert client.get(lookup).status_code == 503
+
+
+def test_queue_question_retry_recovers_answer_after_lost_write_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, config, _, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    with registered_queue(config, workspace) as store:
+        question = store.ask_question("Anything else?")
+        publish = memory_queue_capture._atomic_replace
+
+        def fail_after_publish(directory: int, name: str, data: bytes) -> None:
+            publish(directory, name, data)
+            raise OSError("Lost write confirmation.")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(memory_queue_capture, "_atomic_replace", fail_after_publish)
+            with pytest.raises(OSError, match="Lost write confirmation"):
+                store.answer_question(question.id, expected_revision=1, comment="No.")
+            # A retry must read the receipt rather than write again.
+            answered = store.answer_question(question.id, expected_revision=1, comment="No.")
+        assert answered.status == "answered"
+        assert answered.answer is not None and answered.answer.choice == ""
+
+
+def test_question_validation_and_pagination_keep_workspace_capture_review_intact(tmp_path: Path) -> None:
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    with registered_queue(config, workspace) as store:
+        with pytest.raises(ValueError):
+            store.ask_question("Unsafe source?", sources=[{"path": "../Other.md", "label": "Other"}])
+        with pytest.raises(ValueError):
+            store.ask_question("Duplicate choices?", choices=[{"id": "yes", "label": "Yes"}] * 2)
+        with pytest.raises(FileNotFoundError):
+            store.ask_question("Missing line?", item_id=line_id("- [ ] Missing"))
+        question_ids = sorted(store.ask_question(f"Question {i}?").id for i in range(26))
+        source = memory_queue_capture.SourceRef(
+            workspace_lifetime_id=workspace.lifetime_id, kind="task_completion", source_id="task", event_id="closed",
+        )
+        capture = store.capture(source, memory_queue_capture.ModelRoute(provider="claude", model="test"), "Evidence.", private=False)
+
+        first, cursor = store.question_page()
+        assert [row.id for row in first] == question_ids[:25]
+        assert cursor == question_ids[24]
+        last, next_cursor = store.question_page(cursor)
+        assert last == [store.read_question(question_ids[-1])]
+        assert next_cursor is None
+        assert store.review_page() == ([capture], None)
+
+    app = create_app(config)
+    app.state.project_chat_manager = manager
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+    assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
+    path = "/api/memory/managed-queue?workspace=work"
+    initial = client.get(path).json()
+    assert [row["id"] for row in initial["questions"]] == question_ids[:25]
+    assert [row["id"] for row in initial["captures"]] == [source.capture_id]
+    more = client.get(f"{path}&questions_after={initial['next_questions_after']}").json()
+    assert [row["id"] for row in more["questions"]] == question_ids[25:]
+    assert more["captures"] == []
+
+    endpoint = "/api/memory/managed-queue"
+    question_id = question_ids[-1]
+    lookup = client.get(endpoint, params={"workspace": "work", "question_id": question_id,
+                                          "after": source.capture_id, "questions_after": question_id})
+    assert lookup.status_code == 200 and lookup.headers["Cache-Control"] == "no-store"
+    assert lookup.json() == {
+        "workspace": "work", "next_after": None, "next_questions_after": None,
+        "note_creation_on_host": initial["note_creation_on_host"], "questions": more["questions"],
+        "captures": [], "proposals": [],
+    }
+    assert client.get(endpoint, params={"workspace": "personal", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "missing", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "work", "question_id": "q-" + "0" * 32}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "work", "question_id": "../invalid"}).status_code == 400
 
 
 def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, WorkspaceConfig, Path]:

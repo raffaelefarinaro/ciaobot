@@ -983,11 +983,11 @@ describe('MemoryMapView sections', () => {
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     const panel = wrapper.get('.mu')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
-    expect(panel.text()).toContain('Approved, not saved yet')
+    expect(panel.text()).toContain('Previously checked')
     // The rail: how it works, with the counts, and the Always loaded window.
     const rail = wrapper.get('.mm-review-rail')
     expect(rail.findAll('.docked-window').length).toBe(2)
-    expect(rail.get('.unsure-rail').text()).toContain('Waiting for you1')
+    expect(rail.get('.unsure-rail').text()).toContain('Open findings1')
     wrapper.unmount()
   })
 

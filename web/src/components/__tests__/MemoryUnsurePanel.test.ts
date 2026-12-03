@@ -34,7 +34,7 @@ function item(id: string, over: Partial<UnsureItem> = {}): UnsureItem {
   return {
     id: id.repeat(16).slice(0, 16), checked: false, kind: '', qualifier: '',
     title: `Item ${id}?`, text: `Item ${id}? More detail.`, reason: 'only one chat says it',
-    source: 'chat-0123abcd', date: '2026-11-20', destination: '', destination_ok: false, section: 'Unsure', proposal: '', raw: `- [ ] Item ${id}? More detail. — unsure because only one chat says it; source: chat-0123abcd; 2026-11-20`,
+    source: 'chat-0123abcd', date: '2026-11-20', destination: 'profile', destination_ok: true, section: 'Unsure', proposal: 'A concrete statement', raw: `- [ ] Item ${id}? More detail. — unsure because only one chat says it; source: chat-0123abcd; 2026-11-20`,
     malformed: false, ...over,
   }
 }
@@ -49,6 +49,9 @@ function answer(list: UnsureList | Error) {
     if (url.startsWith('/api/memory/unsure')) {
       if (list instanceof Error) throw list
       return list
+    }
+    if (url.startsWith('/api/memory/managed-queue')) {
+      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions: [] }
     }
     if (url.startsWith('/api/care-report')) {
       return { status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: { id: 'system-memory-curation@work', enabled: true, last_status: '', last_run_at: '' }, running: null }
@@ -97,6 +100,38 @@ describe('MemoryUnsurePanel', () => {
   const titles = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.findAll('.rq-row-title').map(t => t.text())
   const detailTitle = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.get('#mu-detail-title').text()
   const live = () => document.querySelector('[data-unsure-live]')?.textContent ?? ''
+  it('offers discussion, not approval, for an incomplete legacy question', async () => {
+    answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
+    const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('Needs an answer')
+    await button(wrapper, 'Discuss: Item a?').trigger('click')
+    press('a')
+    await flushPromises()
+    expect(startFileDiscussion).toHaveBeenCalledTimes(2)
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it('does not promise an ambiguous checked item will be saved', async () => {
+    answer(listOf([item('a', { checked: true, proposal: '', destination: '', destination_ok: false })]))
+    const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('Previously checked')
+    expect(wrapper.text()).not.toContain('saved by the next Workspace care run')
+    expect(wrapper.findAll('button').some(b => b.text() === 'Apply now')).toBe(false)
+  })
+
+  it('shows a linked leading note as a source without losing the question or selection', async () => {
+    const title = '[People/Mo.md](../People/Mo.md): Which job is current?'
+    answer(listOf([item('a', { title, text: title, proposal: '', destination: '' }), item('b')]))
+    const wrapper = await mountPanel()
+    expect(detailTitle(wrapper)).toBe('Which job is current?')
+    const source = wrapper.get('button[aria-label="Open the note People/Mo.md"]')
+    expect(source.text()).toBe('Mo.md')
+    expect(source.attributes('title')).toBe('People/Mo.md')
+    const open = vi.spyOn(useFileViewerStore(), 'open').mockResolvedValue(undefined as never)
+    await source.trigger('click')
+    expect(open).toHaveBeenCalledWith('memory-vault/work/People/Mo.md')
+    expect(detailTitle(wrapper)).toBe('Which job is current?')
+  })
   function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = document.body): KeyboardEvent {
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
     target.dispatchEvent(event)
@@ -123,7 +158,7 @@ describe('MemoryUnsurePanel', () => {
     // The header's total is that number (it opens on "1 of 3"); the approved group is its own, uncounted.
     expect(wrapper.get('[data-unsure-count]').text()).toBe(`1 of ${waiting}`)
     expect(wrapper.findAll('[data-unsure-row]:not(.mu-row--approved)')).toHaveLength(waiting)
-    expect(wrapper.get('.mu-group-title').text()).toBe('Approved, not saved yet 2')
+    expect(wrapper.get('.mu-group-title').text()).toBe('Previously checked 2')
   })
 
   it('lists the waiting items with their reason and chats, and opens the first one in full', async () => {
@@ -143,7 +178,7 @@ describe('MemoryUnsurePanel', () => {
     expect(rows[0].attributes('tabindex')).toBe('0')
     expect(rows[1].attributes('tabindex')).toBe('-1')
     expect(wrapper.get('[data-unsure-count]').text()).toBe('1 of 2')
-    expect(wrapper.get('.mu-group-title').text()).toBe('Approved, not saved yet 1')
+    expect(wrapper.get('.mu-group-title').text()).toBe('Previously checked 1')
 
     // The detail: the whole title, the words after it, why, where from, and what approving saves where.
     expect(detailTitle(wrapper)).toBe('Should I remember that Mo now works at Acme?')
@@ -169,11 +204,11 @@ describe('MemoryUnsurePanel', () => {
   })
 
   it('shows no line and no destination for an item that does not carry them', async () => {
-    answer(listOf([item('a')]))
+    answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
     expect(wrapper.find('.mud-effect-line').exists()).toBe(false)
     expect(wrapper.find('.mud-effect-where').exists()).toBe(false)
-    expect(wrapper.get('.mud-effect-how').text()).toContain('This line does not say where.')
+    expect(wrapper.get('.mud-effect-how').text()).toContain('does not specify a complete change')
   })
 
   it('a click on a row opens that item', async () => {
@@ -262,12 +297,12 @@ describe('MemoryUnsurePanel', () => {
     expect(wrapper.text()).not.toContain('Saved to')
     expect(wrapper.find('.mud-effect-where button').exists()).toBe(false)
     expect(wrapper.get('.mud-effect-how').text()).toContain('cannot be approved here')
-    expect(button(wrapper, 'Approve: Item h?').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, 'Discuss: Item h?').attributes('disabled')).toBeUndefined()
     expect(button(wrapper, 'Dismiss: Item h?').attributes('disabled')).toBeUndefined()
     press('a')
     await flushPromises()
     expect(apiPost).not.toHaveBeenCalled()
-    expect(live()).toContain('cannot be approved here')
+    expect(startFileDiscussion).toHaveBeenCalled()
     expect(detailTitle(wrapper)).toBe('Item h?')
   })
 
@@ -330,8 +365,7 @@ describe('MemoryUnsurePanel', () => {
     answer(listOf([item('r', { kind: 'repo', qualifier: '~/repos/app' }), item('u', { kind: 'rule' })]))
     const wrapper = await mountPanel()
     expect(wrapper.findAll('.rq-row .mu-kind--chat')).toHaveLength(2)
-    expect(wrapper.get('.mud-effect-where').text()).toContain('~/repos/app/AGENTS.md')
-    await button(wrapper, 'Approve in a chat: Item r?').trigger('click')
+    await button(wrapper, 'Discuss: Item r?').trigger('click')
     expect(startFileDiscussion).toHaveBeenCalledTimes(1)
     press('a')
     await flushPromises()
@@ -339,14 +373,16 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('Discuss opens a new chat seeded with the full line and its source, with the list pinned', async () => {
-    answer(listOf([item('a')]))
+  it('Discuss opens a draft with the finding, source and optional context', async () => {
+    answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
+    await wrapper.get('textarea').setValue('The team confirmed the newer brief is current.')
     await button(wrapper, 'Discuss: Item a?').trigger('click')
     expect(apiPost).not.toHaveBeenCalled()
     const [, options] = startFileDiscussion.mock.calls[0]
     expect(options.path).toBe(PATH)
     expect(options.seed).toContain('Item a? More detail. — unsure because only one chat says it; source: chat-0123abcd')
+    expect(options.seed).toContain('My context:\nThe team confirmed the newer brief is current.')
   })
 
   it('a stale page changes nothing: a 409 reads the list again and says why', async () => {
@@ -375,7 +411,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
     expect(live()).toBe('Workspace care is running; try again when it finishes.')
     await wrapper.findAll('[data-unsure-row]')[2].trigger('click')
-    expect(button(wrapper, 'Approve in a chat: Item r?').attributes('disabled')).toBeUndefined()
+    expect(button(wrapper, 'Discuss: Item r?').attributes('disabled')).toBeUndefined()
   })
 
   it('an approved item says when it is saved, with Apply now and Undo approval', async () => {
@@ -449,8 +485,8 @@ describe('MemoryUnsurePanel', () => {
   it('keeps a malformed line visible: it can be dismissed or discussed, and Approve opens a chat', async () => {
     answer(listOf([item('m', { malformed: true, kind: '', title: 'a plain bullet', raw: '- a plain bullet' })]))
     const wrapper = await mountPanel()
-    expect(wrapper.get('.rq-kind').text()).toBe('line')
-    await button(wrapper, 'Approve in a chat: a plain bullet').trigger('click')
+    expect(wrapper.get('.rq-kind').text()).toBe('conflict')
+    await button(wrapper, 'Discuss: a plain bullet').trigger('click')
     expect(startFileDiscussion).toHaveBeenCalled()
     expect(apiPost).not.toHaveBeenCalled()
   })
@@ -459,7 +495,7 @@ describe('MemoryUnsurePanel', () => {
     const title = 'Which release rule applies?'
     answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
     const wrapper = await mountPanel()
-    expect(wrapper.text()).toContain('Discussion only')
+    expect(wrapper.text()).toContain('Needs an answer')
     expect(wrapper.text()).not.toContain('If you approve')
     await button(wrapper, `Discuss: ${title}`).trigger('click')
     expect(startFileDiscussion).toHaveBeenCalled()
@@ -556,7 +592,7 @@ describe('MemoryUnsurePanel', () => {
       vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
       answer(listOf([item('h', { destination: 'Workspace/Unsure.md', destination_ok: false }), item('b')]))
       const wrapper = await mountPanel()
-      expect(button(wrapper, 'Approve: Item h?').attributes('disabled')).toBeDefined()
+      expect(button(wrapper, 'Discuss: Item h?').attributes('disabled')).toBeUndefined()
       await drag(wrapper, 160)
       await flushPromises()
       expect(apiPost).not.toHaveBeenCalled()

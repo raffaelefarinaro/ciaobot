@@ -5,10 +5,10 @@ In Managed MCP Care, use ciaobot MCP `note_related` with the vault-relative `pat
 ## Inputs
 - `ciao memory-audit --with-vault --json`: `stale_notes.stale_notes` lists the stale notes, each with a `path` such as `memory-vault/<workspace>/People/Rae.md`. The audit scans the whole vault root: skip any path outside this workspace, and strip the leading `memory-vault/<this workspace>/` (V's own folder) from the rest, since `note_related` wants `People/Rae.md`. A note is listed while its frontmatter `updated:` (else its file date) is 30 or more days old.
 - "Writing entity notes" in `../guide.md` (one fact per bullet, `[verified: YYYY-MM-DD]` stamps, when `updated:` may change).
-- `<V>/Workspace/.care-stale-checked`: one line per note this step has checked, `<note path> | <YYYY-MM-DD>` (create it if missing). A note that keeps a doubtful fact stays stale, so without this list the same five oldest notes would be taken every week.
+- `<V>/Workspace/.care-stale-checked`: one line per note this step has checked, `<note path> | <YYYY-MM-DD>` (create it if missing). A note that keeps a doubtful fact stays stale, so without this list the same five oldest notes could be taken every day.
 
 ## Procedure
-Take at most 5 notes, oldest first, skipping any with a `.care-stale-checked` line dated in the last 30 days. This step may use about 40 tool calls. For each note:
+If the audit does not return a valid stale-note list or reports `note_staleness_scan_failed`, report `blocked:` with the reason. Otherwise, take at most 5 notes, oldest first, skipping any with a `.care-stale-checked` line dated in the last 30 days. This step may use about 40 tool calls. For each note:
 1. Read it, then call `note_related` with the vault-relative path. A disagreeing related note is evidence, and a related note you actually read counts as checked. Reading the note alone is not checking it.
 2. Judge each fact bullet against real sources (the related notes, the files and projects it names). Fix what the sources plainly contradict, citing the source, directly in the note. Re-read the note after every write before judging a second fact.
 3. Add `[verified: <today>]` to a bullet only after checking that exact sentence (a fixed bullet after checking its new text). Never stamp on save or merge.

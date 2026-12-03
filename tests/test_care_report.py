@@ -597,7 +597,7 @@ def test_the_prompt_retries_only_the_blocked_weekly_steps() -> None:
     retry_line = next(line for line in prompt.splitlines() if line.startswith("- Retry:"))
     weekly_ids = re.search(r"retry only (.+?) if named", retry_line)
     assert weekly_ids is not None
-    assert set(re.findall(r"[a-z-]+", weekly_ids[1])) - {"or"} == STEP_FILES.keys() - {"unsure", "regions"}
+    assert set(re.findall(r"[a-z-]+", weekly_ids[1])) - {"or"} == STEP_FILES.keys() - {"unsure", "regions", "stale"}
     assert "when the weekly batch is not due" in retry_line
     assert "never dispatch them from an earlier report" in retry_line
     assert "3 runs" in prompt

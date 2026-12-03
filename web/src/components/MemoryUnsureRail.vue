@@ -2,24 +2,26 @@
   <DockedWindow class="unsure-rail" title="How this works" id="unsure-rail-title">
     <div class="unsure-rail-counts" role="group" aria-label="Unsure list">
       <div class="unsure-rail-kv">
-        <span>Waiting for you</span>
+        <span>Open findings</span>
         <span class="unsure-rail-value">{{ counts ? counts.waiting.toLocaleString() : '—' }}</span>
       </div>
       <div class="unsure-rail-kv">
-        <span>Approved, not applied yet</span>
+        <span>Checked findings</span>
         <span class="unsure-rail-value">{{ counts ? counts.ticked.toLocaleString() : '—' }}</span>
       </div>
     </div>
     <p class="unsure-rail-text">
-      Open an item to read it in full and see what approving saves, and where. Approve ticks the line and the next
-      Workspace care run writes it; Dismiss removes the line; Skip leaves it for later. Acting moves to the next item.
+      Open a source to check the evidence. For a question, choose an answer or write your own.
+      Sending an answer gives Ciaobot context and leaves memory unchanged.
     </p>
     <p class="unsure-rail-text">
-      Keys: <kbd>A</kbd> approve or discuss, <kbd>D</kbd> dismiss, <kbd>S</kbd> skip, arrows move. On a phone, swipe the card right to approve or discuss
+      A proposed change shows what Workspace Care will write and where. Approve it to queue the change.
+      Use Discuss when there is no change to approve, or Skip to come back later.
+    </p>
+    <p class="unsure-rail-text">
+      On findings, <kbd>A</kbd> approves or opens a discussion, <kbd>D</kbd> dismisses,
+      and <kbd>S</kbd> skips. On a phone, swipe right for the same action as <kbd>A</kbd>,
       or left to dismiss.
-    </p>
-    <p class="unsure-rail-text">
-      For an unresolved conflict, Discuss opens a chat without approving a change. A new category, a change to a code repository's instructions and a rule change are also settled in a chat.
     </p>
   </DockedWindow>
 </template>

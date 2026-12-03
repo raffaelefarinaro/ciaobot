@@ -23,7 +23,7 @@ import os
 import re
 import stat as stat_module
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -402,6 +402,15 @@ def parse_list(text: str) -> list[dict[str, Any]]:
     return items
 
 
+def actionable(item: dict[str, Any]) -> bool:
+    """Whether this parsed item specifies the operation shown by the review UI."""
+    if item["malformed"] or not item["proposal"].strip():
+        return False
+    if item["kind"] in ("drop", "restore"):
+        return item["qualifier"] in DESTINATION_REGIONS
+    return item["kind"] in ("", "observation") and bool(item["destination"]) and bool(item["destination_ok"])
+
+
 def _is_link(info: os.stat_result) -> bool:
     if stat_module.S_ISLNK(info.st_mode):
         return True
@@ -571,7 +580,8 @@ def _end_of(pieces: list[str], stop: int) -> int:
 
 
 def change_line(
-    vault_root: Path, op: str, target: str, *, lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S
+    vault_root: Path, op: str, target: str, *, lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S,
+    before_change: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Tick, untick or remove the item line whose id is `target`.
 
@@ -581,7 +591,8 @@ def change_line(
     atomically, so a concurrent append is never lost. Raises :class:`UnsureError`
     (`line_changed` when no line has that id any more, `bad_request` for an
     unknown action or a tick on a plain bullet) or
-    :class:`ciao.file_kernel.QueueLockError`. Returns the list after the write.
+    :class:`ciao.file_kernel.QueueLockError`. An optional guard can refuse the
+    write once the exact line has been found. Returns the list after the write.
     """
     if op not in ("tick", "untick", "remove") or not is_line_id(target):
         raise UnsureError("op and id are required", 400, "bad_request")
@@ -595,12 +606,16 @@ def change_line(
         if not found:
             raise _changed()
         index, line = found[0]
+        if before_change is not None:
+            before_change()
         if op == "remove":
             del pieces[index]
         else:
             match = _ITEM.match(line)
             if match is None:
                 raise UnsureError("this line has no tick box", 400, "bad_request")
+            if op == "tick" and not actionable(parse_item(line)):
+                raise UnsureError("this item does not specify a complete supported change; discuss it instead", 422, "incomplete_change")
             mark = "x" if op == "tick" else " "
             pieces[index] = f"{match.group(1)}{mark}{pieces[index][match.end(2):]}"
         updated = "\n".join(pieces)

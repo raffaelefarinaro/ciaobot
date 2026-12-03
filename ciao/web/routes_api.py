@@ -98,6 +98,7 @@ from ciao.care_report import (
 )
 from ciao.changes_feed import UNDO_LOG_RELATIVE, read_changes
 from ciao.memory_queue_apply import managed_note_receipts
+from ciao.memory_queue_intake import registered_queue_or_none
 from ciao.provider_service import capabilities_for, supported_providers
 from ciao.subprocess_step import run_step
 from ciao.schedule_command import normalize_schedule_command
@@ -4760,6 +4761,31 @@ def _care_running(request: Request, workspace: str) -> bool:
     return entry is not None and entry.last_status == "running"
 
 
+def _change_unsure_decision(
+    config: CiaoConfig, workspace: WorkspaceConfig, vault: Path, op: str, target: str,
+) -> dict[str, Any]:
+    with registered_queue_or_none(config, workspace) as store:
+        if config.workspace_vault_root(workspace.name).resolve() != vault:
+            raise WorkspaceRegistryConflict("Unsure workspace vault changed.")
+        if store is None:
+            return change_line(vault, op, target)
+        try:
+            question = store.question_for_item(target)
+        except OSError:
+            raise UnsureError("the linked question could not be checked", 503, "question_unavailable") from None
+        if question is None:
+            return change_line(vault, op, target)
+
+        def check_question() -> None:
+            if question.answer is None:
+                raise UnsureError("answer the linked question first", 409, "question_pending")
+            raise UnsureError("review the decision from the linked question", 409, "question_answered")
+
+        # The registry stays held after the partition read. The guard runs
+        # under the Unsure lock after finding the exact line.
+        return change_line(vault, op, target, before_change=check_question)
+
+
 async def unsure_list(request: Request) -> JSONResponse:
     """GET or change one workspace's Unsure list, `<vault>/Workspace/Unsure.md`.
 
@@ -4770,7 +4796,8 @@ async def unsure_list(request: Request) -> JSONResponse:
     written; `{"workspace", "op": "restore", "line", "before"?, "after"?, "section"?}`
     adds one unticked line back where the page removed it from (its Undo,
     :func:`ciao.unsure_list.restore_line`). Every refusal carries a `code`: `line_changed` (409, the page
-    reads again), `care_running` (423: the care run edits the file with its own
+    reads again), `question_pending` or `question_answered` (409, use the
+    linked card), `question_unavailable` (503), `care_running` (423: the care run edits the file with its own
     tools, which do not take the lock), `not_plain_file` (422), `too_large`
     (413), `busy` (503, lock held past 2 s), `vault_unavailable` (503),
     `bad_request` (400). The client names a workspace, never a path, and line
@@ -4801,7 +4828,8 @@ async def unsure_list(request: Request) -> JSONResponse:
             return _unsure_error("op and id are required", 400, "bad_request")
     else:
         workspace = request.query_params.get("workspace", "").strip()
-    if not workspace or config.workspace(workspace) is None:
+    registration = config.workspace(workspace)
+    if registration is None:
         return _unsure_error("workspace is required", 400, "bad_request")
     try:
         vault = Path(config.workspace_vault_root(workspace)).resolve()
@@ -4813,12 +4841,16 @@ async def unsure_list(request: Request) -> JSONResponse:
     try:
         if request.method == "POST" and op == "restore":
             payload = await asyncio.to_thread(restore_line, vault, str(line), str(before), str(after), str(section))
+        elif request.method == "POST" and op in ("tick", "remove"):
+            payload = await asyncio.to_thread(_change_unsure_decision, config, registration, vault, op, target)
         elif request.method == "POST":
             payload = await asyncio.to_thread(change_line, vault, op, target)
         else:
             payload = await asyncio.to_thread(read_list, vault)
     except UnsureError as exc:
         return _unsure_error(str(exc), exc.status, exc.code)
+    except WorkspaceRegistryConflict:
+        return _unsure_error("the workspace registration is busy or changed; reload it", 409, "workspace_changed")
     except QueueLockError:
         return _unsure_error("the list is being written; try again", 503, "busy")
     except OSError as exc:
