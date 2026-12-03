@@ -187,8 +187,8 @@ def test_updated_rule_agrees_across_prompts() -> None:
     assert "**Writing entity notes**" in guide
 
 
-def test_cli_skill_example_is_not_an_entry_argv_fact() -> None:
-    cli = _stock("skills", "ciao-cli", "reference.md")
+def test_cli_help_example_is_not_an_entry_argv_fact() -> None:
+    cli = _stock("operator_help", "reference.md")
     assert 'ciao memory update --region memory --action add --entry "Prefers terse' not in cli
     assert "memory-proposal-add" not in cli
     assert "ciao memory learn --text-file" not in cli

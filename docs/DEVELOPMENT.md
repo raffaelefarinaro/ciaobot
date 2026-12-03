@@ -1321,7 +1321,7 @@ disconnected. `background_shell_wake.jsonl` and `background_subagent_wake.jsonl`
 
 `ScheduleManager.catch_up()` runs once at server startup on the host; It dispatches only the latest missed occurrence for each enabled schedule, leaves the prompt unchanged, and records the missed occurrence's local date so a later slot on the startup day can still fire normally. Cover changes to this behavior in `tests/test_schedules.py`. Packaged system routines are excluded when the startup falls inside the post-setup grace window (`ciao/setup_marker.py`, 24h from a first-time setup): a brand-new install is greeted by its onboarding chat, and the routines fire at their next regular tick instead of all replaying missed runs in parallel. Cover that in `tests/test_setup_catch_up_grace.py`.
 
-## Agent control plane (CLI-first since S6)
+## Agent control plane
 
 `ciao/control_plane.py` is the provider-neutral application boundary;
 `ciao/mcp_server.py` holds the shared operation table, the bearer-token
@@ -1331,13 +1331,13 @@ methods, not shell handlers. Every operation carries a stable envelope, enforces
 scoped workspace/project/chat access, and has focused domain tests.
 Self-affecting operations must defer until the caller chat drains.
 
-Since S6 the agent runs every operation as `ciao <noun> <verb>` in the managed
-provider's shell. `ProjectChatManager.build_agent_request` deliberately injects
-`CIAO_AGENT_TOKEN` (and `CIAO_AGENT_URL`) into that **foreground** shell — this
-is the point of the CLI surface (D-01), not a leak. Do not add the token to
-telemetry arguments.
+Managed chats discover Ciaobot operations through MCP. The retained CLI
+parser resolves its verbs to CLI-exposed `OPERATIONS` entries; its
+chat-scoped transport requires a CLI-audience grant. Do not add a grant to
+telemetry arguments. The Markdown under `ciao/stock/operator_help/` is only
+for the CLI's human-readable help.
 
-See `docs/AGENT_CLI.md` for the catalog and provider configuration.
+See `docs/AGENT_CLI.md` for the operation registry and provider configuration.
 
 ### Off-loop vault reads
 

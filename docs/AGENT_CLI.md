@@ -1,15 +1,10 @@
-# Ciaobot agent CLI control plane
+# Ciaobot control plane and operator CLI
 
-Since the S6 slice of the CLI-first migration, Ciaobot's own control surface
-for the supported providers, Claude, Codex and OpenCode, is a command line:
-every operation runs as `ciao <noun> <verb> … --json` inside the managed
-provider's shell, described by the shared entry and linked references in
-`ciao/stock/skills/ciao-cli/`. The MCP adapter and `/mcp/` mount are
-gone. What remains is the transport-free core the dispatcher needs: the shared
-operation table, the bearer-token registry, the plan-mode gate/envelope/
-telemetry, and the third-party project MCP server management surfaced by
-Settings (which is the agent's *external* tools and is unrelated to Ciaobot's
-own surface).
+Managed Claude, Codex and OpenCode chats use Ciaobot's scoped MCP server for
+application operations. The retained CLI serves operators and existing
+scripts. Both transports share an operation registry, scoped bearer
+authentication, plan-mode gates, result envelopes and telemetry. External
+MCP servers are configured separately through the provider.
 
 There is no CLI/direct-file fallback and no per-chat surface switch: a chat
 whose control plane is unavailable fails the turn with a visible error rather
@@ -20,21 +15,19 @@ than running an agent that cannot reach Ciaobot.
 ```mermaid
 flowchart LR
     PWA["PWA chat"] --> PCM["ProjectChatManager"]
-    PCM --> TOKEN["Scoped, short-lived token"]
-    TOKEN --> CLAUDE["Managed Claude Code process"]
-    TOKEN --> OPENCODE["Managed opencode process"]
-    CLAUDE --> CLI["Bash: ciao <noun> <verb>"]
-    OPENCODE --> CLI
-    CLI --> R["POST /agent/v1/{op}"]
-    R --> CP["AgentDispatcher -> CiaoControlPlane"]
+    PCM --> PROVIDER["Managed provider with scoped MCP grant"]
+    PROVIDER --> MCP["/agent/mcp"]
+    CLI["Retained CLI with a CLI-audience bearer"] --> R["POST /agent/v1/{op}"]
+    MCP --> CP["AgentDispatcher -> CiaoControlPlane"]
+    R --> CP
     CP --> MANAGERS["PWA domain managers and stores"]
 ```
 
-- **Delivery (D-01).** Ciaobot injects the bearer capability into the managed
-  provider's **foreground** shell as `CIAO_AGENT_TOKEN` (with `CIAO_AGENT_URL`
-  as the loopback base). This deliberately reverses the old "never in the shell
-  env" invariant: CLI-first requires the agent's shell to hold chat authority.
-- **Transport.** `ciao` posts `{op, arguments}` to `POST /agent/v1/{op}` with
+- **Delivery.** Ciaobot attaches an MCP-audience grant to the managed
+  provider's MCP connection. The managed chat shell does not receive
+  `CIAO_AGENT_TOKEN` or `CIAO_AGENT_URL`; those variables remain the inputs
+  to the retained CLI transport where a CLI-audience grant already exists.
+- **Transport.** The retained CLI posts to `POST /agent/v1/{op}` with
   `Authorization: Bearer <token>`. `AgentDispatcher` verifies the token with
   `AgentSessionRegistry` (formerly `McpSessionRegistry`), resolves the operation
   from the shared table in `ciao/mcp_server.py`, and runs it through the same
@@ -70,7 +63,7 @@ flowchart LR
   the caller — current-chat session reset/handover/archive/delete, restart, or
   package update — are queued until that chat is idle.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
-  `surface: "cli"`; provider tool selection is appended to
+  `surface: "mcp"` or `surface: "cli"`; provider tool selection is appended to
   `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider
   row carries `control_surface: "cli"` when a shell call's command starts with
   `ciao ` (after whitespace, `cd <dir> &&` hops or `NAME=value` assignments), and
@@ -101,11 +94,9 @@ permission rows.
 
 ## Managed provider configuration
 
-Users do not maintain a static `.mcp.json` for Ciaobot's own control plane —
-there is no Ciaobot MCP server to attach. Every chat is on the CLI surface, so
-`ProjectChatManager.build_agent_request` always injects `CIAO_AGENT_URL` and
-`CIAO_AGENT_TOKEN` into the foreground shell. The provider's own process is
-restarted when the token changes (`provider_reuse_key`).
+`ProjectChatManager.build_agent_request` supplies the managed MCP attachment
+for the provider. The chat discovers its available operations through MCP;
+users do not maintain a static `.mcp.json` for Ciaobot's own control plane.
 
 Separately, Claude Code and OpenCode own their external MCP server configuration
 and authentication. Ciaobot keeps no MCP inventory or status and does not read or write that
@@ -114,36 +105,26 @@ and authenticate them for new sessions, through the provider CLI from the worksp
 (`claude mcp add` / `claude mcp login`, or OpenCode V2's `opencode mcp add` / `opencode mcp auth`).
 Every server declared for the workspace loads; `mcp__<name>` in its `disallowed_tools` blocks one.
 
-Static configuration in an unrelated terminal is intentionally unsupported: the
-token is a live chat capability, not an operator credential. Use Ciaobot's
-managed Claude Code or opencode process so scope, revocation, deferred
-self-actions, and telemetry remain enforced.
+Chat tokens are live capabilities. Local maintenance commands run in a
+terminal without a chat token.
 
-## Operation catalog
+## Operation registry
 
-The operation table in `ciao/mcp_server.py` is the single source the dispatcher
-runs; `ciao/stock/skills/ciao-cli/SKILL.md` is the reference entry and index, and
-`GET /api/agent/status` reports the live operation list. The catalog covers
-application actions that are safe and meaningful for a scoped agent:
-bounded memory (`ciao memory status|update`), vault (`ciao vault search`), projects (`ciao project …`), workspaces
-(`ciao workspace list`), chats (`ciao chat …`), schedules (`ciao schedule …`), chat loops (`ciao loop …`), the task board
-(`ciao task …`, including `task delegate` and `task report`), notes
-(`ciao note create|related`), webhook triggers (`ciao webhook …`),
-context and Ciaobot's own logs (`ciao context get|logs`), usage statistics (`ciao stats`), file
-surfacing (`ciao file surface`), and the suggested terminal command
-(`ciao chat needs-action`). Browser-session administration,
-login/OAuth secrets, and raw server deploy endpoints remain PWA/operator-only.
+`OPERATIONS` in `ciao/mcp_server.py` defines operation names and schemas.
+Managed MCP discovery lists the tools available to the calling chat.
+`GET /api/agent/status` reports registered operations. Browser-session
+administration, login/OAuth secrets, and raw server deploy endpoints remain
+PWA/operator-only.
 
-That sentence is a summary, not a second catalog: the exhaustive list is the
-table, and `ciao/stock/skills/ciao-cli/commands.json` maps every command to the
-operation it dispatches. `tests/test_agent_surface.py` pins both directions of
-that mapping against the parser, so a verb added to the CLI without a row here
-fails rather than quietly becoming a command the telemetry and the behavioral
-evals cannot name.
+`tests/test_agent_surface.py` checks that every retained parser leaf for an
+operation resolves to a CLI-exposed registry entry and that every such entry
+is reachable. `tests/test_cli_docs_drift.py` checks the operator syntax against
+the parsers. Make changes to managed operations in the registry and its
+focused MCP tests.
 
 Memory is written directly, and what the agent is unsure of goes on `Workspace/Unsure.md`. A skill edit, a guide edit, an upstream issue or a note retirement is a proposal file under `Workspace/Proposals/` that the agent writes and checks with `ciao proposal-check FILE [--json]` (required front matter, per-type target, evidence, body, credential-shaped text; it prints every problem and never edits the file); a person files the issue or applies the edit from the file.
 
-## Loops
+## Loops in the retained CLI
 
 `ciao loop start|list|stop` is the one way a chat asks for an interval that
 wakes it again. It is a chat-owned interval schedule, not a `ciao schedule`
@@ -159,7 +140,7 @@ unattended and not person-typed, so it cannot start a loop, which stops a loop
 from spawning another. `loop list` and `loop stop` stay available from a
 wake-up, because stopping is the point.
 
-## Requests for the user (needs-action)
+## Requests for the user in the retained CLI
 
 `ciao chat needs-action KIND [flags]` puts a request in front of the user in
 the calling chat: a card the user acts on. The kinds are the engine's
@@ -224,32 +205,29 @@ argument.
 For a provider Ciaobot already supports, its own login or install step
 belongs in Settings; a request is for the steps Settings does not cover.
 
-## Skills and system-prompt policy
+## Operator help and managed guidance
 
-The CLI replaces transport recipes, not behavioural knowledge. The core keeps
-the safety boundaries, recall and write-authorization rules, and a compact
-common-command synopsis: removing that synopsis previously hurt routing.
-`ciao help [topic]` exposes the packaged `ciao-cli` reference even though that
-skill is not installed in workspace catalogs. Bare `ciao help` prints the full
-reference; a topic prints the shared entry and one grouped reference, bounded
-to 16,000 UTF-8 bytes. Topics are `memory`, `vault`, `queues` (memory and
+`ciao --help` lists local operator utilities, including `ciao proposal-check`,
+`ciao vault-index` and `ciao vault-lint`. Bare `ciao help` prints the full
+[operator reference](../ciao/stock/operator_help/index.md); a topic prints
+the shared entry and one grouped reference, bounded to 16,000 UTF-8 bytes.
+Topics are `memory`, `vault`, `queues` (memory and
 review); `note`, `file`, `chat`, `project` (workspace operations); `task`;
 `schedule`, `loop`, `webhook`, `context`, `stats`, `workspace`, `repo`
 (automation and status); and `examples`. Use topic help for detailed lookups;
 `ciao <noun> --help` gives group syntax. Agent-surface commands use JSON envelopes; the top-level review-queue
 commands have their own documented output conventions.
 
-Durable writes must read the engine-packaged guide path named in the Ciaobot system instructions for destinations, frontmatter,
+Managed chats get safety boundaries, recall and write-authorization rules in
+the core prompt and discover schemas via MCP. Durable writes must read the
+engine-packaged guide path named in the Ciaobot system instructions for destinations, frontmatter,
 verification stamps and consolidation. Integration and provider mechanics stay
 in their relevant skills or CLI help. The core requires the managed interface
 and forbids routing around its checks or refusals; it does not blacklist HTTP
 clients or forbid ordinary authorized note-content edits.
 
-## Validation status
+## Historical validation
 
-The default — and now only — control surface is `cli` for both supported
-providers. The MCP-versus-CLI comparison (the S0.5 spike of the migration plan)
-measured real-session parity (completion 86%/100% per provider on both
-surfaces, zero fallbacks) and drove the D-11 name resolution, D-12 command
-table in the core prompt, and the CLI permission posture that make the CLI
-surface usable.
+The S0.5 MCP-versus-CLI spike recorded 86%/100% completion per provider
+across both transports, with zero fallbacks. It informed D-11 name
+resolution, D-12 command guidance, and the retained CLI permission posture.

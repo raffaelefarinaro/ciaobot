@@ -4,9 +4,8 @@ The complete `ciao help` reference is the full documentation; the core prompt
 carries a compact synopsis of the common commands (#1464). The parsers in
 `ciao/agent_cli.py` (`ciao <noun> <verb>`) and `ciao/cli.py` (top-level
 commands) are the truth. These tests derive the documented set from the
-complete reference and compare it to the parsers in both directions, so a
-renamed flag, a verb that never existed or an agent verb nobody documented
-fails here instead of misleading a model.
+complete reference and compare it to the parsers in both directions to catch
+renamed flags, nonexistent verbs, and undocumented CLI commands.
 """
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ from ciao import agent_cli
 from ciao import cli as operator_cli
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = agent_cli._help_text()
 PROMPT = (ROOT / "ciao/system_prompt.md").read_text(encoding="utf-8")
 
 _FLAG = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
@@ -102,12 +100,13 @@ def _match_leaf(text: str, leaves: set[Leaf]) -> Leaf | None:
     return best
 
 
-def documented_in_skill(leaves: set[Leaf]) -> Documented:
-    shared = re.search(r"Shared `\.\.\.flags`[^:]*: `([^`]*)`", SKILL)
+def documented_in_help(leaves: set[Leaf]) -> Documented:
+    help_text = agent_cli._help_text()
+    shared = re.search(r"Shared `\.\.\.flags`[^:]*: `([^`]*)`", help_text)
     assert shared, "the shared schedule flags paragraph is gone"
     sched_flags, _ = _split_flags(shared.group(1))
     found: Documented = {}
-    for line in SKILL.splitlines():
+    for line in help_text.splitlines():
         row = re.match(r"\| `(.+?)` \|", line)
         if not row:
             continue
@@ -141,7 +140,7 @@ def _all_leaves() -> tuple[Surface, Surface]:
 
 
 def _agent_documented(agent: Surface) -> Documented:
-    documented = documented_in_skill(set(agent) | set(operator_surface()))
+    documented = documented_in_help(set(agent) | set(operator_surface()))
     return {leaf: v for leaf, v in documented.items() if leaf in agent}
 
 
@@ -224,10 +223,10 @@ def test_prompt_synopsis_holds_every_named_verb_to_every_flag() -> None:
     assert prompt_problems(["task move ID --revision REV --to backlog"], surface) == []
 
 
-def test_skill_tables_match_the_parsers() -> None:
+def test_help_syntax_matches_the_parsers() -> None:
     agent, operator = _all_leaves()
     surface = {**agent, **operator}
-    documented = documented_in_skill(set(surface))
+    documented = documented_in_help(set(surface))
     assert drift_problems(documented, surface, where="complete CLI reference") == []
     assert sorted(set(agent) - set(documented)) == [], "agent verbs missing from the complete CLI reference"
 
@@ -239,7 +238,7 @@ def test_skill_tables_match_the_parsers() -> None:
 def test_queue_filing_commands_are_documented(command: str) -> None:
     _, operator = _all_leaves()
     assert (command,) in operator
-    assert (command,) in documented_in_skill(set(operator) | set(agent_surface()))
+    assert (command,) in documented_in_help(set(operator) | set(agent_surface()))
 
 
 def test_a_removed_flag_fails_the_comparison() -> None:
@@ -273,11 +272,11 @@ def test_noun_help_lists_its_verbs(noun: str) -> None:
         assert re.search(rf"^\s+{re.escape(verb)}\s+\S", out.getvalue(), re.M), (noun, verb)
 
 
-def test_help_prints_the_skill_and_its_reference(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_prints_the_operator_reference(capsys: pytest.CaptureFixture[str]) -> None:
     assert agent_cli.main(["help"]) == 0
     out = capsys.readouterr().out
     assert "## Calling convention" in out and "## Worked examples" in out
-    assert "Operation names for telemetry" not in SKILL
+    assert "Operation names for telemetry" not in out
 
 
 def test_the_care_prompt_and_its_references_name_only_real_files_and_commands() -> None:

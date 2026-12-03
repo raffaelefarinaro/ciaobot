@@ -91,10 +91,10 @@ def test_stock_skills_do_not_advise_background_shells() -> None:
 
 
 def test_stock_background_rule_keeps_the_subagent_exception() -> None:
-    """Stock docs drop the shell ban and keep subagent dispatch allowed."""
+    """Packaged guidance keeps the subagent exception."""
     subagent_ok = "Dispatching a background subagent (the Agent tool with `run_in_background`) is allowed."
-    for rel in ("ciao-cli/reference.md", "ciao-capabilities/references/workspaces-and-chats.md"):
-        text = (STOCK_SKILLS / rel).read_text(encoding="utf-8")
+    for rel in ("operator_help/reference.md", "skills/ciao-capabilities/references/workspaces-and-chats.md"):
+        text = (STOCK / rel).read_text(encoding="utf-8")
         assert "Do not start background shells" not in text, rel
         assert "Ciaobot cannot track them" not in text, rel
         assert text.count(subagent_ok) == 1, rel

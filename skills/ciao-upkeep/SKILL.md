@@ -175,12 +175,12 @@ For each one, check it appears in:
       done
   ```
   And the reverse: a stock skill nobody links from the site.
-- `ciao/stock/skills/ciao-cli/commands.json` must map to the `OPERATIONS` table
-  in `ciao/mcp_server.py` and agree with `docs/AGENT_CLI.md`. Run both
-  `test_every_documented_command_parses` and
-  `test_every_agent_command_is_in_the_telemetry_table` in
-  `tests/test_agent_surface.py`; together they check command/parser and
-  parser/catalog consistency.
+- Managed MCP discovery uses `OPERATIONS` in `ciao/mcp_server.py`.
+  For changes to the retained operator CLI, run
+  `test_every_cli_command_resolves_to_a_registered_cli_operation` in
+  `tests/test_agent_surface.py` for parser/registry parity and
+  `tests/test_cli_docs_drift.py` for help syntax. Operator entry points
+  and the transport boundaries are documented in `docs/AGENT_CLI.md`.
 
 **Capabilities** — for a user-facing feature, `ciao-capabilities` is the answer
 to "can you…?". After any feature that adds one: add the entry to the right
