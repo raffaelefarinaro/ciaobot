@@ -1022,6 +1022,33 @@ def test_schedule_draft_operation_is_mcp_only() -> None:
     assert operation.cli_exposed is False
 
 
+def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    entry = schedules._store.create(prompt="Old prompt", frequency="manual", workspace="personal",
+                                    daily_time_utc="", model="", chat_id=0)
+    foreign = schedules._store.create(prompt="Other workspace", frequency="manual", workspace="work",
+                                      daily_time_utc="", model="", chat_id=0)
+    before = schedules.snapshot()
+
+    proposed = plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                                    prompt="New prompt")["data"]
+    saved = schedules._store.get_draft(proposed["draft_id"])
+    assert proposed["href"] == f"/automations/drafts/{proposed['draft_id']}"
+    assert saved["fields"] == {"prompt": "New prompt"}
+    assert saved["edit_target"] == {"schedule_id": entry.schedule_id, "revision": before[0][1]}
+    assert schedules.snapshot() == before
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=foreign.schedule_id, prompt="New prompt")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                             prompt="New prompt", frequency="daily")
+
+
 @pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
 def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
     pcm = _work_project_pcm()

@@ -90,3 +90,50 @@ test('direct links guard edits and foreign proposals remain private', async ({ p
   await expect(page.getByText('Private proposal')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Create automation' })).toHaveCount(0)
 })
+
+test('reviews a saved prompt change without copying text or running the automation', async ({ page }, testInfo) => {
+  await isolate(page, `schedule-prompt-proposal-${testInfo.testId}`)
+  await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })
+  const writes: unknown[] = []
+  await page.route(`**/api/schedule-drafts/${id}`, route => route.fulfill({ json: {
+    state: 'prompt_edit', draft_id: id, workspace: 'alpha', schedule_id: 'alpha-daily-brief',
+    title: 'Daily brief', revision: 'r1', current_prompt: 'Original instructions', prompt: 'Proposed instructions',
+  } }))
+  await page.route('**/api/schedules/alpha-daily-brief', async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    writes.push(route.request().postDataJSON())
+    if (writes.length === 1) return route.fulfill({ status: 503, json: { error: 'Temporarily unavailable' } })
+    await route.fulfill({ json: {
+      schedule_id: 'alpha-daily-brief', workspace: 'alpha', title: 'Daily brief',
+      revision: 'r2', prompt: 'Reviewed instructions',
+    } })
+  })
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    { role: 'assistant', content: `[Review proposed prompt](${href})`, turn_index: 0 },
+  ] }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.locator(COMPOSER).fill('Unsent message')
+  const open = page.getByRole('link', { name: 'Review proposed prompt' })
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: 'Automation', exact: true })
+  const prompt = dialog.getByLabel('Proposed prompt')
+  await expect(prompt).toHaveValue('Proposed instructions')
+  await dialog.getByText('Show current prompt').click()
+  await expect(dialog.getByText('Original instructions')).toBeVisible()
+  expect(writes).toHaveLength(0)
+  await dialog.getByRole('button', { name: 'Close automation' }).click()
+  await expect(page.locator(COMPOSER)).toHaveValue('Unsent message')
+  await open.click()
+  await prompt.fill('Reviewed instructions')
+  await dialog.getByRole('button', { name: 'Save prompt' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Your edits are still here')
+  await expect(prompt).toHaveValue('Reviewed instructions')
+  await dialog.getByRole('button', { name: 'Save prompt' }).click()
+  await expect(dialog.getByText('Prompt saved.')).toBeVisible()
+  expect(writes).toEqual([
+    { prompt: 'Reviewed instructions', revision: 'r1' },
+    { prompt: 'Reviewed instructions', revision: 'r1' },
+  ])
+  await dialog.getByRole('button', { name: 'Close automation' }).click()
+  await expect(page.locator(COMPOSER)).toHaveValue('Unsent message')
+})

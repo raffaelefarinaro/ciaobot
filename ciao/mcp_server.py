@@ -993,10 +993,13 @@ async def _op_schedule_draft(
     days_of_week: list[str] | None = None, day_of_month: StrictInt | None = None,
     run_at_date: str | None = None, interval_minutes: StrictInt | None = None,
     project_id: str | None = None, provider: str | None = None,
-    model: str | None = None, archive_policy: str | None = None,
+    model: str | None = None, archive_policy: str | None = None, schedule_id: str | None = None,
 ) -> dict[str, Any]:
-    """Offer an inactive editable schedule proposal to the person in this chat.
+    """Offer a new schedule or a prompt change for the person to review.
 
+    To propose a replacement prompt for an existing user schedule in this
+    workspace, pass only its schedule_id and the full revised prompt. This
+    saves only a proposal. The person reviews it and clicks Save prompt.
     Omit unknown fields; no defaults are filled. An optional project_id must
     name an existing project in this chat's workspace. Returns a stable draft
     link: show it to the person. Opening or editing it schedules nothing; only

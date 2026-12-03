@@ -67,6 +67,48 @@ def test_draft_read_commit_replay_and_source_lifetime(tmp_path):
     assert client.get(url).json()["state"] == "created"
 
 
+def test_saved_prompt_proposal_is_signed_revision_bound_and_cannot_create(tmp_path):
+    store = ScheduleStore(tmp_path)
+    entry = store.create(prompt="Current", frequency="manual", workspace="work",
+                         daily_time_utc="", model="", chat_id=0)
+    schedules = ScheduleManager(store=store)
+    _, revision = schedules.get_with_revision(entry.schedule_id)
+    draft = store.create_draft(
+        source_chat_id="source", source_project_id="project", workspace="work",
+        fields={"prompt": "Revised"}, edit_target=(entry.schedule_id, revision),
+    )
+    project = SimpleNamespace(project_id="project", workspace="work", archived=False)
+    chat = SimpleNamespace(project_id="project", archived=False)
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/schedule-drafts/{draft_id}", get_schedule_draft, methods=["GET"]),
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.schedule_manager = schedules
+    app.state.project_chat_manager = SimpleNamespace(
+        get_chat=lambda key: chat if key == "source" else None,
+        get_project=lambda key: project if key == "project" else None,
+    )
+    client = TestClient(app)
+    url = f"/api/schedule-drafts/{draft['draft_id']}"
+    assert client.get(url).status_code == 401
+    client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "state": "prompt_edit", "draft_id": draft["draft_id"], "workspace": "work",
+        "schedule_id": entry.schedule_id, "revision": revision, "title": entry.title,
+        "current_prompt": "Current", "prompt": "Revised",
+    }
+    assert client.post(url + "/create", json={"frequency": "manual", "prompt": "Wrong"}).status_code == 404
+    assert [row.prompt for row in store.list_entries()] == ["Current"]
+    entry.prompt = "A concurrent edit"
+    store.replace(entry)
+    assert client.get(url).status_code == 409
+    assert [row.prompt for row in store.list_entries()] == ["A concurrent edit"]
+
+
 @pytest.mark.parametrize("frequency", ["manual", "interval", "daily"])
 def test_draft_timezone_only_required_for_wall_clock(tmp_path, frequency):
     project = SimpleNamespace(project_id="project", workspace="work", name="Work", kind="user")

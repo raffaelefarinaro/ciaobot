@@ -5307,9 +5307,10 @@ class CiaoControlPlane:
             )
         return command
 
-    def schedule_draft(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
+    def schedule_draft(self, principal: AgentPrincipal, *, schedule_id: str | None = None,
+                       **values: Any) -> dict[str, Any]:
         """Store an inactive, incomplete proposal; only a browser operator can commit it."""
-        self._workspace(principal)
+        workspace = self._workspace(principal)
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         project = self.pcm.get_project(principal.project_id) if principal.project_id else None
         if (chat is None or project is None
@@ -5325,6 +5326,17 @@ class CiaoControlPlane:
         self._require_person_typed_turn(principal, "Proposing a schedule")
         try:
             fields = _draft_fields(values)
+            edit_target = None
+            if schedule_id is not None:
+                if set(fields) != {"prompt"} or not fields["prompt"]:
+                    raise ValueError("a prompt proposal requires only a nonempty prompt")
+                current = self.schedules.get_with_revision(schedule_id)
+                if current is None:
+                    raise ControlPlaneError("draft_unavailable", "This schedule is unavailable for a prompt proposal.")
+                entry, revision = current
+                if (entry.scope != "user" or entry.owner_chat_id or entry.workspace != workspace or not revision):
+                    raise ControlPlaneError("draft_unavailable", "This schedule is unavailable for a prompt proposal.")
+                edit_target = (entry.schedule_id, revision)
             if "frequency" in fields and fields["frequency"] not in FREQUENCIES:
                 raise ValueError("invalid frequency")
             if "daily_time" in fields and wall_clock_time_value_error("daily", str(fields["daily_time"])):
@@ -5355,7 +5367,7 @@ class CiaoControlPlane:
                     raise ValueError("invalid target")
             record = self.schedules._store.create_draft(
                 source_chat_id=principal.chat_id, source_project_id=principal.project_id,
-                workspace=principal.workspace, fields=fields,
+                workspace=workspace, fields=fields, edit_target=edit_target,
             )
         except (ValueError, TypeError, KeyError) as exc:
             raise ControlPlaneError("invalid_schedule_draft", "The schedule proposal is invalid or capacity is full.") from exc

@@ -122,9 +122,29 @@
       <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
       <div v-else-if="draftHref" class="page-grid page-grid--single">
         <div class="page-main">
-          <p>Automation created. This draft can no longer create another automation.</p>
+          <p>{{ promptProposalSaved ? 'Prompt saved.' : 'Automation created. This draft can no longer create another automation.' }}</p>
           <a :href="draftHref" @click.prevent="openDraftReceipt">Open saved automation</a>
         </div>
+      </div>
+      <div v-else-if="promptProposal" class="page-grid page-grid--single">
+        <form class="page-main prompt-display" @submit.prevent="savePromptProposal">
+          <h2 class="prompt-label">{{ promptProposal.title || 'Automation' }}</h2>
+          <p class="hint">Review the proposed prompt. Saving changes the prompt only and does not run the automation.</p>
+          <details>
+            <summary>Show current prompt</summary>
+            <p class="full-prompt">{{ promptProposal.current_prompt }}</p>
+          </details>
+          <div class="form-group">
+            <label :for="`${uid}-proposed-prompt`">Proposed prompt</label>
+            <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
+              maxlength="16384" :disabled="promptProposalSaving" />
+          </div>
+          <p v-if="promptProposalError" role="alert">{{ promptProposalError }}</p>
+          <div class="form-actions">
+            <button type="button" class="btn-small" :disabled="promptProposalSaving" @click="closeSchedule">Cancel</button>
+            <button type="submit" class="btn-primary" :disabled="!canSavePromptProposal">Save prompt</button>
+          </div>
+        </form>
       </div>
       <div v-else-if="draftSeed" class="page-grid schedule-grid">
         <NewScheduleForm
@@ -732,10 +752,22 @@ const projectStore = useProjectStore()
 const draftId = computed(() => props.peekTarget?.kind === 'schedule-draft'
   ? props.peekTarget.id : !props.peekTarget && route.name === 'schedule-draft' ? String(route.params.draftId) : '')
 type DraftSeed = NonNullable<InstanceType<typeof NewScheduleForm>['$props']['draft']>
+type PromptProposal = { state: 'prompt_edit'; draft_id: string; workspace: string; schedule_id: string
+  title: string; revision: string; current_prompt: string; prompt: string }
 type DraftRead = { state: 'draft'; draft_id: string; workspace: string; fields: DraftSeed['fields'] }
   | { state: 'created'; draft_id: string; href: string }
+  | PromptProposal
 const draftSeed = ref<DraftSeed | null>(null)
 const draftForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
+const promptProposal = ref<PromptProposal | null>(null)
+const promptProposalText = ref('')
+const promptProposalSaving = ref(false)
+const promptProposalSaved = ref(false)
+const promptProposalError = ref('')
+const promptProposalConflict = ref(false)
+const canSavePromptProposal = computed(() => !!promptProposal.value && !promptProposalSaving.value
+  && !promptProposalConflict.value && !!promptProposalText.value.trim()
+  && promptProposalText.value !== promptProposal.value.current_prompt)
 const draftLoading = ref(false)
 const draftError = ref('')
 const draftHref = ref('')
@@ -743,6 +775,12 @@ let draftGeneration = 0
 watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => {
   const generation = ++draftGeneration
   draftSeed.value = null
+  promptProposal.value = null
+  promptProposalText.value = ''
+  promptProposalSaving.value = false
+  promptProposalSaved.value = false
+  promptProposalError.value = ''
+  promptProposalConflict.value = false
   draftHref.value = ''
   draftError.value = ''
   draftLoading.value = !!id
@@ -753,24 +791,65 @@ watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => 
     if (result.draft_id !== id) throw new Error('Invalid draft response')
     if (result.state === 'created' && parseScheduleHref(result.href)) {
       draftHref.value = result.href
+    } else if (result.state === 'prompt_edit' && result.workspace === workspace
+      && /^[A-Za-z0-9_-]{1,128}$/.test(result.schedule_id) && result.revision
+      && typeof result.current_prompt === 'string' && typeof result.prompt === 'string') {
+      promptProposal.value = result
+      promptProposalText.value = result.prompt
     } else if (result.state === 'draft' && result.fields && result.workspace === workspace) {
       draftSeed.value = { draftId: id, workspace: result.workspace, fields: result.fields }
-    } else if (result.state === 'draft' && result.workspace !== workspace) {
+    } else if ((result.state === 'draft' || result.state === 'prompt_edit') && result.workspace !== workspace) {
       draftError.value = 'This draft belongs to another workspace. Switch to its workspace and reopen the link.'
     } else throw new Error('Invalid draft response')
-  } catch {
-    if (generation === draftGeneration) draftError.value = 'This draft is unavailable or has expired.'
+  } catch (error) {
+    if (generation === draftGeneration) draftError.value = looksLikeConflict(error)
+      ? 'The saved automation changed. Ask for a new proposal.'
+      : 'This draft is unavailable or has expired.'
   } finally {
     if (generation === draftGeneration) draftLoading.value = false
   }
 }, { immediate: true, flush: 'sync' })
+function looksLikeConflict(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === 409
+}
+async function canCloseDraft() {
+  if (promptProposalSaving.value) return false
+  if (draftForm.value && !(await draftForm.value.requestClose())) return false
+  return !promptProposal.value || promptProposalText.value === promptProposal.value.prompt
+    || await askConfirm('Discard your unsaved changes?')
+}
+async function savePromptProposal() {
+  const proposal = promptProposal.value
+  if (!proposal || !canSavePromptProposal.value) return
+  const generation = draftGeneration
+  promptProposalSaving.value = true
+  promptProposalError.value = ''
+  try {
+    await store.updateSchedule(proposal.schedule_id, {
+      prompt: promptProposalText.value, revision: proposal.revision,
+    })
+    if (generation !== draftGeneration) return
+    promptProposal.value = null
+    promptProposalSaved.value = true
+    draftHref.value = `/schedules/${encodeURIComponent(proposal.schedule_id)}`
+  } catch (error) {
+    if (generation === draftGeneration) {
+      promptProposalConflict.value = looksLikeConflict(error)
+      promptProposalError.value = promptProposalConflict.value
+        ? 'The saved automation changed. Ask for a new proposal.'
+        : 'Could not save the prompt. Your edits are still here.'
+    }
+  } finally {
+    if (generation === draftGeneration) promptProposalSaving.value = false
+  }
+}
 const unregisterDraftRoute = router.beforeEach(async (to, from) => {
   if (props.peekTarget || from.name !== 'schedule-draft' || to.fullPath === from.fullPath) return true
-  return draftForm.value ? await draftForm.value.requestClose() : true
+  return canCloseDraft()
 })
 const unregisterDraftWorkspace = projectStore.registerWorkspaceSwitchGuard(async () => {
-  if (props.peekTarget || !draftId.value || !draftForm.value) return true
-  return await draftForm.value.requestClose()
+  if (props.peekTarget || !draftId.value) return true
+  return canCloseDraft()
 })
 onUnmounted(() => { draftGeneration++; unregisterDraftRoute(); unregisterDraftWorkspace() })
 function onDraftCreated(receipt?: { schedule: Schedule; href: string }) {
@@ -1801,7 +1880,7 @@ function selectAdjacent(direction: -1 | 1): boolean {
 
 async function canClose(): Promise<boolean> {
   if (scheduleUpdating.value || systemWorkspacePending.value || deletingSchedule.value) return false
-  if (draftId.value && draftForm.value && !(await draftForm.value.requestClose())) return false
+  if (draftId.value && !(await canCloseDraft())) return false
   if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return false
   return true
 }
@@ -1816,8 +1895,9 @@ defineExpose({ onArrow, selectAdjacent, requestClose, hasOpenEditor: () => !!edi
 function closeSchedule() {
   if (draftId.value && !props.peekTarget) {
     void (async () => {
-      if (draftForm.value && !(await draftForm.value.requestClose())) return
+      if (!(await canCloseDraft())) return
       draftSeed.value = null
+      promptProposal.value = null
       await nextTick()
       await router.push('/schedules')
     })()

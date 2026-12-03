@@ -1838,6 +1838,11 @@ Onboarding mutations return the full receipt. Revisions are global: a successful
   A pending draft is unavailable if its source chat leaves its original project,
   even when both projects belong to the same workspace; older records without a
   source project also fail closed.
+  A prompt proposal for an existing user schedule returns `state: "prompt_edit"`,
+  its `schedule_id`, `title`, `workspace`, `revision`, `current_prompt`, and
+  proposed `prompt`. A changed target revision returns 409. The signed browser
+  saves only the prompt, with that revision, through `PATCH /api/schedules/{schedule_id}`;
+  the draft's create endpoint does not accept prompt proposals.
 - `POST /api/schedule-drafts/{draft_id}/create` accepts the ordinary browser
   schedule-create body and explicitly commits the proposal. It returns
   `{schedule, href}`; retries return the original schedule, regardless of the
