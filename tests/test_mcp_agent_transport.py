@@ -380,11 +380,14 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         source = service.tool_for(service.operation_table[item.name])
                         assert item.inputSchema == source.parameters
-                        if item.name in {"task_update", "task_delegate"}:
+                        if item.name == "task_delegate":
                             assert "not available" in item.description
                             assert "task_get" in item.description and "href" in item.description
                             assert "signed-in" in item.description
                             assert item.description != source.description
+                        elif item.name == "task_action":
+                            assert 'action="complete"' in item.description
+                            assert "Linked or delegated tasks require board approval." in item.description
                         elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
@@ -1405,12 +1408,36 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             status, cli_task = await AgentDispatcher(service).dispatch(cli, "task_get", {"task_id": task_id})
             assert status == 200
             assert "href" not in cli_task["data"]
-            for operation, arguments in (
-                ("task_update", {"task_id": task_id, "expected_revision": own_task.structuredContent["data"]["revision"], "title": "Changed"}),
-                ("task_delegate", {"task_id": task_id, "expected_revision": own_task.structuredContent["data"]["revision"]}),
-            ):
-                blocked = await personal.call_tool(operation, arguments)
+            revision = own_task.structuredContent["data"]["revision"]
+            edit = {"task_id": task_id, "expected_revision": revision, "title": "Changed"}
+            denied = await work.call_tool("task_update", edit)
+            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            updated = await personal.call_tool("task_update", edit)
+            assert updated.structuredContent["ok"] is True
+            assert updated.structuredContent["data"]["title"] == "Changed"
+            stale = await personal.call_tool("task_update", edit)
+            assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
+
+            revision = updated.structuredContent["data"]["revision"]
+            completion = {"task_id": task_id, "expected_revision": revision,
+                          "action": "complete", "reason": "The user confirmed the work is done."}
+            chat = service.control_plane.pcm.chat
+            chat.user_turn_origin = {"0": "schedule"}
+            background_edit = {**edit, "expected_revision": revision}
+            blocked = await personal.call_tool("task_update", background_edit)
+            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
+            blocked = await personal.call_tool("task_action", completion)
+            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
+            chat.user_turn_origin = {}
+            done = await personal.call_tool("task_action", completion)
+            assert done.structuredContent["ok"] is True
+            assert done.structuredContent["data"]["status"] == "done"
+            revision = done.structuredContent["data"]["revision"]
+            for tool, extra in (("task_delegate", {}), ("task_delete", {"reason": "Test deletion"})):
+                blocked = await personal.call_tool(tool, {"task_id": task_id, "expected_revision": revision, **extra})
                 assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
+            saved = await personal.call_tool("task_get", {"task_id": task_id})
+            assert saved.structuredContent["data"]["status"] == "done"
 
 
 @pytest.mark.asyncio

@@ -141,14 +141,16 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
     assert "ciao vault search" in append
 
 
-def test_managed_mcp_guides_task_edits_and_delegation_to_signed_editor():
+def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     from ciao.core_prompt import managed_mcp_core, unified_core
 
     guidance = managed_mcp_core()
     assert "task_get" in guidance
     assert "/tasks/{id}" in guidance
     assert "provider and model" in guidance
-    assert "task_update" in guidance and "task_delegate" in guidance
+    assert "call task_update at the revision" in guidance
+    assert "use task_action with `complete`" in guidance
+    assert "For deletion, delegation, or approving linked work" in guidance
     assert "/tasks/{id}" not in unified_core()
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
 
