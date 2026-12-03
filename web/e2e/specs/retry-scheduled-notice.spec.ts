@@ -42,6 +42,25 @@ async function tabTo(page: Page, target: Locator) {
   await expect(target).toBeFocused()
 }
 
+test('an empty automation run shows its failure and links to the routine', async ({ page }, testInfo) => {
+  await isolate(page, `empty-failed-automation-${testInfo.workerIndex}`)
+  const error = 'The provider did not start the turn.'
+  await page.route('**/api/chats/alpha-chat-1', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: {
+      ...(await response.json()), schedule_id: scheduleId, last_error: error,
+    } })
+  })
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [] }))
+
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await expect(page.getByRole('heading', { name: 'Automation run failed' })).toBeVisible()
+  await expect(page.getByText(error, { exact: true })).toBeVisible()
+  const automation = page.getByRole('link', { name: 'Open automation' })
+  await expect(automation).toHaveAttribute('href', `/schedules/${scheduleId}`)
+  await expect(page.getByRole('heading', { name: 'Start with a request' })).toHaveCount(0)
+})
+
 for (const size of ['desktop', 'phone'] as const) {
   test.describe(size, () => {
     test.use(size === 'phone'

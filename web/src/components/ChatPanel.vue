@@ -200,7 +200,18 @@
         </div>
       </Transition>
       <section
-        v-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
+        v-if="!blockingHistoryLoad && transcriptEmpty && !view.isStreaming && chat.schedule_id && chat.last_error"
+        class="chat-empty-state"
+        :aria-labelledby="domId('chat-empty-title')"
+      >
+        <h2 :id="domId('chat-empty-title')">Automation run failed</h2>
+        <p class="chat-empty-context">{{ chat.last_error }}</p>
+        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
+          Open automation
+        </router-link>
+      </section>
+      <section
+        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
