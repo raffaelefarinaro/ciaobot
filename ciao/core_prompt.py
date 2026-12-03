@@ -97,7 +97,7 @@ def managed_mcp_core() -> str:
         "- In a person-typed attended turn, use `memory_queue_question_ask` for a memory clarification the person "
         "can answer later. Share the returned `href` as a link to the signed-in Queue. Use "
         "`memory_queue_question_get` by ID in a later person-typed turn when asked about the answer. "
-        "An answer does not authorize a durable memory write or start a follow-up.\n"
+        "An answer does not authorize a durable memory write or start another turn.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]

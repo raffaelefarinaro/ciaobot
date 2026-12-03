@@ -21,6 +21,7 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
   const linkError = ref('')
   const nextAfter = ref<string | null>(null)
   const loading = ref(false)
+  const loaded = ref(false)
   let scope = 0
   let read = 0
 
@@ -37,7 +38,8 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
     try {
       const cursor = after ? `&questions_after=${encodeURIComponent(after)}` : ''
       const page = await api.get<QueueQuestionPage>(url(name) + cursor)
-      if (request !== read || page.workspace !== name) return
+      if (request !== read) return
+      if (page.workspace !== name) throw new Error('Could not confirm these questions belong to the current workspace.')
       const rows = new Map((after ? questions.value : []).map(row => [row.id, row]))
       for (const row of page.questions ?? []) rows.set(row.id, row)
       nextAfter.value = page.next_questions_after ?? null
@@ -56,12 +58,31 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
       }
       questions.value = [...rows.values()]
       error.value = ''
+      loaded.value = true
     } catch (cause) {
       if (request === read) {
         error.value = cause instanceof Error ? cause.message : 'Could not read Queue questions.'
       }
     } finally {
       if (request === read) loading.value = false
+    }
+  }
+
+  async function checkItem(itemId: string) {
+    const name = workspace()
+    const current = scope
+    if (!name) throw new Error('No active workspace.')
+    const page = await api.get<QueueQuestionPage>(`${url(name)}&question_item_id=${encodeURIComponent(itemId)}`)
+    if (current !== scope) return
+    if (page.workspace !== name || !Array.isArray(page.questions)) {
+      throw new Error('Could not verify this finding’s question.')
+    }
+    const candidate = page.questions.find(row => row.item_id === itemId)
+    if (candidate) {
+      const known = questions.value.find(row => row.id === candidate.id)
+      if (!known || known.revision <= candidate.revision) {
+        questions.value = [...questions.value.filter(row => row.id !== candidate.id), candidate]
+      }
     }
   }
 
@@ -92,6 +113,7 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
     linkError.value = ''
     nextAfter.value = null
     loading.value = false
+    loaded.value = false
   }
 
   watch(workspace, () => {
@@ -101,5 +123,5 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
   watch(requested, () => { void refresh() })
   onScopeDispose(reset)
 
-  return { questions, error, linkError, nextAfter, loading, refresh, answer }
+  return { questions, error, linkError, nextAfter, loading, loaded, refresh, checkItem, answer }
 }

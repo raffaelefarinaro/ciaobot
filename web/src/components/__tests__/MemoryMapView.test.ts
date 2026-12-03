@@ -987,7 +987,7 @@ describe('MemoryMapView sections', () => {
     // The rail: how it works, with the counts, and the Always loaded window.
     const rail = wrapper.get('.mm-review-rail')
     expect(rail.findAll('.docked-window').length).toBe(2)
-    expect(rail.get('.unsure-rail').text()).toContain('Waiting for you1')
+    expect(rail.get('.unsure-rail').text()).toContain('Open findings1')
     wrapper.unmount()
   })
 

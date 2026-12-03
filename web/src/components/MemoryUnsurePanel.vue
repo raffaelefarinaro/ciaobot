@@ -24,6 +24,10 @@
         Could not refresh Queue questions. <button type="button" class="rq-link" @click="refreshQuestions()">Try again</button>
       </p>
       <p v-if="questionLinkError" class="rq-care-note" role="status">{{ questionLinkError }}</p>
+      <p v-if="bindingState === 'error'" class="rq-care-note" role="status">
+        Could not check whether this finding is waiting for an answer.
+        <button type="button" class="rq-link" @click="verifySelectedBinding()">Try again</button>
+      </p>
       <section v-if="standaloneQuestions.length" class="mu-questions" aria-label="Questions from Ciaobot">
         <details v-for="question in standaloneQuestions" :key="question.id" :open="question.id === questionId">
           <summary>{{ questionStatus(question) }} · {{ question.question }}</summary>
@@ -85,7 +89,11 @@
               v-bind="questionCard(selectedQuestion)"
               @open-source="openQuestionSource"
             />
-            <MemoryUnsureDetail v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" compact />
+            <MemoryUnsureDetail
+              v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" compact
+              :context="commentDrafts[selected.id] ?? ''"
+              @update:context="commentDrafts[selected.id] = $event"
+            />
           </ReviewDeck>
           <p v-if="!selectedQuestion" class="rq-swipe-hint" aria-hidden="true">
             <span>← swipe left to dismiss</span><span>swipe right to {{ isDiscussionOnly(selected) ? 'discuss' : 'approve' }} →</span>
@@ -204,7 +212,11 @@
               v-bind="questionCard(selectedQuestion)"
               @open-source="openQuestionSource"
             />
-            <MemoryUnsureDetail v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" />
+            <MemoryUnsureDetail
+              v-else :item="selected" :list-path="listPath" :title-id="detailTitleId"
+              :context="commentDrafts[selected.id] ?? ''"
+              @update:context="commentDrafts[selected.id] = $event"
+            />
           </div>
           <div class="rq-detail-foot">
           <div v-if="notice && noticeAt === 'detail'" class="rq-notice " data-unsure-notice>
@@ -220,7 +232,7 @@
           <div v-if="!selectedQuestion" class="rq-detail-actions">
             <template v-if="selected.checked">
               <p class="mu-approved-text">
-                {{ isDiscussionOnly(selected) ? 'Previously checked. The change is unclear; care may still act on this line. Undo approval to prevent it being treated as approved.' : 'Approved: saved by the next Workspace care run.' }}
+                {{ isDiscussionOnly(selected) ? 'Previously checked. Workspace Care skips this finding because it has no supported change to apply.' : 'Approved: saved by the next Workspace care run.' }}
               </p>
               <button
                 v-if="!effectOf(selected).chat && approved.every(appliesUnattended)"
@@ -332,7 +344,8 @@ const unsure = useUnsureStore()
 const care = useCareReportStore()
 const {
   questions, error: questionsError, linkError: questionLinkError, nextAfter: nextQuestionsAfter,
-  loading: loadingQuestions, refresh: refreshQuestions, answer: answerQuestion,
+  loading: loadingQuestions, loaded: questionsLoaded, refresh: refreshQuestions,
+  checkItem: checkQuestionItem, answer: answerQuestion,
 } = useMemoryQueueQuestions(() => store.activeWorkspace, () => props.questionId)
 const standaloneQuestions = computed(() => questions.value.filter(question => !question.item_id || question.binding_current === false))
 const questionsByItem = computed(() => new Map(questions.value.flatMap(question =>
@@ -419,6 +432,33 @@ const selected = computed<UnsureItem | null>(() => {
   return all[0]
 })
 const selectedQuestion = computed(() => selected.value && questionsByItem.value.get(selected.value.id))
+const commentDrafts = ref<Record<string, string>>({})
+const bindingState = ref<'pending' | 'ready' | 'error'>('pending')
+let bindingRead = 0
+
+async function verifySelectedBinding() {
+  const version = ++bindingRead
+  const item = selected.value
+  if (!item || item.checked || selectedQuestion.value) {
+    bindingState.value = 'ready'
+    return
+  }
+  bindingState.value = 'pending'
+  if (!questionsLoaded.value && !questionsError.value) return
+  if (!questionsError.value && !nextQuestionsAfter.value) {
+    bindingState.value = 'ready'
+    return
+  }
+  try {
+    await checkQuestionItem(item.id)
+    if (version === bindingRead) bindingState.value = 'ready'
+  } catch {
+    if (version === bindingRead) bindingState.value = 'error'
+  }
+}
+
+watch([() => store.activeWorkspace, () => selected.value?.id, selectedQuestion, questionsLoaded, questionsError, nextQuestionsAfter],
+  () => { void verifySelectedBinding() }, { immediate: true, flush: 'sync' })
 const linkedItem = computed(() => {
   const id = props.questionId
   const question = id && questions.value.find(row => row.id === id)
@@ -460,7 +500,8 @@ function effectOf(item: UnsureItem) {
 }
 /** A write is in flight for this line, or care is running and may be editing the file. */
 function locked(item: UnsureItem): boolean {
-  return unsure.busy.has(item.id) || careRunning.value || acting.value
+  const uncheckedBinding = !item.checked && item.id === selected.value?.id && bindingState.value !== 'ready'
+  return uncheckedBinding || unsure.busy.has(item.id) || careRunning.value || acting.value
 }
 /** Approve opens a chat for what care cannot apply, so only a tick waits on care. */
 function approveLocked(item: UnsureItem): boolean {
@@ -557,6 +598,7 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   acting.value = false
   deckRef.value?.reset()
   if (problem) {
+    void refreshQuestions()
     notice.value = { text: problem, undo: false }
     say(problem)
     await settleFocus()
@@ -688,8 +730,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
 async function discussItem(item: UnsureItem): Promise<void> {
   const path = list.value?.path
   if (!path) return
-  const short = item.title.length > 60 ? `${item.title.slice(0, 57)}…` : item.title
-  await startFileDiscussion(store, { path, seed: discussSeed(item, path), title: `Settle: ${short}` })
+  const title = unsureHeading(item.title, path).title
+  const short = title.length > 60 ? `${title.slice(0, 57)}…` : title
+  const comment = commentDrafts.value[item.id]?.trim()
+  const seed = discussSeed(item, path) + (comment ? `\n\nMy context:\n${comment}` : '')
+  await startFileDiscussion(store, { path, seed, title: `Settle: ${short}` })
 }
 
 async function applyNow(): Promise<void> {
@@ -738,6 +783,7 @@ function refreshVisibleQuestions() {
 watch(() => props.active, active => { if (active) void refreshQuestions() })
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
+  commentDrafts.value = {}
   pick('')
   selectedPlace.value = 0
   notice.value = null

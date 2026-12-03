@@ -65,4 +65,19 @@ describe('useMemoryQueueQuestions', () => {
       scope.stop()
     }
   })
+
+  it('checks the selected finding independently of the question page', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ workspace: 'work', questions: [], next_questions_after: 'next' })
+      .mockResolvedValueOnce({ workspace: 'work', questions: [question] })
+    const scope = effectScope()
+    const queue = scope.run(() => useMemoryQueueQuestions(() => 'work'))!
+    try {
+      await flushPromises()
+      await queue.checkItem('unsure-row')
+      expect(queue.questions.value).toEqual([question])
+      expect(api.get).toHaveBeenLastCalledWith('/api/memory/managed-queue?workspace=work&question_item_id=unsure-row')
+    } finally {
+      scope.stop()
+    }
+  })
 })

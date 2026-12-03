@@ -54,6 +54,18 @@
       </div>
     </section>
 
+    <div v-if="discussionOnly && context !== undefined" class="mud-context">
+      <label :for="`${titleId}-context`">Add context (optional)</label>
+      <p :id="`${titleId}-context-hint`">Discuss opens a draft with your comment.</p>
+      <textarea
+        :id="`${titleId}-context`"
+        :aria-describedby="`${titleId}-context-hint`"
+        :value="context"
+        rows="2"
+        maxlength="2000"
+        @input="emit('update:context', ($event.target as HTMLTextAreaElement).value)"
+      />
+    </div>
   </div>
 </template>
 
@@ -80,7 +92,9 @@ const props = defineProps<{
   listPath: string
   titleId: string
   compact?: boolean
+  context?: string
 }>()
+const emit = defineEmits<{ 'update:context': [text: string] }>()
 
 const fileViewer = useFileViewerStore()
 
@@ -124,6 +138,21 @@ function openFile(path: string): void {
 <style scoped>
 .mud { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .mud--compact { gap: var(--space-3); }
+.mud-context { display: grid; gap: var(--space-1); }
+.mud-context label { font-weight: 600; }
+.mud-context p { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
+.mud-context textarea {
+  min-height: 44px;
+  padding: var(--space-2);
+  resize: vertical;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: max(16px, 1em);
+}
+.mud-context textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .mud-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0; color: var(--fg3); font-size: var(--text-sm); }
 /* Squared tag (DESIGN: --radius-xs is for tags that must not read as counts).

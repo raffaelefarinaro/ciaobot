@@ -9,6 +9,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
   test(`an Unsure question keeps answers and approval separate at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
     await isolate(page, `memory-queue-question-${testInfo.workerIndex}`)
+    await page.addInitScript((theme) => localStorage.setItem('ciao-theme', theme), viewport.width === 1440 ? 'dark' : 'light')
     const items = UNSURE_FIXTURE_ITEMS.slice(0, 2)
     const sent: unknown[] = []
     const errors: string[] = []
@@ -52,3 +53,31 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
     expect(errors).toEqual([])
   })
 }
+
+test('an old path-prefixed finding opens the source and offers discussion instead of approval', async ({ page }, testInfo) => {
+  await isolate(page, `memory-queue-question-legacy-${testInfo.workerIndex}`)
+  const title = 'Should we keep this brief as a historical reference?'
+  const source = 'projects/completed/sdk/SDK Prep.md'
+  const item = {
+    ...UNSURE_FIXTURE_ITEMS[1], title: `${source}: ${title}`, text: `${source}: ${title}`,
+    reason: 'The replacement covers current work.', source: '',
+  }
+  await page.route('**/api/memory/unsure?*', route => route.fulfill({ json: {
+    workspace: 'alpha', path: 'memory-vault/alpha/Workspace/Unsure.md', found: true,
+    items: [item], counts: { waiting: 1, ticked: 0 },
+  } }))
+  await page.route('**/api/workspace-file?*', async route => {
+    const path = new URL(route.request().url()).searchParams.get('path')
+    if (path !== `memory-vault/alpha/${source}`) return route.fallback()
+    await route.fulfill({ contentType: 'text/plain', body: '# Synthetic source brief\n\nThe historic format is archived here.' })
+  })
+  await boot(page, '/memory/queue', '#mu-detail-title')
+  await expect(page.locator('#mu-detail-title')).toHaveText(title)
+  await expect(page.getByRole('button', { name: /^Approve/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Discuss:/ })).toBeVisible()
+  await page.getByRole('button', { name: `Open the note ${source}`, exact: true }).click()
+  await expect(page.getByText('The historic format is archived here.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByText('The historic format is archived here.')).toBeHidden()
+  await expect(page.locator('#mu-detail-title')).toHaveText(title)
+})

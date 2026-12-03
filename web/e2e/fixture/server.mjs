@@ -854,6 +854,10 @@ const GET_ROUTES = {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return { workspace, path: `memory-vault/${workspace}/Workspace/Unsure.md`, found: false, items: [], counts: { waiting: 0, ticked: 0 } }
   },
+  '/api/memory/managed-queue': (_req, url) => ({
+    workspace: url.searchParams.get('workspace') || WORKSPACES[0].name,
+    questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null,
+  }),
   // No skill suggestions yet; the Skills spec answers the route itself.
   '/api/memory/skill-proposals': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name

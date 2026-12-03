@@ -189,7 +189,7 @@ test.describe('Memory › Unsure', () => {
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
   })
 
-  test('Approve on a repository item opens a new chat in the General project', async ({ page }) => {
+  test('Discuss on a repository item opens a new chat in the General project', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await answerList(page)
     await markGeneralProject(page)
@@ -197,9 +197,9 @@ test.describe('Memory › Unsure', () => {
 
     const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
     await page.locator('[data-unsure-row]', { hasText: repo.title }).click()
-    await expect(page.locator('.mud-effect-where')).toContainText(`${repo.qualifier}/AGENTS.md`)
+    await expect(page.getByText('Needs an answer')).toBeVisible()
     const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
-    await page.getByRole('button', { name: `Approve in a chat: ${repo.title}` }).click()
+    await page.getByRole('button', { name: `Discuss: ${repo.title}`, exact: true }).click()
     const body = (await created).postDataJSON() as { title: string }
     expect(body.title).toMatch(/^Settle: /)
   })
@@ -247,7 +247,7 @@ test.describe('Memory › Unsure on a phone', () => {
       checked: false, kind: '', qualifier: '', reason: '', source: '', proposal: '', destination: '',
     }])
     await boot(page, '/memory/unsure', '[data-review-card]')
-    await expect(page.getByText('Discussion only')).toBeVisible()
+    await expect(page.getByText('Needs an answer')).toBeVisible()
     await expect(page.getByRole('button', { name: /^Approve/ })).toHaveCount(0)
     const discuss = page.getByRole('button', { name: `Discuss: ${title}` })
     const box = await discuss.boundingBox()

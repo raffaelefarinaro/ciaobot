@@ -50,6 +50,9 @@ function answer(list: UnsureList | Error) {
       if (list instanceof Error) throw list
       return list
     }
+    if (url.startsWith('/api/memory/managed-queue')) {
+      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions: [] }
+    }
     if (url.startsWith('/api/care-report')) {
       return { status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: { id: 'system-memory-curation@work', enabled: true, last_status: '', last_run_at: '' }, running: null }
     }
@@ -370,14 +373,16 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('Discuss opens a new chat seeded with the full line and its source, with the list pinned', async () => {
-    answer(listOf([item('a')]))
+  it('Discuss opens a draft with the finding, source and optional context', async () => {
+    answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
+    await wrapper.get('textarea').setValue('The team confirmed the newer brief is current.')
     await button(wrapper, 'Discuss: Item a?').trigger('click')
     expect(apiPost).not.toHaveBeenCalled()
     const [, options] = startFileDiscussion.mock.calls[0]
     expect(options.path).toBe(PATH)
     expect(options.seed).toContain('Item a? More detail. — unsure because only one chat says it; source: chat-0123abcd')
+    expect(options.seed).toContain('My context:\nThe team confirmed the newer brief is current.')
   })
 
   it('a stale page changes nothing: a 409 reads the list again and says why', async () => {
