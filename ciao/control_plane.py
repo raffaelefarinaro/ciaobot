@@ -4868,8 +4868,11 @@ class CiaoControlPlane:
         expected_revision: str,
         changes: Mapping[str, object],
         body: str | None = None,
+        require_person_typed_turn: bool = False,
     ) -> dict[str, Any]:
         """Edit one task at the revision it was read at; done goes through ``complete``."""
+        if require_person_typed_turn:
+            self._require_person_typed_turn(principal, "Task editing")
         return _ok(
             self.workspace_task_update(
                 self._workspace(principal),
