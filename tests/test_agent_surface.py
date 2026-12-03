@@ -1296,7 +1296,7 @@ def test_operator_help_is_not_synced_into_workspaces(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("stock_owned", [False, True])
-def test_retired_skill_sync_prunes_only_stock_owned_copies(tmp_path: Path, stock_owned: bool) -> None:
+def test_retired_skill_sync_preserves_unknown_copies(tmp_path: Path, stock_owned: bool) -> None:
     from ciao.sync_skills import STOCK_SKILL_MARKER, _install_stock_skills
 
     generated = tmp_path / ".claude" / "skills" / "ciao-cli"
@@ -1311,11 +1311,8 @@ def test_retired_skill_sync_prunes_only_stock_owned_copies(tmp_path: Path, stock
 
     _, pruned = _install_stock_skills(tmp_path)
 
-    assert pruned == int(stock_owned)
-    if stock_owned:
-        assert not generated.exists()
-    else:
-        assert entry.read_text(encoding="utf-8") == "# Existing skill\n"
+    assert pruned == 0
+    assert entry.read_text(encoding="utf-8") == "# Existing skill\n"
     assert owned.read_text(encoding="utf-8") == "# Workspace skill\n"
 
 

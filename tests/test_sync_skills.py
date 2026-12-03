@@ -837,3 +837,108 @@ def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
     assert not (skills / "gws-gmail").exists()
     assert not (skills / "gws-shared").exists()
     assert (skills / "gws-custom" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("change", ["none", "edited", "extra", "link", "marker-link", "fifo"])
+def test_retired_cli_copy_is_pruned_only_when_entire_tree_is_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    import hashlib
+    import os
+
+    # A small stand-in for a historically shipped tree, with independently
+    # computed digests; production pins the actual retired revision.
+    files = {"SKILL.md": b"stock skill\n", "references/help.md": b"stock help\n"}
+    monkeypatch.setattr(
+        sync_skills, "RETIRED_CIAO_CLI_DIGESTS",
+        {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+        raising=False,
+    )
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    for name, data in files.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    marker = target / sync_skills.STOCK_SKILL_MARKER
+    marker.touch()
+    if change == "edited":
+        (target / "SKILL.md").write_text("my edits")
+    elif change == "extra":
+        (target / "my-notes").write_text("mine")
+    elif change == "link":
+        (target / "references" / "help.md").unlink()
+        (target / "references" / "help.md").symlink_to(target / "SKILL.md")
+    elif change == "marker-link":
+        marker.unlink()
+        marker.symlink_to(target / "SKILL.md")
+    elif change == "fifo":
+        os.mkfifo(target / "my-pipe")
+
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("my canonical skill")
+    result = sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert source.read_text() == "my canonical skill"
+    if change == "none":
+        assert result.stock_pruned == 1
+        assert target.is_symlink()
+    else:
+        assert result.stock_pruned == 0
+        assert target.is_dir() and not target.is_symlink()
+        assert marker.is_symlink() if change == "marker-link" else marker.is_file()
+        if change == "edited":
+            assert (target / "SKILL.md").read_text() == "my edits"
+        if change == "extra":
+            assert (target / "my-notes").read_text() == "mine"
+        if change == "link":
+            assert (target / "references" / "help.md").is_symlink()
+        if change == "fifo":
+            assert (target / "my-pipe").exists()
+
+
+def test_retired_cli_user_link_is_not_replaced(tmp_path: Path) -> None:
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    external = tmp_path / "elsewhere"
+    external.mkdir()
+    target.symlink_to(external, target_is_directory=True)
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert target.is_symlink()
+    assert target.resolve() == external
+
+
+def test_retired_cli_prune_error_does_not_replace_remaining_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    monkeypatch.setattr(
+        sync_skills, "RETIRED_CIAO_CLI_DIGESTS",
+        {"SKILL.md": hashlib.sha256(b"stock").hexdigest()},
+    )
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_bytes(b"stock")
+    (target / sync_skills.STOCK_SKILL_MARKER).touch()
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    unlink = Path.unlink
+
+    def refuse_unlink(path: Path, *args: object, **kwargs: object) -> None:
+        if path.parent == target:
+            raise PermissionError("read-only")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+    result = sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert result.stock_pruned == 0
+    assert (target / "SKILL.md").read_bytes() == b"stock"
+    assert not target.is_symlink()
