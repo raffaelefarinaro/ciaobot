@@ -115,7 +115,7 @@ def managed_mcp_care_prompt(text: str) -> str:
             'chk(){ ciao "$@" --help >/dev/null 2>&1 || echo "missing: $*"; }; '
             'has(){ f=$1; shift; ciao "$@" --help 2>/dev/null | grep -q -- $f || echo "missing: $f"; }; '
             "chk memory-audit; chk os-audit; chk vault-index; chk decisions-digest; chk decision-rules-write; "
-            "chk proposal-check; has --with-vault memory-audit; has --write vault-index; has --json decisions-digest`. "
+            "chk proposal-check; chk unsure-check; has --with-vault memory-audit; has --write vault-index; has --json decisions-digest`. "
             'On any `missing:` line, reply with one line, "Care cannot run: ciao at <printed path or none> '
             'lacks <items>; update Ciaobot", and do nothing else.'
         ),

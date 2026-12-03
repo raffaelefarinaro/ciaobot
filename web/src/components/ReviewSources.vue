@@ -15,10 +15,11 @@
         type="button"
         class="rvs-chip"
         :aria-label="`Open the note ${source.path}`"
+        :title="source.path"
         @click="open(source.path)"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v4h4" /></svg>
-        {{ source.path }}
+        {{ source.path.split('/').pop() }}
       </button>
       <a
         v-else-if="source.kind === 'link'"
