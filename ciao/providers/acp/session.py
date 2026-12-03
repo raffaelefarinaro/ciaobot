@@ -62,7 +62,9 @@ from ciao.redact import redact_text
 logger = logging.getLogger(__name__)
 
 _LATE_QUIET = frozenset({"usage_update", "config_option_update", "current_mode_update", "shell_settle", "child_round"})
-_SETUP_QUIET_METADATA = frozenset({"usage_update", "config_option_update", "current_mode_update"})
+_SETUP_QUIET_METADATA = frozenset({
+    "available_commands_update", "usage_update", "config_option_update", "current_mode_update",
+})
 _SETUP_METADATA = frozenset({
     "available_commands_update", "config_option_update", "current_mode_update", "session_info_update",
 })
@@ -522,8 +524,9 @@ class AcpSession:
                 self._journal_event(event)
             return
         if self._managed and not self._late_open and not events and kind in _SETUP_QUIET_METADATA:
-            # The adapter can send usage or configuration metadata after its
-            # RPC reply. With no work event, it cannot start a native turn.
+            # The adapter can send command discovery, usage, or configuration
+            # metadata after its RPC reply. Without a work event, it cannot
+            # start a native turn.
             return
         if (
             self._in_setup_rpc and not self._late_open
