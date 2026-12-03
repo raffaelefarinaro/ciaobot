@@ -45,6 +45,8 @@ from ciao.fts_search import (
     search_vault,
     vault_key_prefix,
 )
+from ciao.memory_queue_capture import CaptureStore
+from ciao.memory_queue_question import QuestionChoice, QuestionConflict, QuestionSource
 from ciao.memory_tool import marker_cap
 from ciao.memory_tool import memory_status as memory_status_payload
 from ciao.memory_tool import (
@@ -53,6 +55,7 @@ from ciao.memory_tool import (
     resolve_region,
     update_region,
 )
+from ciao.note_paths import canonical_vault, resolve_note_path
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
 from ciao.provider_service import supported_providers
@@ -1188,6 +1191,56 @@ class CiaoControlPlane:
         return _ok(memory_status_payload(
             guide,
         ))
+
+    def _attended_question_store(self, principal: AgentPrincipal) -> tuple[CaptureStore, Path]:
+        """Use the registry claim already held by the attended MCP dispatch."""
+        from ciao.workspaces import active_registry_owner
+
+        config = self.config
+        owner = active_registry_owner(config.state_path.parent)
+        workspace = config.workspace(principal.workspace)
+        if owner is None or owner.current is None or workspace is None or not workspace._lifetime_persisted:
+            raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.")
+        vault = config.workspace_vault_root(workspace.name)
+        return CaptureStore(Path(owner.key), workspace, vault_root=vault), vault
+
+    def memory_queue_question_ask(
+        self, principal: AgentPrincipal, question: str, *,
+        choices: tuple[QuestionChoice, ...] = (), sources: tuple[QuestionSource, ...] = (),
+        item_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Save a structured question under the caller's current workspace lifetime."""
+        store, vault = self._attended_question_store(principal)
+        source_rows: list[dict[str, str]] = []
+        if sources:
+            try:
+                root = canonical_vault(vault)
+                for source in sources:
+                    path = resolve_note_path(root, source.path).relative_to(root).as_posix()
+                    source_rows.append({"path": path, "label": source.label})
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ControlPlaneError("invalid_request", "A source is not a note in the active vault.") from exc
+        try:
+            row = store.ask_question(
+                question, choices=[choice.model_dump() for choice in choices], sources=source_rows,
+                item_id=item_id,
+            )
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("file_not_found", "The linked Unsure line is unavailable.") from exc
+        except QuestionConflict as exc:
+            raise ControlPlaneError(
+                "memory_queue_question_conflict", "The linked Unsure line already has a question.",
+            ) from exc
+        return _ok({**row.model_dump(mode="json"), "href": f"/memory/queue?question={row.id}"})
+
+    def memory_queue_question_get(self, principal: AgentPrincipal, question_id: str) -> dict[str, Any]:
+        """Read one answer receipt from the caller's current workspace lifetime."""
+        store, _ = self._attended_question_store(principal)
+        try:
+            row = store.read_question(question_id)
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("memory_queue_question_not_found", "The Queue question is unavailable.") from exc
+        return _ok(row.model_dump(mode="json"))
 
     def memory_update(
         self,

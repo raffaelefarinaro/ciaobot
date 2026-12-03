@@ -124,6 +124,14 @@ focused MCP tests.
 
 Memory is written directly, and what the agent is unsure of goes on `Workspace/Unsure.md`. A skill edit, a guide edit, an upstream issue or a note retirement is a proposal file under `Workspace/Proposals/` that the agent writes and checks with `ciao proposal-check FILE [--json]` (required front matter, per-type target, evidence, body, credential-shaped text; it prints every problem and never edits the file); a person files the issue or applies the edit from the file.
 
+Managed chats can save a structured memory clarification with the MCP-only
+`memory_queue_question_ask`. It accepts question text, optional choices and
+vault note references, and an optional exact Unsure line ID. Share the returned
+`href` so the person can answer in the signed-in Memory Queue. In a later
+person-typed attended turn, `memory_queue_question_get` reads the question and
+its answer by ID from the same workspace lifetime. Answering does not start a
+chat turn or authorize a memory edit.
+
 ## Loops in the retained CLI
 
 `ciao loop start|list|stop` is the one way a chat asks for an interval that
