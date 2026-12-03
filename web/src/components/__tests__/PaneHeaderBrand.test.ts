@@ -140,6 +140,13 @@ describe('PaneHeader page tag, title and controls', () => {
     setActivePinia(createPinia())
   })
 
+  it('retains an accessible Home heading while opting out of desktop chrome', () => {
+    const wrapper = mount(PaneHeader, { props: { pageTag: 'Home', compactDesktop: true } })
+    expect(wrapper.classes()).toContain('pane-header--compact-desktop')
+    expect(wrapper.get('h2').text()).toBe('Home')
+    wrapper.unmount()
+  })
+
   it('keeps the page tag without owning a brand image or prop', () => {
     const wrapper = mount(PaneHeader, { props: { pageTag: 'home' } })
 

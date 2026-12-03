@@ -60,7 +60,7 @@
                nothing (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Skeleton of the home screen this will become (lane header
                    with the status row inside it, housekeeping tile, chat
@@ -92,7 +92,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
@@ -185,7 +185,7 @@
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Same skeleton as the split-view copy above; only one is ever
                    mounted, so the two must stay identical. -->
@@ -215,7 +215,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
@@ -467,10 +467,11 @@ const isDraggingSidebar = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
-  if (isMobile.value) return {}
+  // The collapsed rail owns its width in ProjectSidebar's CSS.
+  if (isMobile.value || sidebarCollapsed.value) return {}
   return {
-    width: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
-    minWidth: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
+    width: `${sidebarWidth.value}px`,
+    minWidth: `${sidebarWidth.value}px`,
     transition: isDraggingSidebar.value ? 'none' : undefined
   }
 })
@@ -515,6 +516,8 @@ function stopSidebarDrag() {
 }
 
 function startSplitDrag(e: MouseEvent) {
+  const splitContainer = chatMainEl.value
+  if (!splitContainer) return
   e.preventDefault()
   isDraggingSplit.value = true
   dragStartX = e.clientX
@@ -522,15 +525,9 @@ function startSplitDrag(e: MouseEvent) {
   // The ratio is a share of the pane: the chat column takes that share and
   // the slot beside it takes the rest, whether a pinned file or the terminal
   // is in it.
-  const splitContainer = chatMainEl.value
-  if (splitContainer) {
-    const rect = splitContainer.getBoundingClientRect()
-    dragContainerWidth = rect.width
-    dragContainerLeft = rect.left
-  } else {
-    dragContainerWidth = window.innerWidth - (sidebarCollapsed.value ? 40 : sidebarWidth.value)
-    dragContainerLeft = sidebarCollapsed.value ? 40 : sidebarWidth.value
-  }
+  const rect = splitContainer.getBoundingClientRect()
+  dragContainerWidth = rect.width
+  dragContainerLeft = rect.left
   
   window.addEventListener('mousemove', handleSplitDrag)
   window.addEventListener('mouseup', stopSplitDrag)

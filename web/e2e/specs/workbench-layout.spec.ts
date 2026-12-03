@@ -819,8 +819,17 @@ test.describe('expanded-sidebar page chrome', () => {
       }
       await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
       await quiesce(page)
-      expect((await header.boundingBox())!.height).toBe(61)
-      await expect(header.locator('.page-tag')).toHaveCSS('position', 'static')
+      if (view.name === 'Home') {
+        expect((await header.boundingBox())!.height).toBe(0)
+        await expect(header.getByRole('heading', { level: 2, name: 'Home', exact: true })).toHaveCount(1)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'absolute')
+        await expect(header.locator('.page-tag')).toHaveCSS('clip', 'rect(0px, 0px, 0px, 0px)')
+        await expect(header.locator('.page-tag')).toHaveCSS('width', '1px')
+        await expect(header.locator('.page-tag')).toHaveCSS('height', '1px')
+      } else {
+        expect((await header.boundingBox())!.height).toBe(61)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'static')
+      }
       await page.getByRole('button', { name: 'Open sidebar', exact: true }).first().click()
       await quiesce(page)
       expect((await header.boundingBox())!.height).toBe(geometry.height)

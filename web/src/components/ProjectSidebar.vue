@@ -2083,8 +2083,8 @@ async function confirmDeleteChat(chatId: string) {
 }
 
 .sidebar.collapsed {
-  width: 40px;
-  min-width: 40px;
+  width: 48px;
+  min-width: 48px;
 }
 
 .sidebar-header {
@@ -2096,6 +2096,10 @@ async function confirmDeleteChat(chatId: string) {
   flex-shrink: 0;
   padding: 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.sidebar.collapsed .sidebar-header {
+  justify-content: center;
 }
 
 /* The header only scrolls when the pane is too short to fit it. */
