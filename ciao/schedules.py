@@ -1702,7 +1702,7 @@ class ScheduleStore:
 
     def create_draft(
         self, *, source_chat_id: str, source_project_id: str, workspace: str, fields: Mapping[str, object],
-        now: datetime | None = None,
+        edit_target: tuple[str, str] | None = None, now: datetime | None = None,
     ) -> dict:
         """Persist an inert proposal. The caller validates the live source and target."""
         if (not source_chat_id or not source_project_id or not workspace
@@ -1722,6 +1722,9 @@ class ScheduleStore:
             record = {"state": "draft", "draft_id": draft_id, "source_chat_id": source_chat_id,
                       "source_project_id": source_project_id,
                       "workspace": workspace, "fields": cleaned, "stored_at": _utc_stamp(current)}
+            if edit_target is not None:
+                schedule_id, revision = edit_target
+                record["edit_target"] = {"schedule_id": schedule_id, "revision": revision}
             drafts[draft_id] = record
             data["schedule_drafts"] = drafts
             self._save(data)
@@ -1770,7 +1773,7 @@ class ScheduleStore:
                     if isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id"):
                         return self._entry_from_item(row), False
                 raise ScheduleDraftUnavailable()
-            if record.get("state") != "draft":
+            if record.get("state") != "draft" or "edit_target" in record:
                 raise ScheduleDraftUnavailable()
             entry = prepare(record.copy())
             if entry.scope != "user" or is_owned_loop(entry) or any(

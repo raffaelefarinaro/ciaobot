@@ -6043,13 +6043,29 @@ def _draft_response(data: object, status_code: int = 200) -> JSONResponse:
 
 
 async def get_schedule_draft(request: Request) -> JSONResponse:
-    store = request.app.state.schedule_manager._store
+    schedules = request.app.state.schedule_manager
+    store = schedules._store
     pcm = request.app.state.project_chat_manager
     try:
         record = store.get_draft(request.path_params["draft_id"])
         if record["state"] == "draft":
             if not _draft_source_live(record, pcm):
                 raise ScheduleDraftUnavailable()
+            if "edit_target" in record:
+                target = record["edit_target"]
+                current = schedules.get_with_revision(target["schedule_id"])
+                if current is None:
+                    raise ScheduleDraftUnavailable()
+                entry, revision = current
+                if entry.scope != "user" or entry.owner_chat_id or entry.workspace != record["workspace"]:
+                    raise ScheduleDraftUnavailable()
+                if target["revision"] != revision:
+                    return _draft_response({"error": "The saved schedule changed. Ask for a new proposal."}, 409)
+                return _draft_response({
+                    "state": "prompt_edit", "draft_id": record["draft_id"], "workspace": record["workspace"],
+                    "schedule_id": entry.schedule_id, "title": entry.title, "revision": revision,
+                    "current_prompt": entry.prompt, "prompt": record["fields"]["prompt"],
+                })
             return _draft_response({key: record[key] for key in ("state", "draft_id", "workspace", "fields")})
         return _draft_response({"state": "created", "draft_id": record["draft_id"],
                                 "href": f"/schedules/{record['schedule_id']}"})
@@ -6261,7 +6277,8 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # half-applied update would leave the entry pointing somewhere else. An
     # update that does not touch the target is always allowed, so an existing
     # invalid routine can still be paused, renamed or disabled.
-    if "web_project_id" in body or "web_chat_id" in body:
+    retargeting = "web_project_id" in body or "web_chat_id" in body
+    if retargeting:
         refusal = _schedule_target_refusal(
             request.app.state.project_chat_manager,
             body.get("web_project_id") if "web_project_id" in body else entry.web_project_id,
@@ -6371,7 +6388,8 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # Retargeting the chat moves where this entry re-homes, so the fallback has
     # to move with it — otherwise it keeps pointing at the previous chat's
     # project. Also clears it when the entry becomes project-bound.
-    stamp_fallback_project(entry, request.app.state.project_chat_manager)
+    if retargeting:
+        stamp_fallback_project(entry, request.app.state.project_chat_manager)
     try:
         request.app.state.schedule_manager.replace(
             entry,
