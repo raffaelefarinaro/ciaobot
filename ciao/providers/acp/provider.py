@@ -60,13 +60,14 @@ logger = logging.getLogger(__name__)
 
 _CATALOG_TTL_S = 300.0
 _CATALOG_PROBE_TIMEOUT_S = 25.0
+_CATALOG_DISCARD_TIMEOUT_S = 3.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
 _MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 # Successful probes only: a failed probe is retried on the next call.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_catalog_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_catalog_probes: dict[tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]]]]] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
 
@@ -846,21 +847,36 @@ class AcpProvider(BaseProvider):
         """Models the agent offers in ``workspace_root``; ``[]`` when the probe fails.
 
         Runs on the catalog route only, never on status polls. Successful results are
-        cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the cache.
+        cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the
+        cache. Concurrent reads for the same agent and workspace share an active probe.
         """
         key = (cls.spec.id, str(workspace_root))
-        if not await wait_for_catalog_logouts(cls.spec.id):
-            logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
-            return []
-        lock = _catalog_locks.setdefault(key, asyncio.Lock())
-        async with lock:
+        while await wait_for_catalog_logouts(cls.spec.id):
             epoch = acp_catalog_epoch(cls.spec.id)
-            cached = _catalog_cache.get(key)
-            if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
-                return [dict(row) for row in cached[1]]
+            active = _catalog_probes.get(key)
+            if active is None:
+                cached = _catalog_cache.get(key)
+                if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
+                    return [dict(row) for row in cached[1]]
+                task = asyncio.create_task(cls._refresh_catalog(key, epoch))
+                _catalog_probes[key] = (epoch, task)
+                probe_epoch = epoch
+            else:
+                probe_epoch, task = active
+            rows = await asyncio.shield(task)
+            if epoch == probe_epoch:
+                return [dict(row) for row in rows] if epoch == acp_catalog_epoch(cls.spec.id) else []
+            # This request arrived after invalidation. Let the older probe finish cleanup,
+            # then check the logout gate again before opening another provider session.
+        logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
+        return []
+
+    @classmethod
+    async def _refresh_catalog(cls, key: tuple[str, str], epoch: int) -> list[dict[str, Any]]:
+        try:
             try:
                 rows = await asyncio.wait_for(
-                    cls._probe_catalog(Path(workspace_root)), timeout=_CATALOG_PROBE_TIMEOUT_S
+                    cls._probe_catalog(Path(key[1])), timeout=_CATALOG_PROBE_TIMEOUT_S
                 )
             except TimeoutError:
                 # One adapter that answers initialize and then stalls must not hold /api/models.
@@ -875,7 +891,9 @@ class AcpProvider(BaseProvider):
             if epoch != acp_catalog_epoch(cls.spec.id):
                 return []
             _catalog_cache[key] = (time.monotonic(), rows)
-            return [dict(row) for row in rows]
+            return rows
+        finally:
+            _catalog_probes.pop(key, None)
 
     @classmethod
     async def _probe_catalog(cls, workspace_root: Path) -> list[dict[str, Any]]:
@@ -900,6 +918,10 @@ class AcpProvider(BaseProvider):
             finally:
                 # The probe session is removed from the user's CLI history; a failure
                 # to remove it must not discard the catalog already read.
-                await session.discard()
+                try:
+                    async with asyncio.timeout(_CATALOG_DISCARD_TIMEOUT_S):
+                        await session.discard()
+                except TimeoutError:
+                    logger.warning("%s model catalog session did not close in time.", cls.spec.id)
         finally:
             await connection.close()
