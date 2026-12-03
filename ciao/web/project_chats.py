@@ -5878,13 +5878,26 @@ class ProjectChatManager:
         await self._disconnect_provider(chat_id, provider)
         await self._reclaim_provider_sessions_async(chat)
         self._unlink_chat_images(chat)
+        old_archive_path = chat.archive_path
         chat.archived = True
         if result is not None:
             try:
                 chat.archive_path = result.relative_to(self._config.workspace_root).as_posix()
             except ValueError:
                 chat.archive_path = str(result)
-        self._save()
+        try:
+            self._save()
+        except Exception:
+            # A failed write can have committed before reporting an error.
+            # Restore only when the persisted row proves it is still live.
+            try:
+                row = self._read_latest_payload().get("chats", {}).get(chat_id)
+            except (OSError, ValueError):
+                row = None
+            if isinstance(row, dict) and row.get("archived") is False:
+                chat.archived = False
+                chat.archive_path = old_archive_path
+            raise
         # A send admitted during transcript rendering or provider cleanup may
         # have appended to the live copy. Never delete that newer transcript.
         if outcome is not None and self._archive_send_generation.get(chat_id) == send_generation:

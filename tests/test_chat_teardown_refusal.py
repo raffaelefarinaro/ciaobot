@@ -306,7 +306,7 @@ async def test_archive_refusal_preserves_real_live_transcript(tmp_path: Path, mo
             await asyncio.wait_for(archiving, 5)
 
 
-@pytest.mark.parametrize("case", ["save_failure", "late_send", "cleanup_failure", "success"])
+@pytest.mark.parametrize("case", ["save_failure", "committed_failure", "late_send", "cleanup_failure", "success"])
 async def test_archive_consumes_live_transcript_only_after_commit(
     tmp_path: Path, monkeypatch, case: str,
 ) -> None:
@@ -325,6 +325,12 @@ async def test_archive_consumes_live_transcript_only_after_commit(
         def fail_save():
             raise OSError("save failed")
         monkeypatch.setattr(pcm, "_save", fail_save)
+    elif case == "committed_failure":
+        save = pcm._save
+        def fail_after_save():
+            save()
+            raise OSError("save failed")
+        monkeypatch.setattr(pcm, "_save", fail_after_save)
     elif case == "late_send":
         async def new_turn(*_args):
             pcm.start_stream(chat.chat_id, "late send")
@@ -334,9 +340,10 @@ async def test_archive_consumes_live_transcript_only_after_commit(
             raise OSError("cleanup failed")
         monkeypatch.setattr(pcm._transcripts, "delete_current", fail_cleanup)
 
-    if case == "save_failure":
+    if case in {"save_failure", "committed_failure"}:
         with pytest.raises(OSError, match="save failed"):
             await pcm.archive_chat(chat.chat_id)
+        assert chat.archived is (case == "committed_failure")
     else:
         assert await pcm.archive_chat(chat.chat_id) is not None
         assert chat.archived
