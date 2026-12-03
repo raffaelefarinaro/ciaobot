@@ -114,6 +114,21 @@ test.describe('Memory › Unsure', () => {
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   })
 
+  test('stacked rail keeps the review window within the visible pane', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await answerList(page)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const wrap = page.locator('.mm-review-wrap')
+    const queue = page.locator('.mu .rq-queue')
+    const bounds = await wrap.boundingBox()
+    const review = await queue.boundingBox()
+    expect(review!.y + review!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height)
+    expect(await page.locator('.mu .rq-list').evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect(page.locator('.mu .rq-detail-actions')).toBeInViewport()
+    await wrap.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(page.locator('.mm-review-rail')).toBeInViewport()
+  })
+
   test('wide Unsure panes contain wheel overscroll; stacked Unsure permits page scrolling', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 })
     const items = Array.from({ length: 30 }, (_, n) => ({

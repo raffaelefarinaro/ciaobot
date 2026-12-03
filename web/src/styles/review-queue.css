@@ -19,6 +19,9 @@
 }
 @container chat-pane (max-width: 940px) {
   .mu.rq-page:has(.rq-queue) .rq-queue { min-height: 520px; }
+  @media (min-height: 600px) {
+    .mu.rq-page:has(.rq-queue) .rq-queue { min-height: 0; }
+  }
 }
 
 .rq-state {
