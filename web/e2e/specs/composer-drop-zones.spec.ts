@@ -161,6 +161,31 @@ test('the Attach menu closes on Escape and keeps focus on the paperclip', async 
   await expect(attach).toBeFocused()
 })
 
+test('Home clears a file-drag overlay when a drag leaves from inside the composer', async ({ page }) => {
+  await boot(page, '/', '#home-intake-prompt')
+  const input = page.locator('#home-intake-prompt')
+  const form = page.getByRole('form', { name: 'Start a new chat' })
+  const overlay = form.locator('.drop-overlay')
+  await input.fill('Keep this draft')
+  await input.evaluate(element => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['x'], 'notes.md', { type: 'text/markdown' }))
+    element.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer }))
+  })
+  await expect(overlay).toBeVisible()
+
+  await input.evaluate(element => {
+    const inside = element.closest('form')!.querySelector('button')
+    element.dispatchEvent(new DragEvent('dragleave', { bubbles: true, relatedTarget: inside }))
+  })
+  await expect(overlay).toBeVisible()
+  await input.evaluate(element => {
+    element.dispatchEvent(new DragEvent('dragleave', { bubbles: true, relatedTarget: document.body }))
+  })
+  await expect(overlay).toHaveCount(0)
+  await expect(input).toHaveValue('Keep this draft')
+})
+
 test('a browser tab on the engine machine offers only a copy, and says why', async ({ page }, testInfo) => {
   await boot(page, CHAT_PATH, COMPOSER)
 
