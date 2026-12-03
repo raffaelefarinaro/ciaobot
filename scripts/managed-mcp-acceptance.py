@@ -232,7 +232,7 @@ def listener_kwargs(config):
 candidate._uvicorn_config_kwargs = listener_kwargs
 candidate._bind_or_fail = lambda *args, **kwargs: None
 """
-    return code + "sys.argv=['ciao','run']\nfrom ciao.main import main\nmain(managed_mcp_candidate=True)\n"
+    return code + "sys.argv=['ciao','run']\nfrom ciao.main import main\nmain()\n"
 
 
 def package_fingerprint(engine):

@@ -84,7 +84,6 @@ class _ScheduleHost:
     """Typed-enough host implementing every dependency in the Protocol."""
 
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
-        self._managed_mcp_candidate = False
         self.loop_dispatches: list[tuple[str, str]] = []
         self.vault_root_calls: list[str | None] = []
         self._config = cast(

@@ -504,11 +504,13 @@ def claude_status_probe(
 
 def opencode_status_probe(
     env: Mapping[str, str],
+    *,
+    startup: bool = False,
     **_unused: Any,
 ) -> dict[str, Any]:
     from ciao.opencode_cli import opencode_login_status
 
-    return opencode_login_status()
+    return opencode_login_status(startup=startup)
 
 
 # What the Codex CLI child may see: what it needs to run and find its own login state, and

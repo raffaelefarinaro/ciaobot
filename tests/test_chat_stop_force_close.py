@@ -701,6 +701,8 @@ class _RealPathProviderService:
     """
 
     can_drain = False
+    background_work_outstanding = False
+    native_followups_unsettled = False
 
     def __init__(self, chat: ChatInfo, script, release: asyncio.Event) -> None:
         self._provider = _ScriptedProvider(chat, script)

@@ -1682,7 +1682,6 @@ class ScheduleStore:
         *,
         include_system: bool = False,
         workspace_names: Callable[[], Sequence[str]] | None = None,
-        managed_mcp_candidate: bool = False,
     ) -> None:
         self._path = runtime_root / "schedules.json"
         self._system_state_path = runtime_root / "system_schedules_state.json"
@@ -1692,7 +1691,6 @@ class ScheduleStore:
         # schedules (and every existing test) keeps working: without it, a
         # per-workspace definition degrades to the single legacy entry.
         self._workspace_names = workspace_names
-        self._managed_mcp_candidate = managed_mcp_candidate
         # Packaged stock definitions, cached after the first successful read.
         # See _load_system_definitions for why this is not re-read per tick.
         self._system_definitions: list[dict] | None = None
@@ -2703,7 +2701,7 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
-                if self._managed_mcp_candidate and item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
+                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
                     prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions

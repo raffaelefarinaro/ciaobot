@@ -157,7 +157,6 @@ async def test_queued_messages_flush_one_at_a_time(tmp_path: Path) -> None:
 
 async def test_managed_fifo_waits_for_native_settlement(tmp_path: Path) -> None:
     pcm = _make_manager(tmp_path)
-    pcm._managed_mcp_candidate = True
     project = pcm.create_project("managed-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="managed queue")
     chat.session_id = "native-session"
@@ -203,7 +202,6 @@ async def test_managed_stop_keeps_followups_parked_and_retry_is_not_claimed(
     tmp_path: Path,
 ) -> None:
     pcm = _make_manager(tmp_path)
-    pcm._managed_mcp_candidate = True
     project = pcm.create_project("stop-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="stop queue")
     chat.session_id = "native-session"
@@ -240,7 +238,6 @@ async def test_managed_stop_keeps_followups_parked_and_retry_is_not_claimed(
 
 async def test_managed_unresolved_image_holds_entire_fifo_head(tmp_path: Path) -> None:
     pcm = _make_manager(tmp_path)
-    pcm._managed_mcp_candidate = True
     project = pcm.create_project("image-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="image queue")
     chat.session_id = "native-session"
@@ -268,7 +265,6 @@ async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
     pcm = _make_manager(tmp_path)
-    pcm._managed_mcp_candidate = True
     pcm._mcp_service = CiaoMcpService(pcm._config)
     workspace = WorkspaceConfig("work", str(tmp_path / "vault"))
     pcm._config.workspaces["work"] = workspace
@@ -415,7 +411,6 @@ async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pcm = _make_manager(tmp_path)
-    pcm._managed_mcp_candidate = True
     pcm._mcp_service = CiaoMcpService(pcm._config)
     project = pcm.create_project("wake-queue", workspace="work")
     chat = pcm.create_chat(project.project_id, title="wake queue")

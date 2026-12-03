@@ -1107,13 +1107,12 @@ under `tests/fixtures/acp/` and run one tiny real turn against the installed
 `opencode acp` in a disposable workspace. Keep the retired chat HTTP transport
 and V1 route fallbacks retired; provider inventory has a separate probe.
 
-The private managed-MCP candidate is invoked only in an isolated disposable
-engine with `python -c 'from ciao.main import main; main(managed_mcp_candidate=True)'`.
-It uses the normal listener and chat path, not a CLI flag or persisted setting.
-The adapter must advertise ACP HTTP MCP support. Managed session setup has a
+Managed chats use the normal engine listener and scoped MCP attachment, not
+CLI credentials, a transport selector or a persisted setting. The adapter must
+advertise ACP HTTP MCP support. Managed session setup has a
 30-second limit; once it returns, the scoped `ciaobot` server must be discovered
 within ten seconds. Failure stops the turn without a CLI fallback. Do not point
-this experiment at a live workspace.
+provider verification at a live workspace.
 
 #### Managed-MCP provider evidence helper (#3822)
 

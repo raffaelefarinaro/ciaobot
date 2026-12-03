@@ -214,21 +214,16 @@ def test_the_offer_keeps_its_boundaries() -> None:
 
 
 def test_guidance_documents_the_offer_command_form() -> None:
-    """The offer's documented form.
-
-    The parser side of the same form is checked in
-    ``test_the_documented_offer_form_is_the_form_the_parser_accepts``.
-    """
+    """Managed chats use the manual path; existing cards keep their boundaries."""
     guidance = _reference("terminal.md")
-    assert "ciao chat needs-action command --command-file" in guidance
+    assert "Managed MCP cannot currently raise a suggested-command card" in guidance
+    assert "review and run in their own terminal" in guidance
     assert "Suggested command — review before running" in guidance
     assert "placeholder" in guidance, "the guidance must say secrets stay placeholders"
 
 
-def test_the_documented_offer_form_is_the_form_the_parser_accepts() -> None:
-    """The guidance's command form is the form the real parser takes."""
-    guidance = _reference("terminal.md")
-    assert "ciao chat needs-action command --command-file FILE" in guidance
+def test_operator_offer_form_is_the_form_the_parser_accepts() -> None:
+    """The retained operator CLI accepts a command file, not inline text."""
     # The flag and its metavar as one token, so a metavar change to
     # FILEPATH (a substring match) cannot pass unnoticed.
     assert re.search(r"--command-file\s+FILE(?!\w)", _offer_help()), (
@@ -296,7 +291,8 @@ def test_capability_skill_points_at_the_guidance() -> None:
     skill = _skill()
     assert "references/terminal.md" in skill
     assert "references/install-and-settings.md" in skill
-    assert "needs-action" in skill
+    assert "provide the command for review" in skill
+    assert "the user runs it" in skill
     assert "terminal-offer" not in skill
 
 
@@ -392,7 +388,9 @@ def test_mcp_recovery_copies_only_and_requires_user_terminal_step() -> None:
                  "Workspace if offered", "review, paste and run"):
         assert fact in bridge
     offer = next(line for line in guidance.splitlines() if line.startswith("- **The agent offers, the user runs.**"))
-    assert "suggestion card types" in offer
+    assert "review and run in their own terminal" in offer
+    assert "never adds, authenticates or installs on their behalf" in offer
+    assert "A secret never goes in a command or reply" in offer
 
 
 @pytest.mark.parametrize(("old", "new"), [

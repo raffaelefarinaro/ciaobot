@@ -89,6 +89,7 @@ SHIPPED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
         "d21a3788354ffa84ef7178e5e3ff9dd5b159bda518eb210cb4ba2fe6e2e4faa9",
         "efcc5d781e3d4fb04657ba6505b833c56bb07851bac28d7d34f634a745fe7408",
         "ab8f5fab8a049d9b9930cb2e699be76d68ebe4f9197c4ef07d492c5a878bfb53",
+        "efba6a8eb3deb2df5c2374d08bc383063c2ab364cf72c26a5434f28e03a59f5c",
     }),
 }
 CODEX_WRAPPER_MARKER = ".ciao-codex-wrapper"

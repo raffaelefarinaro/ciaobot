@@ -64,6 +64,7 @@ async def test_stop_on_a_late_turn_sends_cancel_once_and_clears_late_state(
     release = tmp_path / "release-late-update"
     _config, calls = _install(
         monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}},
         prompts=[{"steps": [_late_text("first")]}],
         after_prompt=[_late_text("late words")],
         after_prompt_release_file=str(release),
@@ -72,6 +73,18 @@ async def test_stop_on_a_late_turn_sends_cancel_once_and_clears_late_state(
     manager = _make_manager(tmp_path / "mgr")
     monkeypatch.setattr("ciao.web.project_chats.supported_providers", lambda: ["fake"], raising=False)
     attach_stub_mcp(manager)
+    # The fake ACP peer does not implement HTTP MCP. Mark its exact grant
+    # discovered at session setup; the transport itself is covered separately.
+    from ciao.providers.acp.session import AcpSession
+    original_open = AcpSession.open.__func__
+
+    async def open_and_discover(cls, *args, **kwargs):
+        session = await original_open(cls, *args, **kwargs)
+        attachment = kwargs["managed_mcp"]
+        assert attachment.registry.mark_discovered(attachment.bearer)
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(open_and_discover))
     project = manager.create_project("late", workspace="work")
     chat = manager.create_chat(project.project_id, provider="fake")
     manager._STOP_GRACE_S = 0.5

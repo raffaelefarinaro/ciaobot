@@ -6,7 +6,7 @@ paths, provider keys, and transcript content.
 
 ## Local evidence
 
-- Run `ciao context logs` first (`--lines N`, default 200, max 1000; retained
+- Call `context_logs` first (`lines`, default 200, max 1000; retained
   for compatibility).
 - It returns `version`; `failed_jobs` (only runs whose recorded workspace is
   this one, redacted, capped and fenced as untrusted data); `scope`/`omitted`;
@@ -19,7 +19,7 @@ fixed from the scoped evidence alone.
 
 ## Check whether an update already fixes it
 
-Before recommending a new issue, compare the installed version (`version` from `ciao context logs`, or Settings → General)
+Before recommending a new issue, compare the installed version (`version` from `context_logs`, or Settings → General)
 with the [releases](https://github.com/raffaelefarinaro/ciaobot/releases) and
 [changelog](https://github.com/raffaelefarinaro/ciaobot/blob/main/CHANGELOG.md).
 Search [existing issues](https://github.com/raffaelefarinaro/ciaobot/issues)

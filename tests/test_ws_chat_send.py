@@ -93,7 +93,6 @@ def _finish_socket_probe(ws, manager, probe):
 @pytest.mark.parametrize("draft", [False, True])
 def test_managed_socket_queues_during_native_settlement(admission_case, monkeypatch, draft):
     manager, chat, _ = admission_case
-    manager._managed_mcp_candidate = True
     chat.session_id = "background-session"
     if draft:
         name = manager._projects[chat.project_id].workspace
