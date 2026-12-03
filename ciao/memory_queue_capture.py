@@ -15,15 +15,25 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
+from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from ciao.file_kernel import QueueLockError, queue_lock
+from ciao.memory_queue_question import (
+    QUESTION_ID_PATTERN,
+    QuestionAnswer,
+    QuestionConflict,
+    QuestionRevision,
+    QueueQuestion,
+    StoredQueueQuestion,
+)
 from ciao.memory_queue_review import (
     ARCHIVE_AFTER,
     STATEMENT_CHARS,
@@ -48,6 +58,7 @@ from ciao.os_support.folder_io import (
 from ciao.os_support.locks import lock_exclusive
 from ciao.os_support.private import is_private_descriptor_strict
 from ciao.redact import redact_text
+from ciao.unsure_list import PAGE_LOCK_TIMEOUT_S, UNSURE_RELATIVE, UnsureError, is_line_id, read_list
 
 if TYPE_CHECKING:
     from ciao.config import WorkspaceConfig
@@ -62,6 +73,9 @@ _MAX_ROW_BYTES = 180_000  # includes JSON escaping, identity fields and metadata
 _EXTRACTION_TIMEOUT_SECONDS = 120.0
 _EXTRACTION_ATTEMPTS = 2  # one initial attempt and one abandoned-claim recovery
 _CAPTURE_ID = re.compile(r"[0-9a-f]{64}")
+_QUESTION_ID = re.compile(QUESTION_ID_PATTERN)
+_QUESTION_REVISION = TypeAdapter(QuestionRevision)
+_MAX_QUESTION_BYTES = 64_000
 _EXTERNAL_CARE_NOTICE = "Workspace Care sampled a linked note. Choose Read linked evidence to review it here."
 _UNSIGNED_CARE_NOTICE = "Workspace Care sampled a linked note. Open Draft in chat to review the current excerpt."
 _PROPOSAL_ID = re.compile(r"([0-9a-f]{64}):([0-7])")
@@ -247,6 +261,7 @@ class CaptureStore:
     def __init__(
         self, runtime: Path, workspace: WorkspaceConfig, *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        vault_root: Path | None = None,
     ) -> None:
         if not workspace._lifetime_persisted or not workspace.lifetime_id:
             raise ValueError("Memory Queue requires a persisted workspace lifetime.")
@@ -254,6 +269,7 @@ class CaptureStore:
         self._clock = clock
         self._lifetime_id = workspace.lifetime_id
         self._partition = _partition_name(self._lifetime_id)
+        self._vault_root = vault_root
 
     @contextmanager
     def _locked(self, *, create: bool = True, blocking: bool = True) -> Iterator[int]:
@@ -477,6 +493,164 @@ class CaptureStore:
                     return rows, rows[-1].source.capture_id
                 rows.append(row)
         return rows, None
+
+    def question_page(self, after: str = "") -> tuple[list[QueueQuestion], str | None]:
+        """Return a bounded page independent of the capture review cursor."""
+        if after and _QUESTION_ID.fullmatch(after) is None:
+            raise ValueError("Invalid Memory Queue question cursor.")
+        rows: list[QueueQuestion] = []
+        with ExitStack() as opened:
+            try:
+                directory = opened.enter_context(self._locked(create=False))
+            except FileNotFoundError:
+                return rows, None
+            for name in sorted(os.listdir(directory)):
+                question_id = name.removesuffix(".json")
+                if name == question_id or question_id <= after or _QUESTION_ID.fullmatch(question_id) is None:
+                    continue
+                if len(rows) == _REVIEW_PAGE_SIZE:
+                    return rows, rows[-1].id
+                if not rows:
+                    fsync_directory(directory)
+                rows.append(self._read_question(directory, question_id))
+        return rows, None
+
+    def _read_question(self, directory: int, question_id: str) -> QueueQuestion:
+        fd = _open_private_file(directory, f"{question_id}.json", os.O_RDONLY)
+        try:
+            data = read_all(fd, _MAX_QUESTION_BYTES + 1)
+        finally:
+            os.close(fd)
+        try:
+            if len(data) > _MAX_QUESTION_BYTES:
+                raise ValueError
+            row = StoredQueueQuestion.model_validate_json(data)
+            if row.workspace_lifetime_id != self._lifetime_id or row.question.id != question_id:
+                raise ValueError
+        except ValueError:
+            raise OSError("Invalid Memory Queue question.") from None
+        return row.question
+
+    def _write_question(self, directory: int, question: QueueQuestion) -> None:
+        row = StoredQueueQuestion(workspace_lifetime_id=self._lifetime_id, question=question)
+        data = row.model_dump_json().encode("utf-8")
+        if len(data) > _MAX_QUESTION_BYTES:
+            raise ValueError("Memory Queue question exceeds the storage limit.")
+        _atomic_replace(directory, f"{question.id}.json", data)
+
+    def current_question_bindings(self, questions: Sequence[QueueQuestion]) -> set[str]:
+        """Read the current unticked line IDs once for a browser question page."""
+        bound = {row.item_id for row in questions if row.item_id is not None}
+        return bound & self._unsure_ids() if bound else set()
+
+    def _unsure_ids(self, *, strict: bool = False) -> set[str]:
+        if self._vault_root is None:
+            return set()
+        try:
+            return {item["id"] for item in read_list(self._vault_root)["items"] if not item["checked"]}
+        except UnsureError:
+            if strict:
+                raise
+            return set()
+
+    def _bound_question_id(self, item_id: str) -> str:
+        # One card per exact line in the lifetime, including retries after answering.
+        key = hashlib.sha256(f"{self._lifetime_id}\0{item_id}".encode()).hexdigest()[:32]
+        return f"q-{key}"
+
+    def question_for_item(self, item_id: str, *, current_only: bool = False) -> QueueQuestion | None:
+        """Look up this lifetime's receipt for an exact Unsure line without paging."""
+        if not is_line_id(item_id):
+            raise ValueError("Invalid Unsure line ID.")
+        try:
+            row = self.read_question(self._bound_question_id(item_id))
+        except FileNotFoundError:
+            return None
+        if row.item_id != item_id:
+            raise OSError("Invalid Memory Queue question binding.")
+        if current_only and item_id not in self._unsure_ids(strict=True):
+            return None
+        return row
+
+    @contextmanager
+    def _lock_unsure(self, item_id: str | None) -> Iterator[None]:
+        if item_id is None:
+            yield
+            return
+        if self._vault_root is None:
+            raise ValueError("An Unsure binding requires a registered Queue.")
+        try:
+            with queue_lock(self._vault_root / UNSURE_RELATIVE, timeout_s=PAGE_LOCK_TIMEOUT_S):
+                yield
+        except QueueLockError as exc:
+            raise OSError("Unable to lock the Unsure list.") from exc
+
+    def ask_question(
+        self, question: str, *, choices: Sequence[Mapping[str, str]] = (),
+        sources: Sequence[Mapping[str, str]] = (), item_id: str | None = None,
+    ) -> QueueQuestion:
+        """Persist a workspace question without staging a proposal or editing memory."""
+        if len(choices) > 8 or len(sources) > 8:
+            raise ValueError("Too many Queue question choices or sources.")
+        row = QueueQuestion.model_validate({
+            "id": f"q-{uuid4().hex}", "question": question, "choices": tuple(choices),
+            "sources": tuple(sources), "item_id": item_id,
+        })
+        if row.item_id is not None:
+            row = row.model_copy(update={"id": self._bound_question_id(row.item_id)})
+        with self._locked() as directory:
+            try:
+                existing = self._read_question(directory, row.id)
+            except FileNotFoundError:
+                pass
+            else:
+                original = existing.model_copy(update={"revision": 1, "status": "open", "answer": None})
+                if row.item_id is not None and row == original:
+                    fsync_directory(directory)
+                    return existing
+                raise QuestionConflict(existing)
+            with self._lock_unsure(row.item_id):
+                if row.item_id is not None and row.item_id not in self._unsure_ids():
+                    raise FileNotFoundError("Unsure line not found.")
+                self._write_question(directory, row)
+        return row
+
+    def read_question(self, question_id: str) -> QueueQuestion:
+        """Read the current question and answer from this workspace lifetime."""
+        if _QUESTION_ID.fullmatch(question_id) is None:
+            raise ValueError("Invalid Memory Queue question ID.")
+        with self._locked(create=False) as directory:
+            row = self._read_question(directory, question_id)
+            fsync_directory(directory)
+            return row
+
+    def answer_question(
+        self, question_id: str, *, expected_revision: int, choice: str = "", comment: str = "",
+    ) -> QueueQuestion:
+        """Record one answer under the partition lock; identical retries reuse it."""
+        if _QUESTION_ID.fullmatch(question_id) is None:
+            raise ValueError("Invalid Memory Queue question ID.")
+        revision = _QUESTION_REVISION.validate_python(expected_revision, strict=True)
+        answer = QuestionAnswer(choice=choice, comment=comment)
+        with self._locked(create=False) as directory:
+            current = self._read_question(directory, question_id)
+            if current.answer is not None:
+                # Rename may have succeeded even if the original directory sync failed.
+                fsync_directory(directory)
+                if current.answer == answer and revision in {current.revision - 1, current.revision}:
+                    return current
+                raise QuestionConflict(current)
+            with self._lock_unsure(current.item_id):
+                if current.item_id is not None and current.item_id not in self._unsure_ids():
+                    raise QuestionConflict(current, binding_changed=True)
+                if current.revision != revision:
+                    raise QuestionConflict(current)
+                updated = QueueQuestion.model_validate({
+                    **current.model_dump(), "revision": revision + 1, "status": "answered",
+                    "answer": answer,
+                })
+                self._write_question(directory, updated)
+            return updated
 
     def stage_from_capture(
         self, capture_id: str, statement: str, *,

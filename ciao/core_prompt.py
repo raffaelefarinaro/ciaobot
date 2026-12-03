@@ -95,6 +95,10 @@ def managed_mcp_core() -> str:
         "use task_action with `complete` and the person's reason. For deletion, delegation, or approving "
         "linked work, share the task_get `href` to the signed-in task editor (`/tasks/{id}`). "
         "The person can choose the provider and model there. Do not perform those actions through UI APIs.\n"
+        "- In a person-typed attended turn, use `memory_queue_question_ask` for a memory clarification the person "
+        "can answer later. Share the returned `href` as a link to the signed-in Queue. Use "
+        "`memory_queue_question_get` by ID in a later person-typed turn when asked about the answer. "
+        "An answer does not authorize a durable memory write or start another turn.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]
@@ -112,7 +116,7 @@ def managed_mcp_care_prompt(text: str) -> str:
             'chk(){ ciao "$@" --help >/dev/null 2>&1 || echo "missing: $*"; }; '
             'has(){ f=$1; shift; ciao "$@" --help 2>/dev/null | grep -q -- $f || echo "missing: $f"; }; '
             "chk memory-audit; chk os-audit; chk vault-index; chk decisions-digest; chk decision-rules-write; "
-            "chk proposal-check; has --with-vault memory-audit; has --write vault-index; has --json decisions-digest`. "
+            "chk proposal-check; chk unsure-check; has --with-vault memory-audit; has --write vault-index; has --json decisions-digest`. "
             'On any `missing:` line, reply with one line, "Care cannot run: ciao at <printed path or none> '
             'lacks <items>; update Ciaobot", and do nothing else.'
         ),

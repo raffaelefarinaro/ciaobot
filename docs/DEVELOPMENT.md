@@ -676,6 +676,13 @@ inspect every path.
 
 ### Proposal files and the Unsure list
 
+For checked legacy Unsure rows, `ciao unsure-check --vault-root <vault>`
+returns checked exact lines and deterministic eligibility without changing the
+file. Care rechecks before each application and leaves incomplete rows checked;
+the browser tick endpoint uses the same predicate under the queue lock. The
+checker guides the prompt-driven Care step, not a sandbox: provider file tools
+can still write independently and external edits can race a check.
+
 Memory is written directly and Git is the record, so there is no review queue. A durable proposal that needs the person’s decision uses one line on `Workspace/Unsure.md`; a genuine unresolved durable conflict uses a `- Discuss:` bullet that cannot be ticked. In `ciao/unsure_list.py`, `append_unsure` takes the file lock from `ciao/file_kernel.py`, skips an item already on the list and refuses credential-shaped text; `read_list`, `change_line` and `restore_line` serve Memory · Unsure's `GET`/`POST /api/memory/unsure` under the same lock, naming a line by a hash of its text. A skill edit, guide edit, upstream issue or note retirement is a proposal file `Workspace/Proposals/<slug>.md`; `ciao proposal-check FILE [--json]` (`ciao/proposal_files.py`) prints every problem in it at once and never edits it. The line format, the table of what a ticked line means and the proposal front matter are in the stock memory guide (`references/unsure-and-proposals.md`), and `tests/test_proposal_files.py` and `tests/test_unsure_list.py` pin both. The legacy queue is drained by the care run (`references/drain-legacy-queues.md`).
 
 ### AI OS audit

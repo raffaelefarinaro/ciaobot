@@ -113,6 +113,7 @@ ciao/                          Python backend (Starlette).
   task_decisions.py            The workspace-scoped, append-only log of operator task decisions (#1726): one JSON row per delete, reject (release of a `ready_for_review` attempt), approve and complete (an agent closing a task on the user's say-so), with a reason (optional except on the agent's delete and complete), in `Workspace/Task-Decisions.jsonl` in the vault. It outlives a deleted task file and is read by the weekly pass. `read_decisions_strict` (#3239-a) is the bounded reader the archive pass's task-decision context uses: it reports absent, unreadable, malformed or oversize instead of skipping lines.
   archive_capture.py           Legacy archive-pass receipt format and reader. The Queue captures new evidence separately; existing archive receipts are preserved.
   memory_queue_capture.py      Private workspace-lifetime receipts and proposals. Source and event IDs retain their first evidence snapshot and provider/model route. The partition lock serializes writes. Browser staging and the standalone extraction worker can only write proposals; approval is recorded separately from application. No production extraction transport is registered.
+  memory_queue_question.py     Validated managed Queue questions and immutable answer receipts in the same workspace-lifetime partition. Answers record context only.
   memory_queue_apply.py        Browser-confirmed creation of one typed ordinary note in a separate local vault. The Queue holds a private intent and committed receipt. Publication links a staged inode without replacing anything; recovery requires the original directory, file identity, and bytes. Changes and Usage derive from committed receipts.
   memory_queue_intake.py       Managed Queue admission after chat archive, task completion and project closure. The registry claim precedes the lifetime partition lock. The archive writer supplies bounded human text using engine-owned provenance; explicit chat deletion fences delayed delivery with a content-free receipt.
   memory_queue_external_care.py  Maps protected linked-brain samples from a clean Workspace Care run to reference-only Queue receipts. A private installation key binds each locator to the workspace, link and sampled revision. Only explicit Queue review exposes an excerpt; chat dispatch cannot resolve it.
@@ -644,6 +645,13 @@ When a supported Claude or Codex ACP adapter rejects a foreground prompt with it
 Conversation forks let a user start a new chat in the same project starting from any completed agent answer in an active or archived chat. When a fork is created via `/api/chats/{chat_id}/fork`, the system performs a provider-neutral history copy, copying the visible chat history up to the selected assistant response, normalizing the messages (with system notes for truncated older messages if bounds are exceeded), duplicating referenced images to ensure source independence, and initializing a new chat with `handover_context_pending=True`.
 
 ## Memory, insights, and self-improvement
+
+Legacy Unsure ticks through the browser API require a complete supported
+operation: exact quoted text and an allowed destination or supported region.
+Previously checked incomplete rows are not migrated. The prompt-driven Care
+step consults the same predicate via `ciao unsure-check` before each write and
+leaves ineligible rows alone; this is guidance, not a filesystem sandbox or
+an atomic authorization of the agent's subsequent write.
 
 New source events propose memory through the managed Queue. The archive, task completion and project closure paths admit only their bounded evidence snapshots and never invoke the legacy writing pass. Explicit attended edits and existing Unsure review keep their own paths.
 

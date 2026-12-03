@@ -51,6 +51,13 @@ a separate confirmation creates one new note from the approved text. Changes and
 user-confirmed notes. Automatic model drafting is unavailable; the legacy
 direct-writing pass has been retired.
 
+In **Unsure**, question cards take a suggested choice, a written answer, or
+both. The answer is revision-checked and stays visible in Queue; submission
+does not start a model turn or approve a change. **Discuss answer in chat**
+opens an editable, unsent draft with a reference to the recorded question.
+Older findings without a question can include optional context in their
+discussion draft. Only a concrete supported finding offers approval.
+
 For linked-note findings from Workspace Care, **Read linked evidence** opens
 a read-only excerpt in Queue. It requires the sampled revision to be available.
 The Queue stores a temporary reference rather than a copy of the note. Linked

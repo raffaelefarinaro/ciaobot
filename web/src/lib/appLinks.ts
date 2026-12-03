@@ -52,6 +52,7 @@ const SETTINGS_HREFS = [
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])
 const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
 const SCHEDULE_DRAFT_HREF = /^\/automations\/drafts\/([0-9a-f]{32})$/
+const QUEUE_QUESTION_HREF = /^\/memory\/queue\?question=q-[0-9a-f]{32}$/
 export function parseScheduleDraftHref(href: string): string | null {
   return SCHEDULE_DRAFT_HREF.exec(href)?.[1] ?? null
 }
@@ -85,6 +86,7 @@ export function isAppRouteHref(href: string): boolean {
     || parseScheduleHref(raw) !== null
     || parseScheduleDraftHref(raw) !== null
     || parseChatHref(raw) !== null
+    || QUEUE_QUESTION_HREF.test(raw)
 }
 
 /**

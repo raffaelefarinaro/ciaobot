@@ -30,17 +30,27 @@ QUEUE_DRAFT_STARTER = (
 
 
 @contextmanager
-def registered_queue(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator[CaptureStore]:
+def registered_queue_or_none(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator[CaptureStore | None]:
     """Keep registry ownership ahead of the partition lock on reads and writes."""
     with acquire_workspace_registry(config) as owner, registry_owner_scope(owner):
         ensure_registry_current(config)
         current = config.workspace(workspace.name)
-        if (
-            owner.current is None or current is None or not current._lifetime_persisted
-            or current.lifetime_id != workspace.lifetime_id
-        ):
+        if current is None or current.lifetime_id != workspace.lifetime_id:
             raise WorkspaceRegistryConflict("Memory Queue workspace registration changed.")
-        yield CaptureStore(Path(owner.key), current)
+        if not current._lifetime_persisted:
+            yield None
+            return
+        if owner.current is None:
+            raise WorkspaceRegistryConflict("Memory Queue workspace registration changed.")
+        yield CaptureStore(Path(owner.key), current, vault_root=config.workspace_vault_root(current.name))
+
+
+@contextmanager
+def registered_queue(config: CiaoConfig, workspace: WorkspaceConfig) -> Iterator[CaptureStore]:
+    with registered_queue_or_none(config, workspace) as store:
+        if store is None:
+            raise WorkspaceRegistryConflict("Memory Queue workspace registration changed.")
+        yield store
 
 
 def capture_event(

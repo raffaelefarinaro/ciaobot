@@ -23,7 +23,11 @@
             <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>Proposals</button>
             <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>Captured activity</button>
           </div>
-          <MemoryUnsurePanel v-show="queueSection === 'unsure'" :active="queueSection === 'unsure'" />
+          <MemoryUnsurePanel
+            v-show="queueSection === 'unsure'"
+            :active="queueSection === 'unsure'"
+            :question-id="typeof route.query.question === 'string' ? route.query.question : undefined"
+          />
           <ManagedMemoryQueue v-if="queueSection === 'managed'" />
           <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />
         </div>

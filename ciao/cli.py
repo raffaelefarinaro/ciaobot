@@ -3116,6 +3116,24 @@ def _decision_rules_write_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unsure_check_command(args: argparse.Namespace) -> int:
+    """Classify checked Unsure lines without editing the list."""
+    from ciao import unsure_list
+
+    try:
+        result = unsure_list.read_list(args.vault_root)
+    except (unsure_list.UnsureError, OSError) as exc:
+        print(f"ciao unsure-check: cannot read the list: {exc}", file=sys.stderr)
+        return 2
+    items = [
+        {"id": item["id"], "raw": item["raw"], "eligible": unsure_list.actionable(item)}
+        for item in result["items"] if item["checked"]
+    ]
+    json.dump({"found": result["found"], "items": items}, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0
+
+
 def _proposal_check_command(args: argparse.Namespace) -> int:
     """Validate one proposal file and print every problem, so the agent can fix it."""
     from ciao import proposal_files
@@ -4373,6 +4391,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the structured result as JSON."
     )
     decision_rules_write_parser.set_defaults(func=_decision_rules_write_command)
+
+    unsure_check_parser = subparsers.add_parser(
+        "unsure-check", help="Classify checked Unsure lines for Workspace care without changing the file.",
+    )
+    unsure_check_parser.add_argument("--vault-root", type=Path, required=True, help="Workspace vault root.")
+    unsure_check_parser.set_defaults(func=_unsure_check_command)
 
     proposal_check_parser = subparsers.add_parser(
         "proposal-check",

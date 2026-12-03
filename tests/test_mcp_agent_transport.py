@@ -482,6 +482,210 @@ async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, mo
     assert (await update("remove", match="Updated preference"))["ok"] is True
     assert guide.read_text() == original
 
+
+@pytest.fixture
+def managed_question_turn(managed_memory_turn):
+    from ciao.web.project_chats import ChatInfo
+
+    service, chat, project, stream, _ = managed_memory_turn
+    current_chat = ChatInfo(chat.chat_id, chat.project_id, provider=chat.provider)
+    current_chat.user_turn_count = 1
+    current_chat.user_turn_ids["0"] = "typed-turn"
+    service.control_plane.pcm.get_chat = lambda _: current_chat
+    stream.admitted_turn = current_chat.turn_reference(0)
+    stream.start_execution(stream.admitted_turn)
+    return service, current_chat, project, stream
+
+
+@pytest.mark.asyncio
+async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn, monkeypatch) -> None:
+    from ciao.core_prompt import managed_mcp_core
+    from ciao.memory_queue_intake import registered_queue
+    from ciao.memory_queue_question import QuestionConflict
+
+    service, chat, project, stream = managed_question_turn
+    token = stream.managed_mcp.bearer
+    ask, get = "memory_queue_question_ask", "memory_queue_question_get"
+    dispatcher = AgentDispatcher(service)
+    cli = service.credentials_for_chat(chat, SimpleNamespace(workspace="personal"))[1]
+    for op in (ask, get):
+        assert op not in dispatcher.operations()
+        status, denied = await dispatcher.dispatch(cli, op, {})
+        assert status == 404 and denied["error"]["code"] == "unknown_operation"
+        assert op in managed_mcp_core()
+
+    config = service.config
+    vault = config.workspace_vault_root("personal")
+    (vault / "Review.md").write_text("# Review\n")
+    arguments = {
+        "question": "  Keep this setting?  ",
+        "choices": [{"id": "yes", "label": "  Keep  "}],
+        "sources": [{"path": "Review.md", "label": "  Review  "}],
+    }
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                    assert tools[ask].inputSchema["additionalProperties"] is False
+                    assert tools[get].inputSchema["additionalProperties"] is False
+                    idle = await session.call_tool(ask, arguments)
+                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False)
+                    chat.mode = "plan"
+                    plan = await session.call_tool(ask, arguments)
+                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    chat.mode = "auto"
+                    created = (await session.call_tool(ask, arguments)).structuredContent
+                    assert created["ok"], created
+                    question = created["data"]
+                    question_id = question["id"]
+                    assert question["href"] == f"/memory/queue?question={question_id}"
+                    question_args = {"question_id": question_id}
+                    workspace = config.workspace("personal")
+                    with registered_queue(config, workspace) as store:
+                        current = store.read_question(question_id)
+                        assert current.model_dump(mode="json") == {k: v for k, v in question.items() if k != "href"}
+                        assert current.question == "Keep this setting?"
+                        assert current.choices[0].label == "Keep"
+                        assert current.sources[0].label == "Review"
+                        with pytest.raises(QuestionConflict):
+                            store.answer_question(question_id, expected_revision=2, choice="yes")
+                        answered = store.answer_question(question_id, expected_revision=1, choice="yes")
+                    answer = (await session.call_tool(get, question_args)).structuredContent
+                    assert answer == {"ok": True, "data": answered.model_dump(mode="json")}
+                    service.registry.end_execution(token)
+                    late = await session.call_tool(get, question_args)
+                    assert late.structuredContent["error"]["code"] == "execution_unverified"
+
+    chat.user_turn_count = 2
+    chat.user_turn_ids["1"] = "later-typed-turn"
+    stream.start_execution(chat.turn_reference(1))
+    stream.managed_mcp = service.attachment_for_chat(chat, project)
+    later_token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(later_token)
+    assert service.registry.begin_execution(later_token, unattended=False)
+    status, result = await dispatcher.dispatch(later_token, get, question_args, surface="mcp")
+    assert status == 200 and result == answer
+
+
+@pytest.mark.asyncio
+async def test_memory_queue_question_ask_binds_one_question_to_an_unsure_line(managed_question_turn) -> None:
+    from ciao.unsure_list import line_id
+
+    service, _, _, stream = managed_question_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    vault = service.config.workspace_vault_root("personal")
+    unsure = vault / "Workspace" / "Unsure.md"
+    unsure.parent.mkdir()
+    line = "- [ ] Keep this setting?"
+    original = f"# Unsure\n\n{line}\n"
+    unsure.write_text(original)
+
+    dispatcher = AgentDispatcher(service)
+
+    async def ask(**arguments):
+        return await dispatcher.dispatch(token, "memory_queue_question_ask", arguments, surface="mcp")
+
+    args = {"question": "Keep this setting?", "item_id": line_id(line)}
+    status, result = await ask(**args)
+    assert status == 200 and result["data"]["item_id"] == args["item_id"]
+    assert await ask(**args) == (status, result)
+    status, denied = await ask(**{**args, "question": "Keep a different setting?"})
+    assert status == 422 and denied["error"]["code"] == "memory_queue_question_conflict"
+    assert unsure.read_text() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provenance", ["unattended", "webhook", "excluded", "stale_turn", "stale_registry"])
+async def test_memory_queue_questions_require_current_person_typed_turn(
+    managed_question_turn, provenance,
+) -> None:
+    from ciao.workspaces import acquire_workspace_registry
+
+    service, chat, _, stream = managed_question_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=provenance == "unattended")
+    if provenance == "webhook":
+        chat.user_turn_origin["0"] = "webhook"
+    elif provenance == "excluded":
+        stream.foreground_origin = "excluded"
+    elif provenance == "stale_turn":
+        chat.user_turn_ids["0"] = "superseding-turn"
+    elif provenance == "stale_registry":
+        with acquire_workspace_registry(service.config) as owner:
+            owner.replace(owner.current + b"\n", expected=owner.current)
+
+    dispatcher = AgentDispatcher(service)
+    for op, args in (
+        ("memory_queue_question_ask", {"question": "Keep this setting?"}),
+        ("memory_queue_question_get", {"question_id": f"q-{'a' * 32}"}),
+    ):
+        status, denied = await dispatcher.dispatch(token, op, args, surface="mcp")
+        assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    assert not (service.config.state_path.parent / "memory-queue").exists()
+
+
+@pytest.mark.asyncio
+async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(managed_question_turn) -> None:
+    from ciao.memory_queue_intake import registered_queue
+
+    service, _, _, stream = managed_question_turn
+    config = service.config
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    foreign = config.workspace("work")
+    foreign_vault = config.workspace_vault_root("work")
+    foreign_vault.mkdir(parents=True, exist_ok=True)
+    foreign_note = foreign_vault / "Other.md"
+    foreign_note.write_text("# Other workspace\n")
+    with registered_queue(config, foreign) as store:
+        foreign_question = store.ask_question("Private question?")
+
+    dispatcher = AgentDispatcher(service)
+    for question_id in (foreign_question.id, f"q-{'a' * 32}"):
+        status, denied = await dispatcher.dispatch(
+            token, "memory_queue_question_get", {"question_id": question_id}, surface="mcp",
+        )
+        assert status == 422 and denied["error"]["code"] == "memory_queue_question_not_found"
+        assert "Private question?" not in str(denied)
+
+    vault = config.workspace_vault_root("personal")
+    (vault / "Link.md").symlink_to(foreign_note)
+    (vault / "Dir.md").mkdir()
+    (vault / "File.txt").write_text("Not Markdown")
+    (vault / "Review.md").write_text("# Review\n")
+    for paths in ([str(foreign_note)], ["../work/Other.md"], ["Other.md"], ["Link.md"], ["Dir.md"],
+                  ["File.txt"], ["Review.md", "Review.md"]):
+        status, denied = await dispatcher.dispatch(
+            token, "memory_queue_question_ask",
+            {"question": "Keep this setting?", "sources": [{"path": p, "label": "Source"} for p in paths]},
+            surface="mcp",
+        )
+        assert status in (400, 422) and denied["error"]["code"] == "invalid_request"
+        for path in paths:
+            assert path not in str(denied)
+
+    for extra in (
+        {"question": "x" * 2001},
+        {"choices": [{"id": "yes", "label": "Yes"}] * 9},
+        {"sources": [{"path": "Review.md", "label": "Review", "workspace": "work"}]},
+        {"workspace": "work"},
+    ):
+        status, denied = await dispatcher.dispatch(
+            token, "memory_queue_question_ask", {"question": "Keep this setting?", **extra}, surface="mcp",
+        )
+        assert status == 400 and denied["error"]["code"] == "invalid_request"
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "error"), [
     ("replacement_stream", "execution_unverified"),

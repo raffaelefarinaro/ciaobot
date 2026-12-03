@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   appliesUnattended, approveEffect, discussSeed, foundDate, kindLabel, needsChatReason,
-  reasonParts, ruleChange, unsureChatCount, unsureMore, unsureSources, vaultFile, type UnsureItem,
+  reasonParts, ruleChange, unsureChatCount, unsureHeading, unsureMore, unsureSources, vaultFile, type UnsureItem,
 } from './unsureList'
 
 function item(over: Partial<UnsureItem> = {}): UnsureItem {
@@ -17,6 +17,17 @@ function item(over: Partial<UnsureItem> = {}): UnsureItem {
 }
 
 describe('unsureList', () => {
+  it('separates a leading vault path from the headline without linking outside the vault', () => {
+    const list = 'memory-vault/work/Workspace/Unsure.md'
+    const question = 'Should we keep the old brief as history?'
+    for (const prefix of ['projects/old/SDK Prep.md', '[SDK Prep](../projects/old/SDK%20Prep.md)']) {
+      expect(unsureHeading(`${prefix}: ${question}`, list)).toEqual({
+        title: question, path: 'projects/old/SDK Prep.md',
+      })
+    }
+    expect(unsureHeading(`../Other.md: ${question}`, list)).toEqual({ title: `../Other.md: ${question}`, path: '' })
+  })
+
   it('names every kind with a short plain tag', () => {
     expect(kindLabel('')).toBe('fact')
     expect(kindLabel('observation')).toBe('pattern')
@@ -29,14 +40,14 @@ describe('unsureList', () => {
 
   it('leaves categories, repository facts, rule flips and malformed lines to a chat', () => {
     for (const kind of ['', 'observation', 'drop', 'restore'] as const) {
-      expect(appliesUnattended({ kind, malformed: false })).toBe(true)
+      expect(appliesUnattended(item({ kind, proposal: 'A line', destination: 'profile', destination_ok: true, qualifier: 'memory' }))).toBe(true)
       expect(needsChatReason({ kind, malformed: false })).toBe('')
     }
     for (const kind of ['category', 'repo', 'rule'] as const) {
-      expect(appliesUnattended({ kind, malformed: false })).toBe(false)
+      expect(appliesUnattended(item({ kind }))).toBe(false)
       expect(needsChatReason({ kind, malformed: false })).not.toBe('')
     }
-    expect(appliesUnattended({ kind: '', malformed: true })).toBe(false)
+    expect(appliesUnattended(item({ malformed: true }))).toBe(false)
   })
 
   it('seeds a chat with the full line, without its tick box, and its source', () => {
@@ -97,12 +108,12 @@ describe('unsureList', () => {
 
   it('says what approving does from the line itself, and never invents a line or a destination', () => {
     const plain = approveEffect(item())
-    expect(plain).toMatchObject({ chat: false, line: '', where: '' })
-    expect(plain.how).toContain('This line does not say where.')
+    expect(plain).toMatchObject({ chat: true, line: '', where: '' })
+    expect(plain.how).toContain('does not specify a complete change')
     const full = approveEffect(item({ proposal: 'Mo works at Acme.', destination: 'People/Mo.md', destination_ok: true }))
     expect(full).toMatchObject({ chat: false, line: 'Mo works at Acme.', lineRole: 'write', where: 'People/Mo.md', whereIsNote: true })
     expect(full.how).toBe('The next Workspace care run writes it there and takes the line off this list.')
-    expect(approveEffect(item({ destination: 'profile', destination_ok: true }))).toMatchObject({ where: 'profile', whereIsNote: false, blocked: false })
+    expect(approveEffect(item({ proposal: 'x', destination: 'profile', destination_ok: true }))).toMatchObject({ where: 'profile', whereIsNote: false, blocked: false })
     // A destination the engine refused is shown as blocked and never as a note to open.
     for (const destination of ['../../.ssh/authorized_keys', 'Workspace/Care-Report.md', 'automations/x/PROMPT.md']) {
       const refused = approveEffect(item({ destination, destination_ok: false, proposal: 'x' }))
@@ -112,10 +123,9 @@ describe('unsureList', () => {
     const drop = approveEffect(item({ kind: 'drop', qualifier: 'memory', proposal: 'Rotate on Fridays' }))
     expect(drop).toMatchObject({ lineRole: 'remove', where: 'memory', line: 'Rotate on Fridays' })
     expect(drop.how).toContain('Workspace/Memory-Consolidations.md')
-    expect(approveEffect(item({ kind: 'restore', qualifier: 'profile' })).lineRole).toBe('restore')
-    expect(approveEffect(item({ kind: 'observation' })).how).toContain('your profile or the person\'s note')
+    expect(approveEffect(item({ kind: 'restore', qualifier: 'profile', proposal: 'x' })).lineRole).toBe('restore')
+    expect(approveEffect(item({ kind: 'observation' })).chat).toBe(true)
     for (const kind of ['category', 'repo', 'rule'] as const) expect(approveEffect(item({ kind })).chat).toBe(true)
-    expect(approveEffect(item({ kind: 'repo', qualifier: '~/repos/app/' })).where).toBe('~/repos/app/AGENTS.md')
     expect(approveEffect(item({ malformed: true })).chat).toBe(true)
   })
 })
