@@ -361,7 +361,7 @@ async def test_managed_second_turn_quiet_setup_updates_do_not_resume_native_work
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("update_phase", ["new_session", "config_set", "native_during_config"])
+@pytest.mark.parametrize("update_phase", ["new_session", "config_set", "after_setup", "native_during_config"])
 async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, update_phase: str,
 ) -> None:
@@ -401,6 +401,11 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
 
     async def discovered(cls, *args, **kwargs):
         opened = await original_open(cls, *args, **kwargs)
+        if update_phase == "after_setup":
+            session, _ = opened
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 10, "size": 100,
+            })
         assert registry.mark_discovered(token)
         return opened
 
