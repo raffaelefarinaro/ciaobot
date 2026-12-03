@@ -23,10 +23,205 @@ from mcp import types
 from ciao.web.app import create_app
 from tests.test_mcp_server import _service, _work_project_pcm, _chat_create_control_plane
 from tests.test_agent_surface import _task_service
+from tests.test_chat_teardown_refusal import _chat, _make_manager
 from tests.test_task_delegation import (
     _world, _create, _delegate, _attempt_store, _end_turns, _tasks_dir,
     _register_agent_chat, _principal,
 )
+
+
+@pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
+                                  "send_during_render", "queue_then_remove", "unattended",
+                                  "workspace_changed", "background_during_render", "metadata_failure",
+                                  "collision_success", "collision_metadata_failure"])
+async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkeypatch, case) -> None:
+    from ciao.models import AgentRequest, ChatContext, ResultEvent
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    config.persist_workspace_registry()
+    project, chat = _chat(pcm)
+    chat_id = chat.chat_id
+    plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
+    service = pcm._mcp_service
+    service.bind(plane)
+    attachment = service.attachment_for_chat(chat, project)
+    token = attachment.bearer
+    ctx = ChatContext.for_web(chat_id)
+    current = pcm._transcripts.current_path(ctx, chat.provider)
+    first_entered, finish_first = asyncio.Event(), asyncio.Event()
+    second_entered, finish_second = asyncio.Event(), asyncio.Event()
+    rendering, finish_render = asyncio.Event(), threading.Event()
+    postprocessed = []
+
+    def record(prompt, answer):
+        pcm._transcripts.record_turn(
+            AgentRequest(prompt=prompt, model="sonnet", mode="auto", resume_session=None, images=[]),
+            ctx=ctx, response_text=answer, effective_model="sonnet", session_id="session",
+            usage={}, quota={}, input_kind="text", provider=chat.provider,
+        )
+
+    async def provider_turn(_chat_id, prompt, **kwargs):
+        if prompt == "Archive this chat":
+            pcm._broker.get(chat_id).managed_mcp = attachment
+            first_entered.set()
+            await finish_first.wait()
+        else:
+            record(prompt, "New turn is still here")
+            second_entered.set()
+            await finish_second.wait()
+        yield ResultEvent(type="result", result="Done", is_error=case == "error",
+                          stopped=case == "stopped")
+
+    actual_read = pcm._read_archive_inputs
+    loop = asyncio.get_running_loop()
+
+    def render(*args, **kwargs):
+        outcome = actual_read(*args, **kwargs)
+        loop.call_soon_threadsafe(rendering.set)
+        assert finish_render.wait(5)
+        return outcome
+
+    async def disconnect(*_args):
+        assert json.loads(pcm._path.read_text())["chats"][chat_id]["archived"] is True
+        assert await service.registry.verify_token(token, audience="mcp") is None
+        with pytest.raises(ValueError, match="archived chat"):
+            pcm.start_stream(chat_id, "Send after the archive commit")
+        assert pcm.queue_message(chat_id, "Queue after commit") is False
+        assert not await pcm.send_queued_now(chat_id, ["old-entry"])
+
+    save = pcm._save
+
+    def fail_archive_commit(**kwargs):
+        if chat.archived:
+            raise OSError("archive write failed")
+        save(**kwargs)
+
+    async def postprocess(_chat_id, outcome, *_args):
+        assert chat.archived and outcome.path.is_file()
+        postprocessed.append(outcome.path)
+
+    async def wait_until(predicate):
+        async with asyncio.timeout(5):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(pcm, "stream_chat", provider_turn)
+    monkeypatch.setattr(pcm, "_read_archive_inputs", render)
+    monkeypatch.setattr(pcm, "_disconnect_provider", disconnect)
+    monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
+    if case in {"metadata_failure", "collision_metadata_failure"}:
+        monkeypatch.setattr(pcm, "_save", fail_archive_commit)
+    prior_archive = None
+    if case in {"collision_success", "collision_metadata_failure"}:
+        record("Earlier prompt", "Earlier reply")
+        prior_outcome = actual_read(ctx, chat)
+        assert prior_outcome is not None
+        prior_archive = prior_outcome.path
+        prior_bytes = prior_archive.read_bytes()
+        prior_archive_path = prior_archive.relative_to(config.workspace_root).as_posix()
+        chat.archive_path = prior_archive_path
+        pcm._save()
+    record("Archive this chat", "Final reply")
+    live_bytes = current.read_bytes()
+    first = pcm.start_stream(chat_id, "Archive this chat")
+    app = create_app(config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    try:
+        await asyncio.wait_for(first_entered.wait(), 5)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        await session.list_tools()
+
+                        async def archive_error(args=None):
+                            result = await session.call_tool("chat_archive", args or {})
+                            return result.structuredContent["error"]["code"]
+
+                        assert await archive_error() == "execution_unverified"
+                        assert service.registry.begin_execution(token, unattended=case == "unattended")
+                        if case == "unattended":
+                            assert await archive_error() == "execution_unverified"
+                            assert not plane._deferred_actions
+                            finish_first.set()
+                            await wait_until(lambda: first.done)
+                            return
+                        if case == "success":
+                            chat.mode = "plan"
+                            assert await archive_error() == "plan_mode_read_only"
+                            chat.mode = "auto"
+                            assert await archive_error({"chat_id": "foreign-chat"}) == "managed_write_forbidden"
+                            chat.user_turn_origin["0"] = "webhook"
+                            assert await archive_error() == "unattended_forbidden"
+                            del chat.user_turn_origin["0"]
+                            first.managed_mcp = None
+                            assert await archive_error() == "execution_unverified"
+                            first.managed_mcp = attachment
+                            assert pcm.queue_message(chat_id, "Waiting message", entry_id="waiting-entry")
+                            assert await archive_error() == "chat_busy"
+                            assert pcm.remove_queue(chat_id, "waiting-entry")
+                        result = await session.call_tool("chat_archive", {"chat_id": "this chat"})
+                        receipt = result.structuredContent["data"]
+                        assert receipt["deferred"] and receipt["status"] == "queued"
+                        assert not chat.archived and current.read_bytes() == live_bytes
+                        action = plane._deferred_actions[receipt["action_id"]]
+        if case == "queue_then_remove":
+            assert pcm.queue_message(chat_id, "New request", entry_id="new-entry")
+            assert pcm.remove_queue(chat_id, "new-entry")
+        service.registry.end_execution(token)
+        finish_first.set()
+        await wait_until(lambda: first.done)
+        if case in {"success", "stop_during_render", "send_during_render", "workspace_changed",
+                    "background_during_render", "metadata_failure", "collision_success",
+                    "collision_metadata_failure"}:
+            await asyncio.wait_for(rendering.wait(), 5)
+            if case == "send_during_render":
+                second = pcm.start_stream(chat_id, "New request")
+                await asyncio.wait_for(second_entered.wait(), 5)
+                live_bytes = current.read_bytes()
+                finish_second.set()
+                await wait_until(lambda: second.done)
+            elif case == "stop_during_render":
+                await pcm.stop_chat(chat_id)
+            elif case == "workspace_changed":
+                config.workspace(project.workspace).lifetime_id = "replacement-lifetime"
+                config.persist_workspace_registry()
+            elif case == "background_during_render":
+                pcm._shell_finished_pending[chat_id] = [object()]
+            finish_render.set()
+        await wait_until(lambda: action["status"] in {"completed", "failed"})
+        stored = json.loads(pcm._path.read_text())["chats"][chat_id]
+        archives = set(pcm._transcripts.archive_dir(ctx, chat.provider).glob("*.md"))
+        if prior_archive is not None:
+            assert prior_archive.read_bytes() == prior_bytes
+        if case in {"success", "collision_success"}:
+            assert action["status"] == "completed"
+            assert chat.archived and stored["archived"]
+            assert not current.exists()
+            archive, = postprocessed
+            assert "Final reply" in archive.read_text()
+            assert stored["archive_path"] == archive.relative_to(config.workspace_root).as_posix()
+            if prior_archive is not None:
+                assert archive != prior_archive
+                assert archives == {archive, prior_archive}
+        else:
+            assert action["status"] == "failed"
+            assert not chat.archived and not stored["archived"]
+            assert current.read_bytes() == live_bytes
+            assert not postprocessed
+            if prior_archive is None:
+                assert not archives
+            else:
+                assert chat.archive_path == stored["archive_path"] == prior_archive_path
+                assert archives == {prior_archive}
+    finally:
+        finish_first.set()
+        finish_second.set()
+        finish_render.set()
 
 
 @pytest.mark.asyncio

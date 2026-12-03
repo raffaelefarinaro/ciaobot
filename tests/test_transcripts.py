@@ -9,6 +9,21 @@ from ciao.transcripts import TranscriptStore, parse_archive_turns, read_archive_
 CTX = ChatContext(chat_id=1)
 
 
+def test_archive_can_leave_live_transcript_for_later_commit(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    request = AgentRequest(prompt="hello", model="sonnet", mode="bypass", resume_session=None, images=[])
+    store.record_turn(
+        request, ctx=CTX, response_text="reply", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text",
+    )
+    result = store.archive_session(
+        ctx=CTX, active_model="sonnet", last_effective_model="sonnet",
+        session_id="session", consume_current=False,
+    )
+    assert result is not None and "reply" in result.read_text()
+    assert store.current_path(CTX).exists()
+
+
 def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) -> None:
     store = TranscriptStore(tmp_path / ".runtime", tmp_path / "memory-vault" / "Logs" / "Telegram")
     request = AgentRequest(

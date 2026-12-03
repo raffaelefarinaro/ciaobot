@@ -62,6 +62,9 @@ flowchart LR
 - An operation cannot stop its own active turn. Operations that would disconnect
   the caller — current-chat session reset/handover/archive/delete, restart, or
   package update — are queued until that chat is idle.
+- On managed MCP, `chat_archive` queues only the calling chat on a person's
+  typed turn. A queued receipt is provisional: the turn must finish
+  successfully, with no Stop, newer send, or queued or background work.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
   `surface: "mcp"` or `surface: "cli"`; provider tool selection is appended to
   `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider

@@ -995,13 +995,20 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
 async def _op_chat_archive(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
     """Archive a chat to the vault and trigger normal post-archive processing.
 
+    Managed MCP can only archive the calling chat on a person's typed turn.
+    The receipt queues the archive; it only takes effect if the turn completes
+    successfully without a Stop, newer send, or queued work.
+
     Args:
         chat_id: The ID of the chat to archive. Omit or pass empty to
             archive the calling chat.
     """
-    return await service._invoke(
-        "chat_archive", lambda cp, p: cp.chat_archive(p, chat_id), mutating=True
-    )
+    if _SURFACE_VAR.get() == "mcp":
+        return await service._invoke(
+            "chat_archive", lambda cp, p: cp.request_managed_chat_archive(p, chat_id),
+            mutating=True, managed_write=True,
+        )
+    return await service._invoke("chat_archive", lambda cp, p: cp.chat_archive(p, chat_id), mutating=True)
 
 
 async def _op_chat_delete(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
@@ -2376,6 +2383,7 @@ class CiaoMcpService:
             mcp_memory_write = name == "memory_update" and _SURFACE_VAR.get() == "mcp"
             mcp_note_write = name == "note_create" and _SURFACE_VAR.get() == "mcp"
             mcp_question = name in {"memory_queue_question_ask", "memory_queue_question_get"} and _SURFACE_VAR.get() == "mcp"
+            mcp_self_archive = name == "chat_archive" and _SURFACE_VAR.get() == "mcp"
             care_memory_write = (
                 mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
             )
@@ -2395,7 +2403,7 @@ class CiaoMcpService:
             elif care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
-            elif mcp_memory_write or mcp_note_write or mcp_question:
+            elif mcp_memory_write or mcp_note_write or mcp_question or mcp_self_archive:
                 assert access is not None
                 value = self._invoke_attended_workspace_operation(
                     principal, access.token, operation, require_person_typed=mcp_question,

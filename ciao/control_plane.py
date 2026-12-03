@@ -750,6 +750,8 @@ class CiaoControlPlane:
         principal: AgentPrincipal,
         action: str,
         operation: Callable[[], Any],
+        *,
+        waiting: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return before applying a mutation that would tear down its own tool caller."""
         action_id = f"action-{uuid.uuid4().hex[:8]}"
@@ -764,10 +766,11 @@ class CiaoControlPlane:
             "error": "",
         }
         self._deferred_actions[action_id] = record
+        should_wait = waiting if waiting is not None else lambda: self._chat_is_working(principal.chat_id)
 
         async def _run() -> None:
             try:
-                while self._chat_is_working(principal.chat_id):
+                while should_wait():
                     await asyncio.sleep(0.25)
                 record["status"] = "running"
                 value = operation()
@@ -2240,10 +2243,13 @@ class CiaoControlPlane:
             raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
         return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
 
+    @staticmethod
+    def _archive_target(principal: AgentPrincipal, chat_id: str) -> str:
+        target = chat_id.strip()
+        return principal.chat_id if not target or target.lower() in {"this", "this chat", "current", "self"} else target
+
     async def chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
-        target_id = chat_id.strip()
-        if not target_id or target_id.lower() in {"this", "this chat", "current", "self"}:
-            target_id = principal.chat_id
+        target_id = self._archive_target(principal, chat_id)
         chat = self._chat(principal, target_id)
         # `_chat` also accepts a title, so take the id back from the chat it
         # resolved rather than from what the caller typed.
@@ -2265,6 +2271,77 @@ class CiaoControlPlane:
             # still waits for this turn to finish before anything happens.
             return self._defer_until_chat_idle(principal, "chat_archive", _archive)
         return _ok(await _archive())
+
+    def request_managed_chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
+        """Capture the attached turn synchronously under the MCP admission guard."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        target_id = self._archive_target(principal, chat_id)
+        if target_id != principal.chat_id:
+            raise ControlPlaneError("managed_write_forbidden", "Managed MCP can only archive its own chat.")
+        self._require_person_typed_turn(principal, "Archiving a chat")
+        chat = self.pcm.get_chat(target_id)
+        project = self.pcm.get_project(principal.project_id)
+        stream = self.pcm._broker.get(target_id)
+        execution = stream.execution if stream is not None else None
+        turn = execution.turn if execution is not None else None
+        if (
+            chat is None or project is None or stream is None or stream.background
+            or stream.managed_mcp is None or turn is None
+            or turn != chat.turn_reference(chat.user_turn_count - 1)
+        ):
+            raise ControlPlaneError("execution_unverified", "The current chat turn cannot be verified.")
+        if stream.foreground_origin and not (
+            stream.foreground_origin == "excluded" and chat.user_turn_origin.get(str(turn[0])) == "retry"
+        ):
+            raise ControlPlaneError("unattended_forbidden", "Archiving requires a turn the user typed.")
+        if chat.pending_queue or stream.has_pending:
+            raise ControlPlaneError("chat_busy", "The chat has queued messages.", retryable=True)
+
+        lifetime = stream.managed_mcp.workspace_lifetime
+        stop_count = self.pcm._stop_count(target_id)
+        activity_generation = chat.archive_activity_generation
+
+        @contextlib.contextmanager
+        def commit_guard() -> Iterator[None]:
+            try:
+                with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
+                    ensure_registry_current(self.config)
+                    workspace = self.config.workspace(principal.workspace)
+                    if (
+                        owner.current is None or workspace is None or not workspace._lifetime_persisted
+                        or workspace.lifetime_id != lifetime
+                        or self.pcm.get_chat(target_id) is not chat or chat.archived
+                        or chat.project_id != principal.project_id or chat.provider != principal.provider
+                        or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
+                        or self.chat_mode(principal) == "plan"
+                        or self.pcm._stop_count(target_id) != stop_count
+                        or chat.archive_activity_generation != activity_generation
+                        or chat.turn_reference(chat.user_turn_count - 1) != turn
+                        or not stream.done or stream.completed_execution != execution
+                        or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
+                        or chat.retry_status == "pending"
+                        or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
+                    ):
+                        raise ControlPlaneError("chat_busy", "The chat changed or its turn did not finish successfully.")
+                    yield
+            except WorkspaceRegistryConflict as exc:
+                raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
+
+        async def archive() -> dict[str, Any]:
+            with _lifecycle_conflicts():
+                outcome = await self.pcm.archive_chat(target_id, commit_guard=commit_guard)
+            if outcome is None:
+                raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
+            await self.pcm.run_archive_postprocess(target_id, outcome, chat, project)
+            return {"chat_id": target_id, "archived_to": str(outcome.path)}
+
+        return self._defer_until_chat_idle(
+            principal, "chat_archive", archive,
+            waiting=lambda: self.pcm._broker.get(target_id) is stream,
+        )
 
     def chat_delete(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
         chat_id = self._chat_id(principal, chat_id)
