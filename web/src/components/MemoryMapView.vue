@@ -1900,6 +1900,15 @@ onBeforeUnmount(() => {
 @container chat-pane (max-width: 940px) {
   .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: auto; grid-template-rows: auto; }
   .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: block; }
+  @media (min-height: 600px) {
+    .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) { container-type: size; }
+    .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      height: calc(100cqh - var(--space-5) - var(--space-6));
+    }
+  }
 }
 .mm-queue-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
 .mm-queue-switch button {
