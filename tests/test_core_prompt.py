@@ -224,7 +224,7 @@ def test_core_sections_are_tag_delimited() -> None:
         assert append.count(f"</{tag}>") == 1, tag
         assert append.index(f"<{tag}>") < append.index(f"</{tag}>")
     assert "\n## " not in append and not append.startswith("# ")
-    assert "ciao vault review" not in append  # the synopsis lives in ciao-cli
+    assert "ciao vault review" not in append
 
 
 def test_rules_carry_a_reason_in_the_same_bullet() -> None:

@@ -837,3 +837,216 @@ def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
     assert not (skills / "gws-gmail").exists()
     assert not (skills / "gws-shared").exists()
     assert (skills / "gws-custom" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("change", ["none", "edited", "extra", "link", "marker-link", "fifo"])
+def test_retired_cli_copy_is_preserved(
+    tmp_path: Path, change: str
+) -> None:
+    import os
+
+    files = {"SKILL.md": b"stock skill\n", "references/help.md": b"stock help\n"}
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    for name, data in files.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    marker = target / sync_skills.STOCK_SKILL_MARKER
+    marker.touch()
+    if change == "edited":
+        (target / "SKILL.md").write_text("my edits")
+    elif change == "extra":
+        (target / "my-notes").write_text("mine")
+    elif change == "link":
+        (target / "references" / "help.md").unlink()
+        (target / "references" / "help.md").symlink_to(target / "SKILL.md")
+    elif change == "marker-link":
+        marker.unlink()
+        marker.symlink_to(target / "SKILL.md")
+    elif change == "fifo":
+        os.mkfifo(target / "my-pipe")
+
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("my canonical skill")
+    result = sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert source.read_text() == "my canonical skill"
+    assert result.stock_pruned == 0
+    assert target.is_dir() and not target.is_symlink()
+    assert marker.is_symlink() if change == "marker-link" else marker.is_file()
+    if change == "edited":
+        assert (target / "SKILL.md").read_text() == "my edits"
+    if change == "extra":
+        assert (target / "my-notes").read_text() == "mine"
+    if change == "link":
+        assert (target / "references" / "help.md").is_symlink()
+    if change == "fifo":
+        assert (target / "my-pipe").exists()
+
+
+def test_retired_cli_user_link_is_not_replaced(tmp_path: Path) -> None:
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    external = tmp_path / "elsewhere"
+    external.mkdir()
+    target.symlink_to(external, target_is_directory=True)
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert target.is_symlink()
+    assert target.resolve() == external
+
+
+@pytest.mark.parametrize("link", ["../../skills/ciao-cli", "../../skills/missing"])
+def test_retired_cli_broken_link_survives_sync(tmp_path: Path, link: str) -> None:
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    target.symlink_to(link)
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert target.is_symlink()
+    assert not target.exists()
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert target.is_symlink()
+    assert target.readlink() == Path(link)
+
+
+def test_retired_cli_custom_skill_links_when_destination_absent(tmp_path: Path) -> None:
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert (tmp_path / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
+
+
+def test_retired_cli_marked_legacy_codex_copy_is_preserved(tmp_path: Path) -> None:
+    target = tmp_path / ".agents" / "skills" / "ciao-cli"
+    target.mkdir(parents=True)
+    (target / sync_skills.CODEX_WRAPPER_MARKER).touch()
+    (target / sync_skills.STOCK_SKILL_MARKER).touch()
+    (target / "SKILL.md").write_text("legacy")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert (target / "SKILL.md").read_text() == "legacy"
+    assert (target / sync_skills.STOCK_SKILL_MARKER).exists()
+
+
+def test_retired_cli_nonregular_destination_is_preserved(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    os.mkfifo(target)
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert stat.S_ISFIFO(target.lstat().st_mode)
+
+
+def test_retired_cli_shared_sync_preserves_existing_and_broken_entries(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    source = shared / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("shared")
+    root = tmp_path / "workspace"
+    target = root / ".claude" / "skills" / "ciao-cli"
+    target.mkdir(parents=True)
+    (target / sync_skills.STOCK_SKILL_MARKER).touch()
+    (target / "SKILL.md").write_text("legacy")
+    sync_skills.mirror_shared_skill_sources(root, shared)
+    assert (target / "SKILL.md").read_text() == "legacy"
+
+    other = tmp_path / "other"
+    broken = other / ".claude" / "skills" / "ciao-cli"
+    broken.parent.mkdir(parents=True)
+    broken.symlink_to("../../shared/ciao-cli")
+    sync_skills.mirror_shared_skill_sources(other, shared)
+    assert broken.is_symlink()
+    assert broken.readlink() == Path("../../shared/ciao-cli")
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_race_preserves_new_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    target = root / ".claude" / "skills" / "ciao-cli"
+    ensure = sync_skills._ensure_symlink
+    link = sync_skills.link_dir
+    injected = False
+
+    def inject() -> None:
+        nonlocal injected
+        if not injected:
+            injected = True
+            target.mkdir(parents=True)
+            (target / "user-data").write_text("keep")
+
+    def racing_ensure(source: Path, dest: Path, *, relative_to: Path | None = None) -> bool:
+        inject()
+        return ensure(source, dest, relative_to=relative_to)
+
+    def racing_link(source: Path, dest: Path, *, relative_to: Path | None = None) -> None:
+        inject()
+        link(source, dest, relative_to=relative_to)
+
+    monkeypatch.setattr(sync_skills, "_ensure_symlink", racing_ensure)
+    monkeypatch.setattr(sync_skills, "link_dir", racing_link)
+    if shared:
+        linked, pruned = sync_skills.mirror_shared_skill_sources(root, source_root)
+    else:
+        linked, pruned = sync_skills._rebuild_custom_skill_links(root)
+
+    assert injected
+    assert (linked, pruned) == (0, 0)
+    assert not target.is_symlink()
+    assert (target / "user-data").read_text() == "keep"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_counts_only_new_link(tmp_path: Path, shared: bool) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    sync = (
+        lambda: sync_skills.mirror_shared_skill_sources(root, source_root)
+        if shared else sync_skills._rebuild_custom_skill_links(root)
+    )
+
+    assert sync() == (1, 0)
+    assert sync() == (0, 0)
+    assert (root / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_propagates_other_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(sync_skills, "link_dir", fail)
+    with pytest.raises(PermissionError, match="denied"):
+        if shared:
+            sync_skills.mirror_shared_skill_sources(root, source_root)
+        else:
+            sync_skills._rebuild_custom_skill_links(root)

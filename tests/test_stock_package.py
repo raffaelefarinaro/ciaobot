@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from ciao import agent_cli
+from ciao.mcp_server import OPERATIONS
 from ciao.skills_inventory import MAX_SKILL_BYTES
+from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
 
 
 EXPECTED_COMMANDS = {
@@ -38,7 +40,7 @@ def _over_budget(text: str) -> bool:
 def test_stock_skill_entries_fit_existing_context_budget() -> None:
     skills = resources.files("ciao.stock").joinpath("skills")
     entries = [p.joinpath("SKILL.md") for p in skills.iterdir() if p.is_dir() and p.joinpath("SKILL.md").is_file()]
-    assert any(p.parent.name == "ciao-cli" for p in entries)
+    assert any(p.parent.name == "ciao-capabilities" for p in entries)
     for entry in entries:
         text = entry.read_text(encoding="utf-8")
         assert not _over_budget(text), f"{entry}: {len(text.encode('utf-8'))} bytes"
@@ -50,15 +52,18 @@ def test_stock_skill_budget_uses_utf8_bytes() -> None:
     assert _over_budget("é" * (MAX_SKILL_BYTES // 2 + 1))
 
 
-def test_cli_reference_links_resolve_to_packaged_files() -> None:
-    skill = resources.files("ciao.stock").joinpath("skills", "ciao-cli")
-    entry = skill.joinpath("SKILL.md").read_text(encoding="utf-8")
+def test_operator_help_is_packaged_outside_the_managed_skills() -> None:
+    stock = resources.files("ciao.stock")
+    assert not stock.joinpath("skills", "ciao-cli").exists()
+    help_dir = stock.joinpath("operator_help")
+    entry = help_dir.joinpath("index.md").read_text(encoding="utf-8")
+    assert entry.startswith("# ciao CLI\n")
     for path in ("reference.md", "references/memory-and-review.md", "references/workspace-operations.md",
                  "references/tasks.md", "references/automation-and-status.md"):
         assert f"]({path})" in entry
-        assert skill.joinpath(*path.split("/")).read_text(encoding="utf-8").strip()
+        assert help_dir.joinpath(*path.split("/")).read_text(encoding="utf-8").strip()
     pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "skills/**/*" in pyproject["tool"]["setuptools"]["package-data"]["ciao.stock"]
+    assert "operator_help/**/*.md" in pyproject["tool"]["setuptools"]["package-data"]["ciao.stock"]
 
 
 def test_cli_help_topics_remain_available_to_operators() -> None:
@@ -267,11 +272,6 @@ def test_pyproject_packages_stock_data() -> None:
     assert "schedules.json" in package_data["ciao.stock"]
 
 
-# Files that legitimately name control-plane operations (telemetry names).
-_OPERATION_NAME_EXEMPT = {
-    "skills/ciao-cli/SKILL.md",
-    "skills/ciao-cli/commands.json",
-}
 _CARE_REFERENCES = "skills/ciao-capabilities/references/memory-operations/references/"
 _MCP_CARE_REFERENCE_TOOLS = {
     "step-preamble.md": ("memory_update",),
@@ -286,11 +286,6 @@ _AGENT_CLI_NOUNS = "memory|vault|note|file|chat|project|schedule|workspace|conte
 _CLI_MENTION = re.compile(rf"\bciao ({_AGENT_CLI_NOUNS}) ([a-z][a-z-]*)")
 
 
-def _cli_commands() -> dict[str, str]:
-    path = Path(resources.files("ciao.stock")) / "skills" / "ciao-cli" / "commands.json"
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def _stock_instruction_files() -> list[tuple[str, str]]:
     stock = Path(resources.files("ciao.stock"))
     found = []
@@ -298,14 +293,14 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
         if not path.is_file() or path.suffix not in {".md", ".json"}:
             continue
         relative = path.relative_to(stock).as_posix()
-        if relative in _OPERATION_NAME_EXEMPT:
+        if relative.startswith("operator_help/"):
             continue
         found.append((relative, path.read_text(encoding="utf-8")))
     return found
 
 
 def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
-    operations = {op for op in _cli_commands().values() if "_" in op}
+    operations = {op.name for op in OPERATIONS if "_" in op.name}
     assert "vault_search" in operations
     managed_guidance = {
         "commands/interrogation.md": {"vault_search"},
@@ -411,18 +406,17 @@ def test_active_stock_guidance_has_no_literal_managed_cli_actions() -> None:
         r"workspace list|context (?:get|logs))"
     )
     for relative, text in _stock_instruction_files():
-        if relative == "schedules.json" or relative.startswith("skills/ciao-cli/") or Path(relative).name in retired:
+        if relative == "schedules.json" or Path(relative).name in retired:
             continue
         assert not pattern.search(text), relative
 
 
 def test_stock_instructions_only_mention_real_cli_commands() -> None:
-    commands = set(_cli_commands())
+    commands = {leaf[:2] for leaf in cli_parser_leaves()}
     for relative, text in _stock_instruction_files():
         for noun, verb in _CLI_MENTION.findall(text):
-            head = f"{noun} {verb}"
-            assert any(c == head or c.startswith(f"{head} ") for c in commands), (
-                f"{relative} mentions `ciao {head}`, which is not in ciao-cli/commands.json"
+            assert (noun, verb) in commands, (
+                f"{relative} mentions `ciao {noun} {verb}`, which the CLI parser doesn't accept"
             )
 
 

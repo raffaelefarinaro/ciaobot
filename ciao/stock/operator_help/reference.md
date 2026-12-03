@@ -1,6 +1,6 @@
 # ciao CLI reference
 
-Worked examples and the error catalogue for the `ciao-cli` skill. `SKILL.md` is the shared entry and topic index; command syntax and guards live in its linked references. `ciao help <topic>` prints the shared entry plus one bounded topic reference, `ciao help examples` prints this file's worked examples, errors and background commands, and bare `ciao help` assembles the entire reference.
+Worked examples and error codes for operators and local scripts. [The topic index](index.md) is the shared entry; command syntax and guards live in its linked references. `ciao help <topic>` prints the shared entry plus one bounded topic reference, `ciao help examples` prints this file's worked examples, errors and background commands, and bare `ciao help` assembles the entire reference.
 
 ## Worked examples
 

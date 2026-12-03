@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import re
 from pathlib import Path
 
 import ciao
 import pytest
 from ciao import agent_cli
+from ciao.mcp_server import OPERATIONS_BY_NAME
 
 STOCK = Path(ciao.__file__).parent / "stock"
 CAPABILITIES = STOCK / "skills" / "ciao-capabilities"
@@ -277,13 +277,14 @@ def test_the_offer_reaches_the_calling_chat_only(tmp_path: Path) -> None:
     assert "chat_id" not in arguments["params"]
 
 
-def test_the_offer_is_a_documented_cli_command() -> None:
-    """The command is in the CLI's own command table."""
-    commands = json.loads(
-        (STOCK / "skills" / "ciao-cli" / "commands.json").read_text(encoding="utf-8")
-    )
-    assert commands.get("chat needs-action") == "chat_needs_action"
-    assert "chat terminal-offer" not in commands
+def test_the_offer_is_registered_as_a_nonexecuting_cli_operation() -> None:
+    operation = OPERATIONS_BY_NAME["chat_needs_action"]
+    assert operation.cli_exposed
+    assert operation.annotations.readOnlyHint is True
+    assert "chat_terminal_offer" not in OPERATIONS_BY_NAME
+    with pytest.raises(SystemExit) as excinfo:
+        agent_cli.build_parser().parse_args(["chat", "terminal-offer"])
+    assert excinfo.value.code == 2
 
 
 def test_capability_skill_points_at_the_guidance() -> None:

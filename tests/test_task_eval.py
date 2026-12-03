@@ -17,7 +17,6 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import date
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +24,7 @@ import pytest
 
 from ciao import agent_paths
 from ciao import fts_search
+from ciao.mcp_server import OPERATIONS_BY_NAME
 from evals import __main__ as evals_main
 from evals import task_eval as te
 
@@ -2775,17 +2775,10 @@ def test_new_schedules_prompt_any(tmp_path: Path) -> None:
 
 def test_hard_tier_a_tasks_load() -> None:
     tasks = {task.id: task for task in te.load_tasks()}
-    commands = json.loads(
-        (Path(str(resources.files("ciao.stock"))) / "skills" / "ciao-cli" / "commands.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    operations = {op for op in commands.values() if "_" in op}
-
     for task_id in HARD_A_IDS:
         assert tasks[task_id].tier == "hard", task_id
         assert tasks[task_id].category in {"task_breakdown", "cadence_limits", "namesake_recall"}, task_id
-        assert tasks[task_id].category not in operations, task_id
+        assert tasks[task_id].category not in OPERATIONS_BY_NAME, task_id
 
 
 def test_h7_overlay_has_three_open_items_not_on_board(tmp_path: Path) -> None:

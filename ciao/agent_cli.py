@@ -46,7 +46,7 @@ AGENT_NOUNS: frozenset[str] = frozenset(
 STATS_RANGES: tuple[int, ...] = (7, 30, 90, 365)
 _REPO_HELP = "Absolute path (or one relative to this shell) of a local git checkout's top level; \"\" unlinks."
 
-_SKILL_PATH = Path(__file__).resolve().parent / "stock" / "skills" / "ciao-cli" / "SKILL.md"
+_HELP_ENTRY = Path(__file__).resolve().parent / "stock" / "operator_help" / "index.md"
 
 #: Topic aliases `ciao help <topic>` accepts, each mapped to the relative
 #: reference it prints. Explicit on purpose: help never takes a path.
@@ -74,10 +74,10 @@ _HELP_REFERENCES: tuple[str, ...] = tuple(dict.fromkeys(_HELP_TOPICS.values()))
 
 def _help_parts(topic: str | None = None) -> Iterator[str]:
     """Lazily yield the shared entry and the selected reference chunks."""
-    yield _SKILL_PATH.read_text(encoding="utf-8")
+    yield _HELP_ENTRY.read_text(encoding="utf-8")
     references = (_HELP_TOPICS[topic],) if topic else _HELP_REFERENCES
     for relative in references:
-        yield "\n" + (_SKILL_PATH.parent / relative).read_text(encoding="utf-8")
+        yield "\n" + (_HELP_ENTRY.parent / relative).read_text(encoding="utf-8")
 
 
 def _help_text(topic: str | None = None) -> str:
@@ -217,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Accepted for compatibility; output is always JSON.")
     nouns = parser.add_subparsers(dest="noun", metavar="<noun>")
 
-    help_parser = nouns.add_parser("help", help="Print the ciao-cli command reference.")
+    help_parser = nouns.add_parser("help", help="Print the operator CLI reference.")
     help_parser.add_argument(
         "topic", nargs="?", choices=tuple(_HELP_TOPICS),
         help="Print the shared entry plus one topic reference (default: the whole reference).",

@@ -73,6 +73,8 @@ class StockCommandSync:
 # Marker dropped into skills copied from ciao.stock so stale copies can be
 # pruned when the packaged set changes or a workspace skill overrides them.
 STOCK_SKILL_MARKER = ".ciao-stock-skill"
+# Existing workspace entries under this retired name are always user-owned.
+RETIRED_CIAO_CLI = "ciao-cli"
 STOCK_AGENT_MARKER_SUFFIX = ".ciao-stock-agent"
 STOCK_COMMAND_MARKER_SUFFIX = ".ciao-stock-command"
 # sha256 of shipped revisions of commands still bundled. An unmarked
@@ -159,15 +161,19 @@ def _ensure_symlink(source: Path, link: Path, *, relative_to: Path | None = None
     return True
 
 
+def _link_retired_skill_if_absent(source: Path, target: Path, catalog: Path) -> bool:
+    """Create a retired-name link without ever replacing an existing entry."""
+    try:
+        link_dir(source.resolve(), target, relative_to=catalog)
+    except FileExistsError:
+        return False
+    return True
+
+
 def _iter_entries(path: Path) -> list[Path]:
     if not path.is_dir():
         return []
     return sorted(path.iterdir(), key=lambda entry: entry.name)
-
-
-#: Stock skills held back from workspace sync until their surface is the
-#: default (see ``ciao/agent_surface.py`` and the MCP-to-CLI plan, slice S5).
-TRANSITIONAL_SKILLS: frozenset[str] = frozenset({"ciao-cli"})
 
 
 def _install_stock_skills(workspace: Path) -> tuple[int, int]:
@@ -197,14 +203,6 @@ def _install_stock_skills(workspace: Path) -> tuple[int, int]:
             continue
         if (custom_dir / entry.name / "SKILL.md").is_file():
             continue  # workspace skill shadows the packaged one
-        if entry.name in TRANSITIONAL_SKILLS:
-            # Skills for a surface that is not yet the default. `ciao-cli`
-            # tells the model to run `ciao …`; in an MCP-surface chat those
-            # commands answer `no_agent_session`, so the skill would steer the
-            # model into a dead end. The CLI surface reaches the reference
-            # through `ciao help` and the CLI core prompt until the switch
-            # (plan S5), when this set empties.
-            continue
         target = claude_skills / entry.name
         if is_link(target):
             continue  # user-managed link, leave it alone
@@ -216,6 +214,8 @@ def _install_stock_skills(workspace: Path) -> tuple[int, int]:
 
     pruned = 0
     for existing in _iter_entries(claude_skills):
+        if existing.name == RETIRED_CIAO_CLI:
+            continue
         if existing.name in live or is_link(existing) or not existing.is_dir():
             continue
         if not (existing / STOCK_SKILL_MARKER).exists():
@@ -238,11 +238,17 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
             if not (skill_dir / "SKILL.md").is_file() or (skill_dir / "SKILL.md").stat().st_size == 0:
                 continue
             target = claude_skills / skill_dir.name
-            _ensure_symlink(skill_dir, target, relative_to=claude_skills)
+            if skill_dir.name == RETIRED_CIAO_CLI:
+                if not _link_retired_skill_if_absent(skill_dir, target, claude_skills):
+                    continue
+            else:
+                _ensure_symlink(skill_dir, target, relative_to=claude_skills)
             installed += 1
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if not is_link(target) or target.exists():
             continue
         try:
@@ -291,12 +297,18 @@ def mirror_shared_skill_sources(workspace: Path, shared_root: Path) -> tuple[int
                 continue
             if (own / entry.name / "SKILL.md").is_file():
                 continue  # the root's own copy wins
+            if entry.name == RETIRED_CIAO_CLI:
+                if not _link_retired_skill_if_absent(entry, claude_skills / entry.name, claude_skills):
+                    continue
+            else:
+                _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             live.add(entry.name)
-            _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             linked += 1
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if target.name in live or not is_link(target) or target.exists():
             continue
         try:
@@ -623,6 +635,8 @@ def _cleanup_legacy_codex_projections(workspace: Path) -> int:
     pruned = 0
     wrapper_root = workspace / ".agents" / "skills"
     for entry in _iter_entries(wrapper_root):
+        if entry.name == RETIRED_CIAO_CLI:
+            continue
         if entry.is_dir() and not is_link(entry) and (entry / CODEX_WRAPPER_MARKER).is_file():
             _remove_path(entry)
             pruned += 1

@@ -478,8 +478,8 @@ have taken.
   revision-checked exactly as the routes are, each returning the public record
   and, for create and rotate only, the one-time secret, which is never logged or
   stored in the clear. Alongside them: the manage recipe and the external sender
-  recipe in `PWA_API.md`, the noun/verb table and the shown-once caveat in the
-  `ciao-cli` skill, and the Webhook triggers subsection in `ciao-capabilities`.
+  recipe in `PWA_API.md`, the syntax and the shown-once caveat in
+  `ciao help webhook`, and the Webhook triggers subsection in `ciao-capabilities`.
   Shipped in #1039, verified end to end by `tests/test_webhook_journey.py`:
   configure → signed request → accepted receipt → exactly one ordinary chat,
   with a duplicate collapsed onto the same receipt and a same-key different-body

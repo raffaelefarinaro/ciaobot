@@ -786,6 +786,11 @@ and discovery still apply. See the upgrade guide for manual removal.
 
 Packaged generic skills live in `ciao/stock/skills/` and are installed into every workspace's `.claude/skills/` by `ciao sync-skills` on startup. This includes Ciaobot-specific skills (`ciao-capabilities`, `workspace-authoring`, …); Ciaobot troubleshooting is a reference under `ciao-capabilities`. In a **workspace**, user-owned skills live in `skills/`, project agents in `subagents/`, and slash commands in `commands/`; `ciao sync-skills` mirrors them into the generated `.claude/` directories. A workspace skill with the same name as a packaged one overrides it. A workspace-owned `ciao-capabilities` override replaces the installed skill and its references. Durable-memory procedures are loaded separately from the engine-managed package, so the override does not need to copy them.
 
+The former stock `ciao-cli` skill is no longer packaged. Existing workspace
+`ciao-cli` entries, including marked legacy copies and links, are left untouched
+by sync; they may still be discovered by providers. If there is no existing
+entry, a workspace-owned skill of that name can still be linked normally.
+
 No subagents are packaged by default. Attended vault writes and proposal handling use the durable-memory guide under `ciao-capabilities`; the Workspace care schedule carries its own unattended rules and runs vault writes sequentially in its own chat. Reading tasks use the provider's own web-fetch. Startup sync prunes retired stock-managed `memory`, `researcher`, and `secretary` from generated Claude/OpenCode inventories; custom subagents and unmanaged agent files are left alone.
 
 ### One-shot model output
@@ -1321,7 +1326,7 @@ disconnected. `background_shell_wake.jsonl` and `background_subagent_wake.jsonl`
 
 `ScheduleManager.catch_up()` runs once at server startup on the host; It dispatches only the latest missed occurrence for each enabled schedule, leaves the prompt unchanged, and records the missed occurrence's local date so a later slot on the startup day can still fire normally. Cover changes to this behavior in `tests/test_schedules.py`. Packaged system routines are excluded when the startup falls inside the post-setup grace window (`ciao/setup_marker.py`, 24h from a first-time setup): a brand-new install is greeted by its onboarding chat, and the routines fire at their next regular tick instead of all replaying missed runs in parallel. Cover that in `tests/test_setup_catch_up_grace.py`.
 
-## Agent control plane (CLI-first since S6)
+## Agent control plane
 
 `ciao/control_plane.py` is the provider-neutral application boundary;
 `ciao/mcp_server.py` holds the shared operation table, the bearer-token
@@ -1331,13 +1336,13 @@ methods, not shell handlers. Every operation carries a stable envelope, enforces
 scoped workspace/project/chat access, and has focused domain tests.
 Self-affecting operations must defer until the caller chat drains.
 
-Since S6 the agent runs every operation as `ciao <noun> <verb>` in the managed
-provider's shell. `ProjectChatManager.build_agent_request` deliberately injects
-`CIAO_AGENT_TOKEN` (and `CIAO_AGENT_URL`) into that **foreground** shell — this
-is the point of the CLI surface (D-01), not a leak. Do not add the token to
-telemetry arguments.
+Managed chats discover Ciaobot operations through MCP. The retained CLI
+parser resolves its verbs to CLI-exposed `OPERATIONS` entries; its
+chat-scoped transport requires a CLI-audience grant. Do not add a grant to
+telemetry arguments. The Markdown under `ciao/stock/operator_help/` is only
+for the CLI's human-readable help.
 
-See `docs/AGENT_CLI.md` for the catalog and provider configuration.
+See `docs/AGENT_CLI.md` for the operation registry and provider configuration.
 
 ### Off-loop vault reads
 

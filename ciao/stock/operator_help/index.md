@@ -1,24 +1,6 @@
----
-name: ciao-cli
-description: "Exact syntax, flags, guards and error codes for the `ciao <noun> <verb>` commands that read or change Ciaobot's own state: chats, projects, the task board, schedules, webhook triggers, surfacing a file in the pinned panel, and filing into the review queues. Use when a chat needs the exact form of one of those commands. What to write to memory or the vault, and when, is the durable-memory guide's policy, not this one's."
----
-
 # ciao CLI
 
-Use `ciao` for Ciaobot's managed operations. Most use `<noun> <verb>` and return a JSON envelope; the top-level review-queue commands below have their own output conventions. This reference is available through `ciao help`, even when `ciao-cli` is not installed as a skill.
-
-## When to use / when not to
-
-Use it for:
-- Reading or changing Ciaobot's own state: chats, projects, the task board, schedules, webhook triggers, and the memory, vault and review-queue commands (write policy: system memory guide).
-- Surfacing a file you produced in the user's pinned preview panel.
-- Suggesting a terminal command the user can review and run themselves.
-
-Not for:
-- Editing ordinary workspace files — use the provider's native Read/Write/Edit/Glob, same as today.
-- Third-party MCP connectors (any integration) — those keep their own tool surface.
-- Git — use the shell's `git` directly; `ciao` has no source-control verbs.
-- Deciding what is worth remembering or where it belongs: follow the engine-packaged durable-memory guide path named in system instructions.
+This reference is for operators and existing local scripts. Run `ciao --help` for local administration, vault maintenance and proposal validation, or `ciao <noun> --help` for parser syntax. Commands that read or change chat-scoped state require an existing CLI-audience chat session; a terminal by itself does not grant one. Managed chats discover their available tools through Ciaobot MCP. For ordinary files, Git and third-party integrations, use their own tools. For memory and vault write policy, follow the engine-packaged durable-memory guide.
 
 ## Calling convention
 
@@ -34,7 +16,7 @@ Not for:
 
 ## Topics
 
-The command tables, guards and examples live in five references beside this file. `ciao help <topic>` prints this entry plus that topic's reference; bare `ciao help` prints all five, in this order.
+The syntax, guards and examples live in five references beside this file. `ciao help <topic>` prints this entry plus that topic's reference; bare `ciao help` prints all five, in this order.
 
 - `memory`, `vault`, `queues` — [memory-and-review.md](references/memory-and-review.md): memory, vault search, note review and review queues.
 - `note`, `file`, `chat`, `project` — [workspace-operations.md](references/workspace-operations.md): notes, files, chats and projects, with the MCP/tool reload procedure.
