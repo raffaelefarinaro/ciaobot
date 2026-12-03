@@ -9488,6 +9488,8 @@ class ProjectChatManager:
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
         chat_meta = self._chats.get(chat_id)
+        if _memory_pass_dispatch and (compact or chat_meta is None or chat_meta.archived):
+            raise ValueError("Only a queued memory pass may be dispatched")
         if chat_meta is not None and chat_meta.archived:
             raise ValueError("Cannot send messages to an archived chat")
         include_draft = chat_meta is not None and chat_meta.memory_draft is not None
@@ -9500,8 +9502,6 @@ class ProjectChatManager:
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
-        if chat_id in self._archive_send_generation:
-            self._archive_send_generation[chat_id] += 1
         if self._restart_draining:
             raise RestartDrainingError()
         if chat_meta is not None and self._retired_memory_session(chat_meta):
@@ -9512,8 +9512,6 @@ class ProjectChatManager:
             and chat_meta.retry_status == "pending"
             and chat_meta.retry_kind == _NETWORK_RETRY_KIND
         )
-        if _memory_pass_dispatch and (compact or chat_meta is None):
-            raise ValueError("Only a queued memory pass may be dispatched")
         stream = ChatStream(prompt_text=prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if (
@@ -9643,6 +9641,8 @@ class ProjectChatManager:
             raise
 
         # Nothing external owns the new stream until the single registry commit.
+        if chat_id in self._archive_send_generation:
+            self._archive_send_generation[chat_id] += 1
         if chat_meta is not None:
             chat_meta.archive_activity_generation += 1
         if chat_meta is not None and turn_index is not None:
