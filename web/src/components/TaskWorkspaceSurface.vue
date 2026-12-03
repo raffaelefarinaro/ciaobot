@@ -2892,25 +2892,32 @@ async function saveDetail(): Promise<boolean> {
 }
 
 const deleteReviewNotice = ref('')
+const cancelledDeleteReview = ref('')
 
 async function deleteTask(reviewRevision = '') {
   const task = detailTask.value
   if (!task || detailSaving.value) return
   const originalWorkspace = workspace.value
-  const revision = board.revisionOf(task.id)
-  if (!revision) return
-  if (reviewRevision && (reviewRevision !== revision || hasUnsavedEdits() || autosaving.value)) {
+  if (reviewRevision && (reviewRevision !== board.revisionOf(task.id) || hasUnsavedEdits() || autosaving.value)) {
     deleteReviewNotice.value = 'This task changed since deletion was requested. Review it before deleting.'
+    cancelledDeleteReview.value = ''
     return
   }
   deleteReviewNotice.value = ''
+  cancelledDeleteReview.value = ''
   cancelAutosave()
   const { confirmed, reason } = await askConfirmReason(
     `"${task.title}" will be deleted from this workspace. The record is a file in your vault and this unlinks it — there is no trash.`,
     { title: 'Delete task', confirmLabel: 'Delete', destructive: true },
   )
-  if (!confirmed || workspace.value !== originalWorkspace || detailId.value !== task.id) return
-  if (board.revisionOf(task.id) !== revision) {
+  if (workspace.value !== originalWorkspace || detailId.value !== task.id) return
+  if (!confirmed) {
+    cancelledDeleteReview.value = reviewRevision
+    return
+  }
+  const revision = board.revisionOf(task.id)
+  if (!revision) return
+  if (reviewRevision && revision !== reviewRevision) {
     deleteReviewNotice.value = 'This task changed while you were confirming. Review it before deleting.'
     return
   }
@@ -2936,14 +2943,16 @@ const deleteReview = computed(() => {
     ? { revision, workspace: reviewWorkspace }
     : undefined
 })
-let shownDeleteReview = ''
-watch(detailId, () => { deleteReviewNotice.value = '' })
+let shownDeleteReview: TaskDeleteReview | undefined
+watch([detailId, workspace], () => {
+  deleteReviewNotice.value = ''
+  cancelledDeleteReview.value = ''
+}, { flush: 'sync' })
 watch([deleteReview, detailTask, () => board.loadedWorkspace, () => board.loading], ([review, task]) => {
   const target = overlay.value ? props.taskId : routeTaskId.value
   if (!review || !task || task.id !== target || board.loading || board.loadedWorkspace !== workspace.value) return
-  const key = `${workspace.value}:${review.workspace}:${task.id}:${review.revision}`
-  if (key === shownDeleteReview) return
-  shownDeleteReview = key
+  if (review === shownDeleteReview || pendingConfirm.value || pendingPrompt.value) return
+  shownDeleteReview = review
   if (review.workspace !== workspace.value) {
     deleteReviewNotice.value = 'This deletion review belongs to another workspace. Switch to it and reopen the link.'
     return
@@ -3970,6 +3979,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
         </header>
 
         <p v-if="deleteReviewNotice" class="task-stale" role="status">{{ deleteReviewNotice }}</p>
+        <button
+          v-if="cancelledDeleteReview"
+          type="button"
+          class="btn-small"
+          @click="deleteTask(cancelledDeleteReview)"
+        >Review deletion again</button>
         <form class="task-form task-detail-form" novalidate data-rail-column @submit.prevent="flushDetail">
           <div class="task-detail-title">
             <label for="task-detail-name" class="sr-only">Title</label>

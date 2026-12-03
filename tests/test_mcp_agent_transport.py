@@ -1633,6 +1633,10 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             blocked = await personal.call_tool("task_delegate", {"task_id": task_id, "expected_revision": revision})
             assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
             deletion = {"task_id": task_id, "expected_revision": revision, "reason": "Test deletion"}
+            chat.user_turn_origin = {"0": "schedule"}
+            blocked = await personal.call_tool("task_delete", deletion)
+            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
+            chat.user_turn_origin = {}
             denied = await work.call_tool("task_delete", deletion)
             assert denied.structuredContent["error"]["code"] == "task_not_found"
             stale = await personal.call_tool("task_delete", {**deletion, "expected_revision": edit["expected_revision"]})

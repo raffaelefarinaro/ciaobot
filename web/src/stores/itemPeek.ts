@@ -41,9 +41,10 @@ export const useItemPeekStore = defineStore('itemPeek', () => {
     // A task that links to itself, or a second click on its own link, must not
     // reset the editor the user is typing in: the surface already shows it and
     // replacing the target would remount the form.
-    if (current && current.kind === kind && current.id === id && current.workspace === workspace
-        && current.deleteReview?.revision === deleteReview?.revision
-        && current.deleteReview?.workspace === deleteReview?.workspace) return
+    if (current && current.kind === kind && current.id === id && current.workspace === workspace) {
+      if (deleteReview) current.deleteReview = { ...deleteReview }
+      return
+    }
     const next = { kind, id, workspace, ...(deleteReview ? { deleteReview } : {}) }
     const sequence = ++opening
     if (current && closeGuard) {

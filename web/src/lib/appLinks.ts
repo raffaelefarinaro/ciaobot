@@ -131,8 +131,12 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
     const name = router.currentRoute.value.name
     if (taskId && name !== 'tasks' && name !== 'task-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
-      const review = deleteReview ? { revision: deleteReview[2]!, workspace: deleteReview[3]! } : undefined
-      useItemPeekStore().openTask(taskId, review)
+      const peek = useItemPeekStore()
+      if (deleteReview) {
+        peek.openTask(taskId, { revision: deleteReview[2]!, workspace: deleteReview[3]! })
+      } else {
+        peek.openTask(taskId)
+      }
       return
     }
     if (scheduleId && name !== 'schedules' && name !== 'schedule-detail') {

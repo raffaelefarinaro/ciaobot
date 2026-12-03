@@ -92,14 +92,21 @@ test.describe('a task link in a chat reply', () => {
   })
 
   async function openDeleteReview(page: Page, requestedRevision: string, reviewWorkspace: string) {
-    const revision = 'a'.repeat(64)
+    let revision = 'a'.repeat(64)
+    let removed = false
     const deletes: unknown[] = []
     const taskUrl = `/api/tasks/${TASK_ID}`
     await page.route(/\/api\/tasks(?:\/[0-9a-f]{32})?(?:\?|$)/, async route => {
       const request = route.request()
       if (request.method() === 'DELETE') {
-        deletes.push(request.postDataJSON())
-        await route.fulfill({ status: 409, json: { error: 'Revision changed' } })
+        const body = request.postDataJSON()
+        deletes.push(body)
+        if (body.expected_revision !== revision) {
+          await route.fulfill({ status: 409, json: { error: 'Revision changed' } })
+        } else {
+          removed = true
+          await route.fulfill({ json: {} })
+        }
         return
       }
       if (request.method() !== 'GET') return route.fallback()
@@ -107,7 +114,7 @@ test.describe('a task link in a chat reply', () => {
       const body = await response.json()
       const withRevision = (row: { id: string }) => row.id === TASK_ID ? { ...row, revision } : row
       await route.fulfill({ response, json: Array.isArray(body.tasks)
-        ? { ...body, tasks: body.tasks.map(withRevision) }
+        ? { ...body, tasks: body.tasks.filter((row: { id: string }) => !removed || row.id !== TASK_ID).map(withRevision) }
         : withRevision(body) })
     })
     await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
@@ -115,8 +122,10 @@ test.describe('a task link in a chat reply', () => {
     ] }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.locator(COMPOSER).fill('Keep this unsent')
-    await page.getByRole('link', { name: 'Review deletion' }).click()
-    return { deletes, taskUrl, confirm: page.getByRole('dialog').filter({ hasText: 'there is no trash' }) }
+    const link = page.getByRole('link', { name: 'Review deletion' })
+    await link.click()
+    return { deletes, taskUrl, confirm: page.getByRole('dialog').filter({ hasText: 'there is no trash' }),
+      changeRevision: () => { revision = 'b'.repeat(64) } }
   }
 
   test('a delete review link opens a signed confirmation without writing', async ({ page }) => {
@@ -129,6 +138,7 @@ test.describe('a task link in a chat reply', () => {
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
     const request = await deletion
     expect(request.postDataJSON()).toMatchObject({ expected_revision: revision })
+    await expect(page.locator(EDITOR)).toBeHidden()
     await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
     expect(deletes).toHaveLength(1)
   })
@@ -148,6 +158,34 @@ test.describe('a task link in a chat reply', () => {
     await page.locator(EDITOR).getByRole('button', { name: 'Close', exact: true }).click()
     await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
     expect(deletes).toEqual([])
+  })
+
+  test('the same review link can ask again after cancellation', async ({ page }) => {
+    const { deletes, confirm } = await openDeleteReview(page, 'a'.repeat(64), 'alpha')
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(confirm).toBeHidden()
+    await expect(page.locator(EDITOR)).toBeVisible()
+    const reopen = page.getByRole('button', { name: 'Review deletion again', exact: true })
+    await expect(reopen).toBeVisible()
+    await reopen.click()
+    await expect(confirm).toContainText(TITLE)
+    expect(deletes).toEqual([])
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
+  })
+
+  test('a task changed after review opened cannot be deleted with its old revision', async ({ page }) => {
+    const revision = 'a'.repeat(64)
+    const { deletes, taskUrl, confirm, changeRevision } = await openDeleteReview(page, revision, 'alpha')
+    await expect(confirm).toContainText(TITLE)
+    changeRevision()
+    const refused = page.waitForResponse(response => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname === taskUrl && response.status() === 409)
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+    await refused
+    expect(deletes).toEqual([{ workspace: 'alpha', expected_revision: revision }])
+    await expect(page.locator(EDITOR)).toBeVisible()
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
   })
 
   test('a deletion review from another workspace cannot open the confirmation', async ({ page }) => {
