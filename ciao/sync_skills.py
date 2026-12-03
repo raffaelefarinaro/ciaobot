@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -74,16 +73,8 @@ class StockCommandSync:
 # Marker dropped into skills copied from ciao.stock so stale copies can be
 # pruned when the packaged set changes or a workspace skill overrides them.
 STOCK_SKILL_MARKER = ".ciao-stock-skill"
-# Exact bytes shipped at 8ca49a3f9; ownership evidence, not a command catalog.
-RETIRED_CIAO_CLI_DIGESTS = {
-    "SKILL.md": "d72954ef1ce4266b7be41d7e929ddf658933d7fbca3eb4672ee17b054a953b44",
-    "commands.json": "da29351e63fbb2b83002d8c63e231dc02ed41067ab7b1729f60ca6b0011160de",
-    "reference.md": "1c2207cc722af87d5d3da0a3f770d40cd3225451d3a85a7fcb99c1314ac51f1d",
-    "references/automation-and-status.md": "9e002c43ee2bf11953d09c0271336a5f3cbb9ab7bf6409dea973357d49fb0943",
-    "references/memory-and-review.md": "df9280e4ff8e1f5decb6f749b67b6c8df5e1529178f81f9c01d46cbaa13f83c9",
-    "references/tasks.md": "68e5ac61516d1e585f02c501cd6bb98f5b0eff6672fba8edc4c2b0ce850c0598",
-    "references/workspace-operations.md": "e997bdc3282383ef9fffa761937f2a30d70d722b18040af9be87e9c13729d3c0",
-}
+# Existing workspace entries under this retired name are always user-owned.
+RETIRED_CIAO_CLI = "ciao-cli"
 STOCK_AGENT_MARKER_SUFFIX = ".ciao-stock-agent"
 STOCK_COMMAND_MARKER_SUFFIX = ".ciao-stock-command"
 # sha256 of shipped revisions of commands still bundled. An unmarked
@@ -176,40 +167,6 @@ def _iter_entries(path: Path) -> list[Path]:
     return sorted(path.iterdir(), key=lambda entry: entry.name)
 
 
-def _prune_retired_ciao_cli(target: Path) -> bool:
-    """Prune only a marked, exact historical mirror; leave uncertainty alone."""
-    files = {Path(name): digest for name, digest in RETIRED_CIAO_CLI_DIGESTS.items()}
-    dirs = {parent for path in files for parent in path.parents if parent != Path(".")}
-    marker = Path(STOCK_SKILL_MARKER)
-    try:
-        found = set(target.rglob("*"))
-        expected = {target / path for path in files.keys() | dirs | {marker}}
-        if found != expected:
-            return False
-        for directory in dirs:
-            path = target / directory
-            if is_link(path) or not stat.S_ISDIR(path.lstat().st_mode):
-                return False
-        for relative in files.keys() | {marker}:
-            path = target / relative
-            if is_link(path) or not stat.S_ISREG(path.lstat().st_mode):
-                return False
-            if relative == marker:
-                if path.stat().st_size != 0:
-                    return False
-            elif hashlib.sha256(path.read_bytes()).hexdigest() != files[relative]:
-                return False
-        for relative in files.keys() | {marker}:
-            (target / relative).unlink()
-        for directory in sorted(dirs, key=lambda path: len(path.parts), reverse=True):
-            (target / directory).rmdir()
-        target.rmdir()
-        return True
-    except OSError:
-        logger.warning("Could not safely retire stock skill %s", target, exc_info=True)
-        return False
-
-
 def _install_stock_skills(workspace: Path) -> tuple[int, int]:
     """Copy packaged ``ciao.stock/skills`` into ``.claude/skills``.
 
@@ -248,10 +205,9 @@ def _install_stock_skills(workspace: Path) -> tuple[int, int]:
 
     pruned = 0
     for existing in _iter_entries(claude_skills):
-        if existing.name in live or is_link(existing) or not existing.is_dir():
+        if existing.name == RETIRED_CIAO_CLI:
             continue
-        if existing.name == "ciao-cli":
-            pruned += int(_prune_retired_ciao_cli(existing))
+        if existing.name in live or is_link(existing) or not existing.is_dir():
             continue
         if not (existing / STOCK_SKILL_MARKER).exists():
             continue
@@ -273,10 +229,7 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
             if not (skill_dir / "SKILL.md").is_file() or (skill_dir / "SKILL.md").stat().st_size == 0:
                 continue
             target = claude_skills / skill_dir.name
-            if skill_dir.name == "ciao-cli" and is_link(target):
-                if not points_to(target, skill_dir.resolve()):
-                    continue
-            elif skill_dir.name == "ciao-cli":
+            if skill_dir.name == RETIRED_CIAO_CLI:
                 try:
                     target.lstat()
                 except FileNotFoundError:
@@ -290,6 +243,8 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if not is_link(target) or target.exists():
             continue
         try:
@@ -338,12 +293,23 @@ def mirror_shared_skill_sources(workspace: Path, shared_root: Path) -> tuple[int
                 continue
             if (own / entry.name / "SKILL.md").is_file():
                 continue  # the root's own copy wins
+            if entry.name == RETIRED_CIAO_CLI:
+                try:
+                    (claude_skills / entry.name).lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    continue
+                else:
+                    continue
             live.add(entry.name)
             _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             linked += 1
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if target.name in live or not is_link(target) or target.exists():
             continue
         try:
@@ -670,6 +636,8 @@ def _cleanup_legacy_codex_projections(workspace: Path) -> int:
     pruned = 0
     wrapper_root = workspace / ".agents" / "skills"
     for entry in _iter_entries(wrapper_root):
+        if entry.name == RETIRED_CIAO_CLI:
+            continue
         if entry.is_dir() and not is_link(entry) and (entry / CODEX_WRAPPER_MARKER).is_file():
             _remove_path(entry)
             pruned += 1
