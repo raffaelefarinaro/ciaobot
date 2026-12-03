@@ -521,13 +521,14 @@ class AcpSession:
                 self._text.feed(event)
                 self._journal_event(event)
             return
+        if self._managed and not self._late_open and not events and kind in _SETUP_QUIET_METADATA:
+            # The adapter can send usage or configuration metadata after its
+            # RPC reply. With no work event, it cannot start a native turn.
+            return
         if (
             self._in_setup_rpc and not self._late_open
-            and (
-                (not events and kind in _SETUP_QUIET_METADATA)
-                or (kind in _SETUP_METADATA
-                    and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events))
-            )
+            and kind in _SETUP_METADATA
+            and all(isinstance(event, (ModelChangedEvent, SessionTitleEvent)) for event in events)
         ):
             # Forward setup metadata even if the write guard later refuses
             # the prompt. This metadata alone is not native work.
