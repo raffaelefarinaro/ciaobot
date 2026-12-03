@@ -725,7 +725,7 @@ async def check_provider_startup(tracker: StartupTracker, phase: str, descriptor
     await run_provider_startup_check(
         tracker,
         phase,
-        partial(descriptor.status_probe, os.environ),
+        partial(descriptor.status_probe, os.environ, startup=True),
         installing=installing,
     )
 
