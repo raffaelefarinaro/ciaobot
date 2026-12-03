@@ -467,10 +467,11 @@ const isDraggingSidebar = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
-  if (isMobile.value) return {}
+  // The collapsed rail owns its width in ProjectSidebar's CSS.
+  if (isMobile.value || sidebarCollapsed.value) return {}
   return {
-    width: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
-    minWidth: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
+    width: `${sidebarWidth.value}px`,
+    minWidth: `${sidebarWidth.value}px`,
     transition: isDraggingSidebar.value ? 'none' : undefined
   }
 })
@@ -515,6 +516,8 @@ function stopSidebarDrag() {
 }
 
 function startSplitDrag(e: MouseEvent) {
+  const splitContainer = chatMainEl.value
+  if (!splitContainer) return
   e.preventDefault()
   isDraggingSplit.value = true
   dragStartX = e.clientX
@@ -522,15 +525,9 @@ function startSplitDrag(e: MouseEvent) {
   // The ratio is a share of the pane: the chat column takes that share and
   // the slot beside it takes the rest, whether a pinned file or the terminal
   // is in it.
-  const splitContainer = chatMainEl.value
-  if (splitContainer) {
-    const rect = splitContainer.getBoundingClientRect()
-    dragContainerWidth = rect.width
-    dragContainerLeft = rect.left
-  } else {
-    dragContainerWidth = window.innerWidth - (sidebarCollapsed.value ? 40 : sidebarWidth.value)
-    dragContainerLeft = sidebarCollapsed.value ? 40 : sidebarWidth.value
-  }
+  const rect = splitContainer.getBoundingClientRect()
+  dragContainerWidth = rect.width
+  dragContainerLeft = rect.left
   
   window.addEventListener('mousemove', handleSplitDrag)
   window.addEventListener('mouseup', stopSplitDrag)
