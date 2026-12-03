@@ -583,6 +583,8 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         elif item.name == "task_action":
                             assert 'action="complete"' in item.description
                             assert "Linked or delegated tasks require board approval." in item.description
+                        elif item.name == "task_delete":
+                            assert "does not delete the task" in item.description
                         elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
@@ -1628,9 +1630,16 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
-            for tool, extra in (("task_delegate", {}), ("task_delete", {"reason": "Test deletion"})):
-                blocked = await personal.call_tool(tool, {"task_id": task_id, "expected_revision": revision, **extra})
-                assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
+            blocked = await personal.call_tool("task_delegate", {"task_id": task_id, "expected_revision": revision})
+            assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
+            deletion = {"task_id": task_id, "expected_revision": revision, "reason": "Test deletion"}
+            denied = await work.call_tool("task_delete", deletion)
+            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            stale = await personal.call_tool("task_delete", {**deletion, "expected_revision": edit["expected_revision"]})
+            assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
+            review = await personal.call_tool("task_delete", deletion)
+            assert review.structuredContent["data"]["state"] == "review_required"
+            assert review.structuredContent["data"]["href"] == f"/tasks/{task_id}?reviewDelete={revision}&reviewWorkspace=personal"
             saved = await personal.call_tool("task_get", {"task_id": task_id})
             assert saved.structuredContent["data"]["status"] == "done"
 

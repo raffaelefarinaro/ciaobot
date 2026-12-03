@@ -70,7 +70,7 @@ import ModelSelector from './ModelSelector.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
 import { useFileViewerStore } from '../stores/fileViewer'
-import { useItemPeekStore } from '../stores/itemPeek'
+import { useItemPeekStore, type TaskDeleteReview } from '../stores/itemPeek'
 import { cleanReason } from '../lib/decisionReasons'
 import DecisionReason from './DecisionReason.vue'
 import { renderUserMarkdown } from '../lib/safeMarkdown'
@@ -116,6 +116,7 @@ import type { Task, TaskAttempt, TaskDetail, TaskStatus, TaskUpdate } from '../l
 const props = withDefaults(defineProps<{
   mode?: 'board' | 'overlay'
   taskId?: string
+  deleteReview?: TaskDeleteReview
 }>(), {
   mode: 'board',
   taskId: '',
@@ -2890,28 +2891,65 @@ async function saveDetail(): Promise<boolean> {
   return true
 }
 
-async function deleteTask() {
+const deleteReviewNotice = ref('')
+
+async function deleteTask(reviewRevision = '') {
   const task = detailTask.value
   if (!task || detailSaving.value) return
+  const originalWorkspace = workspace.value
+  const revision = board.revisionOf(task.id)
+  if (!revision) return
+  if (reviewRevision && (reviewRevision !== revision || hasUnsavedEdits() || autosaving.value)) {
+    deleteReviewNotice.value = 'This task changed since deletion was requested. Review it before deleting.'
+    return
+  }
+  deleteReviewNotice.value = ''
   cancelAutosave()
   const { confirmed, reason } = await askConfirmReason(
     `"${task.title}" will be deleted from this workspace. The record is a file in your vault and this unlinks it — there is no trash.`,
     { title: 'Delete task', confirmLabel: 'Delete', destructive: true },
   )
-  if (!confirmed) return
-  const revision = board.revisionOf(task.id)
-  if (!revision) return
+  if (!confirmed || workspace.value !== originalWorkspace || detailId.value !== task.id) return
+  if (board.revisionOf(task.id) !== revision) {
+    deleteReviewNotice.value = 'This task changed while you were confirming. Review it before deleting.'
+    return
+  }
   board.clearError()
   detailSaving.value = true
-  const removed = await board.remove(workspace.value, task.id, revision, reason)
+  const removed = await board.remove(originalWorkspace, task.id, revision, reason)
   detailSaving.value = false
   // Only the task that was deleted closes: the page may have moved on to
   // another while the delete was in flight.
-  if (removed && detailOpen.value && detailId.value === task.id) void closeDetail({ discard: true })
+  if (removed && workspace.value === originalWorkspace && detailOpen.value && detailId.value === task.id) {
+    void closeDetail({ discard: true })
+  }
   // A refused delete is a stale revision or a file already gone; re-read so the
   // row on screen matches the disk.
   else load()
 }
+
+const deleteReview = computed(() => {
+  if (overlay.value) return props.deleteReview
+  const revision = currentRoute?.query.reviewDelete
+  const reviewWorkspace = currentRoute?.query.reviewWorkspace
+  return typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision) && typeof reviewWorkspace === 'string'
+    ? { revision, workspace: reviewWorkspace }
+    : undefined
+})
+let shownDeleteReview = ''
+watch(detailId, () => { deleteReviewNotice.value = '' })
+watch([deleteReview, detailTask, () => board.loadedWorkspace, () => board.loading], ([review, task]) => {
+  const target = overlay.value ? props.taskId : routeTaskId.value
+  if (!review || !task || task.id !== target || board.loading || board.loadedWorkspace !== workspace.value) return
+  const key = `${workspace.value}:${review.workspace}:${task.id}:${review.revision}`
+  if (key === shownDeleteReview) return
+  shownDeleteReview = key
+  if (review.workspace !== workspace.value) {
+    deleteReviewNotice.value = 'This deletion review belongs to another workspace. Switch to it and reopen the link.'
+    return
+  }
+  void deleteTask(review.revision)
+}, { flush: 'post' })
 
 /** Re-read the description after a failed one, without closing the dialog. */
 function retryDescription() {
@@ -3887,12 +3925,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             type="button"
             class="btn-small task-delete fold-wide"
             :disabled="detailSaving"
-            @click="deleteTask"
+            @click="deleteTask()"
           >Delete</button>
           <ItemHeaderMenu label="More task actions" phone-only>
             <p class="item-header-menu-note" aria-hidden="true">{{ detailSaveLine }}</p>
             <DropdownMenuItem as-child :disabled="detailSaving">
-              <button type="button" class="danger" @click="deleteTask">Delete task…</button>
+              <button type="button" class="danger" @click="deleteTask()">Delete task…</button>
             </DropdownMenuItem>
           </ItemHeaderMenu>
         </template>
@@ -3926,11 +3964,12 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             type="button"
             class="btn-small task-delete"
             :disabled="detailSaving"
-            @click="deleteTask"
+            @click="deleteTask()"
           >Delete</button>
           <button type="button" class="btn-icon" aria-label="Close" @click="requestDetailClose()">×</button>
         </header>
 
+        <p v-if="deleteReviewNotice" class="task-stale" role="status">{{ deleteReviewNotice }}</p>
         <form class="task-form task-detail-form" novalidate data-rail-column @submit.prevent="flushDetail">
           <div class="task-detail-title">
             <label for="task-detail-name" class="sr-only">Title</label>

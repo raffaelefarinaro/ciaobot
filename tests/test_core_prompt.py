@@ -150,7 +150,8 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     assert "provider and model" in guidance
     assert "call task_update at the revision" in guidance
     assert "use task_action with `complete`" in guidance
-    assert "For deletion, delegation, or approving linked work" in guidance
+    assert "task_delete to prepare a review link" in guidance
+    assert "or approving linked work" in guidance
     assert "/tasks/{id}" not in unified_core()
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
 

@@ -5014,6 +5014,22 @@ class CiaoControlPlane:
             )
         )
 
+    def task_delete_review(
+        self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
+    ) -> dict[str, Any]:
+        """Return a signed-app confirmation link; do not write or delete."""
+        self._require_person_typed_turn(principal, "Task deletion review")
+        workspace = self._workspace(principal)
+        task = self.workspace_task_get(workspace, task_id)
+        if task["revision"] != expected_revision:
+            raise ControlPlaneError("task_revision_conflict", "Task changed. Read its current revision.", retryable=True)
+        return _ok({
+            "state": "review_required",
+            "task_id": task["id"],
+            "title": task["title"],
+            "href": f"/tasks/{task['id']}?reviewDelete={task['revision']}&reviewWorkspace={quote(workspace, safe='')}",
+        })
+
     def task_delete(
         self,
         principal: AgentPrincipal,

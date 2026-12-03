@@ -91,6 +91,72 @@ test.describe('a task link in a chat reply', () => {
     await isolate(page, `task-link-${testInfo.workerIndex}-${testInfo.testId}`)
   })
 
+  async function openDeleteReview(page: Page, requestedRevision: string, reviewWorkspace: string) {
+    const revision = 'a'.repeat(64)
+    const deletes: unknown[] = []
+    const taskUrl = `/api/tasks/${TASK_ID}`
+    await page.route(/\/api\/tasks(?:\/[0-9a-f]{32})?(?:\?|$)/, async route => {
+      const request = route.request()
+      if (request.method() === 'DELETE') {
+        deletes.push(request.postDataJSON())
+        await route.fulfill({ status: 409, json: { error: 'Revision changed' } })
+        return
+      }
+      if (request.method() !== 'GET') return route.fallback()
+      const response = await route.fetch()
+      const body = await response.json()
+      const withRevision = (row: { id: string }) => row.id === TASK_ID ? { ...row, revision } : row
+      await route.fulfill({ response, json: Array.isArray(body.tasks)
+        ? { ...body, tasks: body.tasks.map(withRevision) }
+        : withRevision(body) })
+    })
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+      { role: 'assistant', content: `[Review deletion](/tasks/${TASK_ID}?reviewDelete=${requestedRevision}&reviewWorkspace=${reviewWorkspace})`, turn_index: 0 },
+    ] }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.locator(COMPOSER).fill('Keep this unsent')
+    await page.getByRole('link', { name: 'Review deletion' }).click()
+    return { deletes, taskUrl, confirm: page.getByRole('dialog').filter({ hasText: 'there is no trash' }) }
+  }
+
+  test('a delete review link opens a signed confirmation without writing', async ({ page }) => {
+    const revision = 'a'.repeat(64)
+    const { deletes, taskUrl, confirm } = await openDeleteReview(page, revision, 'alpha')
+    await expect(confirm).toContainText(TITLE)
+    expect(deletes).toEqual([])
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    const deletion = page.waitForRequest(request => request.method() === 'DELETE' && new URL(request.url()).pathname === taskUrl)
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+    const request = await deletion
+    expect(request.postDataJSON()).toMatchObject({ expected_revision: revision })
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
+    expect(deletes).toHaveLength(1)
+  })
+
+  test('a stale deletion review cannot open the confirmation', async ({ page }) => {
+    const { deletes, confirm } = await openDeleteReview(page, 'b'.repeat(64), 'alpha')
+    await expect(page.getByText('This task changed since deletion was requested.', { exact: false })).toBeVisible()
+    await expect(confirm).toHaveCount(0)
+    expect(deletes).toEqual([])
+  })
+
+  test('cancelling a deletion review leaves the task and composer draft untouched', async ({ page }) => {
+    const { deletes, confirm } = await openDeleteReview(page, 'a'.repeat(64), 'alpha')
+    await expect(confirm).toContainText(TITLE)
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(confirm).toBeHidden()
+    await page.locator(EDITOR).getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep this unsent')
+    expect(deletes).toEqual([])
+  })
+
+  test('a deletion review from another workspace cannot open the confirmation', async ({ page }) => {
+    const { deletes, confirm } = await openDeleteReview(page, 'a'.repeat(64), 'beta')
+    await expect(page.getByText('This deletion review belongs to another workspace.', { exact: false })).toBeVisible()
+    await expect(confirm).toHaveCount(0)
+    expect(deletes).toEqual([])
+  })
+
   test('opens the full editor over the chat, keeps the address, and reopens what it saved', async ({ page, context }) => {
     const link = await openTaskLink(page)
 

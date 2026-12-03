@@ -1462,6 +1462,12 @@ async def _op_task_delete(service: CiaoMcpService, task_id: str,
     a scheduled or otherwise unattended turn is refused
     (`unattended_forbidden`) and must ask the user to run it.
     """
+    if _SURFACE_VAR.get() == "mcp":
+        return await service._invoke(
+            "task_delete",
+            lambda cp, p: cp.task_delete_review(p, task_id, expected_revision=expected_revision),
+            requires_input_execution=True,
+        )
     return await service._invoke(
         "task_delete",
         lambda cp, p: cp.task_delete(

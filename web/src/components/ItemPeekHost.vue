@@ -157,6 +157,7 @@ onBeforeUnmount(() => {
     ref="surface"
     mode="overlay"
     :task-id="targetId"
+    :delete-review="peek.target?.deleteReview"
     @close="onClosed"
   />
   <Teleport :to="portalTarget">
