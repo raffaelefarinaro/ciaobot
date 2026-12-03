@@ -77,9 +77,22 @@ describe('ConfirmDialog', () => {
     await settle()
 
     expect(find<HTMLElement>('.confirm-action--danger')).not.toBeNull()
+    expect(document.activeElement).toBe(find('.confirm-action--cancel'))
     expect(document.querySelector('.confirm-action--primary')).toBeNull()
 
     await find<HTMLButtonElement>('.confirm-action--danger').click()
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it('focuses the confirmation when explicitly requested for archiving', async () => {
+    const answer = openDialog('Archive this chat?', {
+      title: 'Archive chat',
+      confirmLabel: 'Archive',
+      initialFocus: 'confirm',
+    })
+    await settle()
+    expect(document.activeElement).toBe(find('.confirm-action--primary'))
+    find<HTMLButtonElement>('.confirm-action--primary').click()
     await expect(answer).resolves.toBe(true)
   })
 

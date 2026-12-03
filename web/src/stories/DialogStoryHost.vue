@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   title: string
   confirmLabel: string
   destructive?: boolean
+  initialFocus?: 'cancel' | 'confirm'
   withReason?: boolean
   value?: string
   narrow?: boolean
@@ -36,7 +37,7 @@ async function open() {
   const answer = props.kind === 'prompt'
     ? await askPrompt(props.message, { ...options, value: props.value, placeholder: 'Project name' })
     : await (props.withReason ? askConfirmReason : askConfirm)(props.message, {
-      ...options, destructive: props.destructive,
+      ...options, destructive: props.destructive, initialFocus: props.initialFocus,
     })
   if (!mounted.value) return
   result.value = JSON.stringify(answer)
