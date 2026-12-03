@@ -90,7 +90,7 @@ def _question(row: QueueQuestion, current_bindings: set[str]) -> dict:
 
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str, questions_after: str | None,
-    change: _Change | None,
+    question_id: str | None, change: _Change | None,
     allowed: Callable[[], bool], on_host: bool,
 ) -> dict | JSONResponse:
     with registered_queue(config, workspace) as store:
@@ -135,10 +135,14 @@ def _queue_request(
                 "undo_supported": False,
             }
         else:
-            if after and questions_after is not None:
-                raise ValueError("Review and question cursors must be requested separately.")
-            rows, next_after = store.review_page(after) if questions_after is None else ([], None)
-            questions, next_questions_after = store.question_page(questions_after or "") if not after else ([], None)
+            if question_id is None:
+                if after and questions_after is not None:
+                    raise ValueError("Review and question cursors must be requested separately.")
+                rows, next_after = store.review_page(after) if questions_after is None else ([], None)
+                questions, next_questions_after = store.question_page(questions_after or "") if not after else ([], None)
+            else:
+                rows, next_after = [], None
+                questions, next_questions_after = [store.read_question(question_id)], None
             bindings = store.current_question_bindings(questions)
             return {
                 "workspace": workspace.name, "next_after": next_after,
@@ -169,8 +173,11 @@ def _queue_request(
 
 async def managed_memory_queue(request: Request) -> JSONResponse:
     config = request.app.state.config
+    question_id = request.query_params.get("question_id") if request.method in {"GET", "HEAD"} else None
     workspace = config.workspace(request.query_params.get("workspace", ""))
     if workspace is None:
+        if question_id is not None:
+            return _not_found()
         return JSONResponse({"error": "A registered workspace is required."}, status_code=400, headers=_HEADERS)
     change: _Change | None = None
     cancelled = Event()
@@ -207,13 +214,13 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 change = _Decision.model_validate(body)
         payload = await asyncio.to_thread(
             _queue_request, config, workspace, request.query_params.get("after", ""),
-            request.query_params.get("questions_after"), change, allowed, on_host,
+            request.query_params.get("questions_after"), question_id, change, allowed, on_host,
         )
     except asyncio.CancelledError:
         cancelled.set()
         raise
     except FileNotFoundError:
-        return JSONResponse({"error": "Queue item not found."}, status_code=404, headers=_HEADERS)
+        return _not_found()
     except NoteApplicationConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_HEADERS)
     except (ReviewConflict, WorkspaceRegistryConflict):
@@ -228,3 +235,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
             )
         return JSONResponse({"error": "The Queue is unavailable."}, status_code=503, headers=_HEADERS)
     return payload if isinstance(payload, JSONResponse) else JSONResponse(payload, headers=_HEADERS)
+
+
+def _not_found() -> JSONResponse:
+    return JSONResponse({"error": "Queue item not found."}, status_code=404, headers=_HEADERS)

@@ -1422,6 +1422,11 @@ Managed Queue question rows are `{id,revision,question,choices:[{id,label}],sour
 Sources use vault-relative paths; `item_id` is an Unsure exact-line ID or null.
 Bound rows also have `binding_current`, true only while the exact unticked line
 exists. There is one question per bound line ID in a workspace lifetime.
+`GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
+question regardless of its page or either cursor. It returns the same page
+shape with just that question, empty `captures` and `proposals`, and both
+cursors null. An unknown question or workspace returns `404`; malformed IDs
+return `400`.
 `POST /api/memory/managed-queue` with `{action:"answer_question",question_id,revision,choice,comment}`
 records one answer and returns the updated row. Use a listed choice ID or supply a
 nonempty comment (up to 2,000 characters); a comment-only answer has `choice:""`.

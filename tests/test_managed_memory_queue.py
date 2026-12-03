@@ -78,6 +78,7 @@ def test_managed_queue_question_records_one_workspace_scoped_answer(tmp_path: Pa
     assert response.headers["Cache-Control"] == "no-store"
     answered = {**expected, "revision": 2, "status": "answered", "answer": {"choice": "keep", "comment": "For now."}}
     assert response.json() == answered
+    assert client.get(f"{path}&question_id={question.id}").json()["questions"] == [answered]
     assert client.post(path, json=payload).json() == answered
     conflict = client.post(path, json={**payload, "choice": "remove"})
     assert conflict.status_code == 409 and conflict.json()["question"] == answered
@@ -96,6 +97,7 @@ def test_managed_queue_question_records_one_workspace_scoped_answer(tmp_path: Pa
     assert stale.json()["code"] == "unsure_line_changed"
     old_row = next(row for row in client.get(path).json()["questions"] if row["id"] == old_question.id)
     assert old_row["binding_current"] is False and old_row["status"] == "open" and old_row["answer"] is None
+    assert client.get(f"{path}&question_id={old_question.id}").json()["questions"] == [old_row]
 
 
 def test_queue_question_retry_recovers_answer_after_lost_write_confirmation(
@@ -160,6 +162,22 @@ def test_question_validation_and_pagination_keep_workspace_capture_review_intact
     more = client.get(f"{path}&questions_after={initial['next_questions_after']}").json()
     assert [row["id"] for row in more["questions"]] == question_ids[25:]
     assert more["captures"] == []
+
+    endpoint = "/api/memory/managed-queue"
+    question_id = question_ids[-1]
+    lookup = client.get(endpoint, params={"workspace": "work", "question_id": question_id,
+                                          "after": source.capture_id, "questions_after": question_id})
+    assert lookup.status_code == 200 and lookup.headers["Cache-Control"] == "no-store"
+    assert lookup.json() == {
+        "workspace": "work", "next_after": None, "next_questions_after": None,
+        "note_creation_on_host": initial["note_creation_on_host"], "questions": more["questions"],
+        "captures": [], "proposals": [],
+    }
+    assert client.get(endpoint, params={"workspace": "personal", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "missing", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "", "question_id": question_id}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "work", "question_id": "q-" + "0" * 32}).status_code == 404
+    assert client.get(endpoint, params={"workspace": "work", "question_id": "../invalid"}).status_code == 400
 
 
 def _linked_care_world(tmp_path: Path) -> tuple[CiaoConfig, ProjectChatManager, WorkspaceConfig, Path]:
