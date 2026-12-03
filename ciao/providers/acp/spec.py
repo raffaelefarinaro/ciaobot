@@ -66,5 +66,7 @@ class AgentSpec:
     slash_capsule_as_block: bool = False
     quiet_period_s: float = 5.0  # late-turn close after this much silence
     initialize_timeout_s: float = 30.0
+    # Optional budget for native session open/load with a managed MCP attachment.
+    managed_session_timeout_s: float | None = None
     # None: any version starts. Otherwise the start is refused before a session opens.
     version_gate: VersionGate | None = None

@@ -253,6 +253,10 @@ OPENCODE = AgentSpec(
     },
     model_config_id="model",
     thought_config_id="effort",
+    # The native service can initialize and discover its own MCP servers
+    # before it answers session/new or session/load. Its startup and catalog
+    # defaults are 30 seconds each; leave room for project initialization too.
+    managed_session_timeout_s=90.0,
     # The floor is the one in ciao.opencode_cli (shared with the Settings status row).
     version_gate=VersionGate(
         supported=opencode_start_supported,

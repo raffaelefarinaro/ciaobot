@@ -401,7 +401,8 @@ class AcpProvider(BaseProvider):
             else:
                 # Enter session setup on this task. A spawned waiter would
                 # leave a gap before setup detaches the checked old session.
-                async with asyncio.timeout(_MANAGED_MCP_SESSION_TIMEOUT_S):
+                timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
+                async with asyncio.timeout(timeout):
                     session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
             if attachment is not None:
                 phase = "discovery"
