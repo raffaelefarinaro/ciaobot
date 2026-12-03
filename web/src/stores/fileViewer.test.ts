@@ -434,7 +434,7 @@ describe('shared-pin surface', () => {
     expect(store.sharedPinChatId).toBe('')
   })
 
-  test('local dismissal of the shared preview issues one unpin', async () => {
+  test('local dismissal preserves the shared pin and allows reopening', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('content')))
     const projectStore = seedChat('chat-1')
     projectStore.applyChatPinState('chat-1', { path: 'notes/a.txt', dismissed_paths: [], revision: 1 }, { source: 'event' })
@@ -443,11 +443,13 @@ describe('shared-pin surface', () => {
     await store.openSharedPin('notes/a.txt', 'chat-1')
     const unpin = vi.spyOn(projectStore, 'unpinFile').mockResolvedValue(undefined)
 
-    await store.dismissSharedPin()
+    await store.close()
 
-    expect(unpin).toHaveBeenCalledTimes(1)
-    expect(unpin).toHaveBeenCalledWith('chat-1')
+    expect(unpin).not.toHaveBeenCalled()
     expect(store.isOpen).toBe(false)
+    expect(projectStore.pinnedFileFor('chat-1')).toBe('notes/a.txt')
+    await store.openSharedPin('notes/a.txt', 'chat-1')
+    expect(store.isOpen).toBe(true)
   })
 
   test('event-driven close issues no unpin', async () => {

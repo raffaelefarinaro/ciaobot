@@ -85,3 +85,27 @@ test('an HTML artifact pin opens in the artifact frame from the phone chip', asy
   await expect(frame).toBeVisible()
   await expect(page.frameLocator('.fv-modal .hav-frame').locator('h1')).toHaveText('Pinned artifact')
 })
+
+test('closing a pinned preview keeps the chat draft and pin for reopening', async ({ page }, testInfo) => {
+  const pin = '/synthetic/beta/pinned-report.md'
+  await isolate(page, `phone-pin-close-${testInfo.workerIndex}`)
+  await pinTo(page, pin)
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && request.url().includes('/pin')) writes.push(request.url())
+  })
+  await boot(page, `/chat/${CHAT}`, COMPOSER)
+  const composer = page.locator(COMPOSER)
+  await composer.fill('Unsent chat draft')
+  const chip = page.locator('.narrow-pin-btn')
+  await chip.tap()
+  const viewer = page.locator('.fv-modal')
+  await expect(viewer).toBeVisible()
+  await viewer.getByRole('button', { name: 'Close', exact: true }).tap()
+  await expect(viewer).toBeHidden()
+  await expect(composer).toHaveValue('Unsent chat draft')
+  await expect(chip).toBeVisible()
+  expect(writes).toEqual([])
+  await chip.tap()
+  await expect(viewer.locator('.fv-md h1')).toHaveText('Pinned report')
+})

@@ -540,22 +540,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     return true
   }
 
-  /**
-   * Close the viewer. When this open was the chat's shared-pin surface, closing
-   * it is a request to unpin that file through the server (one PATCH); an
-   * ordinary manual open just dismisses locally. Respects the dirty-edit guard
-   * before touching server state, and never double-pins or repins.
-   */
-  async function dismissSharedPin(): Promise<void> {
-    const cid = sharedPinChatId.value
-    if (!cid) {
-      await close()
-      return
-    }
-    if (!(await close())) return
-    await projectStore.unpinFile(cid)
-  }
-
   // ── Edit mode ──────────────────────────────────────────────────────────
 
   function startEditing(): void {
@@ -654,7 +638,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     loadSource,
     setHtmlView,
     close,
-    dismissSharedPin,
     loadMarkdownPaths,
     startEditing,
     cancelEditing,

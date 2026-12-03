@@ -361,7 +361,7 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     trigger.focus()
 
     const store = openViewer()
-    const close = vi.spyOn(store, 'dismissSharedPin')
+    const close = vi.spyOn(store, 'close')
     await settle()
     press(wrapper!.get<HTMLElement>('.fv-modal').element, 'Escape')
     await flushPromises()
@@ -373,6 +373,20 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     trigger.remove()
   })
 
+  it('closes a shared pin preview without removing the pin', async () => {
+    const projects = useProjectStore()
+    const unpin = vi.spyOn(projects, 'unpinFile').mockResolvedValue()
+    const store = openViewer()
+    store.sharedPinChatId = 'chat-1'
+    await settle()
+
+    await wrapper!.get('button[aria-label="Close"]').trigger('click')
+    await flushPromises()
+
+    expect(store.isOpen).toBe(false)
+    expect(unpin).not.toHaveBeenCalled()
+  })
+
   it('closes from an outside pointer and returns focus to the opener', async () => {
     const trigger = document.createElement('button')
     trigger.type = 'button'
@@ -380,7 +394,7 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     trigger.focus()
 
     const store = openViewer()
-    const close = vi.spyOn(store, 'dismissSharedPin')
+    const close = vi.spyOn(store, 'close')
     await settle()
     wrapper!.get<HTMLElement>('.fv-backdrop').element.dispatchEvent(new MouseEvent('pointerdown', {
       bubbles: true,
@@ -405,7 +419,7 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     document.body.appendChild(themer)
 
     const store = openFolderViewer()
-    const dismiss = vi.spyOn(store, 'dismissSharedPin')
+    const dismiss = vi.spyOn(store, 'close')
     await settle()
     menuItem.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
     await flushPromises()

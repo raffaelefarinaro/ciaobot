@@ -407,7 +407,7 @@ async function requestClose(): Promise<void> {
   if (!store.isOpen || closePending) return
   closePending = true
   try {
-    await store.dismissSharedPin()
+    await store.close()
   } finally {
     closePending = false
   }
