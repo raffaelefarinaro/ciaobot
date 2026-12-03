@@ -970,3 +970,83 @@ def test_retired_cli_shared_sync_preserves_existing_and_broken_entries(tmp_path:
     sync_skills.mirror_shared_skill_sources(other, shared)
     assert broken.is_symlink()
     assert broken.readlink() == Path("../../shared/ciao-cli")
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_race_preserves_new_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    target = root / ".claude" / "skills" / "ciao-cli"
+    ensure = sync_skills._ensure_symlink
+    link = sync_skills.link_dir
+    injected = False
+
+    def inject() -> None:
+        nonlocal injected
+        if not injected:
+            injected = True
+            target.mkdir(parents=True)
+            (target / "user-data").write_text("keep")
+
+    def racing_ensure(source: Path, dest: Path, *, relative_to: Path | None = None) -> bool:
+        inject()
+        return ensure(source, dest, relative_to=relative_to)
+
+    def racing_link(source: Path, dest: Path, *, relative_to: Path | None = None) -> None:
+        inject()
+        link(source, dest, relative_to=relative_to)
+
+    monkeypatch.setattr(sync_skills, "_ensure_symlink", racing_ensure)
+    monkeypatch.setattr(sync_skills, "link_dir", racing_link)
+    if shared:
+        linked, pruned = sync_skills.mirror_shared_skill_sources(root, source_root)
+    else:
+        linked, pruned = sync_skills._rebuild_custom_skill_links(root)
+
+    assert injected
+    assert (linked, pruned) == (0, 0)
+    assert not target.is_symlink()
+    assert (target / "user-data").read_text() == "keep"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_counts_only_new_link(tmp_path: Path, shared: bool) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    sync = (
+        lambda: sync_skills.mirror_shared_skill_sources(root, source_root)
+        if shared else sync_skills._rebuild_custom_skill_links(root)
+    )
+
+    assert sync() == (1, 0)
+    assert sync() == (0, 0)
+    assert (root / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_propagates_other_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(sync_skills, "link_dir", fail)
+    with pytest.raises(PermissionError, match="denied"):
+        if shared:
+            sync_skills.mirror_shared_skill_sources(root, source_root)
+        else:
+            sync_skills._rebuild_custom_skill_links(root)

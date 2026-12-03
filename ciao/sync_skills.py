@@ -161,6 +161,15 @@ def _ensure_symlink(source: Path, link: Path, *, relative_to: Path | None = None
     return True
 
 
+def _link_retired_skill_if_absent(source: Path, target: Path, catalog: Path) -> bool:
+    """Create a retired-name link without ever replacing an existing entry."""
+    try:
+        link_dir(source.resolve(), target, relative_to=catalog)
+    except FileExistsError:
+        return False
+    return True
+
+
 def _iter_entries(path: Path) -> list[Path]:
     if not path.is_dir():
         return []
@@ -230,15 +239,10 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
                 continue
             target = claude_skills / skill_dir.name
             if skill_dir.name == RETIRED_CIAO_CLI:
-                try:
-                    target.lstat()
-                except FileNotFoundError:
-                    pass
-                except OSError:
+                if not _link_retired_skill_if_absent(skill_dir, target, claude_skills):
                     continue
-                else:
-                    continue  # preserved retirement copy (or other user-owned entry)
-            _ensure_symlink(skill_dir, target, relative_to=claude_skills)
+            else:
+                _ensure_symlink(skill_dir, target, relative_to=claude_skills)
             installed += 1
 
     pruned = 0
@@ -294,16 +298,11 @@ def mirror_shared_skill_sources(workspace: Path, shared_root: Path) -> tuple[int
             if (own / entry.name / "SKILL.md").is_file():
                 continue  # the root's own copy wins
             if entry.name == RETIRED_CIAO_CLI:
-                try:
-                    (claude_skills / entry.name).lstat()
-                except FileNotFoundError:
-                    pass
-                except OSError:
+                if not _link_retired_skill_if_absent(entry, claude_skills / entry.name, claude_skills):
                     continue
-                else:
-                    continue
+            else:
+                _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             live.add(entry.name)
-            _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             linked += 1
 
     pruned = 0
