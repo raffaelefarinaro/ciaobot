@@ -1604,6 +1604,8 @@ class ProjectChatManager:
         # A loop run that hit one is not a quiet run, whatever its text says.
         self._unattended_denials: set[str] = set()
         self._archive_locks: dict[str, asyncio.Lock] = {}
+        # Only tracked while an archive is in flight, including lock waiters.
+        self._archive_send_generation: dict[str, int] = {}
         # Callers currently holding or waiting on each archive lock, so
         # the lock is only dropped once the last one is done with it.
         self._archive_lock_users: dict[str, int] = {}
@@ -5797,12 +5799,14 @@ class ProjectChatManager:
             session_id=chat.session_id,
             provider=chat.provider,
             queue_evidence=receive_evidence,
+            consume_current=False,
         )
         return ArchiveOutcome(result, turn_count, evidence) if result is not None else None
 
     async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None:
         """Serialize concurrent archive requests for one chat."""
         lock = self._archive_locks.setdefault(chat_id, asyncio.Lock())
+        self._archive_send_generation.setdefault(chat_id, 0)
         # Refcounted rather than `if not lock.locked()`: `Lock.release()`
         # clears `_locked` before the woken waiter actually resumes, so the
         # releasing caller saw the lock as free while a waiter was still queued
@@ -5825,6 +5829,7 @@ class ProjectChatManager:
             if remaining <= 0:
                 self._archive_lock_users.pop(chat_id, None)
                 self._archive_locks.pop(chat_id, None)
+                self._archive_send_generation.pop(chat_id, None)
             else:
                 self._archive_lock_users[chat_id] = remaining
 
@@ -5842,6 +5847,7 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return None
+        send_generation = self._archive_send_generation[chat_id]
         # Held and pending shell notices of an archived chat are not announced: its turns are closed.
         self._forget_shell_wake_state(chat_id)
         self._stop_counts.pop(chat_id, None)
@@ -5879,6 +5885,13 @@ class ProjectChatManager:
             except ValueError:
                 chat.archive_path = str(result)
         self._save()
+        # A send admitted during transcript rendering or provider cleanup may
+        # have appended to the live copy. Never delete that newer transcript.
+        if outcome is not None and self._archive_send_generation.get(chat_id) == send_generation:
+            try:
+                self._transcripts.delete_current(ctx, chat.provider)
+            except OSError:
+                logger.exception("Could not remove live transcript after archiving %s", chat_id)
         # Only once the archive is recorded: a failure or cancellation above keeps
         # the loops, and loop_owner_alive reads None (not False) while the archive
         # lock is held, so the sweep cannot end them early.
@@ -9417,6 +9430,8 @@ class ProjectChatManager:
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
+        if chat_id in self._archive_send_generation:
+            self._archive_send_generation[chat_id] += 1
         if self._restart_draining:
             raise RestartDrainingError()
         if chat_meta is not None and self._retired_memory_session(chat_meta):

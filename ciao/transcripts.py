@@ -666,6 +666,7 @@ class TranscriptStore:
         session_id: str,
         provider: str = "claude",
         queue_evidence: Callable[[str], None] | None = None,
+        consume_current: bool = True,
     ) -> Path | None:
         transcript = self._load_current(ctx, provider)
         if not transcript or not transcript.get("turns"):
@@ -682,7 +683,8 @@ class TranscriptStore:
         session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
         path = archive_dir / f"{started_at}-{session_slug}.md"
         path.write_text(body, encoding="utf-8", newline="")
-        self._delete_current(ctx, provider)
+        if consume_current:
+            self._delete_current(ctx, provider)
         if queue_evidence is not None:
             queue_evidence(self._queue_human_evidence(transcript))
         return path
