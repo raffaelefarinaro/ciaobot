@@ -6767,6 +6767,10 @@ details[open] > .activity-summary::before {
   overscroll-behavior-inline: contain;
   -webkit-overflow-scrolling: touch;
 }
+/* User bubbles are right-aligned, so there is no free space to their right. */
+.message.user .message-content :deep(.markdown-table-scroll) {
+  max-width: 100%;
+}
 .message-content :deep(.markdown-table-scroll:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
