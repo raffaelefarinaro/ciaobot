@@ -1377,6 +1377,7 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
     Use `task_action` with `complete` and a `reason` once the user has clearly
     said the task is done; it is a separate verb because it is the user's
     decision, and a refused completion must not be mistaken for a broken edit.
+    For managed MCP, edit only when requested in an attended chat.
     """
     changes: dict[str, Any] = {
         key: value
@@ -1389,9 +1390,11 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
     return await service._invoke(
         "task_update",
         lambda cp, p: cp.task_update(
-            p, task_id, expected_revision=expected_revision, changes=changes, body=body
+            p, task_id, expected_revision=expected_revision, changes=changes, body=body,
+            require_person_typed_turn=_SURFACE_VAR.get() == "mcp",
         ),
         mutating=True,
+        managed_write=True,
     )
 
 
@@ -1605,6 +1608,7 @@ async def _op_task_action(service: CiaoMcpService, action: str, task_id: str,
             reason=reason,
         ),
         mutating=True,
+        managed_write=action.strip() == "complete",
     )
 
 

@@ -90,10 +90,11 @@ def managed_mcp_core() -> str:
         "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
         "Before filing, run `ciao task-rules` (a local read-only utility, not a managed operation); "
         "its output is hints, not orders.\n"
-        "- For a request to edit or delegate an existing task, use scoped task_list and task_get to identify it, "
-        "then share its task_get `href` as a link to the signed-in task editor (`/tasks/{id}`). "
-        "The user can edit the task or choose the provider and model and delegate there. "
-        "Do not call task_update or task_delegate directly or perform the action on the user's behalf through UI APIs.\n"
+        "- For an explicit request to edit an existing task, identify it with scoped task_list and task_get, "
+        "then call task_update at the revision you read. To complete an ordinary task the person said is done, "
+        "use task_action with `complete` and the person's reason. For deletion, delegation, or approving "
+        "linked work, share the task_get `href` to the signed-in task editor (`/tasks/{id}`). "
+        "The person can choose the provider and model there. Do not perform those actions through UI APIs.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]
