@@ -76,11 +76,11 @@ vi.mock('../../lib/api', () => {
     '/api/commands': {
       commands: [
         {
-          name: 'interrogation',
-          description: 'Turn a vague project into a note',
-          argument_hint: '<subject>',
+          name: 'weekly-status',
+          description: 'Draft the weekly status update',
+          argument_hint: '<week>',
           source: 'project',
-          path: '/tmp/workspace/.claude/commands/interrogation.md',
+          path: '/tmp/workspace/.claude/commands/weekly-status.md',
         },
       ],
     },
@@ -98,17 +98,6 @@ vi.mock('../../lib/api', () => {
         },
       ],
       commands: [
-        {
-          name: 'interrogation',
-          description: 'Turn a vague project into a note',
-          argument_hint: '<subject>',
-          source: 'ciaobot',
-          scope: 'built-in',
-          path: 'commands/interrogation.md',
-          editable: true,
-          vault_path: '',
-          content: '',
-        },
         {
           name: 'summarize-decision',
           description: 'A user-authored slash command',
@@ -568,12 +557,12 @@ describe('component mount smoke', () => {
     await nextTick()
 
     expect(wrapper.text()).toContain('researcher')
-    expect(wrapper.text()).not.toContain('/interrogation')
+    expect(wrapper.text()).not.toContain('/summarize-decision')
     expect(wrapper.text()).not.toContain('+ New command')
     wrapper.unmount()
   })
 
-  it('SettingsView labels an unmodified stock command as Built-in on /settings/commands', async () => {
+  it('SettingsView labels a workspace command as Custom on /settings/commands', async () => {
     const router = makeRouter()
     await router.push('/settings/commands')
     await router.isReady()
@@ -583,11 +572,6 @@ describe('component mount smoke', () => {
     })
     await flushPromises()
     await nextTick()
-
-    const interrogationRow = wrapper.findAll('.command-row').find((row) => row.text().includes('/interrogation'))
-    expect(interrogationRow).toBeTruthy()
-    expect(interrogationRow!.text()).toContain('Built-in')
-    expect(wrapper.text()).not.toContain('/remember')
 
     const customRow = wrapper.findAll('.command-row').find((row) => row.text().includes('/summarize-decision'))
     expect(customRow).toBeTruthy()

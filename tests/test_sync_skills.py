@@ -217,192 +217,125 @@ def test_sync_workspace_skills_mirrors_subagents_and_commands(tmp_path: Path) ->
     assert link_source(command_link) == (workspace / "commands" / "remember.md").resolve()
     assert (workspace / ".claude" / "agents" / "stock.md").is_file()
     assert result.agents_installed == 1
-    assert result.commands_installed >= 1
-
-
-def test_sync_workspace_skills_seeds_stock_commands_into_canonical_dir(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    for directory in ("commands", ".claude/commands", ".opencode/commands"):
-        assert (workspace / directory / "interrogation.md").is_file()
-        assert not (workspace / directory / "remember.md").exists()
     assert result.commands_installed == 1
 
 
-def test_sync_workspace_skills_migrates_legacy_stock_commands(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    legacy = workspace / ".claude" / "commands" / "interrogation.md"
-    _write(legacy, "# Old stock interrogation\n")
-
-    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
+def _retired_copy(workspace: Path, data: bytes, *, marker: str | None) -> Path:
     canonical = workspace / "commands" / "interrogation.md"
-    assert canonical.is_file()
-    text = canonical.read_text(encoding="utf-8")
-    assert "Collect enough detail" in text
-    assert "# Old stock interrogation" not in text
-    link = workspace / ".claude" / "commands" / "interrogation.md"
-    assert is_link(link)
-    assert link_source(link) == canonical.resolve()
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    canonical.write_bytes(data)
+    if marker is not None:
+        sync_skills._stock_command_marker(canonical).write_text(marker, encoding="utf-8", newline="")
+    return canonical
 
 
-def _stock_command_bytes(name: str) -> bytes:
+def test_no_stock_commands_ship() -> None:
     from importlib import resources
 
-    return resources.files("ciao.stock").joinpath(f"commands/{name}").read_bytes()
+    assert not resources.files("ciao.stock").joinpath("commands").is_dir()
 
 
-def test_stock_command_seed_writes_marker(tmp_path: Path) -> None:
-    import hashlib
-
+def test_fresh_sync_seeds_no_commands(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    canonical = workspace / "commands" / "interrogation.md"
-    assert canonical.is_file()
-    marker = workspace / "commands" / "interrogation.md.ciao-stock-command"
-    assert marker.is_file()
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-    assert result.stock_commands_seeded == 1
+    assert not any((workspace / "commands").glob("*"))
+    assert result.commands_installed == 0
+    assert result.stock_commands_retired == 0
 
 
-def test_unmodified_stock_command_is_refreshed(tmp_path: Path) -> None:
-    import hashlib
-
+def test_unmodified_retired_stock_command_is_removed_with_its_projections(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
     workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
+    old = b"---\ndescription: Old stock interrogation\n---\n\nAsk about $ARGUMENTS.\n"
+    canonical = _retired_copy(workspace, old, marker=sync_skills._digest(old))
+    # An older engine projected the copy into both providers' catalogs.
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_skills, "RETIRED_STOCK_COMMAND_DIGESTS", {})
+        sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+    claude = workspace / ".claude" / "commands" / "interrogation.md"
+    opencode = workspace / ".opencode" / "commands" / "interrogation.md"
+    assert is_link(claude) and opencode.is_file()
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 1
+    assert not canonical.exists()
+    assert not sync_skills._stock_command_marker(canonical).exists()
+    assert not is_link(claude) and not claude.exists()
+    assert not opencode.exists()
+
+
+def test_unmarked_retired_stock_command_at_a_shipped_revision_is_removed(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    workspace = tmp_path / "workspace"
+    old = b"# Old shipped interrogation\n"
+    canonical = _retired_copy(workspace, old, marker=None)
+    monkeypatch.setitem(
+        sync_skills.RETIRED_STOCK_COMMAND_DIGESTS,
+        "interrogation.md",
+        frozenset({sync_skills._digest(old)}),
+    )
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 1
+    assert not canonical.exists()
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_edited_retired_stock_command_is_kept(tmp_path: Path, marked: bool) -> None:
+    workspace = tmp_path / "workspace"
+    edited = b"# My own interrogation\n"
+    marker = sync_skills._digest(b"the shipped text\n") if marked else None
+    canonical = _retired_copy(workspace, edited, marker=marker)
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 0
+    assert canonical.read_bytes() == edited
+    assert sync_skills._stock_command_marker(canonical).is_file() == marked
+    assert is_link(workspace / ".claude" / "commands" / "interrogation.md")
+
+
+def test_symlinked_retired_stock_command_is_kept(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    other = workspace / "commands" / "my-own.md"
+    _write(other, "# My own command\n")
+    link = workspace / "commands" / "interrogation.md"
+    _user_file_symlink(link, other)
+    sync_skills._stock_command_marker(link).write_text(
+        sync_skills._digest(b"# My own command\n"), encoding="utf-8", newline=""
+    )
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 0
+    assert link.is_symlink()
+    assert other.read_text(encoding="utf-8") == "# My own command\n"
+
+
+def test_retired_stock_command_behind_a_symlinked_marker_is_kept(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
     old = b"# Old stock interrogation\n"
-    _write(canonical, old.decode("utf-8"))
-    marker = workspace / "commands" / "interrogation.md.ciao-stock-command"
-    marker.write_text(hashlib.sha256(old).hexdigest(), encoding="utf-8", newline="")
+    canonical = _retired_copy(workspace, old, marker=None)
+    target = tmp_path / "secret.env"
+    target.write_text(sync_skills._digest(old), encoding="utf-8", newline="")
+    marker = sync_skills._stock_command_marker(canonical)
+    _user_file_symlink(marker, target)
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    text = canonical.read_text(encoding="utf-8")
-    assert "Collect enough detail" in text
-    assert result.stock_commands_refreshed == 1
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-
-
-def test_edited_stock_command_is_left_alone_and_unmarked(tmp_path: Path) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
-    _write(canonical, "# My edit\n")
-    marker = workspace / "commands" / "interrogation.md.ciao-stock-command"
-    # Hash of bytes other than what is on disk: simulates a user edit.
-    marker.write_text(hashlib.sha256(b"something else\n").hexdigest(), encoding="utf-8", newline="")
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert canonical.read_text(encoding="utf-8") == "# My edit\n"
-    assert not marker.exists()
-    assert result.stock_commands_customised == 1
-
-    again = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-    assert canonical.read_text(encoding="utf-8") == "# My edit\n"
-    assert not marker.exists()
-    assert again.stock_commands_customised == 1
-
-
-def test_pre_existing_identical_copy_is_adopted(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(_stock_command_bytes("interrogation.md"))
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    marker = workspace / "commands" / "interrogation.md.ciao-stock-command"
-    assert marker.is_file()
-    assert result.stock_commands_seeded == 0
-    assert result.stock_commands_refreshed == 0
-
-
-def test_unmarked_older_shipped_revision_is_refreshed(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(b"# Old shipped interrogation\n")
-    monkeypatch.setitem(
-        sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS,
-        "interrogation.md",
-        frozenset({sync_skills._digest(b"# Old shipped interrogation\n")}),
-    )
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    text = canonical.read_text(encoding="utf-8")
-    assert "Collect enough detail" in text
-    marker = workspace / "commands" / "interrogation.md.ciao-stock-command"
-    assert marker.is_file()
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-    assert result.stock_commands_refreshed == 1
-    assert result.stock_commands_customised == 0
-
-
-def test_unmarked_unknown_text_is_still_customised(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(b"# My own interrogation\n")
-    monkeypatch.setitem(
-        sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS,
-        "interrogation.md",
-        frozenset({sync_skills._digest(b"# Old shipped interrogation\n")}),
-    )
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert canonical.read_bytes() == b"# My own interrogation\n"
-    assert not (workspace / "commands" / "interrogation.md.ciao-stock-command").exists()
-    assert result.stock_commands_customised == 1
-
-
-def test_stock_command_revision_registry_is_current() -> None:
-    from importlib import resources
-
-    stock_commands = resources.files("ciao.stock").joinpath("commands")
-    for entry in stock_commands.iterdir():
-        if not entry.name.endswith(".md"):
-            continue
-        digest = sync_skills._digest(entry.read_bytes())
-        assert digest in sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS[entry.name], (
-            f"{entry.name} changed: append the digest {digest} of the new text "
-            "to SHIPPED_STOCK_COMMAND_DIGESTS in ciao/sync_skills.py"
-        )
-
-
-def test_pre_existing_different_copy_without_marker_is_customised(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "interrogation.md"
-    _write(canonical, "# My own take\n")
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert canonical.read_text(encoding="utf-8") == "# My own take\n"
-    assert not (workspace / "commands" / "interrogation.md.ciao-stock-command").exists()
-    assert result.stock_commands_customised == 1
+    assert result.stock_commands_retired == 0
+    assert canonical.read_bytes() == old
+    assert marker.is_symlink()
+    assert target.read_text(encoding="utf-8") == sync_skills._digest(old)
 
 
 def test_retired_stock_commands_and_their_markers_are_preserved(tmp_path: Path) -> None:
@@ -481,60 +414,6 @@ def test_claude_native_remember_uses_ordinary_opencode_projection(tmp_path: Path
     claude.unlink()
     sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
     assert not opencode.exists()
-
-
-def test_symlinked_stock_command_is_ignored(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    other = workspace / "commands" / "my-own-interrogation.md"
-    _write(other, "# My own command\n")
-    commands_dir = workspace / "commands"
-    _user_file_symlink(commands_dir / "interrogation.md", other)
-
-    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert (commands_dir / "interrogation.md").is_symlink()
-    assert other.read_text(encoding="utf-8") == "# My own command\n"
-    assert not (commands_dir / "interrogation.md.ciao-stock-command").exists()
-
-
-def test_symlinked_stock_command_marker_is_never_followed(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    commands_dir = tmp_path / "workspace" / "commands"
-    commands_dir.mkdir(parents=True)
-    target = tmp_path / "secret.env"
-    target.write_text("SECRET=1", encoding="utf-8", newline="")
-    for present in (True, False):
-        canonical = commands_dir / "interrogation.md"
-        if present:
-            _write(canonical, "# Pre-existing\n")
-        else:
-            canonical.unlink(missing_ok=True)
-        marker = commands_dir / "interrogation.md.ciao-stock-command"
-        if marker.exists() or marker.is_symlink():
-            marker.unlink()
-        _user_file_symlink(marker, target)
-
-        sync_skills.sync_workspace_skills(tmp_path / "workspace", refresh_upstream=False)
-
-        assert target.read_text(encoding="utf-8") == "SECRET=1"
-        assert marker.is_symlink()
-        assert marker.resolve() == target.resolve()
-        if present:
-            assert canonical.read_text(encoding="utf-8") == "# Pre-existing\n"
-        else:
-            assert not canonical.exists()
-
-
-def test_stock_command_marker_written_atomically(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
-    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert (workspace / "commands" / "interrogation.md.ciao-stock-command").is_file()
-    assert not list((workspace / "commands").glob("*.tmp"))
 
 
 def test_sync_installs_stock_skills_with_marker(tmp_path: Path) -> None:

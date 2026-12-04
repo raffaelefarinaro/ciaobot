@@ -16,10 +16,6 @@ from ciao.skills_inventory import MAX_SKILL_BYTES
 from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
 
 
-EXPECTED_COMMANDS = {
-    "interrogation.md",
-}
-
 EXPECTED_SYSTEM_SCHEDULES = {
     "system-memory-curation",
 }
@@ -80,7 +76,7 @@ def test_stock_package_contains_memory_procedures_commands_and_schedules() -> No
     guide = stock.joinpath("skills", "ciao-capabilities", "references", "memory-operations", "guide.md")
     assert guide.is_file()
     assert not guide.read_text(encoding="utf-8").startswith("---")
-    assert {path.name for path in stock.joinpath("commands").iterdir() if path.name.endswith(".md")} == EXPECTED_COMMANDS
+    assert not stock.joinpath("commands").is_dir()
     assert stock.joinpath("skills").is_dir()
     assert not list(stock.joinpath("skills").glob("*.md"))
     assert stock.joinpath("public", "AGENTS.md").is_file()
@@ -265,7 +261,7 @@ def test_pyproject_packages_stock_data() -> None:
 
     package_data = setuptools["package-data"]
     assert "agents/*.md" in package_data["ciao.stock"]
-    assert "commands/*.md" in package_data["ciao.stock"]
+    assert not any(entry.startswith("commands/") for entry in package_data["ciao.stock"])
     assert "skills/.gitkeep" in package_data["ciao.stock"]
     assert "public/*.md" in package_data["ciao.stock"]
     assert "workspace/*.md" in package_data["ciao.stock"]
@@ -303,7 +299,6 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
     operations = {op.name for op in OPERATIONS if "_" in op.name}
     assert "vault_search" in operations
     managed_guidance = {
-        "commands/interrogation.md": {"vault_search"},
         "workspace/AGENTS.md": {"vault_search", "file_surface", "context_logs"},
         "workspace/CIAO_CUSTOMIZATION.md": {"vault_search"},
         "skills/html-artifact/SKILL.md": {"file_surface"},

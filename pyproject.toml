@@ -92,7 +92,6 @@ namespaces = false
 "ciao.web" = ["static/**/*"]
 "ciao.stock" = [
   "agents/*.md",
-  "commands/*.md",
   "deploy/*.tmpl",
   "deploy/*.icns",
   "deploy/*.png",

@@ -248,42 +248,18 @@ def test_update_and_delete_custom_command(tmp_path: Path, name: str) -> None:
     assert not opencode.exists()
 
 
-def test_agent_assets_labels_unmodified_stock_command_as_built_in(tmp_path: Path) -> None:
-    from importlib import resources
-
-    stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "interrogation.md").read_text(encoding="utf-8")
-    )
+def test_agent_assets_labels_every_workspace_command_as_custom(tmp_path: Path) -> None:
     commands_dir = tmp_path / "commands"
     commands_dir.mkdir()
-    (commands_dir / "interrogation.md").write_text(stock_text, encoding="utf-8")
+    (commands_dir / "interrogation.md").write_text("# A copy of a retired stock command\n", encoding="utf-8")
 
     resp = _client(tmp_path).get("/api/agent-assets")
 
     assert resp.status_code == 200
-    interrogation = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
-    assert interrogation["scope"] == "built-in"
-    assert interrogation["source"] == "ciaobot"
-    assert interrogation["editable"] is True
-
-
-def test_agent_assets_labels_edited_stock_command_as_custom(tmp_path: Path) -> None:
-    from importlib import resources
-
-    stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "interrogation.md").read_text(encoding="utf-8")
-    )
-    commands_dir = tmp_path / "commands"
-    commands_dir.mkdir()
-    (commands_dir / "interrogation.md").write_text(stock_text + "\nExtra local instruction.\n", encoding="utf-8")
-
-    resp = _client(tmp_path).get("/api/agent-assets")
-
-    assert resp.status_code == 200
-    interrogation = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
-    assert interrogation["scope"] == "custom"
-    assert interrogation["source"] == "workspace"
-    assert interrogation["editable"] is True
+    command = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
+    assert command["scope"] == "custom"
+    assert command["source"] == "workspace"
+    assert command["editable"] is True
 
 
 def test_create_subagent_rejects_installed_name_collision(tmp_path: Path) -> None:

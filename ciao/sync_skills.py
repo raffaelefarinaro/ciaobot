@@ -52,22 +52,11 @@ class SyncSkillsResult:
     opencode_agents_pruned: int = 0
     opencode_commands_installed: int = 0
     opencode_commands_pruned: int = 0
-    stock_commands_seeded: int = 0
-    stock_commands_refreshed: int = 0
-    stock_commands_customised: int = 0
+    stock_commands_retired: int = 0
     # Set when the memory-region ensure/migrate step raised. Skill sync
     # still ran to completion; `ciao setup` and `ciao sync-skills` report
     # it and exit non-zero.
     memory_error: str | None = None
-
-
-@dataclass(frozen=True)
-class StockCommandSync:
-    """Outcome of one `_seed_stock_commands` pass."""
-
-    seeded: int = 0
-    refreshed: int = 0
-    customised: int = 0
 
 
 # Marker dropped into skills copied from ciao.stock so stale copies can be
@@ -77,12 +66,12 @@ STOCK_SKILL_MARKER = ".ciao-stock-skill"
 RETIRED_CIAO_CLI = "ciao-cli"
 STOCK_AGENT_MARKER_SUFFIX = ".ciao-stock-agent"
 STOCK_COMMAND_MARKER_SUFFIX = ".ciao-stock-command"
-# sha256 of shipped revisions of commands still bundled. An unmarked
-# workspace copy whose digest is listed here is a pristine older revision, so
-# it is adopted and refreshed rather than treated as user-authored. When you
-# edit a stock command, append the digest of the NEW text here too;
-# test_stock_command_revision_registry_is_current enforces that.
-SHIPPED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
+# Stock commands Ciaobot used to seed into `commands/`, with the sha256 of
+# every revision it shipped. Sync removes a copy that is still unmodified (its
+# bytes match its marker, or, unmarked, one of these revisions); an edited copy
+# stays. Commands retired before this list existed (`/remember`) are left to the
+# workspace owner.
+RETIRED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
     "interrogation.md": frozenset({
         "d5bc95ee0fdcaf0e89be1b3c6a48d603cbea3b1fda0868adaa9a548ace6c38f9",
         "11d35c9c49bffe7b37a01b7097a2b59f13ffa9c55cbd3911303a19ba063ecbfb",
@@ -343,27 +332,6 @@ def _read_stock_command_marker(command_path: Path) -> str | None:
     return marker.read_text(encoding="utf-8").strip()
 
 
-def _write_stock_command_marker(command_path: Path, digest: str) -> None:
-    marker = _stock_command_marker(command_path)
-    if is_link(marker):
-        # Belt and braces: the seed loop never reaches a symlinked marker.
-        print(
-            f"WARN: refusing to write symlinked stock-command marker {marker} "
-            f"-> {link_target(marker)}",
-            file=sys.stderr,
-        )
-        return
-    # Atomic replace so a crash mid-write can never leave a truncated digest
-    # behind (the digest is the managed copy's integrity check).
-    tmp = marker.with_name(marker.name + ".tmp")
-    tmp.write_text(digest, encoding="utf-8", newline="")
-    os.replace(tmp, marker)
-
-
-def _unmark_stock_command(command_path: Path) -> None:
-    _stock_command_marker(command_path).unlink(missing_ok=True)
-
-
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -446,100 +414,33 @@ def _install_stock_agents(workspace: Path) -> tuple[int, int]:
     return installed, pruned
 
 
-def _seed_stock_commands(workspace: Path) -> StockCommandSync:
-    """Ensure packaged commands live in canonical ``commands/``.
+def _retire_stock_commands(workspace: Path) -> int:
+    """Remove unmodified copies of the stock commands Ciaobot no longer ships.
 
-    Fresh installs seed from ``ciao.stock/commands``. Older workspaces whose
-    canonical copy is missing reach the same state through that plain seed
-    path, so ``.claude/commands/`` is never consulted: the mirror there is
-    rebuilt from ``commands/`` afterwards like any other.
-
-    A seeded copy carries a sibling ``*.ciao-stock-command`` marker whose
-    content is the sha256 hex digest of the exact bytes last written. On
-    every sync an unmodified marked copy is refreshed from the package, so
-    content fixes reach existing installs. A marked copy whose bytes no
-    longer match the marker hash was edited by the user: its marker is
-    removed and it is never touched again. A pre-existing copy without a
-    marker is adopted when it is byte-identical to the packaged text or
-    matches a previously shipped revision listed in
-    ``SHIPPED_STOCK_COMMAND_DIGESTS`` (an upgrade's pristine older copy);
-    anything else is treated as user-authored and left alone. Commands no
-    longer bundled and their markers are left to the workspace owner.
+    A copy in ``commands/`` and its ``*.ciao-stock-command`` marker are
+    removed only when the copy's bytes still match the marker's digest or,
+    without a marker, a revision listed in ``RETIRED_STOCK_COMMAND_DIGESTS``.
+    An edited copy, a link, and a copy behind a symlinked marker are left to
+    the workspace owner. The mirror passes that run afterwards prune the
+    ``.claude/commands`` link and the opencode projection of a removed copy.
     """
-    from importlib import resources
-
+    retired = 0
     commands_dir = workspace / "commands"
-    commands_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        stock_commands = resources.files("ciao.stock").joinpath("commands")
-        stock_files = sorted(
-            (entry for entry in stock_commands.iterdir() if entry.name.endswith(".md")),
-            key=lambda item: item.name,
-        )
-    except (ModuleNotFoundError, FileNotFoundError, OSError):
-        return StockCommandSync()
-
-    seeded = 0
-    refreshed = 0
-    customised = 0
-    for stock_entry in stock_files:
-        name = stock_entry.name
+    for name, shipped in RETIRED_STOCK_COMMAND_DIGESTS.items():
         canonical = commands_dir / name
-        if is_link(canonical):
-            continue  # user-managed link, leave it alone
+        if is_link(canonical) or not canonical.is_file():
+            continue
         if not _stock_command_marker_is_safe(canonical):
-            marker = _stock_command_marker(canonical)
-            print(
-                f"WARN: skipping {name}; stock-command marker {marker} is a "
-                f"symlink to {link_target(marker)}",
-                file=sys.stderr,
-            )
-            continue  # never follow or replace a symlinked marker
-        with resources.as_file(stock_entry) as stock_path:
-            stock_bytes = stock_path.read_bytes()
-            if not canonical.exists():
-                # Fresh seed, or migrate a legacy stock copy that lived only
-                # under .claude/commands/ and was not editable in Settings.
-                canonical.write_bytes(stock_bytes)
-                _write_stock_command_marker(canonical, _digest(stock_bytes))
-                seeded += 1
-                continue
-            stock_digest = _digest(stock_bytes)
-            marker_digest = _read_stock_command_marker(canonical)
-            if marker_digest is None:
-                # Pre-existing install from before markers: adopt an identical
-                # copy, adopt a pristine older shipped revision, treat
-                # anything else as user-authored.
-                existing_digest = _digest(canonical.read_bytes())
-                if existing_digest == stock_digest:
-                    _write_stock_command_marker(canonical, stock_digest)
-                elif existing_digest in SHIPPED_STOCK_COMMAND_DIGESTS.get(name, frozenset()):
-                    # An unmarked copy whose bytes match a previously shipped
-                    # revision is a pristine older revision, not a user edit:
-                    # refresh it to the packaged text and adopt it.
-                    canonical.write_bytes(stock_bytes)
-                    _write_stock_command_marker(canonical, stock_digest)
-                    refreshed += 1
-                else:
-                    customised += 1
-                continue
-            if _digest(canonical.read_bytes()) != marker_digest:
-                # The user edited our copy: unmark it and never touch it again.
-                _unmark_stock_command(canonical)
-                customised += 1
-                continue
-            if stock_digest != marker_digest:
-                # Managed and unmodified: refresh to the packaged revision.
-                canonical.write_bytes(stock_bytes)
-                _write_stock_command_marker(canonical, stock_digest)
-                refreshed += 1
-
-    return StockCommandSync(
-        seeded=seeded,
-        refreshed=refreshed,
-        customised=customised,
-    )
+            continue  # never follow or remove a symlinked marker
+        digest = _digest(canonical.read_bytes())
+        marker_digest = _read_stock_command_marker(canonical)
+        pristine = digest == marker_digest if marker_digest is not None else digest in shipped
+        if not pristine:
+            continue
+        canonical.unlink()
+        _stock_command_marker(canonical).unlink(missing_ok=True)
+        retired += 1
+    return retired
 
 
 def _mirror_dir_symlinks(
@@ -916,19 +817,9 @@ def sync_workspace_skills(
         glob_pattern="*.md",
         prune_regular=False,
     )
-    stock_command_sync = _seed_stock_commands(root)
-    if any(
-        (
-            stock_command_sync.seeded,
-            stock_command_sync.refreshed,
-            stock_command_sync.customised,
-        )
-    ):
-        print(
-            f"Skills: {stock_command_sync.seeded} stock command(s) seeded, "
-            f"{stock_command_sync.refreshed} refreshed, "
-            f"{stock_command_sync.customised} customised (left as-is)."
-        )
+    stock_commands_retired = _retire_stock_commands(root)
+    if stock_commands_retired:
+        print(f"Skills: {stock_commands_retired} retired stock command(s) removed.")
     commands_installed, commands_pruned = _mirror_dir_symlinks(
         root / "commands",
         root / ".claude" / "commands",
@@ -968,9 +859,7 @@ def sync_workspace_skills(
         stock_pruned=stock_pruned,
         stock_agents_installed=stock_agents_installed,
         stock_agents_pruned=stock_agents_pruned,
-        stock_commands_seeded=stock_command_sync.seeded,
-        stock_commands_refreshed=stock_command_sync.refreshed,
-        stock_commands_customised=stock_command_sync.customised,
+        stock_commands_retired=stock_commands_retired,
         legacy_codex_pruned=legacy_codex_pruned,
         opencode_agents_installed=opencode_agents_installed,
         opencode_agents_pruned=opencode_agents_pruned,
