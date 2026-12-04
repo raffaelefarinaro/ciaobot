@@ -1118,11 +1118,17 @@ OpenCode chat runs as `opencode acp` (`ciao/providers/acp/agents.py`) on OpenCod
 under `tests/fixtures/acp/` and run one tiny real turn against the installed
 `opencode acp` in a disposable workspace. Keep the retired chat HTTP transport
 and V1 route fallbacks retired; provider inventory has a separate probe.
+Keep a private ACP process per managed chat. On OpenCode 2.4.4, two sessions
+in the same workspace can open on one process, but registering the second
+session's `ciaobot` MCP server also changes the credentials used by the
+first. Ciaobot disables OpenCode's file watcher in its ACP children to avoid
+watching every ancestor during startup. Reload the provider to pick up
+configuration changes; standalone OpenCode keeps its own watcher settings.
 
 Managed chats use the normal engine listener and scoped MCP attachment, not
 CLI credentials, a transport selector or a persisted setting. The adapter must
 advertise ACP HTTP MCP support. Managed session setup has a
-30-second limit; once it returns, the scoped `ciaobot` server must be discovered
+30-second limit (90 seconds for OpenCode); once it returns, the scoped `ciaobot` server must be discovered
 within ten seconds. Failure stops the turn without a CLI fallback. Do not point
 provider verification at a live workspace.
 

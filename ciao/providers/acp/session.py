@@ -260,6 +260,7 @@ class AcpSession:
         self._idle_checkpoint_enabled = True
         self._idle_checkpoint_closed = False
         self._late_followups_pending = False
+        self._background_stopped = False
         self._prompt_active = False
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
@@ -468,6 +469,8 @@ class AcpSession:
             return
         if self._replaying:
             self._replay.append(dict(update))
+            return
+        if self._background_stopped and not self._in_setup_rpc:
             return
         body = _update_body(update)
         events = self._normalizer.feed(body)
@@ -1058,6 +1061,7 @@ class AcpSession:
                 self._queue_idle_checkpoint()
 
     def _begin_prompt(self, display: str, *, unattended: bool) -> None:
+        self._background_stopped = False
         if not self._idle_checkpoint_closed:
             self._idle_checkpoint_enabled = True
         self._normalizer.resume_children()
@@ -1162,6 +1166,9 @@ class AcpSession:
             return None
         partial: ResultEvent | None = None
         if background:
+            # The host stops the late reader. Final adapter notifications from
+            # this cancelled turn must not open another turn with no reader.
+            self._background_stopped = True
             partial = self._end_late(stopped=True)
             self._drop_background_shells()
             self._discard_late_queue()
