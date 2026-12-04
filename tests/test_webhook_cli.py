@@ -42,6 +42,40 @@ from tests.test_mcp_server import _service
 _INSTRUCTIONS = "File the failure as an intake note and tell nobody"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_managed_webhook_lifecycle_uses_the_same_mode(tmp_path, unattended) -> None:
+    from ciao.agent_surface import AgentDispatcher
+
+    service = _service_over(tmp_path, mode="bypass")
+    pcm = service.control_plane.pcm
+    pcm.chat = SimpleNamespace(mode="bypass", provider="claude", project_id="project-1", archived=False)
+    pcm.get_project = lambda project_id: SimpleNamespace(workspace="personal") if project_id == "project-1" else None
+    dispatcher = AgentDispatcher(service)
+    token, _ = service.registry.issue(
+        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude", audience="mcp",
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=unattended)
+
+    async def call(operation, **arguments):
+        return (await dispatcher.dispatch(token, operation, arguments, surface="mcp"))[1]
+
+    created = (await call("webhook_create", name="Disposable trigger", instructions=_INSTRUCTIONS))["data"]
+    assert created["trigger"]["enabled"] is False
+    trigger_id = created["trigger"]["trigger_id"]
+    updated = (await call("webhook_update", trigger_id=trigger_id,
+                          expected_revision=str(created["trigger"]["revision"]), enabled=True))["data"]
+    assert updated["enabled"] is True and "secret" not in updated
+    rotated = (await call("webhook_rotate", trigger_id=trigger_id,
+                          expected_revision=str(updated["revision"])))["data"]
+    assert rotated["secret"] != created["secret"]
+    deleted = await call("webhook_delete", trigger_id=trigger_id,
+                         expected_revision=str(rotated["trigger"]["revision"]))
+    assert deleted["data"]["deleted"] is True
+    assert (await call("webhook_list"))["data"] == []
+
+
 class _Pcm:
     """Only what the webhook path reads: this chat's mode, and the roots."""
 

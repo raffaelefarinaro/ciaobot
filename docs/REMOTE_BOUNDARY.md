@@ -69,8 +69,10 @@ carried by the session.
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
-  Unattended MCP write exceptions are `loop_stop` for the exact scheduler-owned
-  loop dispatch and `memory_update` during the initial
+  Schedule, loop, and webhook writes require a current active execution grant
+  and the same workspace and permission mode checks regardless of how the turn
+  started. A loop wake can omit the loop ID to stop its current dispatch.
+  Unattended `memory_update` is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still
   match that dispatch. Registry ownership is held through the synchronous edit.
