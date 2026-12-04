@@ -828,6 +828,10 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         assert partial.origin == "task-notification" and partial.wake_notice
         assert session.late_turn_open is False
         assert session.background_shells_running is False
+        # An adapter can finish reporting its killed background task after
+        # session/cancel. The old drain is gone; do not wedge the next send.
+        session.on_update({"sessionId": session.session_id, **_text("stopped")})
+        assert not session.late_followups_pending
         # The fake agent logs from its own process: wait until the cancel is on disk.
         for _ in range(1000):
             if "session/cancel" in _methods(harness.calls):
@@ -836,6 +840,10 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         assert _methods(harness.calls).count("session/cancel") == 1
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(_late_result(session), timeout=0.3)
+        assert any(isinstance(event, ResultEvent) and not event.is_error
+                   for event in await _collect(harness, "next"))
+        session.on_update({"sessionId": session.session_id, **_text("new background work")})
+        assert session.late_turn_open
 
 
 async def _late_result(session: AcpSession) -> ResultEvent:
