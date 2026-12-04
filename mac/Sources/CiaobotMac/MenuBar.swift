@@ -237,6 +237,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let ownPorts: () -> Set<Int>
     /// Hands a Servers row's request to the connection screen.
     private let serverSwitch: ((ServerSwitchRequest) -> Void)?
+    private let widgetFeed: WidgetFeed?
     private let updates: ClientUpdateControlling?
     private let now: () -> Date
     /// Draws the working grid. Injected so a test records the chase frames
@@ -313,6 +314,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         localEngineAvailable: Bool = false,
         ownPorts: @escaping () -> Set<Int> = { [] },
         serverSwitch: ((ServerSwitchRequest) -> Void)? = nil,
+        widgetFeed: WidgetFeed? = nil,
         now: @escaping () -> Date = Date.init,
         reduceMotion: @escaping () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -346,6 +348,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.localEngineAvailable = localEngineAvailable
         self.ownPorts = ownPorts
         self.serverSwitch = serverSwitch
+        self.widgetFeed = widgetFeed
         self.updates = updates
         self.now = now
         self.reduceMotion = reduceMotion
@@ -863,6 +866,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
     private var hasSettingsControls: Bool {
         notifications != nil || loginItem != nil || dockIcon != nil || changeHost != nil || updates != nil
+            || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
     /// The secondary controls live in one submenu instead of competing with
@@ -901,6 +905,25 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
+        }
+        if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
+            let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
+            let choices = NSMenu(title: workspaceItem.title)
+            choices.autoenablesItems = false
+            let follow = NSMenuItem(title: "Follow Ciaobot", action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
+            follow.target = self
+            follow.state = widgetFeed.selectedWorkspace == nil ? .on : .off
+            choices.addItem(follow)
+            for name in widgetFeed.workspaceChoices {
+                let title = MenuTextSanitizer.sanitize(name, limit: 48, fallback: "Workspace")
+                let choice = NSMenuItem(title: title, action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
+                choice.target = self
+                choice.representedObject = name
+                choice.state = widgetFeed.selectedWorkspace == name ? .on : .off
+                choices.addItem(choice)
+            }
+            workspaceItem.submenu = choices
+            otherItems.append(workspaceItem)
         }
         if changeHost != nil {
             otherItems.append(changeHostItem())
@@ -1239,6 +1262,11 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                 : reason
         }
         return item
+    }
+
+    @objc private func selectWidgetWorkspace(_ item: NSMenuItem) {
+        widgetFeed?.selectWorkspace(item.representedObject as? String)
+        rebuildMenu()
     }
 
     private func dockIconItem(_ dockIcon: DockIconControlling) -> NSMenuItem {

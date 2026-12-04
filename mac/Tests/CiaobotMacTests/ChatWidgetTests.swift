@@ -1,0 +1,142 @@
+import Combine
+import Foundation
+import XCTest
+@testable import CiaobotMac
+import CiaobotWidgetData
+
+final class ChatWidgetTests: XCTestCase {
+    func testWidgetUsesTrayTiersAndOnlyListsRemainingChatsAsRecent() {
+        let origin = "https://example.test"
+        let now = Date(timeIntervalSince1970: 2_000)
+        let list = ChatListSnapshot(origin: origin, chats: [
+            MenubarChat(chatID: "quiet", title: "Recent chat", workspace: "Work",
+                        lastActivityAt: "2026-01-03", unread: false, needsInput: false),
+            MenubarChat(chatID: "running", title: "Running chat", workspace: "Work",
+                        lastActivityAt: "2026-01-02", unread: false, needsInput: false),
+            MenubarChat(chatID: "blocked", title: "Blocked chat", workspace: "Work",
+                        lastActivityAt: "2026-01-01", unread: true, needsInput: true),
+        ], attentionCount: 1, fetchedAt: now)
+
+        let content = WidgetFeed.content(list, activity: .live(origin: origin, activeChatIDs: ["running", "blocked"]))
+        XCTAssertEqual(content.rows.map(\.id), ["blocked", "running", "quiet"])
+        XCTAssertEqual(content.rows.map(\.section), [.needsYou, .working, .recent])
+    }
+
+    func testExpiredSnapshotCannotDisplayOldChatTitles() {
+        let now = Date(timeIntervalSince1970: 2_000)
+        let content = WidgetContent(status: .ready, rows: [
+            WidgetChat(id: "chat", title: "Previous chat", section: .working),
+        ])
+        let snapshot = WidgetSnapshot(content: content, routeKey: UUID(), updatedAt: now)
+        XCTAssertEqual(snapshot.visibleContent(at: now).rows.count, 1)
+        XCTAssertEqual(snapshot.visibleContent(at: snapshot.expiresAt), .init(status: .stale))
+    }
+
+    func testSelectedWorkspaceSuppliesItsOwnChatsProjectNamesAndAccent() {
+        let workChat = MenubarChat(chatID: "work-1", title: "Review", workspace: "work",
+                                   lastActivityAt: "2026-12-01", unread: false, needsInput: true,
+                                   projectName: "Release\u{202e}")
+        let personalChat = MenubarChat(chatID: "personal-1", title: "Recipe", workspace: "personal",
+                                       lastActivityAt: "2026-12-02", unread: false, needsInput: false)
+        let list = ChatListSnapshot(origin: "https://example.test", chats: [personalChat],
+                                    attentionCount: nil, fetchedAt: .now)
+        let work = WidgetWorkspaceFeed(name: "work", color: "emerald", chats: [workChat])
+        let content = WidgetFeed.content(list, activity: nil, workspace: work)
+        XCTAssertEqual(content.workspace, "work")
+        XCTAssertEqual(content.color, "emerald")
+        XCTAssertEqual(content.rows, [.init(id: "work-1", title: "Review", section: .needsYou, project: "Release")])
+
+        let empty = WidgetWorkspaceFeed(name: "empty", color: "cyan", chats: [])
+        XCTAssertTrue(WidgetFeed.content(list, activity: nil, workspace: empty).rows.isEmpty)
+    }
+
+    func testWidgetLinkRequiresExactSchemeAndSafeChatIdentifier() throws {
+        let key = UUID()
+        let link = WidgetLink.chat("chat-1", key)
+        XCTAssertEqual(WidgetLink(url: link.url), link)
+        for invalid in ["ciaobot-widget://chat/\(key)/a%2Fb",
+                        "ciaobot-widget://chat/\(key)/chat-1?other=1",
+                        "https://chat/\(key)/chat-1",
+                        "ciaobot-widget://evil@chat/\(key)/chat-1"] {
+            XCTAssertNil(WidgetLink(url: try XCTUnwrap(URL(string: invalid))))
+        }
+    }
+
+    @MainActor
+    func testWidgetRequestsReloadOnChangeAndClearsTheSignedInHostOnSwitchAndQuit() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("widget.json")
+        let preferencesDomain = "ChatWidgetTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: preferencesDomain))
+        defer { defaults.removePersistentDomain(forName: preferencesDomain) }
+        var reloads = 0
+        let widget = try XCTUnwrap(WidgetFeed(file: file, defaults: defaults) { reloads += 1 })
+        let list = WidgetTestChatList()
+        let activity = WidgetTestActivity()
+        let session = AppSessionStatus()
+        let origin = try XCTUnwrap(Origin("https://example.test"))
+        let other = try XCTUnwrap(Origin("https://other.test"))
+        let chats = [
+            MenubarChat(chatID: "chat", title: "Review\u{202e}\n notes", workspace: "Work",
+                        lastActivityAt: "2026-01-03", unread: false, needsInput: true),
+        ]
+        func publish(at date: Date) {
+            list.state = .loaded(.init(
+                    origin: origin.canonicalKey, chats: chats, attentionCount: 1, fetchedAt: date,
+                    widgetWorkspaces: [
+                        .init(name: "Work", color: "amber", chats: chats),
+                        .init(name: "Personal", color: "cyan", chats: []),
+                    ]
+            ))
+        }
+        func stored() throws -> WidgetSnapshot {
+            try JSONDecoder().decode(WidgetSnapshot.self, from: Data(contentsOf: file))
+        }
+
+        session.reportConnected(origin)
+        widget.start(list: list, activity: activity, session: session)
+        publish(at: .now)
+        let active = try stored()
+        let key = try XCTUnwrap(active.routeKey)
+        XCTAssertTrue(widget.accepts(key, origin: origin, chatID: "chat"))
+        XCTAssertFalse(widget.accepts(key, origin: origin, chatID: "unknown"))
+        XCTAssertEqual(active.content.rows.map(\.title), ["Review notes"])
+
+        let previousReloads = reloads
+        publish(at: Date.now.addingTimeInterval(1))
+        XCTAssertEqual(reloads, previousReloads, "unchanged polls should renew the cache without reloading WidgetKit")
+
+        widget.selectWorkspace("Personal")
+        XCTAssertEqual(try stored().content.workspace, "Personal")
+        XCTAssertTrue(try stored().content.rows.isEmpty)
+        XCTAssertFalse(widget.accepts(key, origin: origin))
+        widget.selectWorkspace(nil)
+        XCTAssertEqual(try stored().content.workspace, "Work")
+
+        session.reportConnected(other)
+        XCTAssertFalse(widget.accepts(key, origin: other, chatID: "chat"))
+        XCTAssertTrue(try stored().content.rows.isEmpty)
+        widget.stop()
+        XCTAssertEqual(try stored().content, .init(status: .closed))
+    }
+}
+
+@MainActor
+private final class WidgetTestChatList: ChatListProviding {
+    @Published var state: ChatListState = .disconnected
+    var statePublisher: AnyPublisher<ChatListState, Never> { $state.eraseToAnyPublisher() }
+    func start() {}
+    func stop() {}
+    func refreshIfNeeded() {}
+}
+
+@MainActor
+private final class WidgetTestActivity: ChatActivityProviding {
+    @Published var state: ChatActivityState = .inactive
+    var statePublisher: AnyPublisher<ChatActivityState, Never> { $state.eraseToAnyPublisher() }
+    func start() {}
+    func stop() {}
+    func refreshIfNeeded() {}
+}

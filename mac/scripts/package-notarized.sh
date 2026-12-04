@@ -106,7 +106,27 @@ sparkle=$bundle/Contents/Frameworks/Sparkle.framework
 if [ -d "$sparkle" ]; then
     scripts/sign-sparkle.sh --distribution "$SIGNING_IDENTITY" "$sparkle"
 fi
-codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bundle"
+# macOS-style App Groups bind both executables to this Developer ID team.
+# Only the extension is sandboxed; it does not get network or WebKit access.
+widget=$bundle/Contents/PlugIns/CiaobotChatWidget.appex
+[ -d "$widget" ] || die "the app has no WidgetKit extension"
+group=$UPDATE_TEAM_ID.local.ciaobot.mac.chats
+app_entitlements=$output/widget-app-entitlements.plist
+widget_entitlements=$output/widget-extension-entitlements.plist
+plutil -create xml1 "$app_entitlements"
+/usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" \
+    -c "Add :com.apple.security.application-groups:0 string $group" "$app_entitlements"
+cp release/widget-sandbox.plist "$widget_entitlements"
+/usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" \
+    -c "Add :com.apple.security.application-groups:0 string $group" "$widget_entitlements"
+for plist in "$bundle/Contents/Info.plist" "$widget/Contents/Info.plist"; do
+    plutil -insert CiaobotWidgetAppGroup -string "$group" "$plist"
+done
+codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+    --entitlements "$widget_entitlements" "$widget"
+codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+    --entitlements "$app_entitlements" "$bundle"
+rm "$app_entitlements" "$widget_entitlements"
 codesign --verify --deep --strict --verbose=2 "$bundle"
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$bundle/Contents/Info.plist")
 case $version in ''|*[!0-9.]*) echo 'Invalid bundle version' >&2; exit 1 ;; esac

@@ -11,6 +11,7 @@ struct MenubarChat: Equatable, Decodable {
     let lastActivityAt: String
     let unread: Bool
     let needsInput: Bool
+    var projectName: String?
 
     enum CodingKeys: String, CodingKey {
         case chatID = "chat_id"
@@ -19,9 +20,16 @@ struct MenubarChat: Equatable, Decodable {
         case lastActivityAt = "last_activity_at"
         case unread
         case needsInput = "needs_input"
+        case projectName = "project_name"
     }
 
     var needsAttention: Bool { unread || needsInput }
+}
+
+struct WidgetWorkspaceFeed: Decodable, Equatable {
+    let name: String
+    let color: String
+    let chats: [MenubarChat]
 }
 
 /// The validated body of the menu-bar endpoint. `attentionCount` is the
@@ -38,22 +46,27 @@ struct ChatListPayload: Equatable {
     /// time all come from one workspace. An older server omits the field, so
     /// its absence means "unknown", not "one".
     let multipleWorkspaces: Bool
+    let widgetWorkspaces: [WidgetWorkspaceFeed]
 
-    init(chats: [MenubarChat], attentionCount: Int?, multipleWorkspaces: Bool = false) {
+    init(chats: [MenubarChat], attentionCount: Int?, multipleWorkspaces: Bool = false,
+         widgetWorkspaces: [WidgetWorkspaceFeed] = []) {
         self.chats = chats
         self.attentionCount = attentionCount
         self.multipleWorkspaces = multipleWorkspaces
+        self.widgetWorkspaces = widgetWorkspaces
     }
 
     private struct Raw: Decodable {
         let chats: [MenubarChat]
         let attentionCount: Int?
         let multipleWorkspaces: Bool?
+        let widgetWorkspaces: [WidgetWorkspaceFeed]
 
         enum CodingKeys: String, CodingKey {
             case chats
             case attentionCount = "attention_count"
             case multipleWorkspaces = "multiple_workspaces"
+            case widgetWorkspaces = "widget_workspaces"
         }
 
         init(from decoder: Decoder) throws {
@@ -66,6 +79,7 @@ struct ChatListPayload: Equatable {
             // value, leaves the tray on its own fallback rather than failing
             // the whole feed.
             multipleWorkspaces = (try? container.decodeIfPresent(Bool.self, forKey: .multipleWorkspaces)) ?? nil
+            widgetWorkspaces = (try? container.decode([WidgetWorkspaceFeed].self, forKey: .widgetWorkspaces)) ?? []
         }
     }
 
@@ -108,7 +122,8 @@ struct ChatListPayload: Equatable {
         return .success(ChatListPayload(
             chats: chats,
             attentionCount: count,
-            multipleWorkspaces: raw.multipleWorkspaces ?? false
+            multipleWorkspaces: raw.multipleWorkspaces ?? false,
+            widgetWorkspaces: raw.widgetWorkspaces
         ))
     }
 }
@@ -122,19 +137,22 @@ struct ChatListSnapshot: Equatable {
     /// leaves the menu on the page-based fallback.
     let multipleWorkspaces: Bool
     let fetchedAt: Date
+    let widgetWorkspaces: [WidgetWorkspaceFeed]
 
     init(
         origin: String,
         chats: [MenubarChat],
         attentionCount: Int?,
         multipleWorkspaces: Bool = false,
-        fetchedAt: Date
+        fetchedAt: Date,
+        widgetWorkspaces: [WidgetWorkspaceFeed] = []
     ) {
         self.origin = origin
         self.chats = chats
         self.attentionCount = attentionCount
         self.multipleWorkspaces = multipleWorkspaces
         self.fetchedAt = fetchedAt
+        self.widgetWorkspaces = widgetWorkspaces
     }
 }
 
@@ -166,12 +184,12 @@ enum ChatListEndpoint {
     static let defaultLimit = 12
     static let path = "/api/menubar-chats"
 
-    static func url(origin: Origin, limit: Int = defaultLimit) -> URL? {
+    static func url(origin: Origin, limit: Int = defaultLimit, widgetDetails: Bool = false) -> URL? {
         guard var components = URLComponents(url: origin.url, resolvingAgainstBaseURL: false) else {
             return nil
         }
         components.percentEncodedPath = path
-        components.percentEncodedQuery = "limit=\(max(1, min(50, limit)))"
+        components.percentEncodedQuery = "limit=\(max(1, min(50, limit)))" + (widgetDetails ? "&widget=1" : "")
         components.fragment = nil
         return components.url
     }
@@ -184,7 +202,7 @@ enum ChatListEndpoint {
               components.percentEncodedPath == path,
               components.fragment == nil,
               let query = components.queryItems,
-              query.count == 1,
+              query.count == 1 || query.count == 2 && query[1] == URLQueryItem(name: "widget", value: "1"),
               query[0].name == "limit",
               let rawLimit = query[0].value,
               let limit = Int(rawLimit), (1...50).contains(limit) else { return false }
@@ -356,9 +374,11 @@ final class URLSessionChatListTransport: NSObject, ChatListTransport {
     }
 
     private let configuration: URLSessionConfiguration
+    private let widgetDetails: Bool
 
-    init(configuration: URLSessionConfiguration = .ephemeral) {
+    init(configuration: URLSessionConfiguration = .ephemeral, widgetDetails: Bool = false) {
         self.configuration = configuration
+        self.widgetDetails = widgetDetails
         super.init()
     }
 
@@ -373,7 +393,7 @@ final class URLSessionChatListTransport: NSObject, ChatListTransport {
 
     func fetch(origin: Origin, tlsIdentity: LocalEngineTLSIdentity?, limit: Int, cookieHeader: String?,
                completion: @escaping (Result<ChatListPayload, ChatListFailure>) -> Void) -> (() -> Void)? {
-        guard let url = ChatListEndpoint.url(origin: origin, limit: limit) else {
+        guard let url = ChatListEndpoint.url(origin: origin, limit: limit, widgetDetails: widgetDetails) else {
             completion(.failure(.invalidResponse))
             return nil
         }
@@ -819,7 +839,8 @@ final class ChatListModel: ObservableObject, ChatListProviding {
                 chats: payload.chats,
                 attentionCount: payload.attentionCount,
                 multipleWorkspaces: payload.multipleWorkspaces,
-                fetchedAt: now()
+                fetchedAt: now(),
+                widgetWorkspaces: payload.widgetWorkspaces
             ))
         case .failure(let failure):
             // A cancellation caused by a newer refresh, a disconnect, or stop

@@ -531,9 +531,18 @@ final class PackagingTests: XCTestCase {
         let appSign = try XCTUnwrap(codesign.firstIndex { call in
             call.contains("--force") && (call.last ?? "").hasSuffix("/Ciaobot.app")
         })
+        let widgetSign = try XCTUnwrap(codesign.firstIndex { call in
+            call.contains("--force") && (call.last ?? "").hasSuffix("/CiaobotChatWidget.appex")
+        })
+        XCTAssertLessThan(widgetSign, appSign, "the widget is signed before the app seal")
+        XCTAssertTrue(codesign[widgetSign].contains("--entitlements"))
+        XCTAssertTrue(codesign[appSign].contains("--entitlements"))
         XCTAssertLessThan(engineCall.offset, appSign, "the engine is signed before the app seal")
-        for call in codesign where call.contains("--force") {
-            XCTAssertFalse(call.contains("--deep") || call.contains("--entitlements"), "\(call)")
+        for (index, call) in codesign.enumerated() where call.contains("--force") {
+            XCTAssertFalse(call.contains("--deep"), "\(call)")
+            if index != widgetSign && index != appSign {
+                XCTAssertFalse(call.contains("--entitlements"), "\(call)")
+            }
         }
     }
 
@@ -716,6 +725,10 @@ final class PackagingTests: XCTestCase {
         let release = repo.appendingPathComponent("release", isDirectory: true)
         try fileManager.createDirectory(at: release, withIntermediateDirectories: true)
         try fileManager.copyItem(
+            at: packageRoot.appendingPathComponent("release/widget-sandbox.plist"),
+            to: release.appendingPathComponent("widget-sandbox.plist")
+        )
+        try fileManager.copyItem(
             at: packageRoot.appendingPathComponent("release/dmg"),
             to: release.appendingPathComponent("dmg", isDirectory: true)
         )
@@ -834,6 +847,9 @@ final class PackagingTests: XCTestCase {
     <key>CFBundleVersion</key><string>4</string>
     </dict></plist>
     PLIST
+    widget="$bundle/Contents/PlugIns/CiaobotChatWidget.appex/Contents"
+    mkdir -p "$widget"
+    /usr/bin/plutil -create xml1 "$widget/Info.plist"
     """
 
     private static let fakeCodesign = """

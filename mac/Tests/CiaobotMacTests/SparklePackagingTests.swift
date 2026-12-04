@@ -797,10 +797,12 @@ final class SparklePackagingTests: XCTestCase {
     func testNotarizedPackagingSignsSparkleBeforeTheApp() throws {
         let text = try readScript("package-notarized.sh")
         let sparkle = try XCTUnwrap(text.range(of: "scripts/sign-sparkle.sh --distribution"))
+        let widget = try XCTUnwrap(text.range(of: "--entitlements \"$widget_entitlements\" \"$widget\""))
         let app = try XCTUnwrap(
-            text.range(of: "codesign --force --options runtime --timestamp --sign \"$SIGNING_IDENTITY\" \"$bundle\"")
+            text.range(of: "--entitlements \"$app_entitlements\" \"$bundle\"")
         )
         XCTAssertLessThan(sparkle.lowerBound, app.lowerBound)
+        XCTAssertLessThan(widget.lowerBound, app.lowerBound)
         XCTAssertTrue(text.contains("codesign --verify --deep --strict"))
     }
 
@@ -1067,7 +1069,8 @@ final class SparklePackagingTests: XCTestCase {
             *)
                 mkdir -p "$bin/CiaobotMac_CiaobotMac.bundle"
                 printf '#!/bin/sh\\n# %s\\n' "${FAKE_BUILD_TAG:-none}" > "$bin/CiaobotMac"
-                chmod 755 "$bin/CiaobotMac"
+                cp "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
+                chmod 755 "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
                 printf 'resource\\n' > "$bin/CiaobotMac_CiaobotMac.bundle/mark_template.png"
                 ;;
         esac

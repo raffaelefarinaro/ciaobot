@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Combine
 
 @MainActor
@@ -155,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let dockBadge: DockBadgeApplying?
     private let systemSettings: SystemSettingsOpening?
     private var menuBar: MenuBarControlling?
+    private var widgetFeed: WidgetFeed?
     /// Prunes saved hosts that point at the bundled engine once its ports are known.
     private var enginePruneSubscription: AnyCancellable?
     private var windowCloseObserver: NSObjectProtocol?
@@ -508,15 +510,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { savedHosts.removeLoopbackHosts(ports: ownPorts()) }
                 }
             }
+            let widgetFeed = WidgetFeed()
+            self.widgetFeed = widgetFeed
+            // One feed pair bound to the connected server feeds both the tray and the widget.
+            let chatList = ChatListModel(
+                context: session,
+                transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
+            )
+            let activity = ChatActivityModel(context: session)
+            widgetFeed?.start(list: chatList, activity: activity, session: session)
             controller = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
-                chatList: ChatListModel(context: session),
+                chatList: chatList,
                 dockBadge: dockBadge,
                 openChat: { session.openChat(chatID: $0) },
                 notifications: notifications,
-                activity: ChatActivityModel(context: session),
+                activity: activity,
                 loginItem: loginItem,
                 dockIcon: dockIcon,
                 systemSettings: systemSettings,
@@ -527,7 +538,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hosts: savedHosts,
                 localEngineAvailable: localEngineAvailable,
                 ownPorts: ownPorts,
-                serverSwitch: ConnectionMenuActions.switchServer(present: present)
+                serverSwitch: ConnectionMenuActions.switchServer(present: present),
+                widgetFeed: widgetFeed
             )
         }
         controller.start()
@@ -543,6 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(windowCloseObserver)
             self.windowCloseObserver = nil
         }
+        widgetFeed?.stop()
+        widgetFeed = nil
         menuBar?.stop()
         menuBar = nil
     }
@@ -551,6 +565,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the way back in, matching the app's client-only lifecycle.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func openWidgetURL(_ url: URL) {
+        guard let link = WidgetLink(url: url) else { return }
+        presenter.present()
+        switch link {
+        case .chat(let id, let key):
+            if widgetFeed?.accepts(key, origin: session.currentOrigin, chatID: id) == true {
+                session.openChat(chatID: id)
+            }
+        case .newChat(let key):
+            if widgetFeed?.accepts(key, origin: session.currentOrigin) == true {
+                session.openNewChat(workspace: widgetFeed?.displayedWorkspace)
+            }
+        case .open:
+            break
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -668,6 +668,37 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 `createWebViewWith` uses the WebKit-provided configuration, copied with a fresh user content controller so the child does not inherit the main frame's scripts or gesture bridge. WebKit requires that configuration: returning a webview with a different `websiteDataStore` crashed `createNewPage` in investigation, so a JS popup child cannot be cookie-isolated with public API. A child therefore shares the connection's store, which is safe because the child is restricted to the exact selected origin and the store itself is per-origin. The OAuth placeholder decision path (`about:blank` after a gated `window.open`) shares that store but never loads the external authorization URL: the URL is handed to the system browser and the child closes. The blank-window handoff is tested with a test-only popup setting and a seeded activation; production's real user-gesture/popup-blocker behavior remains unverified. The app has one main window plus these transient content/sign-in windows, and a **Change Server…** command (Command-Shift-L) for recovery. Changing the server dismantles the WebView and returns to the connection screen; if the initial page fails to load, the app returns there with an error.
 
+## Desktop chat widget
+
+**Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
+Center. Small shows one chat, Medium shows one per section, and Large shows
+up to two per section. Rows show the owning project below or beside the
+chat title. Medium and Large link directly to each chat; **New chat** opens
+the existing project picker in the connected app, then creates the empty
+chat after you choose a project.
+
+The tray’s **Settings → Widget Workspace** menu lets you follow the
+workspace selected in the Mac app or pin a workspace for that server. All
+sizes share this setting. The widget uses the displayed workspace’s accent
+when macOS renders it in full color; the C mark and status labels remain
+identifiable in monochrome. Older engines without the workspace details
+keep the original connected-host overview.
+
+The widget uses the connected host’s feed from the tray, including its
+authenticated working state. It makes no requests of its own. The app
+requests a WidgetKit reload when the visible content changes; macOS controls
+when it redraws. Closing the main window leaves the feed running.
+Quitting clears the snapshot and requests a redraw with **Ciaobot is closed**
+and **Open Ciaobot**. After an unexpected exit the snapshot expires after ten
+minutes; WidgetKit then shows **Chat status unavailable** without chat titles.
+
+The Developer ID package signs the sandboxed extension and the main app with
+one macOS App Group. That group contains only the bounded display snapshot
+and its in-process routing key; it never contains cookies or host URLs. A
+widget link cannot switch servers, and a link from a previous connection or
+app launch only opens the app. The ad-hoc package has no authorized App Group
+and cannot display live chats in the widget.
+
 ## Tray settings
 
 Settings → Notifications in the window is the same control as the tray's notification row: both use `ChatNotificationState.settingAction`, so they cannot disagree about what a click does.
