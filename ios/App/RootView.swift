@@ -1,0 +1,59 @@
+import SwiftUI
+
+struct RootView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Group {
+            if let server = model.selected {
+                ZStack {
+                    // No native bar: the page's own header carries the server
+                    // chip, which opens the switcher below.
+                    ServerWebView(server: server, pool: model.webViews)
+                        .id(server.id)
+                        .ignoresSafeArea(edges: .bottom)
+                    if model.pageState[server.id] != .ready {
+                        ConnectingView(server: server, state: model.pageState[server.id] ?? .loading)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.35), value: model.pageState[server.id])
+                .background(Color("CanvasColor").ignoresSafeArea())
+            } else {
+                WelcomeView()
+            }
+        }
+        .sheet(isPresented: $model.showingAddServer) { AddServerView(start: model.addServerStart) }
+        .sheet(isPresented: $model.showingServers) { ServerSwitcherView() }
+    }
+}
+
+/// A server's live connection, as a dot and as words for VoiceOver.
+struct StatusDot: View {
+    let status: EventStream.Status?
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        switch status {
+        case .live: return Color("LiveColor")
+        case .connecting, .none: return Color.secondary.opacity(0.5)
+        case .offline: return Color("WarnColor")
+        case .signedOut: return Color.secondary.opacity(0.5)
+        }
+    }
+
+    static func describe(_ status: EventStream.Status?) -> String {
+        switch status {
+        case .live: return "Connected"
+        case .connecting, .none: return "Connecting"
+        case .offline: return "Offline"
+        case .signedOut: return "Not signed in"
+        }
+    }
+}

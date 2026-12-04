@@ -1,0 +1,63 @@
+# Ciaobot for iPhone and iPad
+
+A native companion for a Ciaobot engine running on your computer. The app is the
+existing PWA in a `WKWebView`, with native code only where the web can't reach:
+pairing, several servers, notifications, widgets, a Live Activity, the share
+sheet, Siri/Shortcuts and haptics.
+
+## Build and run
+
+Needs Xcode 16+ (the iOS 18 SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```bash
+cd ios
+xcodegen generate            # writes Ciaobot.xcodeproj from project.yml
+open Ciaobot.xcodeproj       # pick your iPhone, Run
+```
+
+Signing is automatic with team `AXBFS96Y9F`; the bundle ids are
+`com.raffaelefarinaro.ciaobot` (+ `.widgets`, `.share`) and the App Group is
+`group.com.raffaelefarinaro.ciaobot`. Change them in `project.yml`.
+
+Simulator checks (Debug only): `-CiaobotDebugServer http://localhost:18600`
+saves a server, `-CiaobotDebugPath /chat/<id>` opens a page on it, and
+`-CiaobotDebugSkipNotificationPrompt YES` keeps the permission alert away from
+screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS Simulator,name=iPhone 16 Pro'`.
+
+## How it works
+
+- **Pairing.** Scan the QR next to an address in Settings → Access & devices (or
+  type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
+  own login page signs you in. Plain HTTP only works for local-network addresses
+  (ATS); use the Tailscale HTTPS address away from home.
+- **One sign-in, shared.** Each server has its own website data store. When the
+  web view gets the `ciao_session` cookie, the app copies it into the App Group
+  keychain, so widgets, the share extension and intents use the same session. No
+  password or other credential is stored. A 401 clears it.
+- **Events.** While the app is active it keeps `/ws/events` open per server
+  (cookie + same-origin `Origin`), like the Mac tray: it refreshes widgets, posts
+  notifications for chats you are not looking at (Reply from the banner sends a
+  prompt; a pending question opens the chat), and plays haptics for the chat on
+  screen. iOS gives about 30 s after you leave; after that a background refresh
+  (iOS decides when, roughly every 15+ min) catches up on chats needing you.
+- **Live Activity.** A turn that starts in the chat on screen gets a Lock Screen /
+  Dynamic Island activity with a system-drawn timer. Without push it can only be
+  ended while the app runs, so it goes stale after 30 min.
+- **Widgets.** Home Screen (small/medium/large) and Lock Screen (inline,
+  circular, rectangular): Needs you → Working → New result → Recent, from
+  `GET /api/menubar-chats` with the shared session. They show the age of the
+  data when the server can't be reached. Plus a Control Center "New chat" button.
+- **Share extension.** Text, links, photos and files (≤ 50 MB each, 10 items) go
+  to a new chat in the project you pick: images through `/images`, other files
+  through `/attachments` and referenced as `ciao-drop:` refs in the prompt.
+- **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic }`;
+  `isIosClient()` hides the browser install and Web Push guidance, and
+  `nativeHaptic()` asks for a tap on send.
+
+## Not yet
+
+- **Push (APNs).** Banners and Live Activity updates while the app is suspended
+  need the engine to send APNs pushes: your own key in the engine for now, a relay
+  for a public release.
+- **Apple Watch.** Notifications mirror to the Watch already; a complication
+  needs a watchOS target.

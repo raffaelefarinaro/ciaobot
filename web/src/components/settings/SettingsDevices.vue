@@ -38,6 +38,7 @@
         <div v-if="shown === entry.url" class="device-qr">
           <!-- Generated locally; nothing is sent anywhere to render it. -->
           <div class="device-qr-code" v-html="qrSvg"></div>
+          <p class="hint device-qr-hint">Scan it with the phone's camera, or in the Ciaobot iPhone app to add this server.</p>
         </div>
       </li>
     </ul>

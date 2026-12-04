@@ -1,0 +1,45 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import NativeServerChip from '../NativeServerChip.vue'
+
+const g = globalThis as { ciaobotNative?: unknown, __ciaobotServer?: unknown }
+
+describe('NativeServerChip', () => {
+  afterEach(() => { delete g.ciaobotNative; delete g.__ciaobotServer })
+
+  it('renders nothing outside the iOS app', () => {
+    g.__ciaobotServer = { label: 'Studio', status: 'live' }
+    expect(mount(NativeServerChip).find('button').exists()).toBe(false)
+  })
+
+  it('names the server, follows updates from the app and opens the switcher', async () => {
+    const switchServer = vi.fn()
+    g.ciaobotNative = { platform: 'ios', switchServer }
+    g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'connecting', othersNeedYou: 0, serverCount: 2 }
+    const wrapper = mount(NativeServerChip, { attachTo: document.body })
+    const button = wrapper.get('button')
+    expect(button.text()).toContain('Studio')
+    expect(button.attributes('aria-label')).toBe('Server: Studio, connecting. Switch server')
+    expect(wrapper.find('.server-others').exists()).toBe(false)
+
+    g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'live', othersNeedYou: 3, serverCount: 2 }
+    window.dispatchEvent(new Event('ciaobot-native-server'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.server-dot--live').exists()).toBe(true)
+    expect(wrapper.find('.server-others').exists()).toBe(true)
+    expect(button.attributes('aria-label')).toBe('Server: Studio, connected, 3 waiting on other servers. Switch server')
+
+    await button.trigger('click')
+    expect(switchServer).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('shows only the tile when compact', () => {
+    g.ciaobotNative = { platform: 'ios' }
+    g.__ciaobotServer = { label: 'Laptop', monogram: 'L', tint: '#4CAF50', status: 'live' }
+    const wrapper = mount(NativeServerChip, { props: { compact: true } })
+    expect(wrapper.find('.server-name').exists()).toBe(false)
+    expect(wrapper.get('.server-tile').text()).toBe('L')
+  })
+})
