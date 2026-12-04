@@ -63,7 +63,7 @@ export interface CareReport {
   running: { since: string; step: string; index: number; total: number } | null
 }
 
-export type CareState = 'running' | 'complete' | 'needs_you' | 'blocked' | 'interrupted' | 'never' | 'unreadable'
+export type CareState = 'running' | 'complete' | 'needs_you' | 'blocked' | 'interrupted' | 'failed' | 'never' | 'unreadable'
 export type CareGlyphKind = 'done' | 'blocked' | 'open' | 'running'
 
 /**
@@ -76,23 +76,24 @@ export function openNeeds(report: CareReport): CareNeed[] {
 }
 
 /**
- * Whether the report on disk was written by the run in progress. The run
+ * Whether the report on disk was written by the running or failed attempt. The run
  * replaces Care-Report.md in its first step, so until the file's modified time
- * reaches the run's start the file is the previous run's. Not running: the
- * report is the current one. Running with either time missing or unreadable:
+ * reaches the attempt's start the file is the previous run's. With no running
+ * or failed attempt, the report is current. If either time is unreadable,
  * not this run's. A write at the very instant of the start counts as this run's;
  * one even a moment earlier does not.
  */
 export function careReportIsFromThisRun(report: CareReport): boolean {
-  if (!report.running) return true
-  const since = parse(report.running.since)
+  const attempt = report.running?.since ?? (report.schedule?.last_status === 'error' ? report.schedule.last_run_at : null)
+  if (attempt === null) return true
+  const since = parse(attempt)
   const written = parse(report.modified_at)
   return since !== null && written !== null && written.getTime() >= since.getTime()
 }
 
-/** A run is in progress and the report on disk is still the previous run's. */
+/** The report on disk is still the previous attempt's. */
 export function careReportIsStale(report: CareReport): boolean {
-  return !!report.running && !careReportIsFromThisRun(report)
+  return !careReportIsFromThisRun(report)
 }
 
 /** The quiet line about the last finished run, shown while its report is stale ('' without one). */
@@ -107,6 +108,7 @@ export function careLastRunWords(report: CareReport): string {
 /** One state, in priority order: a live run, then what the file says. */
 export function careState(report: CareReport): CareState {
   if (report.running) return 'running'
+  if (report.schedule?.last_status === 'error') return 'failed'
   if (report.status === 'missing') return 'never'
   if (report.status !== 'ok' || report.malformed) return 'unreadable'
   if (report.counts.open > 0) return 'interrupted'
@@ -242,6 +244,8 @@ export function careRailDetail(report: CareReport, now: Date = new Date()): stri
         : 'Not run yet. It is paused in Automations.'
     case 'unreadable':
       return report.status === 'too_large' ? 'The report is too large to read.' : 'The report could not be read.'
+    case 'failed':
+      return careReportIsStale(report) ? 'The attempt did not write a new report.' : 'The attempt did not finish.'
     case 'interrupted':
       return `Interrupted · ${closed(report)} of ${total} steps`
     case 'blocked':
@@ -305,6 +309,9 @@ function nextRunWords(report: CareReport): string {
 export function careNeedsYouRow(report: CareReport, now: Date = new Date()): CareRow | null {
   const state = careState(report)
   const { total, done } = report.counts
+  if (state === 'failed') {
+    return { title: 'Latest care attempt failed', line: careRailDetail(report, now), tone: 'error' }
+  }
   if (state === 'needs_you') {
     const n = openNeeds(report).length
     return { title: 'Care needs you', line: `${plural(n, 'thing')} to look at in Workspace care.`, tone: 'attention' }
@@ -335,6 +342,7 @@ export function careSummaryTitle(report: CareReport): string {
       return r.index > 0 ? `Running: step ${r.index} of ${r.total}` : 'Running now'
     }
     case 'never': return 'Not run yet'
+    case 'failed': return 'Last attempt failed'
     case 'unreadable': return 'Could not read the report'
     case 'interrupted': return `Cut off after ${closed(report)} of ${total} steps`
     case 'blocked': return `Did not finish: ${done} of ${total} steps`
@@ -352,6 +360,7 @@ export function careSummaryMeta(report: CareReport): string {
     const since = stampWords(report.running!.since)
     return since ? `Started ${since}` : 'Started just now'
   }
+  if (state === 'failed') return stampWords(report.schedule?.last_run_at ?? '')
   if (state === 'never') {
     if (!report.schedule) return 'Care is not set up for this workspace, so there is no report to show.'
     return report.schedule.enabled
