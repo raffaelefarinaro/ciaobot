@@ -211,36 +211,13 @@ private final class FakeActivity: ChatActivityProviding {
     func refreshIfNeeded() {}
 }
 
-/// The fleet double: the controller only reads the ordered feeds, the one
-/// total, and refreshes on menu open. It never builds a real model or store.
-@MainActor
-private final class FakeHostFleet: HostFleetProviding {
-    let subject: CurrentValueSubject<[HostFleetModel.HostFeeds], Never>
-    var feeds: [HostFleetModel.HostFeeds]
-    var knownAttentionTotal: Int?
-    private(set) var startCount = 0
-    private(set) var stopCount = 0
-    private(set) var refreshCount = 0
-
-    init(feeds: [HostFleetModel.HostFeeds] = [], total: Int? = nil) {
-        self.feeds = feeds
-        self.knownAttentionTotal = total
-        subject = CurrentValueSubject(feeds)
-    }
-
-    var feedsPublisher: AnyPublisher<[HostFleetModel.HostFeeds], Never> {
-        subject.eraseToAnyPublisher()
-    }
-
-    func start() { startCount += 1 }
-    func stop() { stopCount += 1 }
-    func refreshIfNeeded() { refreshCount += 1 }
-
-    func set(_ feeds: [HostFleetModel.HostFeeds], total: Int?) {
-        self.feeds = feeds
-        self.knownAttentionTotal = total
-        subject.send(feeds)
-    }
+/// The saved hosts behind the Servers rows. Read only; nothing is persisted.
+private final class FakeSavedHosts: HostListStoring {
+    var hosts: [HostRecord]
+    init(_ hosts: [HostRecord]) { self.hosts = hosts }
+    func add(_ origin: Origin) {}
+    func remove(_ origin: Origin) {}
+    func rename(_ origin: Origin, label: String) {}
 }
 
 /// Records every frame the menu asks for, so a test can prove which rows were
@@ -1499,230 +1476,66 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(chatList.refreshCount, refreshesAtOpen)
     }
 
-    // MARK: - Host fleet
+    // MARK: - Connected server only
 
-    func testTwoHostsRenderTwoSectionsWithAHostHeaderEach() throws {
+    func testOnlyTheConnectedServersChatsAreListedWithoutAServerHeader() throws {
         let status = AppSessionStatus()
         status.reportConnected(origin)
-        let other = Origin("https://other.example.com")!
-        let feeds = [
-            HostFleetModel.HostFeeds(
-                originKey: origin.canonicalKey,
-                label: "Home",
-                list: .loaded(fleetSnapshot(origin: origin, id: "home-1", count: 1)),
-                activity: .inactive
-            ),
-            HostFleetModel.HostFeeds(
-                originKey: other.canonicalKey,
-                label: "Office",
-                list: .loaded(fleetSnapshot(origin: other, id: "office-1", count: 2)),
-                activity: .inactive
-            ),
-        ]
+        let other = try XCTUnwrap(Origin("https://other.example.com"))
+        let hosts = FakeSavedHosts([
+            HostRecord(origin: origin.canonicalKey, label: "Home"),
+            HostRecord(origin: other.canonicalKey, label: "Office"),
+        ])
+        let chatList = FakeChatList(.loaded(chatSnapshot(origin: origin, id: "home-1", count: 3)))
+        let badge = FakeDockBadge()
+        var switches: [ServerSwitchRequest] = []
         let controller = MenuBarController(
             status: status,
             statusItemFactory: FakeStatusItemFactory(),
+            image: NSImage(size: NSSize(width: 40, height: 40)),
             openWindow: {},
             quit: {},
-            fleet: FakeHostFleet(feeds: feeds, total: 3),
+            chatList: chatList,
+            dockBadge: badge,
             openChat: { _ in true },
+            hosts: hosts,
+            serverSwitch: { switches.append($0) },
             now: { self.now }
         )
         controller.start()
+        defer { controller.stop() }
 
         let menu = try XCTUnwrap(controller.menu)
-        for header in ["Home", "Office"] {
-            let item = try XCTUnwrap(menu.items.first { $0.title == header }, "\(header) needs a host header")
-            XCTAssertFalse(item.isEnabled, "A host header is a label, not an action.")
-            XCTAssertNil(item.action)
+        let homeRow = try XCTUnwrap(row(menu, id: "home-1"))
+        XCTAssertTrue(homeRow.isEnabled, "The connected server's chat opens")
+        // The saved hosts appear once each, as Servers rows; no host label is
+        // repeated as a header above the chats.
+        for label in ["Home", "Office"] {
+            let items = menu.items.filter { $0.title == label }
+            XCTAssertEqual(items.count, 1, "\(label) is listed once, as a server row")
+            XCTAssertEqual(items.first?.action, #selector(MenuBarController.selectServer(_:)))
         }
-        XCTAssertNotNil(row(menu, id: "home-1"))
-        XCTAssertNotNil(row(menu, id: "office-1"))
+        let chatRows = menu.items.filter { $0.action == #selector(MenuBarController.openChat(_:)) }
+        XCTAssertEqual(chatRows.map { $0.representedObject as? String }, ["home-1"])
+        XCTAssertEqual(controller.statusItem?.title, "3", "The badge is the connected server's count alone")
+        XCTAssertEqual(badge.currentLabel, "3")
 
-        // One host keeps today's menu: no header row.
-        let single = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            openWindow: {},
-            quit: {},
-            fleet: FakeHostFleet(feeds: [feeds[0]], total: 1),
-            openChat: { _ in true },
-            now: { self.now }
-        )
-        single.start()
-        let singleMenu = try XCTUnwrap(single.menu)
-        XCTAssertNil(singleMenu.items.first { $0.title == "Home" }, "A single host never grows a header")
-        XCTAssertNotNil(row(singleMenu, id: "home-1"))
-    }
+        // After a switch the previous server's snapshot is never shown or
+        // counted while the feed reloads for the new server.
+        status.reportConnected(other)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let switched = try XCTUnwrap(controller.menu)
+        XCTAssertNil(row(switched, id: "home-1"))
+        XCTAssertNotNil(switched.items.first { $0.title == MenuBarController.loadingChatsTitle })
+        XCTAssertEqual(controller.statusItem?.title, "")
 
-    func testASingleHostFleetMenuMatchesTheLegacyMenuItemForItem() throws {
-        let key = origin.canonicalKey
-        let twoWorkspaces = ChatListSnapshot(
-            origin: key,
-            chats: [
-                MenubarChat(chatID: "a", title: "Alpha", workspace: "work", lastActivityAt: iso(now),
-                            unread: false, needsInput: true),
-                MenubarChat(chatID: "b", title: "Beta", workspace: "personal", lastActivityAt: iso(now),
-                            unread: true, needsInput: false),
-            ],
-            attentionCount: 2,
-            fetchedAt: now
-        )
-        let empty = ChatListSnapshot(origin: key, chats: [], attentionCount: 0, fetchedAt: now)
-        let cases: [(name: String, list: ChatListState, activity: ChatActivityState)] = [
-            ("working rows with a live feed", .loaded(workingSnapshot()),
-             .live(origin: key, activeChatIDs: ["working", "needs"])),
-            ("rows across two workspaces", .loaded(twoWorkspaces), .inactive),
-            ("rows with working status unavailable", .loaded(workingSnapshot()),
-             .connecting(origin: key)),
-            ("no chats", .loaded(empty), .inactive),
-            ("loading", .loading, .inactive),
-            ("not signed in", .unavailable(.notSignedIn), .inactive),
-            ("not yet started", .disconnected, .inactive),
-        ]
-
-        for testCase in cases {
-            let legacyBadge = FakeDockBadge()
-            let legacyStatus = AppSessionStatus()
-            legacyStatus.reportConnected(origin)
-            let legacyFactory = FakeStatusItemFactory()
-            let legacy = MenuBarController(
-                status: legacyStatus,
-                statusItemFactory: legacyFactory,
-                image: nil,
-                openWindow: {},
-                quit: {},
-                chatList: FakeChatList(testCase.list),
-                dockBadge: legacyBadge,
-                openChat: { _ in true },
-                activity: FakeActivity(testCase.activity),
-                now: { self.now }
-            )
-            legacy.start()
-
-            let feed = HostFleetModel.HostFeeds(
-                originKey: key,
-                label: "Home",
-                list: testCase.list,
-                activity: testCase.activity
-            )
-            let fleetBadge = FakeDockBadge()
-            let fleetStatus = AppSessionStatus()
-            fleetStatus.reportConnected(origin)
-            let fleetFactory = FakeStatusItemFactory()
-            let fleet = MenuBarController(
-                status: fleetStatus,
-                statusItemFactory: fleetFactory,
-                image: nil,
-                openWindow: {},
-                quit: {},
-                fleet: FakeHostFleet(feeds: [feed], total: nil),
-                dockBadge: fleetBadge,
-                openChat: { _ in true },
-                now: { self.now }
-            )
-            fleet.start()
-
-            XCTAssertEqual(
-                describe(try XCTUnwrap(fleet.menu)),
-                describe(try XCTUnwrap(legacy.menu)),
-                "\(testCase.name): a single-host fleet must render today's menu"
-            )
-            XCTAssertEqual(
-                fleetFactory.items.first?.toolTip,
-                legacyFactory.items.first?.toolTip,
-                "\(testCase.name): the status item tooltip must match"
-            )
-        }
-    }
-
-    func testTheBadgeShowsTheSumAndNothingWhenZeroOrUnknown() throws {
-        let status = AppSessionStatus()
-        status.reportConnected(origin)
-
-        let zero = FakeDockBadge()
-        let zeroController = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            image: NSImage(size: NSSize(width: 40, height: 40)),
-            openWindow: {},
-            quit: {},
-            fleet: FakeHostFleet(feeds: [], total: 0),
-            dockBadge: zero,
-            now: { self.now }
-        )
-        zeroController.start()
-        XCTAssertEqual(zeroController.statusItem?.title, "")
-        XCTAssertNil(zero.currentLabel, "A known zero paints nothing")
-
-        let unknown = FakeDockBadge()
-        let unknownController = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            image: NSImage(size: NSSize(width: 40, height: 40)),
-            openWindow: {},
-            quit: {},
-            fleet: FakeHostFleet(feeds: [], total: nil),
-            dockBadge: unknown,
-            now: { self.now }
-        )
-        unknownController.start()
-        XCTAssertEqual(unknownController.statusItem?.title, "")
-        XCTAssertNil(unknown.currentLabel, "No known count paints nothing")
-
-        let sum = FakeDockBadge()
-        let sumController = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            image: NSImage(size: NSSize(width: 40, height: 40)),
-            openWindow: {},
-            quit: {},
-            fleet: FakeHostFleet(feeds: [], total: 5),
-            dockBadge: sum,
-            now: { self.now }
-        )
-        sumController.start()
-        XCTAssertEqual(sumController.statusItem?.title, "5")
-        XCTAssertEqual(sum.currentLabel, "5", "The Dock badge and the status bar state the same total")
-    }
-
-    func testANonActiveHostChatRowIsDisabledWithASwitchTooltip() throws {
-        let status = AppSessionStatus()
-        status.reportConnected(origin)
-        let other = Origin("https://other.example.com")!
-        let feeds = [
-            HostFleetModel.HostFeeds(
-                originKey: origin.canonicalKey,
-                label: "Home",
-                list: .loaded(fleetSnapshot(origin: origin, id: "home-1", count: 1)),
-                activity: .inactive
-            ),
-            HostFleetModel.HostFeeds(
-                originKey: other.canonicalKey,
-                label: "Office",
-                list: .loaded(fleetSnapshot(origin: other, id: "office-1", count: 1)),
-                activity: .inactive
-            ),
-        ]
-        var opened: [String] = []
-        let controller = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            openWindow: {},
-            quit: {},
-            fleet: FakeHostFleet(feeds: feeds, total: 2),
-            openChat: { opened.append($0); return true },
-            now: { self.now }
-        )
-        controller.start()
-
-        let menu = try XCTUnwrap(controller.menu)
-        let activeRow = try XCTUnwrap(row(menu, id: "home-1"))
-        let otherRow = try XCTUnwrap(row(menu, id: "office-1"))
-        XCTAssertTrue(activeRow.isEnabled)
-        XCTAssertFalse(otherRow.isEnabled, "This slice does not open another host's chat")
-        XCTAssertEqual(otherRow.toolTip, "Switch to this host to open")
-        XCTAssertEqual(opened, [])
+        chatList.set(.loaded(chatSnapshot(origin: other, id: "office-1", count: 1)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let loaded = try XCTUnwrap(controller.menu)
+        XCTAssertNotNil(row(loaded, id: "office-1"))
+        XCTAssertNil(row(loaded, id: "home-1"))
+        XCTAssertEqual(controller.statusItem?.title, "1")
+        XCTAssertTrue(switches.isEmpty, "Building and refreshing the menu never switches servers")
     }
 
     // MARK: - Menu-bar mark working loop
@@ -1860,57 +1673,6 @@ final class MenuBarTests: XCTestCase {
         XCTAssertFalse(markTicker.isRunning)
     }
 
-    func testAWorkingChatOnAnyFleetHostAnimatesTheMark() {
-        let status = AppSessionStatus()
-        status.reportConnected(origin)
-        let other = Origin("https://other.example.com")!
-        let quiet = HostFleetModel.HostFeeds(
-            originKey: origin.canonicalKey,
-            label: "Home",
-            list: .loaded(workingSnapshot()),
-            activity: .inactive
-        )
-        let fleet = FakeHostFleet(feeds: [quiet], total: 2)
-        let markTicker = FakeTicker()
-        let controller = MenuBarController(
-            status: status,
-            statusItemFactory: FakeStatusItemFactory(),
-            image: NSImage(size: NSSize(width: 36, height: 36)),
-            openWindow: {},
-            quit: {},
-            fleet: fleet,
-            now: { self.now },
-            reduceMotion: { false },
-            markImages: RecordingMarkImages(),
-            markTicker: markTicker,
-            uptime: { 0 }
-        )
-        controller.start()
-        defer { controller.stop() }
-        XCTAssertFalse(controller.anyChatWorking, "Working status unavailable is not work.")
-        XCTAssertFalse(markTicker.isRunning)
-
-        var snapshot = workingSnapshot()
-        snapshot = ChatListSnapshot(
-            origin: other.canonicalKey,
-            chats: snapshot.chats,
-            attentionCount: snapshot.attentionCount,
-            fetchedAt: snapshot.fetchedAt
-        )
-        fleet.set([
-            quiet,
-            HostFleetModel.HostFeeds(
-                originKey: other.canonicalKey,
-                label: "Office",
-                list: .loaded(snapshot),
-                activity: .live(origin: other.canonicalKey, activeChatIDs: ["working"])
-            ),
-        ], total: 4)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertTrue(controller.anyChatWorking)
-        XCTAssertTrue(markTicker.isRunning)
-    }
-
     // MARK: - Working glyph helpers
 
     private func workingSnapshot() -> ChatListSnapshot {
@@ -1971,25 +1733,9 @@ final class MenuBarTests: XCTestCase {
         return formatter.string(from: date)
     }
 
-    // MARK: - Fleet helpers
+    // MARK: - Chat row helpers
 
-    /// Everything a user can see or click on one row, recursively, so two menus
-    /// compare item for item in order.
-    private func describe(_ menu: NSMenu) -> [String] {
-        menu.items.flatMap { item -> [String] in
-            let line = [
-                item.isSeparatorItem ? "---" : item.title,
-                "enabled=\(item.isEnabled)",
-                "action=\(item.action.map { NSStringFromSelector($0) } ?? "nil")",
-                "tooltip=\(item.toolTip ?? "nil")",
-                "represented=\(item.representedObject.map { String(describing: $0) } ?? "nil")",
-                "image=\(item.image != nil)",
-            ].joined(separator: " | ")
-            return [line] + (item.submenu.map(describe) ?? [])
-        }
-    }
-
-    private func fleetSnapshot(origin: Origin, id: String, count: Int) -> ChatListSnapshot {
+    private func chatSnapshot(origin: Origin, id: String, count: Int) -> ChatListSnapshot {
         ChatListSnapshot(
             origin: origin.canonicalKey,
             chats: [
