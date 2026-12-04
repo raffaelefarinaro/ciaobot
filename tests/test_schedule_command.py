@@ -481,18 +481,15 @@ def test_manager_prepares_no_chat_ahead_of_a_command(tmp_path: Path) -> None:
     assert prepared == [plain.schedule_id]
 
 
-# ── Control plane: an unattended turn cannot set a command ──────────────
+# ── Control plane: command writes require Bypass mode ──────────────────
 
 
-def test_unattended_turn_cannot_set_a_command() -> None:
+def test_unattended_bypass_turn_can_set_a_command() -> None:
     fake = SimpleNamespace(
         _unattended_turn=lambda principal: True,
         chat_mode=lambda principal: "bypass",
     )
-    with pytest.raises(ControlPlaneError) as excinfo:
-        CiaoControlPlane._schedule_command(fake, None, "rm -rf x")  # type: ignore[arg-type]
-    assert excinfo.value.code == "unattended_forbidden"
-    # Clearing is always allowed, even from a scheduled turn.
+    assert CiaoControlPlane._schedule_command(fake, None, " ls ") == "ls"  # type: ignore[arg-type]
     assert CiaoControlPlane._schedule_command(fake, None, "") == ""  # type: ignore[arg-type]
 
 
