@@ -488,10 +488,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the bridge from reporting "available" for an updater that has
             // not started.
             appSettings.bind(notifications: notifications, systemSettings: systemSettings, updates: updater)
-            // One feed pair per saved host. The active host's entry uses the
-            // session's own store; every other host uses its snapshot-verified
-            // saved sign-in, and a remote host without one is never contacted.
-            // The fleet and the Servers rows read the same saved list.
+            // The tray lists only the connected server's chats: one feed pair
+            // bound to the session, so a server switch moves the chats, badge
+            // and working state with it. The Servers rows read the saved list.
             let savedHosts = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore())
             let localEngineAvailable = ConnectionView.canRunLocalEngine(
                 hostIsArm64: EngineSupervisor.hostIsArm64,
@@ -509,21 +508,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { savedHosts.removeLoopbackHosts(ports: ownPorts()) }
                 }
             }
-            let fleet = HostFleetModel(
-                hosts: savedHosts,
-                status: session,
-                signIn: .live,
-                localEngineAvailable: localEngineAvailable,
-                ownPorts: ownPorts
-            )
             controller = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
-                fleet: fleet,
+                chatList: ChatListModel(context: session),
                 dockBadge: dockBadge,
                 openChat: { session.openChat(chatID: $0) },
                 notifications: notifications,
+                activity: ChatActivityModel(context: session),
                 loginItem: loginItem,
                 dockIcon: dockIcon,
                 systemSettings: systemSettings,

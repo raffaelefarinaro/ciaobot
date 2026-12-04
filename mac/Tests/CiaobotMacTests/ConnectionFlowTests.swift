@@ -430,32 +430,10 @@ final class SessionViewTrackerTests: XCTestCase {
     }
 }
 
-/// A second host has no session object, so the chat models read a fixed origin
-/// and store instead. The session has to keep working as the same context, and
-/// its publisher has to fire only after the stored connection it describes.
+/// The session is the chat models' context, and its publisher has to fire only
+/// after the stored connection it describes.
 @MainActor
 final class ConnectionFlowTests: XCTestCase {
-    func testStaticHostContextReportsItsFixedOriginAndStore() throws {
-        let origin = try XCTUnwrap(Origin("https://fixed.example:8443"))
-        let dataStore = WKWebsiteDataStore.nonPersistent()
-        let context = StaticHostContext(origin: origin, dataStore: dataStore)
-
-        XCTAssertTrue(context.isConnected)
-        XCTAssertEqual(context.currentOrigin?.canonicalKey, origin.canonicalKey)
-        XCTAssertTrue(context.dataStore === dataStore, "The context must report exactly the store it was given")
-
-        var emissions = 0
-        let subscription = context.connectionPublisher.sink { emissions += 1 }
-        XCTAssertEqual(emissions, 1, "A fixed host replays its connection once on subscribe")
-
-        let settled = expectation(description: "no repeat emission")
-        DispatchQueue.main.async { settled.fulfill() }
-        wait(for: [settled], timeout: 1)
-        XCTAssertEqual(emissions, 1, "A fixed host must not publish a second connection")
-
-        subscription.cancel()
-    }
-
     func testSessionAsContextPublishesAfterTheStoredConnection() throws {
         let status = AppSessionStatus()
         let context: ConnectionContext = status

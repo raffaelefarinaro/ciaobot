@@ -4,9 +4,8 @@ import WebKit
 
 /// What the chat feed needs from whatever it is pointed at: one origin and the
 /// WebKit store that holds its sign-in, plus a signal for when either changes.
-/// The app session is the first implementation; a second host has no session
-/// object, so it supplies a fixed pair instead. Nothing here is a sign-in
-/// state, a chat count, or a health claim.
+/// The app session is the implementation. Nothing here is a sign-in state, a
+/// chat count, or a health claim.
 @MainActor
 protocol ConnectionContext: AnyObject {
     var isConnected: Bool { get }
@@ -28,28 +27,6 @@ extension AppSessionStatus: ConnectionContext {
     /// pins down.
     var connectionPublisher: AnyPublisher<Void, Never> {
         $connection.map { _ in () }.eraseToAnyPublisher()
-    }
-}
-
-/// A connection that is fixed for the lifetime of the instance: one origin and
-/// its own WebKit store, always connected. The publisher replays once on
-/// subscribe and never fires again; the chat feed deduplicates by origin key,
-/// so a replayed connection is not a second session.
-@MainActor
-final class StaticHostContext: ConnectionContext {
-    let currentOrigin: Origin?
-    let dataStore: WKWebsiteDataStore?
-    let tlsIdentity: LocalEngineTLSIdentity? = nil
-
-    var isConnected: Bool { true }
-
-    private let connectionSubject = CurrentValueSubject<Void, Never>(())
-
-    var connectionPublisher: AnyPublisher<Void, Never> { connectionSubject.eraseToAnyPublisher() }
-
-    init(origin: Origin, dataStore: WKWebsiteDataStore) {
-        self.currentOrigin = origin
-        self.dataStore = dataStore
     }
 }
 
