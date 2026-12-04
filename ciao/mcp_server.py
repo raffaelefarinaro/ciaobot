@@ -375,10 +375,13 @@ class AgentSessionRegistry:
 
     def input_allowed(self, token: str) -> bool:
         """An input proposal needs an attended active grant."""
+        return self.execution_active(token, unattended=False)
+
+    def execution_active(self, token: str, *, unattended: bool | None = None) -> bool:
         with self._lock:
             item = self._by_token.get(token)
             return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
-                        and item.execution_active and not item.unattended)
+                        and item.execution_active and (unattended is None or item.unattended == unattended))
 
     def _current_unattended_execution(self, token: str, principal: AgentPrincipal) -> bool:
         with self._lock:
@@ -413,10 +416,13 @@ class AgentSessionRegistry:
                     item.note_generation += 1
 
     def unattended_execution_active(self, token: str) -> bool:
-        with self._lock:
-            item = self._by_token.get(token)
-            return bool(item and item.audience == "mcp" and item.expires_at > int(time.time())
-                        and item.execution_active and item.unattended)
+        return self.execution_active(token, unattended=True)
+
+
+_AUTOMATION_WRITES = frozenset({
+    "schedule", "schedule_action", "loop_start", "loop_stop",
+    "webhook_create", "webhook_update", "webhook_rotate", "webhook_delete",
+})
 
 
 # ── Module-level operation table ────────────────────────────────────────────
@@ -1160,7 +1166,7 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
             prompt, with no model turn. Exit 0 with empty stdout records
             the run as done and opens no chat; otherwise the chat opens
             with the exit code and output (capped) ahead of the prompt.
-            Refused from an unattended (scheduled) turn; "" clears it.
+            Setting a new command requires Bypass mode; "" clears it.
         workspace: Omit in almost every case — the schedule is created
             in this chat's workspace. Any other name is refused unless
             it restates this chat's workspace: a schedule is unattended
@@ -1266,25 +1272,13 @@ async def _op_loop_start(
         runs in this chat and sees this chat's history.
 
     A chat holds at most three loops and the engine twenty. A loop belongs
-    to this chat only, is never re-homed, and is listed in Automations. A
-    wake-up cannot start a loop, and a wake-up that needs approval is
-    skipped rather than waiting for one. Only a turn the user typed starts a
-    loop, and a plan-mode chat cannot.
+    to this chat only, is never re-homed, and is listed in Automations.
+    Plan-mode chats cannot start loops.
     """
-    def start(cp: CiaoControlPlane, principal: AgentPrincipal) -> dict[str, Any]:
-        if _SURFACE_VAR.get() == "mcp":
-            chat, project = cp._chat_scope(principal)
-            if (chat.chat_id != principal.chat_id or project.project_id != principal.project_id
-                    or project.workspace != principal.workspace
-                    or getattr(chat, "archived", False)):
-                raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
-        return cp.loop_start(principal, every=every, prompt=prompt, until=until, max_runs=max_runs)
-
     return await service._invoke(
         "loop_start",
-        start,
+        lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
         mutating=True,
-        managed_write=True,
     )
 
 
@@ -1296,14 +1290,20 @@ async def _op_loop_list(service: CiaoMcpService) -> dict[str, Any]:
 async def _op_loop_stop(service: CiaoMcpService, loop_id: str | None = None) -> dict[str, Any]:
     """Stop a loop so it cannot wake again.
 
-    In managed MCP, an active loop wake may stop only its own running loop.
-    Omit loop_id to stop that loop, or pass its exact id. The CLI accepts an
-    owned loop's id, or no id when the chat has exactly one.
+    Pass an owned loop's id. Omit it to stop the loop that woke this turn,
+    or the chat's only loop when there is no current loop wake.
     """
-    return await service._invoke(
-        "loop_stop", lambda cp, p: cp.loop_stop(p, loop_id or ""), mutating=True,
-        loop_self_stop=lambda cp, p, dispatch: cp.loop_stop(p, loop_id, _dispatch=dispatch),
-    )
+    def stop(cp: CiaoControlPlane, principal: AgentPrincipal) -> dict[str, Any]:
+        access = get_access_token()
+        dispatch = (
+            service._active_loop_dispatch(cp, principal, access.token)
+            if _SURFACE_VAR.get() == "mcp" and access is not None else None
+        )
+        if dispatch is not None and loop_id is not None and loop_id not in ("", dispatch[0]):
+            dispatch = None
+        return cp.loop_stop(principal, loop_id, _dispatch=dispatch)
+
+    return await service._invoke("loop_stop", stop, mutating=True)
 
 
 async def _op_schedule_action(
@@ -2373,8 +2373,6 @@ class CiaoMcpService:
         requires_input_execution: bool = False,
         # Opt in only after validating the call's effect, never from model input.
         managed_write: bool = False,
-        # Only loop_stop may join an unattended grant to its scheduled dispatch.
-        loop_self_stop: Callable[[CiaoControlPlane, AgentPrincipal, tuple[str, str]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -2390,23 +2388,31 @@ class CiaoMcpService:
             mcp_note_write = name == "note_create" and _SURFACE_VAR.get() == "mcp"
             mcp_question = name in {"memory_queue_question_ask", "memory_queue_question_get"} and _SURFACE_VAR.get() == "mcp"
             mcp_self_archive = name == "chat_archive" and _SURFACE_VAR.get() == "mcp"
+            automation_write = mutating and name in _AUTOMATION_WRITES
             care_memory_write = (
                 mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
             )
-            loop_dispatch = None
             if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if access is not None and loop_self_stop is not None:
-                    loop_dispatch = self._active_loop_dispatch(self.control_plane, principal, access.token)
-                if loop_dispatch is None and (access is None or not (self.registry.input_allowed(access.token) or care_memory_write)):
+                execution_allowed = access is not None and (
+                    self.registry.execution_active(access.token) if automation_write
+                    else self.registry.input_allowed(access.token)
+                )
+                if not (execution_allowed or care_memory_write):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
             if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if loop_dispatch is None and ((not managed_write and not care_memory_write) or requires_execution):
+                if not (managed_write or automation_write or care_memory_write) or requires_execution:
                     raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
-            if loop_self_stop is not None and loop_dispatch is not None:
-                value = loop_self_stop(self.control_plane, principal, loop_dispatch)
-            elif care_memory_write:
+                if automation_write:
+                    chat = self.control_plane.pcm.get_chat(principal.chat_id)
+                    project = self.control_plane.pcm.get_project(principal.project_id)
+                    if (chat is None or chat.archived or chat.project_id != principal.project_id
+                            or project is None or project.workspace != principal.workspace):
+                        raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
+                    if chat.provider != principal.provider:
+                        raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
+            if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
             elif mcp_memory_write or mcp_note_write or mcp_question or mcp_self_archive:

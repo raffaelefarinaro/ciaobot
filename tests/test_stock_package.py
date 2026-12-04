@@ -308,7 +308,7 @@ def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
         "workspace/CIAO_CUSTOMIZATION.md": {"vault_search"},
         "skills/html-artifact/SKILL.md": {"file_surface"},
         "skills/import-conversations/SKILL.md": {"vault_search", "memory_update", "memory_status", "note_create"},
-        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list", "loop_start", "loop_list", "loop_stop", "webhook_list"},
+        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list", "schedule_action", "loop_start", "loop_list", "loop_stop", "webhook_list"},
         "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
         "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload", "chat_create"},
         "skills/ciao-capabilities/references/install-and-settings.md": {"chat_reload"},

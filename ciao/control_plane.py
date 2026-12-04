@@ -5441,11 +5441,6 @@ class CiaoControlPlane:
             raise ControlPlaneError("invalid_command", str(exc)) from exc
         if not command or command == current:
             return command
-        if self._unattended_turn(principal):
-            raise ControlPlaneError(
-                "unattended_forbidden",
-                "A schedule's command can be set only from an attended turn.",
-            )
         if self.chat_mode(principal) != "bypass":
             raise ControlPlaneError(
                 "command_requires_operator",
@@ -5659,11 +5654,6 @@ class CiaoControlPlane:
 
     def schedule_create(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         self._require_schedule_operator(principal)
-        if values.get("frequency") == INTERVAL_FREQUENCY:
-            # An interval made by an unattended run has no expiry and no run cap,
-            # so it would outlive the chat that asked for it. Chat-bound loops
-            # go through ``loop_start``, which is bounded.
-            self._require_person_typed_turn(principal, "Creating an interval schedule")
         preview = self.schedule_preview(principal, **values)["data"]
         entry = self.schedules.create(
             daily_time_utc=preview["daily_time_utc"],
@@ -5750,14 +5740,6 @@ class CiaoControlPlane:
         entry = self._schedule(principal, schedule_id)
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
-        # An unattended run must not change what a schedule runs, whether it runs,
-        # or how often: each of those can turn one approved routine into an unbounded
-        # one nobody watches. Metadata (title, description, workspace-free fields) stays open.
-        # A loop's cadence is fixed by its lifetime check instead, below in the row checks.
-        if any(changes.get(field) is not None for field in ("prompt", "enabled")):
-            self._require_person_typed_turn(principal, "Changing what a schedule runs or whether it runs")
-        if not entry.owner_chat_id and any(changes.get(f) is not None for f in ("frequency", "interval_minutes")):
-            self._require_person_typed_turn(principal, "Changing a schedule's cadence")
         system_timing_fields: frozenset[str] = frozenset()
         if entry.scope == "system":
             try:
@@ -6021,15 +6003,10 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Wake this chat every ``every`` until ``until``, or for ``max_runs`` runs.
 
-        The chat is the token's and nothing the caller passes can aim it. A
-        loop's wake turn is unattended and not person-typed, so the second gate
-        stops a loop from starting another. Plan chats are refused by the same
-        gate ``schedule_create`` uses; the dispatcher refuses mutating operations
-        in plan mode first, so this is the gate at the door, not the one a plan
-        chat meets.
+        The chat is the token's and nothing the caller passes can aim it.
+        Plan chats are refused by the same gate as schedule creation.
         """
         self._require_schedule_operator(principal)
-        self._require_person_typed_turn(principal, "Starting a loop")
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         interval = parse_loop_span(every)
         if interval is None or interval < 1:
@@ -6084,7 +6061,12 @@ class CiaoControlPlane:
         """Stop one of this chat's loops. Its row is deleted, as an ended loop's is."""
         wanted = (loop_id or "").strip()
         schedule_access = self._schedule_access_check(principal, removing=True)
-        authorize = schedule_access
+        def authorize_owned(entry: ScheduleEntry) -> None:
+            if entry.owner_chat_id != principal.chat_id or not is_interval(entry):
+                raise ControlPlaneError("loop_not_found", "This loop does not belong to the calling chat.")
+            schedule_access(entry)
+
+        authorize = authorize_owned
         revision = None
         if _dispatch is not None:
             schedule_id, dispatch_id = _dispatch
@@ -6102,7 +6084,7 @@ class CiaoControlPlane:
                     or entry.last_status != "running"
                 ):
                     raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
-                schedule_access(entry)
+                authorize_owned(entry)
 
             with self._schedule_store_errors(wanted):
                 current = self.schedules.get_with_revision(wanted)
@@ -6124,6 +6106,11 @@ class CiaoControlPlane:
                 wanted = own[0].schedule_id
             if not any(loop.schedule_id == wanted for loop in own):
                 raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
+            current = self.schedules.get_with_revision(wanted)
+            if current is None:
+                raise ControlPlaneError("loop_not_found", "The loop no longer exists.")
+            entry, revision = current
+            authorize_owned(entry)
         with self._schedule_store_errors(wanted):
             deleted = self.schedules.delete(
                 wanted,

@@ -1225,6 +1225,58 @@ async def test_only_active_initial_care_execution_can_update_memory(tmp_path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended) -> None:
+    from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
+
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(
+        chat_id="chat-1", project_id="project-1", provider="opencode", archived=False,
+        mode="auto", user_turn_count=1, user_turn_origin={"0": "schedule" if unattended else ""},
+        user_turn_unattended={"0": unattended}, helper={},
+    )
+    pcm.get_chat = lambda _: chat
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    service, _ = _service(tmp_path)
+    service.bind(plane)
+    dispatcher = AgentDispatcher(service)
+    token, _ = service.registry.issue(
+        chat_id="chat-1", project_id="project-1", workspace="personal",
+        provider="opencode", audience="mcp",
+    )
+    assert service.registry.mark_discovered(token)
+
+    async def call(name, **values):
+        return (await dispatcher.dispatch(token, name, values, surface="mcp"))[1]
+
+    create = {"action": "create", "prompt": "Original", "daily_time": "08:15"}
+    assert (await call("schedule", **create))["error"]["code"] == "execution_unverified"
+    assert service.registry.begin_execution(token, unattended=unattended)
+    chat.mode = "plan"
+    assert (await call("schedule", **create))["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "auto"
+    result = await call("schedule", **create)
+    assert result["ok"], result
+    created = result["data"]
+    schedule_id = created["schedule_id"]
+    updated = await call(
+        "schedule", action="update", schedule_id=schedule_id,
+        revision=created["revision"], prompt="Replacement",
+    )
+    assert updated["data"]["prompt"] == "Replacement"
+    assert updated["data"]["revision"] != created["revision"]
+    assert updated["data"]["daily_time_utc"] == created["daily_time_utc"]
+    current, _ = schedules.get_with_revision(schedule_id)
+    assert not current.last_dispatch_id
+    stale = await call("schedule_action", action="pause", schedule_id=schedule_id, revision=created["revision"])
+    assert stale["error"]["code"] == "schedule_conflict"
+    paused = await call("schedule_action", action="pause", schedule_id=schedule_id, revision=updated["data"]["revision"])
+    assert paused["data"]["enabled"] is False
+    service.registry.stop_execution(token)
+    assert (await call("schedule_action", action="resume", schedule_id=schedule_id))["error"]["code"] == "execution_unverified"
+
+
+@pytest.mark.asyncio
 async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> None:
     from tests.test_mcp_server import _schedule_control_plane, _work_project_pcm
 
@@ -1255,13 +1307,8 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     schedule = descriptions["schedule"]
                     action = descriptions["schedule_action"]
                     assert schedule is not None and action is not None
-                    assert 'action="preview"' in schedule
-                    assert "schedule_draft" in schedule and "schedules_list" in schedule
-                    assert "signed-in browser" in schedule and "href" in schedule
-                    assert "create, update" in schedule and "not permitted" in schedule
-                    assert "schedules_list" in action and "href" in action
-                    assert "run, pause, resume, or delete" in action
-                    assert "signed-in browser" in action and "not permitted" in action
+                    assert schedule == service.operation_table["schedule"].description
+                    assert action == service.operation_table["schedule_action"].description
                     assert 'call "preview"' in service.operation_table["schedule"].description
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False

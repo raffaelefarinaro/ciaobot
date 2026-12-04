@@ -39,6 +39,7 @@ def _chat(**overrides: object) -> SimpleNamespace:
     fields: dict[str, object] = dict(
         chat_id=CHAT,
         project_id="project-work",
+        provider="claude",
         archived=False,
         mode="auto",
         user_turn_count=1,
@@ -94,7 +95,8 @@ def _start(plane: CiaoControlPlane, principal: AgentPrincipal | None = None, **o
 
 
 @pytest.mark.asyncio
-async def test_managed_loop_start_is_attended_bounded_and_stop_remains_blocked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_managed_loop_start_and_stop_require_active_execution(tmp_path: Path, unattended: bool) -> None:
     plane, store = _plane(tmp_path)
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
@@ -108,13 +110,10 @@ async def test_managed_loop_start_is_attended_bounded_and_stop_remains_blocked(t
         return (await dispatcher.dispatch(token, op, arguments, surface="mcp"))[1]
 
     assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
-    assert service.registry.begin_execution(token, unattended=False)
+    assert service.registry.begin_execution(token, unattended=unattended)
     plane.pcm.chats[CHAT].mode = "plan"
     assert (await call("loop_start", args))["error"]["code"] == "plan_mode_read_only"
     plane.pcm.chats[CHAT].mode = "auto"
-    plane.pcm.chats[CHAT].user_turn_origin = {"0": "webhook"}
-    assert (await call("loop_start", args))["error"]["code"] == "unattended_forbidden"
-    plane.pcm.chats[CHAT].user_turn_origin = {"0": ""}
     assert (await call("loop_start", {**args, "every": "0m"}))["error"]["code"] == "invalid_every"
     assert (await call("loop_start", {**args, "until": "30m"}))["error"]["code"] == "loop_invalid"
     assert not store.list_entries()
@@ -128,17 +127,11 @@ async def test_managed_loop_start_is_attended_bounded_and_stop_remains_blocked(t
     created_at = datetime.fromisoformat(entry.created_at.replace("Z", "+00:00"))
     expires_at = datetime.fromisoformat(entry.expires_at.replace("Z", "+00:00"))
     assert expires_at - created_at == timedelta(minutes=20)
-    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["error"]["code"] == "managed_write_forbidden"
-    assert store.get(entry.schedule_id) is not None
+    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["data"]["stopped"] is True
+    assert store.get(entry.schedule_id) is None
     service.registry.end_execution(token)
     assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
-    token, _ = service.registry.issue(**scope, fresh=True)
-    assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=True)
-    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
     assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["error"]["code"] == "execution_unverified"
-    assert store.get(entry.schedule_id) is not None
-    assert len(store.list_entries()) == 1
 
 
 @pytest.mark.asyncio
@@ -320,27 +313,10 @@ def test_a_plan_chat_cannot_start_a_loop(tmp_path: Path) -> None:
     assert store.list_entries() == []
 
 
-@pytest.mark.parametrize("origin", ["", "retry"])
-def test_a_typed_turn_may_start_a_loop(tmp_path: Path, origin: str) -> None:
+@pytest.mark.parametrize("origin", ["", "retry", "schedule", "loop", "webhook", "background_run"])
+def test_turn_origin_does_not_change_loop_permissions(tmp_path: Path, origin: str) -> None:
     plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
     assert _start(plane)["ok"] is True
-
-
-@pytest.mark.parametrize("origin", ["schedule", "loop", "webhook", "background_run"])
-def test_a_non_person_origin_cannot_start_a_loop(tmp_path: Path, origin: str) -> None:
-    plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        _start(plane)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
-
-
-def test_an_unattended_turn_cannot_start_a_loop(tmp_path: Path) -> None:
-    plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_unattended={"0": True})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        _start(plane)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
 
 
 # ---- list and stop see only this chat's loops -------------------------------
@@ -418,8 +394,8 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
         interval_minutes=5, max_runs=1 if case in {"omitted", "explicit"} else 2,
         now=now - timedelta(minutes=5),
     )
-    sibling = store.create_owned_loop(
-        owner_chat_id=chat.chat_id, workspace=WORK, prompt="Sibling loop",
+    foreign = store.create_owned_loop(
+        owner_chat_id="another-chat", workspace=WORK, prompt="Another chat's loop",
         interval_minutes=5, max_runs=2, now=now,
     )
     observed = {}
@@ -436,7 +412,7 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
             return (await dispatcher.dispatch(bearer, name, args, surface="mcp"))[1]
 
         try:
-            observed["sibling"] = await call("loop_stop", {"loop_id": sibling.schedule_id})
+            observed["foreign"] = await call("loop_stop", {"loop_id": foreign.schedule_id})
             observed["blank"] = await call("loop_stop", {"loop_id": ""})
             observed["other_write"] = await call("loop_start", {
                 "every": "5m", "prompt": "another loop", "max_runs": 1,
@@ -493,10 +469,9 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
             "moved": "workspace_forbidden",
             "reowned": "loop_not_found",
         }[case]
-    assert store.get(sibling.schedule_id) is not None
-    assert observed["sibling"]["error"]["code"] == "loop_not_found"
+    assert observed["foreign"]["error"]["code"] == "loop_not_found"
     assert observed["blank"]["error"]["code"] == "loop_not_found"
-    assert observed["other_write"]["error"]["code"] == "execution_unverified"
+    assert observed["other_write"]["ok"] is True
     assert observed["wrong_grant"]["error"]["code"] == "execution_unverified"
     assert observed["plan"]["error"]["code"] == "plan_mode_read_only"
     assert observed["after_stop"]["error"]["code"] == "execution_unverified"
@@ -518,17 +493,16 @@ def test_schedule_verbs_cannot_reach_another_chats_loop(tmp_path: Path) -> None:
     assert stored is not None and stored.title != "mine now"
 
 
-# ---- schedule_create: no unattended interval, and no loop fields via update --
+# ---- schedule_create: intervals and no loop fields via update ---------------
 
 
-def test_an_unattended_turn_cannot_create_an_interval_schedule(tmp_path: Path) -> None:
+def test_an_unattended_turn_can_create_an_interval_schedule(tmp_path: Path) -> None:
     plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_unattended={"0": True})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_create(
-            _principal(), prompt="poll", frequency="interval", interval_minutes=5, project_id="project-work"
-        )
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
+    result = plane.schedule_create(
+        _principal(), prompt="poll", frequency="interval", interval_minutes=5, project_id="project-work"
+    )
+    assert result["ok"]
+    assert [entry.interval_minutes for entry in store.list_entries()] == [5]
 
 
 def test_a_typed_turn_still_creates_an_interval_schedule(tmp_path: Path) -> None:
@@ -640,25 +614,19 @@ def test_schedules_list_hides_another_chats_loop(tmp_path: Path) -> None:
     assert [row["schedule_id"] for row in plane.schedules_list(_principal())["data"]] == [mine]
 
 
-def test_schedule_update_to_interval_from_an_unattended_turn_is_refused(tmp_path: Path) -> None:
+def test_unattended_turn_can_update_schedule_prompt_and_cadence(tmp_path: Path) -> None:
     chats = {CHAT: _chat()}
     plane, store = _plane(tmp_path, chats)
     daily = plane.schedule_create(
         _principal(), prompt="daily", frequency="daily", daily_time="09:00", project_id="project-work"
     )["data"]["schedule_id"]
     chats[CHAT] = _chat(user_turn_unattended={"0": True})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_update(_principal(), daily, frequency="interval", interval_minutes=5)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.get(daily).frequency == "daily"
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_update(_principal(), daily, prompt="changed by a run")
-    assert excinfo.value.code == "unattended_forbidden"
-    # Metadata stays open to an unattended run.
-    assert plane.schedule_update(_principal(), daily, title="renamed")["ok"] is True
-    chats[CHAT] = _chat()
-    assert plane.schedule_update(_principal(), daily, frequency="interval", interval_minutes=5)["ok"] is True
+    result = plane.schedule_update(
+        _principal(), daily, frequency="interval", interval_minutes=5, prompt="changed by a run",
+    )
+    assert result["ok"]
     assert store.get(daily).frequency == "interval"
+    assert store.get(daily).prompt == "changed by a run"
 
 
 def test_a_repeat_start_with_the_same_prompt_and_cadence_is_refused(tmp_path: Path) -> None:

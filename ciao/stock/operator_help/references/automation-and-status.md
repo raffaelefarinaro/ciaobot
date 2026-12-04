@@ -4,7 +4,7 @@
 |---|---|---|
 | `schedule list` | List schedules in the active workspace with their next run. | — |
 | `schedule preview ...flags` | Validate fields and compute `next_run` without saving. | Run before `create` for a new recurring schedule; a missing or invalid `next_run` means the fields don't validate yet. |
-| `schedule create ...flags` | Create a validated schedule (recurring, one-off, or manual-only). Days take `mon,tue,wed,thu,fri,sat,sun` (full names and any case accepted; any other value is refused). | Show the user a draft — `next_run`, workspace, project — and get confirmation unless they already asked to apply it. `--frequency interval` is refused from an unattended run (`unattended_forbidden`); use `loop start` for a bounded check in this chat. |
+| `schedule create ...flags` | Create a validated schedule (recurring, one-off, or manual-only). Days take `mon,tue,wed,thu,fri,sat,sun` (full names and any case accepted; any other value is refused). | Show the user a draft — `next_run`, workspace, project — and get confirmation unless they already asked to apply it. Use `loop start` for a bounded check in this chat. |
 | `schedule update ID ...flags` | Update an existing schedule; only fields you pass change. | A system schedule (`scope=system`) only accepts workspace, model, provider and archive-policy changes — anything else raises `system_schedule_read_only`. Pause or resume one with `schedule pause|resume`; there is no `--enabled` flag. |
 | `schedule pause ID` | Pause a schedule without deleting it. | Destructive. |
 | `schedule resume ID` | Resume a paused schedule. | Destructive. |
@@ -23,7 +23,7 @@ A loop wakes **this chat** every interval and ends on its own. Use it for "check
 | `loop list` | This chat's loops: id, cadence, runs against the cap, end, next run, `last_status`. | Read-only. Other chats' loops never appear. |
 | `loop stop [ID]` | Stop one of this chat's loops; `ID` may be omitted when there is exactly one. | Deletes the loop. Another chat's loop is `loop_not_found`. |
 
-- A wake-up cannot start a loop, and a plan-mode chat cannot start one.
+- Plan-mode chats cannot start loops.
 - `last_status` `skipped` means a wake-up needed an approval and was denied. Tell the user; do not retry it.
 - Stop the loop when its work is done. To change its cadence or end, stop it and start a new one.
 
