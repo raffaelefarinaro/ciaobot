@@ -240,6 +240,9 @@ OPENCODE = AgentSpec(
     id="opencode",
     binary="opencode",
     args=("acp",),
+    # Headless sessions load workspace configuration on startup. Watching
+    # every ancestor for live reload can dominate session/new and session/load.
+    env={"OPENCODE_DISABLE_FILEWATCHER": "1"},
     # Child sessions arrive as ``opencode/session/child_update`` instead of folded into the parent.
     client_meta={"opencode/child-session-updates": True},
     continues_after_shell=True,

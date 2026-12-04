@@ -1076,6 +1076,7 @@ _CHILD = "opencode/session/child_update"
 
 def test_opencode_spec_spawns_opencode_acp() -> None:
     assert (OPENCODE.binary, OPENCODE.args) == ("opencode", ("acp",))
+    assert OPENCODE.env.get("OPENCODE_DISABLE_FILEWATCHER") == "1"
     assert dict(OPENCODE.client_meta) == {"opencode/child-session-updates": True}
     descriptor = provider_registry.get("opencode")
     assert descriptor is not None
