@@ -1184,6 +1184,16 @@ def test_closed_tasks_is_idempotent_and_verifies_the_uncovered_count() -> None:
     assert "Also skip a task whose" not in step
 
 
+def test_the_stale_step_treats_an_unverifiable_note_as_checked_not_blocked() -> None:
+    """A run stopped after one note because 'checked but not fully verifiable' fit no
+    Done-when outcome. Only an audit failure blocks; every chosen note gets an outcome."""
+    stale = _reference("curation-pass-3-stale-notes.md")
+    assert "That is the only blocker" in stale
+    assert "left unchanged because its facts could not be corroborated or it is a historical record" in stale
+    assert "left unchanged U" in stale
+    assert "historical record is not re-verified as current fact" in stale
+
+
 def test_the_stale_step_maps_audit_paths_to_this_workspace() -> None:
     stale = _reference("curation-pass-3-stale-notes.md")
     assert "skip any path outside this workspace" in stale
