@@ -120,7 +120,7 @@
         <!-- Installing is optional and the guidance is permanent in a browser: the
              Home setup reminder can be closed for good, so Settings keeps the
              steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient" :expand-steps="route.hash === '#install-app'" />
+        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
 
         <!-- Notifications. -->
         <SettingsNotifications />
@@ -1286,7 +1286,7 @@ import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1381,6 +1381,7 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
 const desktopClient = isDesktopClient()
+const iosClient = isIosClient()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()

@@ -34,6 +34,8 @@
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
+      <!-- The iOS app's server, as a tile only where a title needs the row. -->
+      <NativeServerChip v-if="iosClient && hasTitle" compact />
     </div>
     <div v-if="hasTitle" class="header-title">
       <slot name="title" />
@@ -47,6 +49,9 @@
            header used to give them, and a plain <span> where a title already
            names the page. -->
       <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ pageTag }}</component>
+      <!-- The iOS app has no bar of its own: on views without a title the
+           server chip takes the empty middle of the header. -->
+      <NativeServerChip v-if="iosClient && !hasTitle" />
     </div>
     <div class="header-trail">
       <div v-if="$slots.actions" class="header-actions">
@@ -63,6 +68,8 @@
 <script setup lang="ts">
 import { computed, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
+import NativeServerChip from './NativeServerChip.vue'
+import { isIosClient } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
 const props = withDefaults(defineProps<{
@@ -84,7 +91,8 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const hasCenter = computed(() => !!props.pageTag)
+const iosClient = isIosClient()
+const hasCenter = computed(() => !!props.pageTag || (iosClient && !hasTitle.value))
 </script>
 
 <style scoped>

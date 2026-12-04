@@ -1,0 +1,314 @@
+import Combine
+import SwiftUI
+import WidgetKit
+
+/// The app's state: saved servers, which one is on screen, and one event
+/// stream per server while the app is active.
+@MainActor
+final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    @Published private(set) var servers: [Server] = []
+    @Published var selectedID: UUID?
+    @Published var showingAddServer = false
+    @Published private(set) var addServerStart: AddServerStart = .scan
+    @Published var showingServers = false
+    @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:] {
+        didSet { publishServerStates() }
+    }
+    /// The last chat feed per server, for the switcher's counts.
+    @Published private(set) var feeds: [UUID: ChatFeed] = [:] {
+        didSet { publishServerStates() }
+    }
+    /// Whether each server's page has loaded at least once this session; the
+    /// connecting screen covers the web view until it has.
+    @Published private(set) var pageState: [UUID: PageState] = [:]
+    /// The chat the web view shows, read from its URL. A turn starting there
+    /// is one the person just sent, which is what earns a Live Activity.
+    @Published var visibleChatID: String?
+
+    private let store = ServerStore.shared
+    private var streams: [UUID: EventStream] = [:]
+    @Published private(set) var working: [UUID: Set<String>] = [:]
+    private var titles: [UUID: [String: String]] = [:]
+    private var isActive = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    let webViews = WebViewPool()
+
+    init() {
+        reload()
+        NewChatIntent.handler = { [weak self] in self?.handle(DeepLink.newChat(server: nil).url) }
+        #if DEBUG
+        // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
+        // server and `-CiaobotDebugPath /path` opens a page on it first.
+        if UserDefaults.standard.bool(forKey: "CiaobotDebugShowServers") {
+            Task { @MainActor in self.showingServers = true }
+        }
+        if let raw = UserDefaults.standard.string(forKey: "CiaobotDebugServer"), let origin = ServerOrigin(raw) {
+            let server = store.add(origin)
+            reload()
+            selectedID = server.id
+            if let path = UserDefaults.standard.string(forKey: "CiaobotDebugPath") {
+                // After init: the web view asks AppModel.shared for its state.
+                Task { @MainActor in self.webViews.navigate(server.id, path: path) }
+            }
+        }
+        #endif
+    }
+
+    var selected: Server? { servers.first { $0.id == selectedID } ?? servers.first }
+
+    enum AddServerStart { case scan, type }
+
+    enum PageState: Equatable {
+        case loading
+        case ready
+        case failed(String)
+    }
+
+    func addServer(_ start: AddServerStart) {
+        addServerStart = start
+        showingAddServer = true
+    }
+
+    func pageChanged(_ state: PageState, for serverID: UUID) {
+        // Once a page is up, later navigations inside it are the PWA's business.
+        if pageState[serverID] == .ready, state == .loading { return }
+        pageState[serverID] = state
+    }
+
+    func retryPage(_ serverID: UUID) {
+        pageState[serverID] = .loading
+        webViews.reloadFromOrigin(serverID)
+    }
+
+    /// What the page header's server chip shows: this server, its live state,
+    /// and whether another server has something waiting for you.
+    func nativeState(for server: Server) -> WebViewPool.NativeServerState {
+        let status: String
+        switch streamStatus[server.id] {
+        case .live: status = "live"
+        case .offline: status = "offline"
+        case .signedOut: status = "signedOut"
+        case .connecting, .none: status = SessionVault.session(serverID: server.id) == nil ? "signedOut" : "connecting"
+        }
+        let others = servers.filter { $0.id != server.id }.reduce(0) { $0 + (feeds[$1.id]?.attentionCount ?? 0) }
+        return .init(label: server.label, monogram: server.monogram, tint: server.tintHex, status: status,
+                     othersNeedYou: others, serverCount: servers.count)
+    }
+
+    private func publishServerStates() {
+        for server in servers { webViews.publish(nativeState(for: server), to: server.id) }
+    }
+
+    func reload() {
+        servers = store.servers
+        if selectedID == nil || !servers.contains(where: { $0.id == selectedID }) {
+            selectedID = store.selected?.id
+        }
+    }
+
+    // MARK: - Servers
+
+    @discardableResult
+    func add(_ origin: ServerOrigin) -> Server {
+        let server = store.add(origin)
+        reload()
+        select(server.id)
+        publishServerStates()
+        Haptic.success.play()
+        return server
+    }
+
+    func select(_ id: UUID) {
+        guard selectedID != id else { return }
+        selectedID = id
+        store.selectedID = id
+        visibleChatID = nil
+        Haptic.selection.play()
+    }
+
+    func rename(_ id: UUID, to label: String) {
+        store.rename(id, to: label)
+        reload()
+        publishServerStates()
+    }
+
+    func remove(_ id: UUID) {
+        streams[id]?.stop()
+        streams[id] = nil
+        webViews.discard(id)
+        store.remove(id)
+        feeds[id] = nil
+        pageState[id] = nil
+        reload()
+        publishServerStates()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func move(from source: IndexSet, to destination: Int) {
+        store.move(from: source, to: destination)
+        reload()
+    }
+
+    // MARK: - Links
+
+    func handle(_ url: URL) {
+        guard let link = DeepLink(url: url) else { return }
+        switch link {
+        case .open: break
+        case .addServer: addServer(.scan)
+        case .newChat(let server):
+            if let server, servers.contains(where: { $0.id == server }) { select(server) }
+            guard let target = selected else { return }
+            Task { await openNewChat(on: target) }
+        case .chat(let server, let chatID):
+            guard servers.contains(where: { $0.id == server }) else { return }
+            select(server)
+            webViews.navigate(server, path: "/chat/\(chatID)")
+        }
+    }
+
+    /// Creates an empty chat in the default project and opens it, like the
+    /// PWA's own New chat. Falls back to the home page when that fails
+    /// (signed out, offline), where sign-in or the intake take over.
+    private func openNewChat(on server: Server) async {
+        do {
+            let client = CiaoClient(server: server)
+            guard let project = try await client.defaultProject() else { throw CiaoClientError.invalidResponse }
+            let chatID = try await client.createChat(projectID: project.id, title: "New Chat")
+            webViews.navigate(server.id, path: "/chat/\(chatID)")
+        } catch {
+            ciaoLog.error("New chat failed: \(error.localizedDescription, privacy: .public)")
+            webViews.navigate(server.id, path: "/")
+        }
+    }
+
+    // MARK: - Sign-in
+
+    func sessionChanged(_ session: SessionVault.Session?, for serverID: UUID) {
+        if let session {
+            let changed = SessionVault.session(serverID: serverID) != session
+            SessionVault.save(session, serverID: serverID)
+            if changed {
+                restartStream(serverID)
+                Task { await refreshFeed(serverID) }
+                Notifications.requestAuthorizationIfNeeded()
+            }
+        } else if SessionVault.session(serverID: serverID) != nil {
+            SessionVault.remove(serverID: serverID)
+            streams[serverID]?.stop()
+            streams[serverID] = nil
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            isActive = true
+            endBackgroundTask()
+            servers.forEach { startStream($0.id) }
+            Task { for server in servers { await refreshFeed(server.id) } }
+        case .background:
+            isActive = false
+            // Keep the sockets for the short grace iOS gives, so a turn that
+            // finishes right after you leave still reaches its notification
+            // and its Live Activity.
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ciaobot.events") { [weak self] in
+                Task { @MainActor in self?.suspendStreams() }
+            }
+            BackgroundRefresh.schedule()
+        default: break
+        }
+    }
+
+    private func suspendStreams() {
+        streams.values.forEach { $0.stop() }
+        streams.removeAll()
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: - Events
+
+    private func startStream(_ id: UUID) {
+        guard streams[id] == nil, let server = servers.first(where: { $0.id == id }),
+              SessionVault.session(serverID: id) != nil else { return }
+        let stream = EventStream(server: server)
+        stream.onStatus = { [weak self] status in self?.streamStatus[id] = status }
+        stream.onEvent = { [weak self] event in self?.handle(event, from: server) }
+        streams[id] = stream
+        stream.start()
+    }
+
+    private func restartStream(_ id: UUID) {
+        streams[id]?.stop()
+        streams[id] = nil
+        if isActive { startStream(id) }
+    }
+
+    private func handle(_ event: ChatEvent, from server: Server) {
+        switch event {
+        case .snapshot(let active):
+            working[server.id] = active
+            WidgetSnapshot.updateWorking(active, serverID: server.id)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+        case .streamingStarted(let chatID):
+            ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
+            working[server.id, default: []].insert(chatID)
+            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
+            if isActive, server.id == selected?.id, chatID == visibleChatID {
+                LiveActivities.start(server: server, chatID: chatID, title: titles[server.id]?[chatID] ?? "Chat")
+            }
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+        case .streamingDone(let chatID):
+            working[server.id]?.remove(chatID)
+            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
+            Task { await refreshFeed(server.id) }
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+            working[server.id]?.remove(chatID)
+            Task {
+                let feed = await refreshFeed(server.id)
+                let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
+                LiveActivities.finish(chatID: chatID, needsYou: needsYou, detail: snippet)
+                guard !memoryPass, !quietLoopRun else { return }
+                let watching = isActive && server.id == selected?.id && chatID == visibleChatID
+                if watching {
+                    (needsYou ? Haptic.warning : Haptic.success).play()
+                } else {
+                    Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
+                                             workspace: workspace, needsYou: needsYou)
+                }
+            }
+        case .chatRead(let chatID):
+            Notifications.clear(server: server.id, chatID: chatID)
+            Task { await refreshFeed(server.id) }
+        case .ignored: break
+        }
+    }
+
+    @discardableResult
+    func refreshFeed(_ id: UUID) async -> ChatFeed? {
+        guard let server = servers.first(where: { $0.id == id }) else { return nil }
+        do {
+            let feed = try await CiaoClient(server: server).chatFeed()
+            feeds[id] = feed
+            titles[id] = Dictionary(feed.chats.map { ($0.chatID, $0.title) }, uniquingKeysWith: { a, _ in a })
+            WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
+            return feed
+        } catch {
+            if case CiaoClientError.signedOut = error { WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind) }
+            return nil
+        }
+    }
+}

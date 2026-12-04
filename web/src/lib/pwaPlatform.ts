@@ -74,6 +74,66 @@ export function isDesktopClient(): boolean {
   return (globalThis as { __CIAOBOT_DESKTOP__?: unknown }).__CIAOBOT_DESKTOP__ === true
 }
 
+/** The Ciaobot iPhone/iPad app loads this UI in its own web view and defines
+ *  `window.ciaobotNative` with `platform: 'ios'` before the page runs. Like
+ *  the Mac app it is the installed app and notifies natively, so browser
+ *  install and Web Push guidance does not apply. Kept apart from
+ *  isDesktopClient(), which also turns on Mac-only Settings. */
+export function isIosClient(): boolean {
+  const native = (globalThis as { ciaobotNative?: { platform?: unknown } }).ciaobotNative
+  return native?.platform === 'ios'
+}
+
+export type NativeHaptic = 'send' | 'success' | 'warning' | 'selection' | 'error'
+
+/** Ask the iOS app for a haptic; a no-op everywhere else. */
+export function nativeHaptic(kind: NativeHaptic): void {
+  const native = (globalThis as { ciaobotNative?: { haptic?: (kind: string) => void } }).ciaobotNative
+  try { native?.haptic?.(kind) } catch { /* the bridge is optional */ }
+}
+
+/** What the iOS app says about the server this page belongs to, for the
+ *  header's server chip. The app sets `window.__ciaobotServer` before the page
+ *  runs and fires `ciaobot-native-server` when it changes. */
+export interface NativeServer {
+  label: string
+  monogram: string
+  /** #RRGGBB, the server's tile colour. */
+  tint: string
+  status: 'live' | 'connecting' | 'offline' | 'signedOut'
+  /** Chats waiting for you on the app's other servers. */
+  othersNeedYou: number
+  serverCount: number
+}
+
+export const NATIVE_SERVER_EVENT = 'ciaobot-native-server'
+
+const NATIVE_STATUSES = new Set(['live', 'connecting', 'offline', 'signedOut'])
+
+/** The iOS app's server, validated; null outside the app or when malformed. */
+export function nativeServer(): NativeServer | null {
+  if (!isIosClient()) return null
+  const raw = (globalThis as { __ciaobotServer?: unknown }).__ciaobotServer
+  if (!raw || typeof raw !== 'object') return null
+  const s = raw as Record<string, unknown>
+  if (typeof s.label !== 'string' || !s.label.trim()) return null
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0)
+  return {
+    label: s.label.slice(0, 48),
+    monogram: typeof s.monogram === 'string' && s.monogram ? [...s.monogram][0] : [...s.label][0].toUpperCase(),
+    tint: typeof s.tint === 'string' && /^#[0-9a-f]{6}$/i.test(s.tint) ? s.tint : '#FB923C',
+    status: typeof s.status === 'string' && NATIVE_STATUSES.has(s.status) ? (s.status as NativeServer['status']) : 'connecting',
+    othersNeedYou: count(s.othersNeedYou),
+    serverCount: Math.max(1, count(s.serverCount)),
+  }
+}
+
+/** Ask the iOS app to open its server switcher; a no-op everywhere else. */
+export function openNativeServerSwitcher(): void {
+  const native = (globalThis as { ciaobotNative?: { switchServer?: () => void } }).ciaobotNative
+  try { native?.switchServer?.() } catch { /* the bridge is optional */ }
+}
+
 /** Stories only: stand in for the Mac app's marker for one render. Production
  *  code never sets it; it lives here so the marker's name has one home. */
 export function setDesktopClientForStory(on: boolean): void {
