@@ -242,6 +242,11 @@ function actionLabel(item: CareNeed): string {
  * their Fix buttons, are open below.
  */
 const calmWords = computed(() => {
+  if (report.value && careState(report.value) === 'failed') {
+    return stale.value
+      ? 'This attempt failed before it wrote a new report. The previous report is still available.'
+      : 'This attempt failed. The steps below show the progress it recorded.'
+  }
   if (stale.value) return 'Care is starting. Results appear here as steps finish.'
   switch (report.value ? careState(report.value) : 'never') {
     case 'complete': return 'Nothing needs you.'

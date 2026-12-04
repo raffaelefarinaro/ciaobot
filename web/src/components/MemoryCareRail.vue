@@ -89,6 +89,7 @@ const stateWord = computed(() => {
     case 'needs_you': return 'Done'
     case 'blocked':
     case 'interrupted': return 'Did not finish'
+    case 'failed': return 'Failed'
     case 'unreadable': return 'Report unreadable'
     default: return 'Never run'
   }
@@ -104,6 +105,7 @@ const lastWhen = computed(() => {
   const r = report.value
   if (!r) return ''
   if (r.running) return stamped(r.running.since)
+  if (state.value === 'failed') return stamped(r.schedule?.last_run_at ?? '')
   if (r.status === 'ok') return stamped(r.modified_at)
   // A report that cannot be read still has a last run: the schedule's own dispatch, else the file's time.
   return stamped(r.schedule?.last_run_at || r.modified_at)

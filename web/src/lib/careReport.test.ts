@@ -25,6 +25,21 @@ function daysBefore(days: number, hours: number, minutes: number): Date {
 }
 
 describe('careState', () => {
+  it('shows a newer failed attempt ahead of the last successful report', () => {
+    const attempted = new Date(WRITTEN.getTime() + 60_000).toISOString()
+    const report = {
+      ...careReports.complete,
+      schedule: { ...careReports.complete.schedule!, last_status: 'error', last_run_at: attempted },
+    }
+    expect(careState(report)).toBe('failed')
+    expect(careReportIsStale(report)).toBe(true)
+    expect(careSummaryTitle(report)).toBe('Last attempt failed')
+    expect(careSummaryMeta(report)).toBe(stampWords(attempted))
+    expect(careLastRunWords(report)).toContain(stampWords(CARE_WRITTEN_AT))
+    expect(careNeedsYouRow(report)?.tone).toBe('error')
+    expect(careReportIsStale({ ...report, modified_at: attempted })).toBe(false)
+  })
+
   it('names every state, a live run first', () => {
     expect(careState(careReports.complete)).toBe('complete')
     expect(careState(careReports.needsYou)).toBe('needs_you')
