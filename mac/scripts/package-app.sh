@@ -215,6 +215,10 @@ engine_version=$(python3 -I -S -c 'import json, sys; print(json.load(open(sys.ar
 # Ad-hoc sign the whole bundle, so the signature seals Info.plist and the
 # bundled artwork instead of only the linker-signed executable. codesign takes
 # the identifier from CFBundleIdentifier; that identity is checked below.
+widget=$bundle/Contents/PlugIns/CiaobotChatWidget.appex
+if [ -d "$widget" ]; then
+    codesign --force --sign - --timestamp=none --entitlements release/widget-sandbox.plist "$widget"
+fi
 codesign --force --sign - --timestamp=none "$bundle"
 
 # Fixed timestamps make the archive byte-identical for identical file content.

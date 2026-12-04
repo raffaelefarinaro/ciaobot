@@ -6911,6 +6911,9 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
     if pcm is None:
         return JSONResponse({"chats": [], "attention_count": 0})
     chats = pcm.list_chats()
+    widget_details = request.query_params.get("widget") == "1"
+    workspace_groups: dict[str, list[dict[str, object]]] = {}
+    project_names: dict[str, str] = {}
     rows: list[dict[str, object]] = []
     attention_count = 0
     for chat in chats:
@@ -6931,6 +6934,8 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
         )
         if unread or needs_input:
             attention_count += 1
+        if widget_details:
+            project_names[chat.chat_id] = project.name
         rows.append(
             {
                 "chat_id": chat.chat_id,
@@ -6948,7 +6953,20 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
     # it. Float those chats to the front (stable, so recency order survives
     # within each group) — the badge then always has something to point at.
     rows.sort(key=lambda row: not (row["unread"] or row["needs_input"]))
-    return JSONResponse({"chats": rows[:limit], "attention_count": attention_count})
+    payload: dict[str, object] = {"chats": rows[:limit], "attention_count": attention_count}
+    if widget_details:
+        workspace_configs = getattr(getattr(request.app.state, "config", None), "workspaces", {})
+        for workspace in workspace_configs:
+            workspace_groups[workspace] = []
+        for row in rows:
+            group = workspace_groups.get(str(row["workspace"]))
+            if group is not None and len(group) < limit:
+                group.append({**row, "project_name": project_names[str(row["chat_id"])]})
+        payload["widget_workspaces"] = [
+            {"name": name, "color": workspace_configs[name].color, "chats": group}
+            for name, group in workspace_groups.items()
+        ]
+    return JSONResponse(payload)
 
 
 async def setup_status_endpoint(request: Request) -> JSONResponse:

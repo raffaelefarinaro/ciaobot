@@ -26,7 +26,7 @@ final class AppSessionStatus: ObservableObject {
     private weak var webView: WKWebView?
     /// One selected chat path waiting for a web view to attach. It is cleared
     /// by a connection change and never claimed to have opened until loaded.
-    private var pendingChatID: String?
+    private var pendingChatURL: URL?
     /// Invalidates a queued attach load when a newer selection or connection
     /// change supersedes it.
     private var chatNavigationGeneration = 0
@@ -50,7 +50,7 @@ final class AppSessionStatus: ObservableObject {
         if currentOrigin?.canonicalKey != origin.canonicalKey {
             webView = nil
         }
-        pendingChatID = nil
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         currentOrigin = origin
         self.dataStore = dataStore
@@ -63,7 +63,7 @@ final class AppSessionStatus: ObservableObject {
         dataStore = nil
         tlsIdentity = nil
         webView = nil
-        pendingChatID = nil
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         connection = .disconnected
     }
@@ -74,9 +74,8 @@ final class AppSessionStatus: ObservableObject {
     func attachWebView(_ webView: WKWebView, for origin: Origin) {
         guard currentOrigin?.canonicalKey == origin.canonicalKey else { return }
         self.webView = webView
-        guard let pendingChatID else { return }
-        self.pendingChatID = nil
-        guard let url = ChatLink.url(origin: origin, chatID: pendingChatID) else { return }
+        guard let url = pendingChatURL else { return }
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         let generation = chatNavigationGeneration
         // The representable loads its root after this callback; wait one turn
@@ -101,13 +100,44 @@ final class AppSessionStatus: ObservableObject {
     func openChat(chatID: String) -> Bool {
         guard let origin = currentOrigin,
               let url = ChatLink.url(origin: origin, chatID: chatID) else { return false }
+        openChatURL(url)
+        return true
+    }
+
+    /// Ask the current page to open its project picker without navigating
+    /// away from the current chat or discarding its draft.
+    func openNewChat(workspace: String? = nil) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { return }
+        webView.callAsyncJavaScript(
+            """
+            window.dispatchEvent(new CustomEvent('ciaobot-widget-new-chat', {
+                cancelable: true, detail: { workspace }
+            }));
+            """,
+            arguments: ["workspace": workspace as Any? ?? NSNull()],
+            in: nil, in: .page, completionHandler: nil
+        )
+    }
+
+    func readWidgetWorkspace(completion: @escaping (String) -> Void) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { return }
+        webView.evaluateJavaScript("document.getElementById('ciao-app')?.dataset.workspaceName") {
+            [weak self, weak webView] result, _ in
+            guard let self, let webView, self.webView === webView,
+                  self.currentOrigin == origin, let name = result as? String, !name.isEmpty else { return }
+            completion(name)
+        }
+    }
+
+    private func openChatURL(_ url: URL) {
         chatNavigationGeneration += 1
         guard let webView else {
-            pendingChatID = chatID
-            return true
+            pendingChatURL = url
+            return
         }
-        pendingChatID = nil
+        pendingChatURL = nil
         loadChatURL(webView, url)
-        return true
     }
 }

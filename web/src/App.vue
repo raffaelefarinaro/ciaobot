@@ -1,5 +1,5 @@
 <template>
-  <div id="ciao-app" :data-workspace-color="workspaceColor">
+  <div id="ciao-app" :data-workspace-color="workspaceColor" :data-workspace-name="projectStore.activeWorkspace">
     <Transition name="fade">
       <StartupView
         v-if="showStartup"

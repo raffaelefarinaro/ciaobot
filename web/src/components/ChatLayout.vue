@@ -293,6 +293,7 @@ import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
+import { isDesktopClient } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
@@ -791,6 +792,17 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 // Option+N and every visible New action use the same project picker.
 async function handleNewChatShortcut() {
   await chooseNewChat()
+}
+
+async function handleWidgetNewChat(request: Event) {
+  if (!isDesktopClient() || !store.bootstrapped) return
+  request.preventDefault()
+  if (pendingNewChat.value) return
+  const requested: unknown = request instanceof CustomEvent ? request.detail?.workspace : undefined
+  const workspace = store.workspaces.some(item => item.name === requested)
+    ? String(requested) : store.activeWorkspace
+  const project = await openNewChatPicker({ workspace })
+  if (project) await store.newChatInProject(project)
 }
 const activePinKey = computed(() => {
   // The pinned pane belongs to the route on screen, never to whatever chat is
@@ -1805,6 +1817,7 @@ onMounted(() => {
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
 })
 
 onBeforeUnmount(() => {
@@ -1818,6 +1831,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('touchcancel', onTouchEnd)
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
+  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)

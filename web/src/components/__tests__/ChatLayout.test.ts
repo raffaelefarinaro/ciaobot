@@ -16,6 +16,7 @@ import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useFontScale } from '../../composables/useFontScale'
 import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { homeNewChatProjectId, pendingNewChat } from '../../lib/newChat'
+import { setDesktopClientForStory } from '../../lib/pwaPlatform'
 import { terminalPanelWanted } from '../../lib/terminalPanel'
 
 const toggleModelPicker = vi.fn()
@@ -3225,6 +3226,29 @@ describe('ChatLayout PWA Option/Alt chords', () => {
 
     textarea.remove()
     wrapper.unmount()
+  })
+
+  it('opens the widget project picker and creates a chat only after a project is picked', async () => {
+    setDesktopClientForStory(true)
+    const wrapper = await mountWebLayout()
+    try {
+      const store = useProjectStore()
+      store.workspaces = [{ name: 'work' }] as typeof store.workspaces
+      const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue(undefined)
+      const request = new CustomEvent('ciaobot-widget-new-chat', {
+        cancelable: true, detail: { workspace: 'work' },
+      })
+      window.dispatchEvent(request)
+      expect(request.defaultPrevented).toBe(true)
+      expect(pendingNewChat.value?.options.workspace).toBe('work')
+      expect(create).not.toHaveBeenCalled()
+      pendingNewChat.value?.resolve('project-1')
+      await flushPromises()
+      expect(create).toHaveBeenCalledExactlyOnceWith('project-1')
+    } finally {
+      wrapper.unmount()
+      setDesktopClientForStory(false)
+    }
   })
 
   // The physical key decides when `code` is present: Option on the M key is

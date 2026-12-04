@@ -27,6 +27,7 @@ struct CiaobotMacApp: App {
                 modeStore: appDelegate.engineMode,
                 onModeChange: { appDelegate.modeDidChange($0) }
             )
+            .onOpenURL { appDelegate.openWidgetURL($0) }
         }
             .defaultSize(width: 1100, height: 760)
             .commands {
