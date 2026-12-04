@@ -180,7 +180,7 @@ def test_install_line_is_isolated_so_a_planted_module_in_the_workspace_never_run
 
 
 def test_codex_cli_install_is_the_pinned_cli_only() -> None:
-    assert ai.CODEX_CLI_INSTALL == "npm install -g @openai/codex@0.166.0"
+    assert ai.CODEX_CLI_INSTALL == "npm install -g @openai/codex@0.172.0"
 
 
 def test_npm_runs_ci_with_the_omit_and_ignore_scripts_flags() -> None:

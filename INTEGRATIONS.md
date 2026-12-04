@@ -46,13 +46,13 @@ machine.
 
 ### Codex
 
-Codex runs through `codex-acp`, pinned at `@agentclientprotocol/codex-acp@2.7.0`
+Codex runs through `codex-acp`, pinned at `@agentclientprotocol/codex-acp@2.13.0`
 and found or installed the same way as the Claude adapter. It runs the user's
 own `codex`, passed in `CODEX_PATH`. When no `codex` resolves, the Settings
 install line also installs the CLI at the version the adapter is built against.
 
 ```bash
-npm install -g @openai/codex@0.166.0                # only when no codex resolves
+npm install -g @openai/codex@0.172.0                # only when no codex resolves
 <engine python> -m ciao.adapter_install codex-acp
 codex login
 ```

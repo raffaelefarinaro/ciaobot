@@ -61,6 +61,9 @@ The full inventory — what is pinned where, and what the checker misses:
 | GitHub Actions | `.github/workflows/*.yml` | **no** |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
+| ACP adapters (`claude-agent-acp`, `codex-acp`) | `ADAPTERS` in `ciao/adapter_install.py` **and** `ciao/stock/adapters/<name>/package*.json` | **no** |
+| Paired Codex CLI install line | `CODEX_CLI_INSTALL` in `ciao/adapter_install.py` | **no** |
+| Provider CLIs a release was tested with | `ciao/stock/provider-versions.json` | **no** |
 
 The unchecked ones need their own check:
 
@@ -98,6 +101,53 @@ activity check on its GitHub default branch:
 A FLAG on something user-facing that Ciaobot wraps in its own code (as it did
 `gws`) is the expensive kind: the wrapper, its skills and its Settings card all
 age with it. Decide early.
+
+### ACP adapters and provider CLIs
+
+The engine never bundles a provider CLI: each adapter drives the `claude`,
+`codex` or `opencode` installed on the machine. So a pin can be current on
+npm and still broken against the CLI people actually run. Check both sides
+on every upkeep pass:
+
+```bash
+# Our pins against npm latest
+grep -nE 'AdapterPin\(|CODEX_CLI_INSTALL' ciao/adapter_install.py
+for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code opencode-ai; do
+  printf '%-40s %s\n' "$p" "$(npm view "$p" version 2>/dev/null)"; done
+# The CLI range each pinned adapter is built against
+grep -n '"@openai/codex":' ciao/stock/adapters/codex-acp/package-lock.json | head -1
+# What a release recorded as tested, and what this machine runs
+cat ciao/stock/provider-versions.json
+claude --version; codex --version; opencode --version
+```
+
+Then prove each installed adapter still opens a session against the
+installed CLI. `references/acp-smoke.cjs` sends `initialize` and
+`session/new` and prints the time, the model count and any error; exit 1 is
+a failure. Pass the same CLI path the engine does:
+
+```bash
+A="$HOME/Library/Application Support/Ciaobot/adapters"   # the engine's adapter prefix on macOS
+CLAUDE_CODE_EXECUTABLE="$(command -v claude)" node skills/ciao-upkeep/references/acp-smoke.cjs "$A/claude-agent-acp/node_modules/.bin/claude-agent-acp"
+CODEX_PATH="$(command -v codex)" node skills/ciao-upkeep/references/acp-smoke.cjs "$A/codex-acp/node_modules/.bin/codex-acp"
+```
+
+A healthy adapter answers in a few seconds with a non-zero model count. To
+judge a candidate bump, `npm install --omit=optional` it into a scratch folder
+and smoke that bin the same way. Record each result in the adapter row of
+`docs/UPKEEP.md`:
+
+- **Behind npm**: bump on a branch. Change the `ADAPTERS` pin, regenerate the
+  stock manifests (`npm install --package-lock-only --ignore-scripts
+  --omit=optional` in `ciao/stock/adapters/<name>/`), move
+  `CODEX_CLI_INSTALL` to the CLI version the new codex-acp lock resolves, and
+  update `INTEGRATIONS.md` and `tests/test_adapter_install.py`.
+- **Smoke fails**: find which side stalls before blaming the pin. Run the
+  CLI on its own (`codex exec --skip-git-repo-check "reply OK" < /dev/null`
+  under a time limit). If the CLI hangs too, it is the CLI or the machine:
+  note it, and do not roll the pin back.
+- **Installed CLI newer than the tested record**: say so in the report; the
+  release runbook refreshes `provider-versions.json`.
 
 **The Node floor is a paired edit and the failure is silent.** `.nvmrc` and
 `SUPPORTED_RANGE` in `web/scripts/check-node.mjs` must move together. Below the
