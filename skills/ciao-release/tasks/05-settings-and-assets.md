@@ -29,8 +29,9 @@ source. `/settings/workspace` (Overview) is the active workspace's page: the
 Workspace card, memory handover and,
 for an archivable workspace, Archive this workspace. `/settings/advanced` carries This
 host, memory backup, the Ciaobot folder, workspace health and Developer (and
-Debug only in dev mode). `/settings/access` carries the PWA password card,
-Other devices and Network access. `/settings/appearance` is the Appearance card
+Debug only in dev mode). `/settings/access` carries the PWA password card
+and Other devices (no Network access card: the engine always listens on every
+interface). `/settings/appearance` is the Appearance card
 alone. Watch for:
 
 - The online backup card shows state and last successful upload; scope,

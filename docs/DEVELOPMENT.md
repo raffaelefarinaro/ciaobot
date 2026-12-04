@@ -1060,13 +1060,13 @@ export CIAO_LAUNCH_AGENTS_DIR="$TEST_ROOT/LaunchAgents"
   --workspace "$TEST_ROOT/workspace" --port 18543 \
   --launch-agents-dir "$CIAO_LAUNCH_AGENTS_DIR"
 cd "$TEST_ROOT/workspace"
-"$TEST_ROOT/venv/bin/python" -c 'import json; from pathlib import Path; p = Path(".runtime/app_settings.json"); settings = json.loads(p.read_text()); settings["pwa_host"] = "127.0.0.1"; p.write_text(json.dumps(settings))'
 "$TEST_ROOT/venv/bin/ciao" run
 ```
 
 Confirm the selected port is free first; substitute it in setup and use only
-the matching loopback URL. The app setting is required because the engine
-defaults to listening on every interface. `ciao setup` generates the separate
+the matching loopback URL. The engine listens on every interface, so run this
+on a trusted network or behind a firewall that does not open the port.
+`ciao setup` generates the separate
 PWA password; use it only for this session. Do not pass `--load-launchd`. Keep the provider
 CLIs' normal user authentication in place; do not copy credentials into the
 test workspace or its environment. Record the candidate SHA and host, and

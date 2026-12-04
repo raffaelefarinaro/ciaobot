@@ -228,33 +228,35 @@ def test_routines_no_longer_reports_the_on_device_model(tmp_path):
 
 
 def test_server_settings_patch_keeps_the_running_values(monkeypatch, tmp_path):
-    """The bind address and log level are saved now and used at the next start."""
+    """The log level is saved now and used at the next start."""
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, config = _make_client(tmp_path)
 
     before = client.get("/api/settings/routines").json()
-    assert before["pwa_host"] == "" and before["log_level"] == ""
-    assert before["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
-    assert before["server_defaults"]["log_levels"] == ["debug", "info", "warning", "error"]
+    assert before["log_level"] == ""
+    assert before["server_running"] == {"log_level": "info"}
+    assert before["server_defaults"] == {
+        "log_level": "info", "log_levels": ["debug", "info", "warning", "error"],
+    }
 
-    res = client.patch(
-        "/api/settings/routines",
-        json={"pwa_host": "127.0.0.1", "log_level": "debug"},
-    )
+    res = client.patch("/api/settings/routines", json={"log_level": "debug"})
 
     assert res.status_code == 200
     data = res.json()
-    assert (data["pwa_host"], data["log_level"]) == ("127.0.0.1", "debug")
+    assert data["log_level"] == "debug"
     assert "dev_mode" not in data
-    assert data["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
-    assert config.pwa_host == "0.0.0.0"
+    assert data["server_running"] == {"log_level": "info"}
 
 
-def test_server_settings_patch_rejects_a_bad_host(monkeypatch, tmp_path):
+def test_the_bind_address_is_not_a_setting(monkeypatch, tmp_path):
+    """The engine always listens on every interface: no field, no PATCH."""
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
-    client, _config = _make_client(tmp_path)
-    res = client.patch("/api/settings/routines", json={"pwa_host": "two words"})
+    client, config = _make_client(tmp_path)
+    assert "pwa_host" not in client.get("/api/settings/routines").json()
+    res = client.patch("/api/settings/routines", json={"pwa_host": "127.0.0.1"})
     assert res.status_code == 400
+    assert "pwa_host" in res.json()["error"]
+    assert config.pwa_host == "0.0.0.0"
 
 
 def test_patch_verify_vault_answers_is_ignored(tmp_path):

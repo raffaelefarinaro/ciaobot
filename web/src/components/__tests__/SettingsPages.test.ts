@@ -61,7 +61,7 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
-  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Network access', 'Developer', 'Workspace health', 'Memory backup']
+  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Developer', 'Workspace health', 'Memory backup']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
     ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
@@ -99,7 +99,7 @@ describe('Settings pages', () => {
 
     const access = await mountSettings('/settings/access')
     try {
-      expect(titles(access.wrapper)).toEqual(['PWA password', 'Other devices', 'Network access'])
+      expect(titles(access.wrapper)).toEqual(['PWA password', 'Other devices'])
     } finally {
       access.wrapper.unmount()
     }
@@ -108,7 +108,6 @@ describe('Settings pages', () => {
     try {
       const t = titles(advanced.wrapper)
       for (const title of ['This host', 'Memory backup', 'Workspace health', 'Developer']) expect(t).toContain(title)
-      expect(t).not.toContain('Network access')
       expect(t).not.toContain('Ciaobot folder')
     } finally {
       advanced.wrapper.unmount()
@@ -204,7 +203,9 @@ describe('Settings pages', () => {
     try {
       const urls = calledUrls(access.get)
       expect(urls).toContain('/api/auth/settings')
-      expect(urls).toContain('/api/settings/routines')
+      // There is no bind-address card any more, so nothing on this page reads
+      // the routines.
+      expect(urls).not.toContain('/api/settings/routines')
       expect(urls).not.toContain('/api/package/status')
       expect(urls).not.toContain('/api/local/status')
     } finally {

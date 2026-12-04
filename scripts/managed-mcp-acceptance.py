@@ -225,8 +225,11 @@ def listener_kwargs(config):
     with socket.socket(fileno=os.dup({listener_fd})) as reserved:
         address = reserved.getsockname()
         socket_type = reserved.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)
-    if kwargs.get("host") != "127.0.0.1" or address != ("127.0.0.1", kwargs.get("port")) or socket_type != socket.SOCK_STREAM:
+    if address != ("127.0.0.1", kwargs.get("port")) or socket_type != socket.SOCK_STREAM:
         raise RuntimeError("candidate listener must be loopback")
+    # The engine itself always binds every interface; this harness serves on
+    # its own reserved loopback socket instead.
+    kwargs["host"] = "127.0.0.1"
     kwargs["fd"] = {listener_fd}
     return kwargs
 candidate._uvicorn_config_kwargs = listener_kwargs
@@ -483,10 +486,6 @@ def prepare(root, engine, port, lifetime):
                         "--port", str(port), "--launch-agents-dir", str(root / "LaunchAgents")],
                        cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                        timeout=120, check=True)
-    settings_path = root / "workspace/.runtime/app_settings.json"
-    settings = json.loads(settings_path.read_text())
-    settings["pwa_host"] = "127.0.0.1"
-    settings_path.write_text(json.dumps(settings), encoding="utf-8")
     env_file = root / "workspace/.env"
     if not env_file.is_file() or env_file.is_symlink():
         raise ValueError("setup did not create a private sign-in env file")
