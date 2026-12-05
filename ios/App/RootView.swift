@@ -5,6 +5,20 @@ struct RootView: View {
 
     var body: some View {
         Group {
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "CiaobotDebugWidgets") {
+                WidgetPreviewView()
+            } else { content }
+            #else
+            content
+            #endif
+        }
+        .sheet(isPresented: $model.showingAddServer) { AddServerView(start: model.addServerStart) }
+        .sheet(isPresented: $model.showingServers) { ServerSwitcherView() }
+    }
+
+    @ViewBuilder private var content: some View {
+        Group {
             if let server = model.selected {
                 ZStack {
                     // No native bar: the page's own header carries the server
@@ -23,8 +37,6 @@ struct RootView: View {
                 WelcomeView()
             }
         }
-        .sheet(isPresented: $model.showingAddServer) { AddServerView(start: model.addServerStart) }
-        .sheet(isPresented: $model.showingServers) { ServerSwitcherView() }
     }
 }
 

@@ -19,6 +19,8 @@ targets:
     sources:
       - path: App
       - path: Shared
+      # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
+      - path: Widgets/ChatsWidgetView.swift
     dependencies:
       - target: CiaobotWidgets
       - target: CiaobotShare
@@ -68,6 +70,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot.widgets
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
   CiaobotShare:
     type: app-extension

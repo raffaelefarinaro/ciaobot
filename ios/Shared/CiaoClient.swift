@@ -29,7 +29,7 @@ struct CiaoClient {
     var isSignedIn: Bool { cookie != nil }
 
     func chatFeed(limit: Int = 20) async throws -> ChatFeed {
-        try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit))])
+        try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
     func projects() async throws -> [ProjectSummary] {
