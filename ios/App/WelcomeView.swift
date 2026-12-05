@@ -53,7 +53,7 @@ struct WelcomeView: View {
 
                 // No Ciaobot running yet: the website walks through the Mac app
                 // or a Linux server, and connecting this phone to it.
-                Link(destination: URL(string: "https://www.raffaelefarinaro.com/ciaobot/ios.html")!) {
+                Link(destination: URL(string: "https://www.raffaelefarinaro.com/ciaobot/ios.html#start")!) {
                     Text("No Ciaobot yet? **Set it up on your Mac or a server**")
                         .font(.footnote)
                         .multilineTextAlignment(.center)
