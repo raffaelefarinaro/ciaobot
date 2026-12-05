@@ -1,0 +1,13 @@
+name: release rehearsal
+
+# GitHub requires a workflow_dispatch entry on the default branch. The full
+# rehearsal lives on develop until 2.0 ships; dispatch with --ref develop.
+on: workflow_dispatch
+permissions: {}
+jobs:
+  select-candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'Run gh workflow run release-rehearsal.yml --ref develop' >&2
+          exit 1
