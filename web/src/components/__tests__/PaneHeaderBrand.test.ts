@@ -147,18 +147,18 @@ describe('PaneHeader page tag, title and controls', () => {
     wrapper.unmount()
   })
 
-  it('keeps the iOS app server chip in a header row, except in side panels', () => {
+  it('keeps the iOS app server chip in a header row, except in side panels', async () => {
     const g = globalThis as { ciaobotNative?: unknown, __ciaobotServer?: unknown }
     g.ciaobotNative = { platform: 'ios' }
     g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'live' }
     try {
       const home = mount(PaneHeader, { props: { pageTag: 'Home', compactDesktop: true } })
       expect(home.classes()).toContain('pane-header--native')
-      expect(home.find('.header-center .server-chip').exists()).toBe(true)
+      await vi.waitFor(() => expect(home.find('.header-center .server-chip').exists()).toBe(true))
       home.unmount()
 
       const titled = mount(PaneHeader, { slots: { title: '<span>Chat</span>' } })
-      expect(titled.get('.header-center .server-chip').classes()).toContain('header-native-chip--titled')
+      await vi.waitFor(() => expect(titled.get('.header-center .server-chip').classes()).toContain('header-native-chip--titled'))
       expect(titled.find('.header-center .server-name').exists()).toBe(false)
       titled.unmount()
 
