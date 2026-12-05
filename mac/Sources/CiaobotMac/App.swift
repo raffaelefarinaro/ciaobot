@@ -20,6 +20,8 @@ struct CiaobotMacApp: App {
                 session: appDelegate.session,
                 lastServer: appDelegate.lastServer,
                 hostStore: appDelegate.hostStore,
+                overviewFeed: { appDelegate.serverOverviewFeed },
+                refreshOverview: { appDelegate.refreshServerOverview() },
                 appSettings: appDelegate.appSettings,
                 supervisor: appDelegate.supervisor,
                 takeover: appDelegate.takeover,
@@ -512,6 +514,10 @@ struct ConnectionView: View {
     /// connect without rendering the view.
     let autoConnectTarget: Origin?
     private let lastServer: LastServerStoring
+    @State private var showingOverview = false
+    @State private var overviewHosts: [HostRecord] = []
+    private let refreshOverview: () -> Void
+    private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
     /// Presents the mode-switch confirmation (S6). The real one is the AppKit
     /// dialog; tests record the call and decide.
@@ -540,6 +546,8 @@ struct ConnectionView: View {
         session: AppSessionStatus? = nil,
         lastServer: LastServerStoring = UserDefaultsLastServerStore(),
         hostStore: HostListStoring = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore()),
+        overviewFeed: @escaping () -> ChatListProviding? = { nil },
+        refreshOverview: @escaping () -> Void = {},
         appSettings: AppSettingsBridge? = nil,
         supervisor: EngineSupervisor? = nil,
         takeover: EngineTakeover? = nil,
@@ -560,6 +568,8 @@ struct ConnectionView: View {
         self.appSettings = appSettings
         self.lastServer = lastServer
         self.hostStore = hostStore
+        self.refreshOverview = refreshOverview
+        self.overviewFeed = overviewFeed
         self.presentModeSwitchDialog = modeSwitchDialog ?? { dialog in
             EngineLifecycle.presentConfirmation(
                 title: dialog.title, body: dialog.body, confirm: dialog.confirm, cancel: dialog.cancel
@@ -727,6 +737,24 @@ struct ConnectionView: View {
         // nothing.
         .background(alignment: .center) { engineRunningWatcher }
         .frame(minWidth: 480, minHeight: 320)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    overviewHosts = isTestLaunch ? [] : hostStore.hosts
+                    showingOverview = true
+                } label: {
+                    Label(serverButtonTitle, systemImage: "server.rack")
+                }
+                .labelStyle(.titleAndIcon).help("Show servers").disabled(busy)
+            }
+        }
+        .sheet(isPresented: $showingOverview) {
+            ServerOverview(rows: overviewRows, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
+                           rename: { target, name in
+                               hostStore.rename(target, label: name)
+                               overviewHosts = hostStore.hosts
+                           }, forget: forgetOverviewHost)
+        }
         .onAppear {
             testHooks?.connectRunningEngine = { self.connectRunningEngine($0, tlsIdentity: $1) }
             testHooks?.connectToAnotherServer = { self.connectToAnotherServer() }
@@ -929,6 +957,48 @@ struct ConnectionView: View {
                 onEngineDown: { self.engineDown = $0 }
             )
         }
+    }
+
+    private var overviewRows: [ServerSwitchChoices.Row] {
+        ServerSwitchChoices.rows(hosts: overviewHosts, connected: origin,
+                                 localMode: engineMode == .local && origin != nil,
+                                 localAvailable: engineMode == .local || offersThisMac,
+                                 ownPorts: supervisor?.ownPorts ?? [])
+    }
+
+    private var serverButtonTitle: String {
+        guard let origin else { return "Servers" }
+        if engineMode == .local { return ServerSwitchChoices.thisMacLabel }
+        let saved = hostStore.hosts.first { $0.origin == origin.canonicalKey }?.label
+        return ServerSwitchChoices.displayLabel(for: origin, saved: saved ?? HostRecord.defaultLabel(for: origin.canonicalKey),
+                                               ownPorts: supervisor?.ownPorts ?? [], localAvailable: offersThisMac)
+    }
+
+    private func forgetOverviewHost(_ target: Origin) {
+        guard tasks.beginForget() else { return }
+        let active = origin == target
+        if active { dropSession() }
+        func erase() {
+            signIn.forget(origin: target, releaseWebViews: { $0() }) { result in
+                self.tasks.endForget()
+                switch result {
+                case .success:
+                    self.hostStore.remove(target)
+                    self.overviewHosts = self.hostStore.hosts
+                    self.forgetMessage = "Server forgotten on this Mac."
+                case .failure:
+                    self.forgetMessage = "Could not remove the saved sign-in. Close any windows for this server and try again."
+                }
+            }
+        }
+        if active {
+            viewTracker.whenReleased(timeout: 2) { released in
+                if released { erase() } else {
+                    self.tasks.endForget()
+                    self.forgetMessage = "The server window is still closing. Try again in a moment."
+                }
+            }
+        } else { erase() }
     }
 
     private var addressOrigin: Origin? { Origin(address) }
@@ -1249,15 +1319,15 @@ struct ConnectionView: View {
         switch request {
         case .thisMac:
             useThisMac()
-        case .host(let target):
-            guard engineMode == .local else {
-                probeAndSwitch(to: target, leavingLocal: false)
-                return
-            }
-            // Cancel leaves the engine and the session exactly as they were.
-            guard presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) else { return }
-            probeAndSwitch(to: target, leavingLocal: true)
+        case .host(let target): switchToHost(target)
+        case .pinnedWidget(let destination): switchToHost(destination.origin, destination: destination)
         }
+    }
+
+    private func switchToHost(_ target: Origin, destination: PinnedWidgetDestination? = nil) {
+        let leavingLocal = engineMode == .local
+        if leavingLocal && !presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) { return }
+        probeAndSwitch(to: target, leavingLocal: leavingLocal, destination: destination)
     }
 
     /// Probes `target` and changes anything only after it answers. A host that
@@ -1265,7 +1335,7 @@ struct ConnectionView: View {
     /// session keep running, and the reason is shown. Only an answering host is
     /// remembered and saved (Connect's rules). When leaving local mode, the
     /// engine stops only here, after the answer, through `connectToAnotherServer`.
-    private func probeAndSwitch(to target: Origin, leavingLocal: Bool) {
+    private func probeAndSwitch(to target: Origin, leavingLocal: Bool, destination: PinnedWidgetDestination?) {
         // The live connection is the session's: it is what the tray shows, and
         // it is never stale inside a probe completion.
         guard session?.currentOrigin?.canonicalKey != target.canonicalKey, tasks.beginCheck() else { return }
@@ -1277,6 +1347,9 @@ struct ConnectionView: View {
             guard ok else {
                 self.error = Self.startupFailureText(offersThisMac: self.offersThisMac)
                 return
+            }
+            if let destination {
+                guard destination.expiresAt > Date(), self.hostStore.hosts.contains(where: { $0.origin == target.canonicalKey }) else { return }
             }
             self.lastServer.remember(target)
             if !self.isTestLaunch {
@@ -1295,6 +1368,7 @@ struct ConnectionView: View {
                 self.dropSession()
             }
             self.establishSession(target)
+            if let destination { self.session?.openPinnedDestination(destination) }
         }
     }
 

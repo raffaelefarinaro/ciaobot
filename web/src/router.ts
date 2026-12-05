@@ -89,6 +89,10 @@ export const routes: RouteRecordRaw[] = [
     // The workspace task board. Its pane is a `viewMode` branch in
     // ChatLayout like every other destination; this record only names the
     // address and the auth gate.
+    path: '/widget/tasks/:taskId([0-9a-f]{32})?',
+    redirect: to => ({ name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }),
+  },
+  {
     path: '/tasks',
     name: 'tasks',
     component: () => import('./components/ChatLayout.vue'),
@@ -197,3 +201,17 @@ export const settingsSectionGuard: NavigationGuard = to => {
 }
 router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)
+// Widget task links carry the board they came from. Never open a same-ID task
+// on the previously selected board if switching is refused or the board is gone.
+router.beforeEach(async to => {
+  if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
+  const workspace = to.query.workspace
+  if (typeof workspace !== 'string' || !workspace) return false
+  const { useProjectStore } = await import('./stores/projects')
+  const store = useProjectStore()
+  if (!store.bootstrapped) await store.fetchAll()
+  if (!store.workspaceOptions.some(option => option.name === workspace)) return { name: 'tasks' }
+  if (!await store.switchWorkspace(workspace, { transition: false })) return false
+  const { workspace: _scope, ...query } = to.query
+  return { name: to.name, params: to.params, query, replace: true }
+})

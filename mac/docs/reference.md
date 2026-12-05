@@ -12,7 +12,7 @@ On first launch you enter a server's address, or use the Ciaobot engine bundled 
 
 ## Build and run
 
-Requires a working Xcode or Xcode Command Line Tools Swift toolchain, Python 3.12 or 3.13 (see below) and Node `^22.22.2 || ^24.15.0 || >=26` with npm on `PATH`, network access on a cold engine cache, and a clean tracked tree (the engine is built from `HEAD`). From the `mac/` directory of the Ciaobot repository:
+Packaging the configurable widgets requires full Xcode (including `appintentsmetadataprocessor`), Python 3.12 or 3.13 (see below) and Node `^22.22.2 || ^24.15.0 || >=26` with npm on `PATH`, network access on a cold engine cache, and a clean tracked tree (the engine is built from `HEAD`). From the `mac/` directory of the Ciaobot repository:
 
 ```sh
 swift test
@@ -670,14 +670,16 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 `createWebViewWith` uses the WebKit-provided configuration, copied with a fresh user content controller so the child does not inherit the main frame's scripts or gesture bridge. WebKit requires that configuration: returning a webview with a different `websiteDataStore` crashed `createNewPage` in investigation, so a JS popup child cannot be cookie-isolated with public API. A child therefore shares the connection's store, which is safe because the child is restricted to the exact selected origin and the store itself is per-origin. The OAuth placeholder decision path (`about:blank` after a gated `window.open`) shares that store but never loads the external authorization URL: the URL is handed to the system browser and the child closes. The blank-window handoff is tested with a test-only popup setting and a seeded activation; production's real user-gesture/popup-blocker behavior remains unverified. The app has one main window plus these transient content/sign-in windows, and a **Change Server…** command (Command-Shift-L) for recovery. Changing the server dismantles the WebView and returns to the connection screen; if the initial page fails to load, the app returns there with an error.
 
-## Desktop chat widget
+## Desktop Chats and Tasks widgets
 
 **Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
-Center. Small shows one chat, Medium shows one per section, and Large shows
+Center. Small shows one chat, Medium leads with the highest priority chat, and Large shows
 up to two per section. Rows show the owning project below or beside the
 chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
+
+**Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
 The tray’s **Settings → Widget Workspace** menu lets you follow the
 workspace selected in the Mac app or pin a workspace for that server. All
@@ -697,8 +699,7 @@ minutes; WidgetKit then shows **Chat status unavailable** without chat titles.
 The Developer ID package signs the sandboxed extension and the main app with
 one macOS App Group. That group contains only the bounded display snapshot
 and its in-process routing key; it never contains cookies or host URLs. A
-widget link cannot switch servers, and a link from a previous connection or
-app launch only opens the app. The ad-hoc package (`scripts/package-app.sh`)
+valid link from a pinned remote widget uses the same confirmation and probe as the Servers page before opening the item. An expired or unrecognized link only opens the app. The ad-hoc package (`scripts/package-app.sh`)
 has no authorized App Group, so it leaves the widget extension out: installing
 it over a Developer ID build removes **Ciaobot Chats** from the desktop
 instead of leaving the old install's last status on screen.

@@ -69,6 +69,7 @@ extension HostListStoring {
 
 @MainActor
 final class UserDefaultsHostListStore: HostListStoring {
+    nonisolated static let changed = Notification.Name("CiaobotSavedHostsChanged")
     nonisolated static let defaultKey = "CiaobotHosts"
 
     private let defaults: UserDefaults
@@ -163,5 +164,6 @@ final class UserDefaultsHostListStore: HostListStoring {
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(records) else { return }
         defaults.set(data, forKey: key)
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 }

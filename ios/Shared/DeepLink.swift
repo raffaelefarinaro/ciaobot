@@ -7,6 +7,7 @@ enum DeepLink: Equatable {
     case open
     case newChat(server: UUID?)
     case chat(server: UUID, chatID: String)
+    case task(server: UUID, workspace: String, id: String?)
     case addServer
 
     static let scheme = "ciaobot"
@@ -17,7 +18,15 @@ enum DeepLink: Equatable {
         switch url.host {
         case "open": self = .open
         case "add-server": self = .addServer
-        case "new": self = .newChat(server: parts.first.flatMap(UUID.init(uuidString:)))
+        case "new":
+            if parts.isEmpty { self = .newChat(server: nil) }
+            else if parts.count == 1, let id = UUID(uuidString: parts[0]) { self = .newChat(server: id) }
+            else { return nil }
+        case "tasks":
+            guard (1...2).contains(parts.count), let server = UUID(uuidString: parts[0]),
+                  let workspace = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "workspace" })?.value,
+                  !workspace.isEmpty, parts.count == 1 || TaskGlance.validID(parts[1]) else { return nil }
+            self = .task(server: server, workspace: workspace, id: parts.count == 2 ? parts[1] : nil)
         case "chat":
             guard parts.count == 2, let server = UUID(uuidString: parts[0]), ChatSummary.isValidID(parts[1]) else { return nil }
             self = .chat(server: server, chatID: parts[1])
@@ -28,6 +37,11 @@ enum DeepLink: Equatable {
     var url: URL {
         switch self {
         case .open: return URL(string: "ciaobot://open")!
+        case .task(let server, let workspace, let id):
+            var parts = URLComponents()
+            parts.scheme = Self.scheme; parts.host = "tasks"; parts.path = "/" + server.uuidString + (id.map { "/" + $0 } ?? "")
+            parts.queryItems = [.init(name: "workspace", value: workspace)]
+            return parts.url!
         case .addServer: return URL(string: "ciaobot://add-server")!
         case .newChat(let server): return URL(string: "ciaobot://new" + (server.map { "/\($0.uuidString)" } ?? ""))!
         case .chat(let server, let chatID): return URL(string: "ciaobot://chat/\(server.uuidString)/\(chatID)")!

@@ -1067,7 +1067,7 @@ final class SparklePackagingTests: XCTestCase {
                 printf '%s\\n' "$bin"
                 ;;
             *)
-                mkdir -p "$bin/CiaobotMac_CiaobotMac.bundle"
+                mkdir -p "$bin/CiaobotMac_CiaobotMac.bundle" Sources/CiaobotChatWidget
                 printf '#!/bin/sh\\n# %s\\n' "${FAKE_BUILD_TAG:-none}" > "$bin/CiaobotMac"
                 cp "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
                 chmod 755 "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
@@ -1076,6 +1076,19 @@ final class SparklePackagingTests: XCTestCase {
         esac
         """
         try writeExecutable(swift, at: directory.appendingPathComponent("swift"))
+
+        let xcrun = """
+        #!/bin/sh
+        if [ "$1" = swiftc ]; then
+            exit 0
+        elif [ "$1" = appintentsmetadataprocessor ]; then
+            mkdir -p "$3/Metadata.appintents"
+            echo '{"actions":{"WidgetServerIntent":{}}}' > "$3/Metadata.appintents/extract.actionsdata"
+        else
+            exec /usr/bin/xcrun "$@"
+        fi
+        """
+        try writeExecutable(xcrun, at: directory.appendingPathComponent("xcrun"))
 
         let otool = """
         #!/bin/sh

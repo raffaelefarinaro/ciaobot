@@ -32,6 +32,15 @@ struct CiaoClient {
         try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
+    func taskGlance(workspace: String?) async throws -> TaskGlance {
+        let projects = try await projects()
+        guard let name = workspace ?? projects.first(where: { $0.isAuto && !$0.isSystem })?.workspace ?? projects.first?.workspace else { throw CiaoClientError.invalidResponse }
+        let board: TaskGlance.Board = try await get("/api/tasks", query: [.init(name: "workspace", value: name)])
+        guard board.workspace == name else { throw CiaoClientError.invalidResponse }
+        let labels = projects.filter { $0.workspace == name }.map { ($0.id, $0.name) }
+        return TaskGlance(board: board, projects: Dictionary(labels, uniquingKeysWith: { first, _ in first }))
+    }
+
     func projects() async throws -> [ProjectSummary] {
         try await get("/api/projects")
     }

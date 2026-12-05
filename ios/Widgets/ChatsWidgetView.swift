@@ -74,7 +74,14 @@ struct ChatsWidgetView: View {
                     switch family {
                     case .systemSmall: SmallFocus(server: server, rows: rows)
                     case .systemLarge: Sections(server: server, rows: rows)
-                    default: Rows(server: server, rows: Array(rows.prefix(3)), labelsTier: true)
+                    default:
+                        Link(destination: DeepLink.chat(server: server.id, chatID: rows[0].chat.chatID).url) {
+                            SmallFocus(server: server, rows: rows)
+                        }
+                        if rows.count > 1 {
+                            Divider().padding(.vertical, 3)
+                            Rows(server: server, rows: [rows[1]], labelsTier: true)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -166,8 +173,9 @@ private struct Header: View {
                 .frame(width: 18, height: 18)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .accessibilityHidden(true)
+            Text("Chats").font(.caption.weight(.semibold))
             Text(server.label)
-                .font(.footnote.weight(.semibold))
+                .font(.caption)
                 .foregroundStyle(Color("InkColor"))
                 .lineLimit(1)
             Spacer(minLength: 4)

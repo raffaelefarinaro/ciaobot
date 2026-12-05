@@ -68,11 +68,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
-import NativeServerChip from './NativeServerChip.vue'
-import { isIosClient } from '../lib/pwaPlatform'
+import { nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
+
+// Only older iOS clients publish the in-page switcher.
+const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
 
 const props = withDefaults(defineProps<{
   /** Short marker for the current view: 'home', 'settings', 'automations', … */
@@ -95,7 +97,7 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const showServerChip = isIosClient() && !props.noServerChip
+const showServerChip = nativeServer() !== null && !props.noServerChip
 const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 

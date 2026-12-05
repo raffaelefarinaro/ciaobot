@@ -1,68 +1,67 @@
 import SwiftUI
 
-/// Opened from the server chip in the page header: every server with its live
-/// state and what is waiting there, the way to add one, and the way to manage
-/// them.
+/// Native server home remains reachable even when a web page is offline.
 struct ServerSwitcherView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var adding = false
+    @State private var forgetting: Server?
+    @State private var renaming: Server?
+    @State private var name = ""
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(model.servers) { server in
-                        Button {
-                            model.select(server.id)
-                            dismiss()
-                        } label: {
-                            SwitcherRow(server: server, current: server.id == model.selected?.id)
-                        }
-                        .buttonStyle(.plain)
+            List {
+                if let current = model.selected {
+                    Section("Current server") { row(current, current: true) }
+                }
+                let others = model.servers.filter { $0.id != model.selected?.id }
+                if !others.isEmpty {
+                    Section("Other servers") {
+                        ForEach(others) { row($0, current: false) }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-            }
-            .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
-                    Button {
-                        dismiss()
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(350))
-                            model.addServer(.scan)
-                        }
-                    } label: {
-                        Label("Add Server", systemImage: "qrcode.viewfinder")
-                        .foregroundStyle(Color("OnAccentColor"))
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    NavigationLink {
-                        ServersView()
-                    } label: {
-                        Label("Manage", systemImage: "slider.horizontal.3")
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(Color("InkColor"))
+                if model.servers.count > 1 {
+                    NavigationLink("Manage server order") { ServersView() }
                 }
-                .controlSize(.large)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Color("SurfaceColor"))
             }
-            .background(Color("SurfaceColor"))
             .navigationTitle("Servers")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add Server", systemImage: "plus") { adding = true }
+                }
             }
+            .sheet(isPresented: $adding) { AddServerView(start: .scan) }
+            .alert("Rename Server", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $name)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { if let renaming { model.rename(renaming.id, to: name) } }
+            }
+            .alert("Forget \(forgetting?.label ?? "server")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { server in
+                Button("Cancel", role: .cancel) {}
+                Button("Forget Server", role: .destructive) {
+                    model.remove(server.id)
+                    if model.servers.isEmpty { dismiss() }
+                }
+            } message: { _ in Text("This signs you out on this iPhone. The server and its chats are unchanged.") }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color("SurfaceColor"))
+    }
+
+    private func row(_ server: Server, current: Bool) -> some View {
+        HStack {
+            Button {
+                model.select(server.id)
+                dismiss()
+            } label: { SwitcherRow(server: server, current: current) }
+            .buttonStyle(.plain)
+            Menu {
+                Button("Rename", systemImage: "pencil") { name = server.label; renaming = server }
+                Button("Forget Server…", systemImage: "trash", role: .destructive) { forgetting = server }
+            } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+            .accessibilityLabel("Options for \(server.label)")
+        }
+        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
     }
 }
 
@@ -87,6 +86,9 @@ private struct SwitcherRow: View {
                     .foregroundStyle(Color("MutedInkColor"))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if case .live = status, let chat = model.feeds[server.id]?.chats.first {
+                    Text(chat.title).font(.subheadline).lineLimit(2)
+                }
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) { counts }
@@ -118,7 +120,9 @@ private struct SwitcherRow: View {
             Text("Not signed in").foregroundStyle(Color("MutedInkColor"))
         case .offline:
             Text("Offline").foregroundStyle(Color("MutedInkColor"))
-        default:
+        case .connecting, .none:
+            Text("Connecting…").foregroundStyle(Color("MutedInkColor"))
+        case .live:
             if needs > 0 {
                 Text("\(needs) need\(needs == 1 ? "s" : "") you").fontWeight(.semibold).foregroundStyle(Color.accentColor)
             }
@@ -126,7 +130,7 @@ private struct SwitcherRow: View {
                 Text("\(working) working").foregroundStyle(Color("IndigoColor"))
             }
             if needs == 0, working == 0 {
-                Text("All clear").foregroundStyle(Color("MutedInkColor"))
+                Text(model.feeds[server.id] == nil ? "Loading activity…" : "Connected").foregroundStyle(Color("MutedInkColor"))
             }
         }
     }

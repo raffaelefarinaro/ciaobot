@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import Foundation
 import WebKit
@@ -26,6 +27,7 @@ final class AppSessionStatus: ObservableObject {
     private weak var webView: WKWebView?
     /// One selected chat path waiting for a web view to attach. It is cleared
     /// by a connection change and never claimed to have opened until loaded.
+    private var pendingPicker: PinnedWidgetDestination?
     private var pendingChatURL: URL?
     /// Invalidates a queued attach load when a newer selection or connection
     /// change supersedes it.
@@ -50,6 +52,7 @@ final class AppSessionStatus: ObservableObject {
         if currentOrigin?.canonicalKey != origin.canonicalKey {
             webView = nil
         }
+        pendingPicker = nil
         pendingChatURL = nil
         chatNavigationGeneration += 1
         currentOrigin = origin
@@ -59,6 +62,7 @@ final class AppSessionStatus: ObservableObject {
     }
 
     func reportDisconnected() {
+        pendingPicker = nil
         currentOrigin = nil
         dataStore = nil
         tlsIdentity = nil
@@ -120,6 +124,45 @@ final class AppSessionStatus: ObservableObject {
         )
     }
 
+    func openPinnedDestination(_ target: PinnedWidgetDestination) {
+        guard currentOrigin == target.origin, target.expiresAt > Date() else { return }
+        switch target.action {
+        case .chat(let id): openChat(chatID: id)
+        case .task(let workspace, let id): openWidgetTask(workspace: workspace, id: id)
+        case .newChat: pendingPicker = target
+        }
+    }
+
+    func openWidgetTask(workspace: String, id: String?) {
+        guard let origin = currentOrigin, let path = TaskGlance.path(workspace: workspace, task: id),
+              let url = URL(string: path, relativeTo: origin.url)?.absoluteURL else { return }
+        openChatURL(url)
+    }
+
+    /// Read with the current web view's own session; no credentials enter the widget group.
+    func readWidgetTasks(workspace: String, completion: @escaping (TaskGlance?) -> Void) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { completion(nil); return }
+        webView.callAsyncJavaScript("""
+            if (location.origin !== new URL(expected).origin) return null;
+            const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+            const [tasks, projects] = await Promise.all([
+                fetch('/api/tasks?workspace=' + encodeURIComponent(workspace), options), fetch('/api/projects', options)
+            ]);
+            if (!tasks.ok || !projects.ok) return null;
+            const board = await tasks.json();
+            const names = Object.fromEntries((await projects.json()).filter(p => p.workspace === workspace).map(p => [p.project_id, p.name]));
+            return JSON.stringify({ board, names });
+            """, arguments: ["expected": origin.url.absoluteString, "workspace": workspace], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+            struct Payload: Decodable { let board: TaskGlance.Board; let names: [String: String] }
+            guard let self, let webView, self.webView === webView, self.currentOrigin == origin,
+                  case .success(let raw as String) = result,
+                  let payload = try? JSONDecoder().decode(Payload.self, from: Data(raw.utf8)), payload.board.workspace == workspace
+            else { completion(nil); return }
+            completion(TaskGlance(board: payload.board, projects: payload.names))
+        }
+    }
+
     func readWidgetWorkspace(completion: @escaping (String) -> Void) {
         guard let origin = currentOrigin, let webView, let url = webView.url,
               origin.navigation(url, userInitiated: false) == .inWindow else { return }
@@ -127,6 +170,12 @@ final class AppSessionStatus: ObservableObject {
             [weak self, weak webView] result, _ in
             guard let self, let webView, self.webView === webView,
                   self.currentOrigin == origin, let name = result as? String, !name.isEmpty else { return }
+            if let target = self.pendingPicker {
+                self.pendingPicker = nil
+                if target.origin == origin, target.expiresAt > Date(), case .newChat(let workspace) = target.action {
+                    self.openNewChat(workspace: workspace)
+                }
+            }
             completion(name)
         }
     }

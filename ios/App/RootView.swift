@@ -14,15 +14,13 @@ struct RootView: View {
             #endif
         }
         .sheet(isPresented: $model.showingAddServer) { AddServerView(start: model.addServerStart) }
-        .sheet(isPresented: $model.showingServers) { ServerSwitcherView() }
+        .fullScreenCover(isPresented: $model.showingServers) { ServerSwitcherView() }
     }
 
     @ViewBuilder private var content: some View {
         Group {
             if let server = model.selected {
                 ZStack {
-                    // No native bar: the page's own header carries the server
-                    // chip, which opens the switcher below.
                     ServerWebView(server: server, pool: model.webViews)
                         .id(server.id)
                         .ignoresSafeArea(edges: .bottom)
@@ -30,6 +28,27 @@ struct RootView: View {
                         ConnectingView(server: server, state: model.pageState[server.id] ?? .loading)
                             .transition(.opacity)
                     }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack {
+                        Button { model.showingServers = true } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.stack.3d.up")
+                                Text(server.label).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption2)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Servers, current server: \(server.label)")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .background(Color("CanvasColor"))
                 }
                 .animation(.easeOut(duration: 0.35), value: model.pageState[server.id])
                 .background(Color("CanvasColor").ignoresSafeArea())

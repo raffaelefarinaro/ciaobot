@@ -9,23 +9,6 @@ final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
     private var observers: [UUID: CookieObserver] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
-    private var lastPublished: [UUID: NativeServerState] = [:]
-
-    /// What the page's server chip draws. The page reads it from
-    /// `window.__ciaobotServer` and hears changes as a `ciaobot-native-server` event.
-    struct NativeServerState: Codable, Equatable {
-        let label: String
-        let monogram: String
-        let tint: String
-        let status: String
-        let othersNeedYou: Int
-        let serverCount: Int
-
-        var json: String {
-            (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
-        }
-    }
-
     func webView(for server: Server) -> WKWebView {
         if let view = views[server.id] { return view }
         let configuration = WKWebViewConfiguration()
@@ -34,9 +17,7 @@ final class WebViewPool: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
         controller.add(ScriptBridge(serverID: server.id), name: "ciaobot")
-        let state = AppModel.shared.nativeState(for: server)
-        lastPublished[server.id] = state
-        Self.installScripts(in: controller, state: state)
+        Self.installScripts(in: controller)
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         // The edge swipe belongs to the PWA, which opens its sidebar with it.
@@ -69,15 +50,6 @@ final class WebViewPool: NSObject {
         view.load(URLRequest(url: server.origin.url))
         views[server.id] = view
         return view
-    }
-
-    /// Sends the chip's state to a loaded page. The user script above carries
-    /// the latest copy into the next full load, so nothing is lost before then.
-    func publish(_ state: NativeServerState, to serverID: UUID) {
-        guard lastPublished[serverID] != state, let view = views[serverID] else { return }
-        lastPublished[serverID] = state
-        Self.installScripts(in: view.configuration.userContentController, state: state)
-        view.evaluateJavaScript("window.__ciaobotServer = \(state.json); window.dispatchEvent(new Event('ciaobot-native-server'));")
     }
 
     func reloadFromOrigin(_ serverID: UUID) {
@@ -113,9 +85,8 @@ final class WebViewPool: NSObject {
         WKWebsiteDataStore.remove(forIdentifier: serverID) { _ in }
     }
 
-    private static func installScripts(in controller: WKUserContentController, state: NativeServerState) {
+    private static func installScripts(in controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        controller.addUserScript(WKUserScript(source: "window.__ciaobotServer = \(state.json);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }

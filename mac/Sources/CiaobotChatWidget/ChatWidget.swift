@@ -1,4 +1,5 @@
 import AppKit
+import AppIntents
 import CiaobotWidgetData
 import SwiftUI
 import WidgetKit
@@ -7,46 +8,52 @@ private struct ChatEntry: TimelineEntry {
     var date: Date
     var content: WidgetContent
     var routeKey: UUID? = nil
+    var source: String? = nil
 }
 
-private struct ChatTimeline: TimelineProvider {
+private struct ChatTimeline: AppIntentTimelineProvider {
+    var taskPreview = false
     func placeholder(in context: Context) -> ChatEntry {
         var entry = sample()
         entry.routeKey = nil
         return entry
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (ChatEntry) -> Void) {
-        completion(context.isPreview ? sample() : current(at: .now).entry)
+    func snapshot(for configuration: WidgetServerIntent, in context: Context) async -> ChatEntry {
+        context.isPreview ? sample() : current(configuration, at: .now).entry
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<ChatEntry>) -> Void) {
+    func timeline(for configuration: WidgetServerIntent, in context: Context) async -> Timeline<ChatEntry> {
         let now = Date.now
-        let (entry, expiry) = current(at: now)
-        let entries = [entry] + (expiry.map { [ChatEntry(date: $0, content: .init(status: .stale))] } ?? [])
-        // Data changes use explicit reloads from the app. This is a fallback
-        // for delayed/missed reloads and for expiration after an unclean exit.
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(5 * 60))))
+        let (entry, expiry) = current(configuration, at: now)
+        let entries = [entry] + (expiry.map { [ChatEntry(date: $0, content: .init(status: .stale), source: entry.source)] } ?? [])
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(5 * 60)))
     }
 
-    private func current(at now: Date) -> (entry: ChatEntry, expiry: Date?) {
-        guard let file = WidgetSnapshot.file(),
-              let data = try? Data(contentsOf: file),
-              let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
-            return (ChatEntry(date: now, content: .init(status: .stale)), nil)
+    private func current(_ configuration: WidgetServerIntent, at now: Date) -> (entry: ChatEntry, expiry: Date?) {
+        let snapshot: WidgetSnapshot?
+        if let server = configuration.server {
+            let shelf = WidgetServerShelf.read()
+            if shelf.choices.contains(where: { $0.id == server.id }), let demand = WidgetServerShelf.demandFile(for: server.id) {
+                try? Data().write(to: demand, options: .atomic)
+            }
+            snapshot = shelf.choices.contains { $0.id == server.id } ? shelf.snapshots[server.id] : nil
+        } else {
+            snapshot = WidgetSnapshot.file().flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
         }
-        let content = snapshot.visibleContent(at: .now)
-        let current = ChatEntry(date: now, content: content, routeKey: snapshot.routeKey)
-        guard content.status != .closed, content.status != .stale else { return (current, nil) }
-        return (current, snapshot.expiresAt)
+        let content = snapshot?.visibleContent(at: now) ?? .init(status: .stale)
+        let entry = ChatEntry(date: now, content: content, routeKey: snapshot?.routeKey, source: configuration.server?.label)
+        return (entry, content.status == .stale || content.status == .closed ? nil : snapshot?.expiresAt)
     }
 
     private func sample() -> ChatEntry {
-        ChatEntry(date: .now, content: .init(status: .ready, workspace: "Work", rows: [
+        var content = WidgetContent(status: .ready, workspace: "Work", rows: [
             .init(id: "review", title: "Review release notes", section: .needsYou),
             .init(id: "index", title: "Index project files", section: .working),
             .init(id: "roadmap", title: "Roadmap notes", section: .recent),
-        ]), routeKey: UUID())
+        ])
+        if taskPreview { content.tasks = .example }
+        return ChatEntry(date: .now, content: content, routeKey: UUID())
     }
 }
 
@@ -114,7 +121,8 @@ private struct ChatWidgetView: View {
                     .foregroundStyle(accent)
                     .accessibilityLabel("Ciaobot")
             }
-            if let workspace = entry.content.workspace {
+            Text("Chats").font(.caption.weight(.semibold))
+            if let workspace = entry.source ?? entry.content.workspace {
                 Text(workspace).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
             }
             Spacer(minLength: 0)
@@ -141,20 +149,14 @@ private struct ChatWidgetView: View {
 
     private var medium: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .top, spacing: 8) {
-                mediumColumn(.needsYou, empty: "Nothing waiting")
-                mediumColumn(.working, empty: entry.content.workingKnown ? "No chats running" : "Status unavailable")
-            }
-            Divider()
-            HStack {
-                heading(.recent)
-                Spacer(minLength: 4)
-                if let row = rows(.recent).first {
-                    chatLink(row)
-                } else {
-                    Text("No recent chats").font(.caption).foregroundStyle(.secondary)
+            if let first = entry.content.rows.first {
+                heading(first.section)
+                chatLink(first)
+                if let next = entry.content.rows.dropFirst().first {
+                    Divider()
+                    chatLink(next)
                 }
-            }
+            } else { Text("No open chats").foregroundStyle(.secondary) }
             Spacer(minLength: 0)
         }
     }
@@ -176,18 +178,6 @@ private struct ChatWidgetView: View {
             }
             Spacer(minLength: 0)
         }
-    }
-
-    private func mediumColumn(_ section: WidgetChat.Section, empty: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            heading(section)
-            if let row = rows(section).first {
-                chatLink(row, fillsRow: false)
-            } else {
-                Text(empty).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func rows(_ section: WidgetChat.Section) -> [WidgetChat] {
@@ -254,9 +244,26 @@ private struct ChatWidgetView: View {
 }
 
 @main
+struct CiaobotWidgets: WidgetBundle {
+    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget() }
+}
+
+private struct CiaobotTaskWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: TaskGlance.kind, intent: WidgetServerIntent.self, provider: ChatTimeline(taskPreview: true)) { entry in
+            let tasks = entry.content.tasks
+            TaskGlanceView(tasks, source: entry.source ?? entry.content.workspace ?? "", message: entry.content.status == .signedOut ? "Sign in to see tasks" : "Open Ciaobot to see tasks") { id in
+                guard tasks != nil, let key = entry.routeKey else { return WidgetLink.open.url }
+                return WidgetLink.tasks(id, key).url
+            }
+        }.configurationDisplayName("Ciaobot Tasks").description("Review first, then the next task on your board.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
 struct CiaobotChatWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: WidgetSnapshot.kind, provider: ChatTimeline()) { entry in
+        AppIntentConfiguration(kind: WidgetSnapshot.kind, intent: WidgetServerIntent.self, provider: ChatTimeline()) { entry in
             ChatWidgetView(entry: entry)
         }
         .configurationDisplayName("Ciaobot Chats")

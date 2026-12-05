@@ -47,6 +47,12 @@ final class ServerStore {
         return list.first { $0.id == selectedID } ?? list.first
     }
 
+    /// Only an unscoped link may follow the server currently open in the app.
+    func linkTarget(_ id: UUID?) -> Server? {
+        if let id { return server(id: id) }
+        return selected
+    }
+
     func server(id: UUID) -> Server? { servers.first { $0.id == id } }
 
     @discardableResult
