@@ -59,7 +59,18 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
         [.banner, .list, .sound]
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        // UIKit updates its scene snapshot from this callback. The async delegate
+        // bridge can invoke it off-main even when navigation ran on MainActor.
+        Task { @MainActor in
+            await handle(response)
+            completionHandler()
+        }
+    }
+
+    @MainActor
+    private func handle(_ response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let serverID = (info["server"] as? String).flatMap(UUID.init(uuidString:)),
               let chatID = info["chat"] as? String, ChatSummary.isValidID(chatID),
@@ -78,6 +89,6 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
             }
             return
         }
-        await MainActor.run { AppModel.shared.handle(DeepLink.chat(server: serverID, chatID: chatID).url) }
+        AppModel.shared.handle(DeepLink.chat(server: serverID, chatID: chatID).url)
     }
 }
