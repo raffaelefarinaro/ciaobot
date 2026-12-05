@@ -1174,15 +1174,16 @@ def _provider_config_payload(config) -> dict:
     }
 
 
-def _add_opencode_inventory(config, row: dict | None) -> None:
+def _add_opencode_inventory(config, connections: dict) -> None:
     from ciao.opencode_cli import opencode_credential_inventory
+    row = connections.get("opencode")
     if row is not None and provider_registry.is_enabled(config, "opencode"):
         row["credential_inventory"] = opencode_credential_inventory()
 
 
 def _provider_config_payload_with_inventory(config) -> dict:
     payload = _provider_config_payload(config)
-    _add_opencode_inventory(config, payload["connections"].get("opencode"))
+    _add_opencode_inventory(config, payload["connections"])
     return payload
 
 
@@ -1219,8 +1220,7 @@ async def provider_connection_action(request: Request) -> JSONResponse:
             provider_connection_status, descriptor, config, os.environ,
             workspace_root=Path(config.workspace_root),
         )
-        if provider == "opencode":
-            await asyncio.to_thread(_add_opencode_inventory, config, row)
+        await asyncio.to_thread(_add_opencode_inventory, config, {provider: row})
         return JSONResponse(_labeled_connection(descriptor, row), headers={"Cache-Control": "no-store"})
     if not provider_registry.is_enabled(config, provider):
         return JSONResponse({"error": "Provider is disabled", "reason": "disabled"}, status_code=409)
