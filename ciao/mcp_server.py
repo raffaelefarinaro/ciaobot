@@ -706,6 +706,10 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
         stem: (restore) The completed-project stem to restore.
     """
     if action == "create":
+        if repo_path and _SURFACE_VAR.get() == "mcp":
+            # Linking a repository grants later chats code-mode write access to it,
+            # so a managed chat may create the project but not link the folder.
+            raise ControlPlaneError("managed_write_forbidden", "Link a repository in the Ciaobot app.")
         return await service._invoke(
             "project",
             lambda cp, p: cp.project_create(p, name, context, repo_path or ""),

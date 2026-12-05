@@ -1860,6 +1860,8 @@ async def test_sdk_attended_project_create_is_a_managed_write(tmp_path, monkeypa
                     made = await session.call_tool("project", request)
                     assert made.structuredContent["ok"] is True
                     assert created == [{"name": "Kitchen renovation", "workspace": "personal", "context": "Quotes and schedule"}]
+                    linked = await session.call_tool("project", {**request, "repo_path": "/tmp/elsewhere"})
+                    assert linked.structuredContent["error"]["code"] == "managed_write_forbidden"
                     restore = await session.call_tool("project", {"action": "restore", "stem": "old"})
                     assert restore.structuredContent["error"]["code"] == "managed_write_forbidden"
                     service.control_plane.pcm.chat.mode = "plan"
