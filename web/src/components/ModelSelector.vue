@@ -7,6 +7,8 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
+import AppIcon from './AppIcon.vue'
+
 export interface ModelSection {
   key: string
   label: string
@@ -71,6 +73,14 @@ const open = ref(false)
 const query = ref('')
 const optionsExpanded = ref(false)
 const footerId = useId()
+const footerRef = ref<HTMLElement | null>(null)
+async function toggleOptions(): Promise<void> {
+  optionsExpanded.value = !optionsExpanded.value
+  if (optionsExpanded.value) {
+    await nextTick()
+    footerRef.value?.scrollIntoView({ block: 'nearest' })
+  }
+}
 // The trigger's visible value, so its accessible name can be the row label
 // followed by the current model rather than the label alone.
 const triggerLabelId = useId()
@@ -490,8 +500,8 @@ onMounted(() => {
               aria-label="Model options"
               :aria-controls="footerId"
               :aria-expanded="optionsExpanded"
-              @click="optionsExpanded = !optionsExpanded"
-            >Options <span aria-hidden="true">{{ optionsExpanded ? '▴' : '▾' }}</span></button>
+              @click="toggleOptions"
+            >Options <AppIcon name="chevron" :size="14" /></button>
             <button
               type="button"
               class="model-selector__close"
@@ -583,7 +593,7 @@ onMounted(() => {
           </div>
 
           </div>
-          <div v-if="$slots.footer" :id="footerId" class="model-selector__footer" :class="{ 'model-selector__footer--collapsed': !optionsExpanded }">
+          <div v-if="$slots.footer" ref="footerRef" :id="footerId" class="model-selector__footer" :class="{ 'model-selector__footer--collapsed': !optionsExpanded }">
             <slot name="footer" />
           </div>
         </div>
@@ -1036,6 +1046,8 @@ onMounted(() => {
     font-size: var(--text-sm);
     cursor: pointer;
   }
+  .model-selector__options svg { vertical-align: middle; }
+  .model-selector__options[aria-expanded="true"] svg { transform: rotate(90deg); }
   .model-selector__options[aria-expanded="true"] { color: var(--fg); background: var(--bg3); }
   .model-selector__options:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .model-selector__close {

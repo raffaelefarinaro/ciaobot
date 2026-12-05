@@ -19,8 +19,8 @@
                  vertical centre. -->
             <ItemTitleRow
               class="chat-title-row"
-              :class="{ 'chat-title-row--rail': titleRailOn && !editingTitle, 'chat-title-row--editing': editingTitle }"
-              :rail="titleRailOn && !editingTitle"
+              :class="{ 'chat-title-row--rail': !editingTitle, 'chat-title-row--editing': editingTitle }"
+              :rail="!editingTitle"
               :close-label="beside ? 'Close side chat' : 'Close chat'"
               @close="$emit('close')"
             >
@@ -36,10 +36,10 @@
                 autofocus
               />
               <TitleRail
-                v-else-if="titleRailOn"
+                v-else
                 ref="titleRailRef"
                 class="title-rail"
-                :items="titleRail.items.value"
+                :items="headerItems"
                 group-label="Chats in this workspace"
                 :current-id="chat.chat_id"
                 :busy="titleRail.switching.value"
@@ -49,25 +49,6 @@
                 @pull="emit('pull', $event)"
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               />
-              <!-- While the engine names a brand new chat there is no title to
-                   show yet, and the placeholder the engine hands over ("New
-                   Chat") is not one either. The shared shimmer stands in for it
-                   until the real name arrives, and the close control and the
-                   code badge stay put meanwhile. -->
-              <span
-                v-else-if="chat.title_status === 'pending'"
-                class="chat-title-shimmer"
-                role="status"
-                aria-label="Naming conversation"
-                title="Naming conversation"
-              />
-              <span
-                v-else
-                class="pane-title chat-title"
-                :title="chat.title"
-                @dblclick.stop="startEditTitle"
-                @click.stop
-              >{{ chat.title }}</span>
             </ItemTitleRow>
           </div>
         </div>
@@ -1484,7 +1465,7 @@ import PaneHeader from './PaneHeader.vue'
 import ChatRepoSection from './ChatRepoSection.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
-import { railLeanStyle, railMotionClass } from '../lib/titleRail'
+import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
@@ -2099,6 +2080,15 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+// Archived and solitary chats have no swipe neighbours, but use the same title and project row.
+const headerItems = computed<RailItem[]>(() => {
+  if (titleRailOn.value) return titleRail.items.value
+  const { chat_id: id, title, title_status } = chat.value
+  const subtitle = project.value?.name ?? ''
+  const titlePending = title_status === 'pending'
+  const label = [titlePending ? 'Naming conversation' : title, subtitle].filter(Boolean).join(', ')
+  return [{ id, title, subtitle, titlePending, label, mark: null }]
+})
 
 // The layout a checked mention is confirmed against. Code mode is a project
 // linked to a repo, so the repo path is empty outside it; the sidebar's
@@ -5918,39 +5908,12 @@ onMounted(() => {
   position: relative;
 }
 
-.header-breadcrumb .chat-title {
-  flex: 0 1 auto;
-}
-/* A long title wraps to at most two lines instead of pushing the code badge
-   out of the header. PaneHeader's shared .pane-title rules are `nowrap` with
-   an ellipsis, so they are overridden here rather than globally: the chat
-   title is the one title that may take a second line, and the full title
-   stays in the title attribute. `overflow-wrap: anywhere` breaks a title
-   that has no spaces in it (a URL, a path). */
-
-.chat-title-row .chat-title {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  line-height: 1.25;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
 /* Rail mode: close and the title block share one vertical centre, and the row is
    the reading column's width (it starts where the column starts), so the rail can
    centre its title on the chat rather than on the whole header. */
 /* ItemTitleRow's rail row, capped at the chat's reading measure. */
 .header-breadcrumb .chat-title-row--rail { max-width: var(--chat-measure); }
 .header-breadcrumb .chat-title-row--editing { flex: 1 1 auto; width: 100%; }
-
-.chat-title {
-  cursor: pointer;
-}
 
 .title-input {
   font-weight: 600;
@@ -7938,14 +7901,6 @@ details[open] > .activity-summary::before {
   }
   .chat-archive-btn:hover { color: var(--fg); }
   .chat-archive-label { display: none; }
-  /* PaneHeader drops pane titles to --text-sm on narrow screens when they
-     share the compact header grid. This title has its own full-width row, so it
-     keeps body size and stays the anchor of the block. Two-line clamp is
-     inherited from PaneHeader. */
-  .header-breadcrumb .pane-title.chat-title {
-    font-size: var(--text-base);
-    line-height: 1.25;
-  }
   /* Renaming keeps the layout it replaces: own row, same step as the title. */
   .title-input {
     flex: 1 1 100%;
@@ -8130,6 +8085,5 @@ details[open] > .activity-summary::before {
 
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
-<style scoped src="./titleShimmer.css"></style>
 <style scoped src="./railMotion.css"></style>
 <style scoped src="./chatDetails.css"></style>

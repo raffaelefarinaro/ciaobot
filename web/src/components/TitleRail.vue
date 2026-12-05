@@ -51,6 +51,7 @@
     <!-- One segment per item on the header's bottom edge, under the title. The bright
          one follows the strip's scroll, so it moves with a finger mid-swipe. -->
     <div
+      v-if="items.length > 1"
       class="title-rail-track"
       aria-hidden="true"
       :style="{ '--n': items.length, '--pos': position, ...(trackDrop === null ? {} : { bottom: `${-trackDrop}px` }) }"
@@ -257,6 +258,7 @@ function onScroll(): void {
 // Only a sideways wheel is a strip gesture; a vertical one is the page scrolling. The strip
 // is not a native scroller, so a sideways wheel moves it here, then settles like a swipe.
 function onWheel(e: WheelEvent): void {
+  if (props.items.length < 2) return
   if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || !strip.value || sliding || props.busy || drag) return
   e.preventDefault()
   gestureSeen = true
