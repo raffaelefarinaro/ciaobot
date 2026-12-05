@@ -119,6 +119,7 @@ async function mountPanel(): Promise<VueWrapper> {
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
         ItemTitleRow: false,
+        TitleRail: false,
       },
     },
   })

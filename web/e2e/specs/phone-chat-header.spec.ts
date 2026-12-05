@@ -15,6 +15,14 @@ test.describe('phone chat header', () => {
     await isolate(page, `phone-header-${testInfo.workerIndex}`)
   })
 
+  test('an archived chat keeps the shared title and project header', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-3', '.continue-chat-btn')
+    const current = page.locator('.chat-title-row .title-rail-item[aria-current="page"]')
+    await expect(current.locator('.chat-title')).toHaveText('alpha archived conversation')
+    await expect(current.locator('.title-rail-project')).toBeVisible()
+    await expect(page.locator('.chat-title-row .title-rail-track')).toHaveCount(0)
+  })
+
   test('drops the close X and code badge, widens the title, and anchors the bell badge to the icon', async ({ page }) => {
     // A memory pass never reaches the inbox, so seed the ordinary unread chat
     // this layout claim needs (the same way notification-inbox.spec.ts does).

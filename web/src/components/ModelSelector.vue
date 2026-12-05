@@ -7,6 +7,8 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
+import AppIcon from './AppIcon.vue'
+
 export interface ModelSection {
   key: string
   label: string
@@ -69,6 +71,16 @@ const emit = defineEmits<{
 
 const open = ref(false)
 const query = ref('')
+const optionsExpanded = ref(false)
+const footerId = useId()
+const footerRef = ref<HTMLElement | null>(null)
+async function toggleOptions(): Promise<void> {
+  optionsExpanded.value = !optionsExpanded.value
+  if (optionsExpanded.value) {
+    await nextTick()
+    footerRef.value?.scrollIntoView({ block: 'nearest' })
+  }
+}
 // The trigger's visible value, so its accessible name can be the row label
 // followed by the current model rather than the label alone.
 const triggerLabelId = useId()
@@ -404,6 +416,7 @@ function onEscapeKeyDown(event: KeyboardEvent): void {
 
 watch(popoverVisible, (visible) => {
   if (visible) focusSearch()
+  else optionsExpanded.value = false
 })
 
 // Search edits retain focus; prop/section changes must not steal footer focus.
@@ -480,6 +493,15 @@ onMounted(() => {
         >
           <div v-if="mobileSheet" class="model-selector__mobile-header">
             <span>Choose model</span>
+            <button
+              v-if="$slots.footer"
+              type="button"
+              class="model-selector__options"
+              aria-label="Model options"
+              :aria-controls="footerId"
+              :aria-expanded="optionsExpanded"
+              @click="toggleOptions"
+            >Options <AppIcon name="chevron" :size="14" /></button>
             <button
               type="button"
               class="model-selector__close"
@@ -571,7 +593,7 @@ onMounted(() => {
           </div>
 
           </div>
-          <div v-if="$slots.footer" class="model-selector__footer">
+          <div v-if="$slots.footer" ref="footerRef" :id="footerId" class="model-selector__footer" :class="{ 'model-selector__footer--collapsed': !optionsExpanded }">
             <slot name="footer" />
           </div>
         </div>
@@ -998,6 +1020,7 @@ onMounted(() => {
   }
   .model-selector--mobile-sheet .model-selector__mobile-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     flex: 0 0 auto;
@@ -1008,6 +1031,25 @@ onMounted(() => {
     font-size: var(--text-base);
     font-weight: 600;
   }
+  .model-selector--mobile-sheet .model-selector__footer--collapsed {
+    display: none;
+  }
+  .model-selector__options {
+    margin-inline-start: auto;
+    padding-inline: var(--space-2);
+    min-height: var(--touch, 44px);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg2);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .model-selector__options svg { vertical-align: middle; }
+  .model-selector__options[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .model-selector__options[aria-expanded="true"] { color: var(--fg); background: var(--bg3); }
+  .model-selector__options:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .model-selector__close {
     display: inline-flex;
     align-items: center;

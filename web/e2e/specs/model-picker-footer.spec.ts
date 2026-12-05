@@ -50,6 +50,11 @@ test.describe('model picker footer on a phone', () => {
 
   test('a tapped permission mode keeps the sheet open and focus on the button', async ({ page }) => {
     const picker = await openPicker(page)
+    const options = picker.getByRole('button', { name: 'Model options' })
+    await expect(options).toHaveAttribute('aria-expanded', 'false')
+    await expect(picker.locator('.permission-mode-trigger')).toBeHidden()
+    await options.tap()
+    await expect(options).toHaveAttribute('aria-expanded', 'true')
     const button = picker.locator('.permission-mode-trigger')
     await button.tap()
     await page.getByRole('menuitemradio', { name: /Plan/ }).tap()
@@ -61,6 +66,8 @@ test.describe('model picker footer on a phone', () => {
 
   test('Thinking is a 44px menu button that never scrolls sideways', async ({ page }) => {
     const picker = await openPicker(page)
+    await expect(picker.locator('.thinking-levels__menu')).toBeHidden()
+    await picker.getByRole('button', { name: 'Model options' }).tap()
     await expect(picker.locator('.thinking-levels__chips')).toBeHidden()
     const thinking = picker.locator('.thinking-levels__menu')
     await expect(thinking).toBeVisible()
