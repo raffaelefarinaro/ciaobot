@@ -52,7 +52,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   through `/attachments` and referenced as `ciao-drop:` refs in the prompt.
 - **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic }`;
   `isIosClient()` hides the browser install and Web Push guidance, and
-  `nativeHaptic()` asks for a tap on send.
+  `nativeHaptic()` asks for haptics: a tap on send, success on a confirm or an
+  archive (warning when the confirm is destructive), the error haptic or a soft
+  tap when a toast shows, and a selection tick on every button press
+  (`installTapHaptics()`; opt a control out with `data-haptic="none"`). One
+  gesture plays one haptic: a repeat or trailing tick within 350 ms is dropped.
 
 ## Not yet
 

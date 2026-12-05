@@ -44,12 +44,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { clearChatDraft } from '../lib/chatDrafts'
 import { useModalOpen } from '../composables/useModalOpen'
 import type { InAppToast } from '../lib/types'
+import { nativeHaptic } from '../lib/pwaPlatform'
 
 const store = useProjectStore()
 const router = useRouter()
@@ -62,6 +63,18 @@ const visibleToasts = computed(() => store.toasts.filter((toast) => {
     : store.projectFor(toast.chat_id)
   return !!project && project.workspace === store.activeWorkspace
 }))
+
+// In the iOS app a toast arriving on screen taps the hand: an error one with
+// the error haptic, any other with a light tap. Toasts held back for another
+// workspace stay silent until they show.
+const announced = new Set<number>()
+watch(visibleToasts, (shown) => {
+  for (const toast of shown) {
+    if (announced.has(toast.id)) continue
+    announced.add(toast.id)
+    if (document.visibilityState === 'visible') nativeHaptic(toast.variant === 'error' ? 'error' : 'tap')
+  }
+}, { immediate: true })
 
 // ── Swipe-to-dismiss ────────────────────────────────────────────────────────
 // Horizontal drag past a threshold dismisses the toast. Tracked per-toast so
