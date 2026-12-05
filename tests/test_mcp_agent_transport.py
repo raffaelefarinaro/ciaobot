@@ -1830,3 +1830,39 @@ async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch)
                     result = await session.call_tool("chat_create", {"prompt": "no"})
                     assert result.structuredContent["error"]["code"] == "execution_unverified"
                     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_sdk_attended_project_create_is_a_managed_write(tmp_path, monkeypatch) -> None:
+    """An attended chat can create a project; idle, plan-mode and other project actions stay refused."""
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service = _task_service(tmp_path)
+    created: list[dict[str, object]] = []
+
+    def create_project(name, workspace, context, *, scaffold, repo_path):
+        created.append({"name": name, "workspace": workspace, "context": context})
+        return SimpleNamespace(to_dict=lambda: {"project_id": "project-new", "name": name, "workspace": workspace})
+
+    service.control_plane.pcm.create_project = create_project
+    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude", audience="mcp")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+                    request = {"action": "create", "name": "Kitchen renovation", "context": "Quotes and schedule"}
+                    idle = await session.call_tool("project", request)
+                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert service.registry.begin_execution(token, unattended=False)
+                    made = await session.call_tool("project", request)
+                    assert made.structuredContent["ok"] is True
+                    assert created == [{"name": "Kitchen renovation", "workspace": "personal", "context": "Quotes and schedule"}]
+                    restore = await session.call_tool("project", {"action": "restore", "stem": "old"})
+                    assert restore.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    service.control_plane.pcm.chat.mode = "plan"
+                    plan = await session.call_tool("project", request)
+                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert len(created) == 1

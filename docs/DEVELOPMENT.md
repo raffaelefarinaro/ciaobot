@@ -1283,7 +1283,7 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `chat_create` (including an initial prompt), inactive
+`task_create`, `project` create, `chat_create` (including an initial prompt), inactive
 `schedule_draft` proposals, synchronous `memory_update` on the workspace
 guide, and `note_create` in the workspace vault. Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace

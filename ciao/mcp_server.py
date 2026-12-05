@@ -710,6 +710,7 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
             "project",
             lambda cp, p: cp.project_create(p, name, context, repo_path or ""),
             mutating=True,
+            managed_write=True,
         )
     if action == "update":
         return await service._invoke(
