@@ -185,4 +185,15 @@ export const authGuard: NavigationGuard = async (to) => {
     }
   }
 }
+const movedSettingsSections: Record<string, [string, string]> = {
+  '/settings#restart-host': ['/settings/advanced', '#restart-host'],
+  '/settings#settings-ciaobot-folder': ['/settings/advanced', '#settings-ciaobot-folder'],
+  '/settings/advanced#settings-workspace-health': ['/settings/workspace', '#workspace-health'],
+  '/settings/advanced#settings-memory-backup': ['/settings/workspace', '#settings-memory-backup'],
+}
+export const settingsSectionGuard: NavigationGuard = to => {
+  const destination = movedSettingsSections[to.path + to.hash]
+  if (destination) return { path: destination[0], hash: destination[1], query: to.query }
+}
+router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)

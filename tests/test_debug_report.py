@@ -21,6 +21,21 @@ from ciao.job_runs import JobRun
 TRIAGE_SCHEDULE_ID = "startup-error-triage"
 
 
+def test_home_draft_fences_only_complete_redacted_bounded_evidence(monkeypatch):
+    from unittest.mock import Mock
+    from ciao import debug_report
+
+    captured = Mock(return_value="fenced")
+    monkeypatch.setattr(debug_report, "fence", captured)
+    record = "newest: password=synthetic-secret\nhttps://synthetic-credential:" + "x" * debug_report.HOME_REPORT_MAX_CHARS + "@example.invalid/"
+    debug_report.runtime_issue_draft([record])
+    evidence = captured.call_args.args[1]
+    assert evidence.startswith("newest: password=[redacted]")
+    assert "synthetic" not in evidence
+    assert evidence.endswith("[Older or longer log entries were omitted.]")
+    assert len(evidence) <= debug_report.HOME_REPORT_MAX_CHARS
+
+
 def _ago(**delta: float) -> str:
     """An ISO timestamp relative to now.
 

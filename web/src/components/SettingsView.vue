@@ -135,7 +135,7 @@
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!desktopClient || (packageStatus && packageStatus.mode !== 'bundled_app')" :app-managed="packageStatus?.mode === 'bundled_app'" />
+        <SettingsEngineLogin v-if="!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app')" :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Appearance: theme, type and colours, shared by every device. Its id is
              where /settings/appearance lands (router.ts). -->
@@ -1156,6 +1156,7 @@
         </DockedWindow>
 
         <DockedWindow v-if="currentTab === 'home'" id="settings-install-title" title="This install">
+          <p class="docked-window-note">Connected engine: {{ engineHost }}</p>
           <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking this install" variant="custom" aria-hidden="true">
             <dl class="docked-facts">
               <div v-for="row in 2" :key="row" class="docked-fact">
@@ -1165,13 +1166,17 @@
             </dl>
           </SkeletonLoader>
           <dl v-else-if="packageStatus" class="docked-facts">
-            <div v-if="desktopClient" class="docked-fact"><dt>Start at sign-in</dt><dd>{{ macDeviceSummary.login }}</dd></div>
-            <div v-if="desktopClient" class="docked-fact"><dt>Menu bar</dt><dd>{{ macDeviceSummary.menuBar }}</dd></div>
             <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus.current_version || 'Not reported' }}</dd></div>
             <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
           </dl>
           <p v-else class="docked-window-empty">Package status unavailable.</p>
           <p class="docked-window-note">Settings on this page apply to the whole install unless a row names a device.</p>
+        </DockedWindow>
+        <DockedWindow v-if="currentTab === 'home' && desktopClient" id="settings-mac-summary" title="This Mac">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Start at sign-in</dt><dd>{{ macDeviceSummary.login }}</dd></div>
+            <div class="docked-fact"><dt>Menu bar</dt><dd>{{ macDeviceSummary.menuBar }}</dd></div>
+          </dl>
         </DockedWindow>
 
 
@@ -1355,6 +1360,7 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
+const engineHost = window.location.hostname || 'Not reported'
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
 const router = useRouter()

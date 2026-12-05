@@ -40,12 +40,16 @@ def home_error_records(workspace_root: Path) -> list[str]:
 
 def runtime_issue_draft(records: list[str]) -> str:
     """Prepare an editable draft; this function never sends it to a provider."""
-    # Keep the newest evidence first. Start at record boundaries so truncation
-    # cannot drop a credential's label but leave its value in the excerpt.
-    evidence = "\n".join(record[:HOME_REPORT_MAX_CHARS] for record in reversed(records))
-    excerpt = redact_text(evidence[:HOME_REPORT_MAX_CHARS])
+    evidence = "\n".join(reversed(records))
+    marker = "\n[Older or longer log entries were omitted.]"
     if len(evidence) > HOME_REPORT_MAX_CHARS:
-        excerpt += "\n[Older or longer log entries were omitted.]"
+        # A partial line can lose the delimiter that identifies a credential.
+        complete_lines = evidence[:HOME_REPORT_MAX_CHARS].rpartition("\n")[0]
+        excerpt = redact_text(complete_lines)[:HOME_REPORT_MAX_CHARS - len(marker)] + marker
+    else:
+        excerpt = redact_text(evidence)
+        if len(excerpt) > HOME_REPORT_MAX_CHARS:
+            excerpt = excerpt[:HOME_REPORT_MAX_CHARS - len(marker)] + marker
     return (
         "Please investigate these recent Ciaobot engine errors. Explain what went wrong and propose "
         "a safe fix. Ask me before changing anything. If this looks like a Ciaobot bug, draft a "

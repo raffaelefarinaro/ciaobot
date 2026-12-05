@@ -232,9 +232,9 @@ carried by the session.
 - Native Finder drops still send only a short-lived grant id, bounded display
   names, and opaque file references; the absolute path list stays in the
   server-side grant and is expanded only in the provider prompt.
-- There is no native capability of any kind left: the macOS app and its shell
-  are retired (`#579`), so a remote browser gets nothing a local one does not,
-  and `trigger_app_update` does not exist. A browser is a local control path only
+- An ordinary browser has no Mac bridge. Only the selected origin's committed
+  main frame in Ciaobot for Mac can request native device preferences (see
+  [Mac bridge boundaries](../mac/docs/reference.md)). A browser is a local control path only
   through session routes that also require the host: `/api/workspace-move/dirs`,
   `/api/workspace-move/plan`, `POST /api/workspace-move`,
   `/api/host/terminal`, `GET /api/welcome/password`, `POST /api/welcome/open-folder`,

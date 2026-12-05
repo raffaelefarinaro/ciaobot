@@ -104,10 +104,10 @@ test('Home opens an unsent troubleshooting draft only after Check errors', async
   await page.route('**/api/projects/alpha-general/chats', route => {
     if (route.request().method() !== 'POST') return route.continue()
     chatCreates += 1
-    expect(route.request().postDataJSON()).toEqual({ title: 'Check Ciaobot errors', mode: 'manual' })
+    expect(route.request().postDataJSON()).toEqual({ title: 'Check Ciaobot errors', mode: 'normal' })
     return route.fulfill({ json: {
       chat_id: 'engine-error-draft', project_id: 'alpha-general', title: 'Check Ciaobot errors',
-      provider: 'claude', model: 'synthetic-model', mode: 'manual', session_id: '', created_at: '', archived: false,
+      provider: 'claude', model: 'synthetic-model', mode: 'normal', session_id: '', created_at: '', archived: false,
     } })
   })
   await boot(page, '/', '.home-review-summary')
