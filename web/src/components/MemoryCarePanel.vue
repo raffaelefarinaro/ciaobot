@@ -1,0 +1,556 @@
+<template>
+  <section class="mc" aria-labelledby="mc-title">
+    <h2 id="mc-title" class="mc-title" tabindex="-1">Workspace care</h2>
+    <p class="mc-lede">What the daily run left for you, and how it went. Read from Workspace/Care-Report.md.</p>
+
+    <SkeletonLoader v-if="!report && !care.error" label="Loading workspace care" variant="custom">
+      <div class="mc-card">
+        <div class="mc-summary">
+          <h3 class="mc-summary-title">
+            <span class="sk-tile"></span>
+            <span class="sk-line" style="width: 40%; height: 15px"></span>
+          </h3>
+          <p class="mc-summary-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></p>
+          <div class="mc-progress">
+            <i v-for="n in 5" :key="n" class="mc-seg"></i>
+          </div>
+        </div>
+        <p class="mc-status"><span class="sk-line sk-line--sub" style="width: 52%"></span></p>
+
+        <section class="mc-section">
+          <h3 class="rail-title"><span class="sk-line sk-line--sub" style="width: 96px; height: 10px"></span></h3>
+          <ol class="mc-needs">
+            <li v-for="n in 2" :key="n" class="mc-need" data-sk-need-row>
+              <span class="mc-need-n sk-dot"></span>
+              <div class="mc-need-body">
+                <p class="mc-need-title"><span class="sk-line" style="width: 46%"></span></p>
+                <p class="mc-need-detail"><span class="sk-line sk-line--sub" style="width: 68%"></span></p>
+                <div class="mc-need-actions"><span class="sk-btn"></span></div>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <details class="mc-disclosure">
+          <summary class="mc-disclosure-summary">
+            <span class="sk-line sk-line--sub" style="width: 82px"></span>
+          </summary>
+        </details>
+      </div>
+    </SkeletonLoader>
+    <p v-else-if="!report" class="mc-note mc-note--error" role="alert">Could not read the care report: {{ care.error }}</p>
+
+    <div v-else class="mc-card">
+      <div class="mc-summary">
+        <h3 class="mc-summary-title">
+          <CareGlyph :kind="glyph" :size="18" />
+          <span>{{ summaryTitle }}</span>
+        </h3>
+        <p class="mc-summary-meta">{{ summaryMeta }}</p>
+        <!-- One segment per step, in the report's order. The words above say the
+             same thing, so the bar is decoration for assistive tech. -->
+        <div v-if="report.steps.length" class="mc-progress" aria-hidden="true">
+          <i
+            v-for="(step, i) in report.steps"
+            :key="i"
+            class="mc-seg"
+            :class="stale ? 'mc-seg--wait' : `mc-seg--${stepGlyph(step, report.running)}`"
+          />
+        </div>
+      </div>
+
+      <!-- What the run changed, counted from the undo log and the skill suggestions of its day. -->
+      <p v-if="runChanges !== null" class="mc-changes" data-care-changes>
+        <span>{{ runChanges }}</span>
+        <RouterLink class="mc-link mc-changes-link" :to="memorySectionPath('changes')">See changes <span aria-hidden="true">→</span></RouterLink>
+      </p>
+
+      <p class="mc-status" role="status">{{ status }}</p>
+      <!-- The run replaces the report in its first step: until it has, the file is the previous run's and none of it is shown as current. -->
+      <p v-if="stale && lastRun" class="mc-note mc-last-run">{{ lastRun }}</p>
+      <p v-if="care.error" class="mc-note">Could not refresh the report. Showing the last one read.</p>
+
+      <section v-if="needs.length" class="mc-section" aria-labelledby="mc-needs-title">
+        <h3 id="mc-needs-title" class="rail-title">What needs you</h3>
+        <ol class="mc-needs">
+          <li v-for="(item, i) in needs" :key="`${i}:${item.path}`" class="mc-need">
+            <span class="mc-need-n" aria-hidden="true">{{ i + 1 }}</span>
+            <div class="mc-need-body">
+              <p class="mc-need-title">{{ item.title }}</p>
+              <p v-if="item.detail" class="mc-need-detail">{{ item.detail }}</p>
+              <div class="mc-need-actions">
+                <!-- A proposal, Unsure and the guide each have one destination that resolves the item. -->
+                <button
+                  v-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
+                  type="button"
+                  class="btn-small mc-action"
+                  :class="{ 'btn-primary': needAction(item) === 'proposal' }"
+                  :aria-label="`${actionLabel(item)}: ${item.title}`"
+                  :data-path="item.path"
+                  @click="act(item)"
+                >{{ actionLabel(item) }}</button>
+                <!-- Any other item is talked through: with its note pinned when it names one. -->
+                <button
+                  v-else-if="needChat(item) !== 'none'"
+                  type="button"
+                  class="btn-small mc-action mc-chat"
+                  :class="{ 'btn-primary': needChat(item) === 'decide' }"
+                  :disabled="fixing !== ''"
+                  :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
+                  @click="chatNeed(item, i)"
+                >{{ fixing === `need:${i}` ? 'Opening…' : needChatLabel(needChat(item)) }}</button>
+                <button
+                  v-if="needChat(item) === 'decide'"
+                  type="button"
+                  class="mc-link mc-link--quiet mc-open"
+                  :aria-label="`Open note: ${item.title}`"
+                  @click="act(item)"
+                >Open note</button>
+                <button
+                  v-if="needHasDetails(item)"
+                  type="button"
+                  class="mc-link mc-link--quiet mc-details"
+                  :aria-label="`See details: ${item.title}`"
+                  @click="seeDetails(item)"
+                >See details</button>
+              </div>
+            </div>
+          </li>
+        </ol>
+      </section>
+      <p v-else-if="calmWords" class="mc-calm">{{ calmWords }}</p>
+
+      <details
+        v-if="report.steps.length && !stale"
+        class="mc-disclosure"
+        :open="stepsOpen"
+        @toggle="onToggle($event, 'steps')"
+      >
+        <summary class="mc-disclosure-summary">
+          <AppIcon name="chevron" class="mc-chevron" :size="14" />
+          <span class="mc-disclosure-label">Steps</span>
+          <span class="mc-disclosure-count">{{ stepsCount }}</span>
+        </summary>
+        <ul class="mc-steps">
+          <li v-for="(step, i) in report.steps" :key="i" class="mc-step">
+            <CareGlyph class="mc-step-glyph" :kind="stepGlyph(step, report.running)" />
+            <div class="mc-step-body">
+              <p class="mc-step-name">{{ stepName(step.id) }}</p>
+              <p class="mc-step-line">{{ stepLine(step) }}</p>
+              <p v-if="step.verify" class="mc-step-evidence">verify: {{ step.verify }}</p>
+              <button
+                v-if="stepCanFix(step)"
+                type="button"
+                class="btn-small mc-action"
+                :disabled="fixing !== ''"
+                :aria-label="`Fix ${stepName(step.id)} with a chat`"
+                @click="fix(step)"
+              >{{ fixing === step.id ? 'Opening…' : 'Fix with a chat' }}</button>
+            </div>
+            <span class="mc-step-state">{{ stepWord(step, report.running) }}</span>
+          </li>
+        </ul>
+        <p v-if="report.interrupted_ids.length" class="mc-note">
+          The previous run stopped before finishing {{ report.interrupted_ids.map(stepName).join(', ') }}.
+        </p>
+        <p v-if="report.weekly_retry.length" class="mc-note">
+          Retried on each run until it works, for up to 3 runs: {{ retryWords }}.
+        </p>
+      </details>
+
+      <details
+        v-if="report.notes.length && !stale"
+        class="mc-disclosure"
+        :open="notesOpen"
+        @toggle="onToggle($event, 'notes')"
+      >
+        <summary class="mc-disclosure-summary">
+          <AppIcon name="chevron" class="mc-chevron" :size="14" />
+          <span class="mc-disclosure-label">Notes</span>
+          <span class="mc-disclosure-count">{{ report.notes.length }}</span>
+        </summary>
+        <ul class="mc-notes">
+          <li v-for="(note, i) in report.notes" :key="i">{{ note }}</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import AppIcon from './AppIcon.vue'
+import CareGlyph from './CareGlyph.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
+import {
+  careFixSeed, careGlyph, careLastRunWords, careNeedChatTitle, careNeedSeed, careReportIsStale, careState, careSummaryMeta, careSummaryTitle, needAction,
+  needActionLabel, needChat, needChatLabel, needHasDetails, openNeeds, stepCanFix, stepGlyph, stepLine, stepName, stepsCountWords, stepsOpenByDefault,
+  stepWord, type CareNeed, type CareStep,
+} from '../lib/careReport'
+import { startFileDiscussion } from '../lib/fileDiscussion'
+import { startMemoryOptimizeChat } from '../lib/memoryOptimize'
+import { careRunWords } from '../lib/changesFeed'
+import { useCareReportStore } from '../stores/careReport'
+import { useChangesStore } from '../stores/changes'
+import { useFileViewerStore } from '../stores/fileViewer'
+import { memorySectionPath } from '../stores/memoryMap'
+import { useProjectStore } from '../stores/projects'
+import { useUnsureStore } from '../stores/unsure'
+
+/**
+ * Memory → Workspace care: the last care run as the report file states it.
+ * What needs the person leads; the steps and the run's notes fold away below.
+ * Every button goes somewhere that already exists — the file viewer, a new chat
+ * with a draft that is never sent, the care schedule's own run-now — or to the
+ * the exact proposal in Queue.
+ */
+const store = useProjectStore()
+const care = useCareReportStore()
+const unsure = useUnsureStore()
+const fileViewer = useFileViewerStore()
+const router = useRouter()
+
+const changes = useChangesStore()
+watch(() => store.activeWorkspace, ws => { care.show(ws); unsure.show(ws); changes.show(ws) }, { immediate: true })
+let release: () => void = () => {}
+onMounted(() => {
+  release = care.attach()
+  // Opening the page re-reads it: the run may have moved since Home read it.
+  void care.refresh()
+  void unsure.refresh()
+  void changes.refresh()
+})
+onBeforeUnmount(() => release())
+
+const report = computed(() => (care.reviewReport?.workspace === store.activeWorkspace ? care.reviewReport : null))
+const glyph = computed(() => (report.value ? careGlyph(careState(report.value)) : 'open'))
+const summaryTitle = computed(() => (report.value ? careSummaryTitle(report.value) : ''))
+const summaryMeta = computed(() => (report.value ? careSummaryMeta(report.value) : ''))
+const stale = computed(() => (report.value ? careReportIsStale(report.value) : false))
+const lastRun = computed(() => (report.value ? careLastRunWords(report.value) : ''))
+const needs = computed(() => (report.value && !stale.value ? openNeeds(report.value) : []))
+/** Unsure lines waiting for the person now: the live count the sidebar badge shows, 0 until read. */
+const unsureWaiting = computed(() => (unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0))
+/** An item's destination button: the report's sentence is a snapshot, so the Unsure button carries the live count. */
+function actionLabel(item: CareNeed): string {
+  return needActionLabel(needAction(item), unsureWaiting.value)
+}
+/**
+ * A finished or stopped run with nothing left for the person says so in one
+ * line. A run that stopped does not claim all is well: its blocked steps, with
+ * their Fix buttons, are open below.
+ */
+const calmWords = computed(() => {
+  if (report.value && careState(report.value) === 'failed') {
+    return stale.value
+      ? 'This attempt failed before it wrote a new report. The previous report is still available.'
+      : 'This attempt failed. The steps below show the progress it recorded.'
+  }
+  if (stale.value) return 'Care is starting. Results appear here as steps finish.'
+  switch (report.value ? careState(report.value) : 'never') {
+    case 'complete': return 'Nothing needs you.'
+    case 'blocked': return 'Nothing needs your decision. Some steps did not finish; they are below.'
+    case 'interrupted': return 'Nothing needs your decision. The run stopped early; the steps below show where.'
+    default: return ''
+  }
+})
+/**
+ * The run's changes in one line, only for the report this page shows (the feed
+ * read the same file) and only once the run has rewritten it; null hides it.
+ */
+const runChanges = computed(() => {
+  const r = report.value
+  const feed = changes.feed && changes.feed.workspace === store.activeWorkspace ? changes.feed : null
+  const run = feed?.care_run
+  if (!r || stale.value || !run || run.at !== r.modified_at) return null
+  return careRunWords(run) || 'No lines replaced or removed'
+})
+const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
+
+const retryWords = computed(() => (report.value?.weekly_retry ?? [])
+  .map(r => `${stepName(r.id)} (run ${r.runs} of 3)`).join(', '))
+
+// The disclosures start from the run's state; once the person opens or closes
+// one, that choice holds for the rest of the browser session.
+const STORAGE = { steps: 'ciao.care.stepsOpen', notes: 'ciao.care.notesOpen' } as const
+type Disclosure = keyof typeof STORAGE
+
+function remembered(which: Disclosure): boolean | null {
+  try {
+    const value = sessionStorage.getItem(STORAGE[which])
+    return value === 'open' ? true : value === 'closed' ? false : null
+  } catch {
+    return null
+  }
+}
+
+const choice = ref<Record<Disclosure, boolean | null>>({ steps: remembered('steps'), notes: remembered('notes') })
+const stepsOpen = computed(() => choice.value.steps ?? (report.value ? stepsOpenByDefault(report.value) : false))
+const notesOpen = computed(() => choice.value.notes ?? false)
+
+function onToggle(event: Event, which: Disclosure): void {
+  const open = (event.target as HTMLDetailsElement).open
+  const shown = which === 'steps' ? stepsOpen.value : notesOpen.value
+  // The toggle event also fires when the page itself sets `open`: only a
+  // change the bound state did not make is the person's choice.
+  if (open === shown) return
+  choice.value = { ...choice.value, [which]: open }
+  try {
+    sessionStorage.setItem(STORAGE[which], open ? 'open' : 'closed')
+  } catch {
+    // Storage refused (private mode): the choice still holds for this page.
+  }
+}
+
+const status = ref('')
+const fixing = ref('')
+
+/** Open a vault file (at a heading, if named) only once the engine serves it; a gone file gets a calm line. */
+async function openChecked(path: string, heading = ''): Promise<void> {
+  try {
+    const resp = await fetch(`/api/workspace-file?exact=1&path=${encodeURIComponent(path)}`, { credentials: 'same-origin' })
+    if (resp.ok) {
+      void (heading ? fileViewer.open(path, null, '', heading) : fileViewer.open(path))
+      return
+    }
+    status.value = resp.status === 404
+      ? 'That file is not there any more. The next care run updates this list.'
+      : 'That file cannot be opened here.'
+  } catch {
+    status.value = 'That file cannot be opened right now.'
+  }
+}
+
+async function act(item: CareNeed): Promise<void> {
+  const current = report.value
+  if (!current) return
+  const action = needAction(item)
+  if (action === 'proposal') {
+    void router.push({
+      path: memorySectionPath('queue'),
+      query: { proposal: item.path, section: 'skills', workspace: current.workspace },
+    })
+    return
+  }
+  // The Unsure page, where each suggestion has its own Approve and Reject.
+  if (action === 'unsure') {
+    void router.push({ path: memorySectionPath('queue'), query: { section: 'unsure' } })
+    return
+  }
+  // The guide's regions are nearly full: the same trim chat as Memory's Always
+  // loaded window (a draft with the guide pinned; nothing changes unasked).
+  if (action === 'optimize') {
+    await startMemoryOptimizeChat(store, { workspace: current.workspace })
+    return
+  }
+  if (item.open_path) await openChecked(item.open_path)
+}
+
+/** The report, opened at the heading that holds the item's details (its top when it names none). */
+async function seeDetails(item: CareNeed): Promise<void> {
+  const current = report.value
+  if (current) await openChecked(current.report_path, item.section)
+}
+
+/**
+ * Decide in a chat pins the item's note and asks what to do; Fix with a chat
+ * has no note, so it pins the report the item came from.
+ */
+async function chatNeed(item: CareNeed, index: number): Promise<void> {
+  const current = report.value
+  if (!current || fixing.value) return
+  fixing.value = `need:${index}`
+  try {
+    await startFileDiscussion(store, {
+      path: item.open_path || current.report_path,
+      seed: careNeedSeed(current, item),
+      title: careNeedChatTitle(item),
+      workspace: current.workspace,
+    })
+  } finally {
+    fixing.value = ''
+  }
+}
+
+async function fix(step: CareStep): Promise<void> {
+  const current = report.value
+  if (!current || fixing.value) return
+  fixing.value = step.id
+  try {
+    await startFileDiscussion(store, {
+      path: current.report_path,
+      seed: careFixSeed(current, step),
+      title: `Care: ${stepName(step.id)}`,
+      workspace: current.workspace,
+    })
+  } finally {
+    fixing.value = ''
+  }
+}
+</script>
+
+<style scoped>
+.mc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) 0 var(--space-6);
+  max-width: 760px;
+  container-type: inline-size;
+}
+.mc-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  min-height: var(--touch);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+.mc-back:hover { color: var(--fg); }
+button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font: inherit; font-size: var(--text-sm); }
+.mc-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.mc-title { margin: 0; font-size: var(--text-lg); }
+.mc-title:focus { outline: none; }
+.mc-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.mc-lede, .mc-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); line-height: 1.5; }
+.mc-note--error { color: var(--error-text); }
+
+/* The report reads as one window, like the Needs you list on Home. */
+.mc-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+@container (max-width: 520px) { .mc-card { padding: var(--space-1) var(--space-4) var(--space-3); } }
+.mc-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--border);
+}
+.mc-summary-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+.mc-summary-meta { margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; }
+.mc-progress { display: flex; gap: 4px; margin-top: var(--space-1); }
+.mc-seg { flex: 1 1 0; height: 4px; border-radius: var(--radius-pill); background: var(--border); }
+.mc-seg--done { background: var(--success); }
+.mc-seg--blocked { background: var(--warning); }
+.mc-seg--running { background: var(--accent); }
+/* A run that has not rewritten the report yet: dashed, so no step reads as done or blocked. */
+.mc-seg--wait { background: repeating-linear-gradient(90deg, var(--fg3) 0 4px, transparent 4px 8px); opacity: 0.6; }
+
+.mc-status { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
+.mc-changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-base);
+}
+.mc-changes-link { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--accent); font-weight: 600; text-decoration: none; }
+.mc-status:empty { display: none; }
+
+.mc-section { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-3); }
+.mc-section .rail-title { margin: 0; }
+.mc-calm { margin: 0; padding-top: var(--space-3); color: var(--fg2); font-size: var(--text-base); }
+
+/* Steps and Notes fold under what needs the person: hairline sections with a
+   44px summary, the chevron turning when open, as Always loaded does. */
+.mc-disclosure { border-top: 1px solid var(--border); }
+.mc-disclosure:first-of-type { margin-top: var(--space-2); }
+.mc-disclosure-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  cursor: pointer;
+  list-style: none;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.mc-disclosure-summary::-webkit-details-marker { display: none; }
+.mc-disclosure-summary:hover { color: var(--fg); }
+.mc-disclosure-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.mc-chevron { color: var(--fg3); transition: transform 0.15s ease-out; }
+.mc-disclosure[open] .mc-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .mc-chevron { transition: none; } }
+.mc-disclosure-count { color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; font-weight: 400; }
+.mc-disclosure > .mc-note { margin-top: var(--space-2); }
+.mc-notes {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.mc-notes li + li { margin-top: var(--space-1); }
+
+.mc-needs, .mc-steps { margin: 0; padding: 0; list-style: none; }
+.mc-need, .mc-step {
+  display: grid;
+  column-gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+.mc-need { grid-template-columns: 1.5rem minmax(0, 1fr); }
+.mc-need-n { color: var(--fg2); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
+.mc-need-body, .mc-step-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.mc-need-title, .mc-step-name { margin: 0; font-size: var(--text-base); font-weight: 650; line-height: 1.4; }
+.mc-need-detail, .mc-step-line { margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.mc-action { margin-top: var(--space-1); min-height: var(--touch); }
+.mc-need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
+.mc-open, .mc-details { margin-top: var(--space-1); }
+/* Straight after the summary there is already a rule: no second one. */
+.mc-status:empty + .mc-disclosure { border-top: 0; margin-top: 0; }
+.mc-steps { border-top: 1px solid var(--border); }
+.mc-steps .mc-step:last-child { border-bottom: 0; }
+
+.mc-step { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+.mc-step-glyph { margin-top: 2px; }
+.mc-step-evidence {
+  margin: 0;
+  color: var(--fg3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mc-step-state { color: var(--fg3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.9; }
+
+.mc-link {
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+@media (pointer: coarse) { .mc-link { min-width: var(--touch); } }
+.mc-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.mc-link:disabled { color: var(--fg3); cursor: default; }
+/* A secondary way beside an item's button: quiet until hovered. */
+.mc-link--quiet { color: var(--fg2); font-weight: 600; }
+.mc-link--quiet:hover:not(:disabled) { color: var(--fg); }
+.mc-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+</style>

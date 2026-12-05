@@ -324,8 +324,8 @@ def test_task_records_are_not_graph_nodes(tmp_path: Path):
 def test_is_reserved_bookkeeping_covers_the_task_record_directory():
     """The predicate both consumers share, pinned directly.
 
-    `fts_search._is_reserved_key`, `scan_vault`'s `is_excluded`, the lint and
-    `note_receipts` all read this one function, so this is where the shape of
+    `fts_search._is_reserved_key`, `scan_vault`'s `is_excluded`, the lint
+    all read this one function, so this is where the shape of
     the task rule lives. `Other/Tasks/` is the case that would otherwise be
     lost: the plan is the parent directory pair, not the name.
     """
@@ -945,7 +945,7 @@ def test_a_related_ref_is_repointed_whatever_the_line_endings(tmp_path: Path, ne
     matched `---\\n`: a CRLF note's `related:` refs were never repointed when the
     note they named was completed or re-homed.
     """
-    from ciao.vault_rehome import rewrite_references
+    from ciao.vault_reference_rewrite import rewrite_references
 
     vault = tmp_path / "memory-vault"
     # The note as it is before the move: refs resolve against what exists.
@@ -1095,18 +1095,15 @@ def test_scan_vault_skips_unheaded_notes_unless_asked(tmp_path: Path):
 
 def test_connected_cli_indexes_outside_folder_and_reads_snapshot_when_offline(tmp_path, monkeypatch, capsys):
     import json
-    from ciao.config import reset_reroot_cache
 
     root = tmp_path / "brain"
     runtime = tmp_path / ".runtime"
     root.mkdir()
-    (runtime / "migration").mkdir(parents=True)
-    (runtime / "migration/workspace-rooting.json").write_text('{"status":"migrated"}')
+    runtime.mkdir()
     (runtime / "workspaces.json").write_text(json.dumps([{"name": "personal", "vault_root": str(root)}]))
     monkeypatch.setenv("CIAO_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("CIAO_RUNTIME_ROOT", str(runtime))
     monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    reset_reroot_cache()
     (root / "Topic.md").write_text("# Read the original\n")
     assert vi.main(["--vault-root", str(root), "--write"]) == 0
     assert list(root.iterdir()) == [root / "Topic.md"]
@@ -1124,7 +1121,6 @@ def test_connected_cli_indexes_outside_folder_and_reads_snapshot_when_offline(tm
 
 def test_linked_checkout_cli_explicit_refresh_leaves_index_absent(tmp_path, monkeypatch, capsys):
     import json
-    from ciao.config import reset_reroot_cache
 
     install = tmp_path / "install"
     runtime = install / ".runtime"
@@ -1144,7 +1140,6 @@ def test_linked_checkout_cli_explicit_refresh_leaves_index_absent(tmp_path, monk
     }]))
     monkeypatch.setenv("CIAO_WORKSPACE", str(install))
     monkeypatch.setenv("CIAO_RUNTIME_ROOT", str(runtime))
-    reset_reroot_cache()
     assert vi.main(["--vault-root", str(checkout), "--write"]) == 0
     assert {p.name for p in checkout.iterdir()} == {".git", "Topic.md"}
     from argparse import Namespace

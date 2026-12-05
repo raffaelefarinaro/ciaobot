@@ -27,21 +27,6 @@ vi.mock('../../lib/api', () => {
         ? Promise.reject(new Error('HTTP 500'))
         : Promise.resolve({ archived: state.archived })
     }
-    if (path.startsWith('/api/proposals/handover')) {
-      return Promise.resolve({
-        workspace: 'work',
-        handover: 'off',
-        memory_approval: {},
-        accept_resolved: { memory: { mode: 'approve', inherited: true }, profile: { mode: 'approve', inherited: true } },
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      })
-    }
-    if (path.startsWith('/api/update-tasks')) return Promise.resolve({ tasks: [] })
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -95,7 +80,7 @@ function archived(overrides: Partial<ArchivedWorkspace> = {}): ArchivedWorkspace
   }
 }
 
-async function mountWorkspacesTab(path = '/settings/workspace') {
+async function mountWorkspacesTab(path = '/settings/workspaces') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -146,6 +131,40 @@ describe('Settings > Workspaces archive', () => {
     const { api } = await import('../../lib/api')
     vi.mocked(api.post).mockClear()
     vi.mocked(api.del).mockClear()
+  })
+
+  it('keeps the active dirty draft when restoring another workspace', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    state.workspaces = workspaces(['personal'])
+    state.archived = [archived()]
+    vi.mocked(api.post).mockImplementation((path: string) => {
+      if (path === '/api/workspaces/archived/restore') {
+        state.workspaces = workspaces(['personal', 'work'])
+        state.archived = []
+        return Promise.resolve({ ...state.workspaces as object, restored: { schedules_paused: 0 } })
+      }
+      return Promise.resolve({})
+    })
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.vm.$router.push('/settings/workspaces')
+      await flushPromises()
+      await wrapper.get('.archived-item button').trigger('click')
+      await nextTick()
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(wrapper.findAll('.workspace-row')).toHaveLength(2)
+      await wrapper.vm.$router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.post).mockReset()
+      vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
+    }
   })
 
   it('offers Archive, not Delete, and never on the primary workspace', async () => {
@@ -204,7 +223,7 @@ describe('Settings > Workspaces archive', () => {
       expect(request!.message).toBe(archiveConfirmMessage('work'))
       expect(request!.message).toContain('stops using its notes and memory')
       expect(request!.message).toContain('.archived-workspaces/')
-      expect(request!.message).toContain('restore it under All workspaces (Settings, Overview)')
+      expect(request!.message).toContain('restore it under Settings, Workspaces')
       expect(request!.message).not.toMatch(/delete/i)
 
       state.workspaces = workspaces(['personal'])
@@ -252,6 +271,37 @@ describe('Settings > Workspaces archive', () => {
       await flushPromises()
 
       expect(api.post).toHaveBeenCalledWith('/api/workspaces/work/archive')
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.post).mockReset()
+      vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
+    }
+  })
+
+  it('does not recover a draft the user confirmed discarding before archive', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { useProjectStore } = await import('../../stores/projects')
+    useProjectStore().activeWorkspace = 'work'
+    vi.mocked(api.post).mockImplementation((path: string) => {
+      if (path === '/api/workspaces/work/archive') {
+        state.workspaces = workspaces(['personal'])
+        return Promise.resolve({ ...state.workspaces as object, archived: { path: 'archived/work' } })
+      }
+      return Promise.resolve({})
+    })
+    const wrapper = await mountWorkspacesTab('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('[aria-label="Archive workspace work"]').trigger('click')
+      await nextTick()
+      expect(pendingConfirm.value?.title).toBe('Unsaved workspace changes')
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(pendingConfirm.value?.title).toBe('Archive workspace')
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="removed-workspace-draft"]').exists()).toBe(false)
     } finally {
       wrapper.unmount()
       vi.mocked(api.post).mockReset()

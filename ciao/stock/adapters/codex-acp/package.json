@@ -1,8 +1,8 @@
 {
   "name": "ciaobot-adapter-codex-acp",
-  "version": "2.7.0",
+  "version": "2.13.0",
   "private": true,
   "dependencies": {
-    "@agentclientprotocol/codex-acp": "2.7.0"
+    "@agentclientprotocol/codex-acp": "2.13.0"
   }
 }

@@ -606,7 +606,10 @@ async def test_a_loop_run_keeps_the_chat_mode_and_runs_unattended(tmp_path: Path
     assert wake.startswith("[Ciaobot] Loop wake, run 1 of ")
     assert "<loop-prompt>\ncheck\n</loop-prompt>" in wake
     assert chats.get_chat(chat.chat_id).mode == "normal"
-    assert store.get(loop.schedule_id).run_count == 1
+    saved = store.get(loop.schedule_id)
+    assert saved.run_count == 1
+    assert saved.last_dispatch_id
+    assert host.loop_dispatches == [(loop.schedule_id, saved.last_dispatch_id)]
 
 
 # ── Hand-written rows: the shape caps hold on tick and on write ─────────

@@ -16,6 +16,7 @@ sign-in URL or a command can carry a credential. Ids are random per new action.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from collections.abc import Callable, Mapping
@@ -32,6 +33,9 @@ ActionKind = Literal[
     "system_setting",
     "restart",
     "limit",
+    "request_input",
+    "provider_settings",
+    "mail_draft_handoff",
 ]
 ActionState = Literal["open", "working", "waiting", "done", "failed"]
 ActionOrigin = Literal["engine", "agent"]
@@ -81,6 +85,215 @@ class ChatActionError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class InputChoice:
+    id: str
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class InputField:
+    id: str
+    label: str
+    kind: str
+    required: bool
+    choices: tuple[InputChoice, ...] = ()
+    minimum: int = 0
+    maximum: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class InputRequest:
+    question: str
+    fields: tuple[InputField, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MailDraft:
+    from_account: str
+    to: tuple[str, ...]
+    cc: tuple[str, ...]
+    bcc: tuple[str, ...]
+    subject: str
+    body: str
+    attachments: tuple[str, ...]
+
+
+def _mail_text(value: object, limit: int, *, body: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ChatActionError("invalid_type")
+    try:
+        if len(value.encode("utf-8")) > limit:
+            raise ChatActionError("too_long")
+    except UnicodeEncodeError:
+        raise ChatActionError("invalid_encoding") from None
+    if body:
+        value = value.replace("\r\n", "\n")
+    if any(not c.isprintable() and not (body and c == "\n") for c in value):
+        raise ChatActionError("invalid_characters")
+    if not value.strip():
+        raise ChatActionError("empty")
+    return value
+
+
+_MAILBOX = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+)
+
+
+def validate_mail_draft(raw: object) -> MailDraft:
+    """Validate a closed transient draft; refusals never include draft content."""
+    if not isinstance(raw, dict):
+        raise ChatActionError("invalid_type")
+    if set(raw) - {"from_account", "to", "cc", "bcc", "subject", "body", "attachments"}:
+        raise ChatActionError("unknown_param")
+    if not {"from_account", "to", "subject", "body"} <= set(raw):
+        raise ChatActionError("missing_param")
+
+    def mailbox(value: object) -> str:
+        text = _mail_text(value, 254)
+        if _MAILBOX.fullmatch(text) is None:
+            raise ChatActionError("invalid_param")
+        return text
+
+    def recipients(name: str) -> tuple[str, ...]:
+        values = raw.get(name, [])
+        if not isinstance(values, list):
+            raise ChatActionError("invalid_type")
+        if len(values) > 20:
+            raise ChatActionError("too_long")
+        return tuple(mailbox(value) for value in values)
+
+    sender = mailbox(raw["from_account"])
+    to, cc, bcc = recipients("to"), recipients("cc"), recipients("bcc")
+    if not to:
+        raise ChatActionError("missing_param")
+    if len(to) + len(cc) + len(bcc) > 20:
+        raise ChatActionError("too_long")
+    names = raw.get("attachments", [])
+    if not isinstance(names, list):
+        raise ChatActionError("invalid_type")
+    if len(names) > 10:
+        raise ChatActionError("too_long")
+    attachments = tuple(_mail_text(name, 255) for name in names)
+    if any(name in (".", "..") or "/" in name or "\\" in name for name in attachments):
+        raise ChatActionError("invalid_param")
+    return MailDraft(sender, to, cc, bcc, _mail_text(raw["subject"], 256),
+                     _mail_text(raw["body"], 12000, body=True), attachments)
+
+
+def _input_id(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is None:
+        raise ChatActionError("invalid_param")
+    return value
+
+
+def _input_label(value: object, limit: int) -> str:
+    result = _printable_text(value, limit=limit)
+    if not result:
+        raise ChatActionError("missing_param")
+    return result
+
+
+def validate_input_request(question: object, fields: object) -> InputRequest:
+    """Copy and validate a closed, bounded form without retaining caller objects."""
+    try:
+        encoded = json.dumps({"question": question, "fields": fields}, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise ChatActionError("invalid_type") from None
+    if len(encoded) > 32768:
+        raise ChatActionError("too_long")
+    title = _input_label(question, 512)
+    if not isinstance(fields, list) or not 1 <= len(fields) <= 8:
+        raise ChatActionError("invalid_param")
+    result: list[InputField] = []
+    ids: set[str] = set()
+    for raw in fields:
+        if not isinstance(raw, dict):
+            raise ChatActionError("invalid_type")
+        kind = raw.get("kind")
+        if kind not in ("single", "multi", "text"):
+            raise ChatActionError("invalid_param")
+        allowed = {"id", "label", "kind", "required"}
+        if kind != "text":
+            allowed.add("choices")
+        if kind == "multi":
+            allowed.update({"min", "max"})
+        if set(raw) - allowed:
+            raise ChatActionError("unknown_param")
+        field_id = _input_id(raw.get("id"))
+        if field_id in ids:
+            raise ChatActionError("invalid_param")
+        ids.add(field_id)
+        label = _input_label(raw.get("label"), 256)
+        required = raw.get("required")
+        if not isinstance(required, bool):
+            raise ChatActionError("invalid_type")
+        choices: list[InputChoice] = []
+        if kind != "text":
+            raw_choices = raw.get("choices")
+            if not isinstance(raw_choices, list) or not 2 <= len(raw_choices) <= 12:
+                raise ChatActionError("invalid_param")
+            choice_ids: set[str] = set()
+            for choice in raw_choices:
+                if not isinstance(choice, dict) or set(choice) != {"id", "label"}:
+                    raise ChatActionError("invalid_param")
+                choice_id = _input_id(choice["id"])
+                if choice_id in choice_ids:
+                    raise ChatActionError("invalid_param")
+                choice_ids.add(choice_id)
+                choices.append(InputChoice(choice_id, _input_label(choice["label"], 256)))
+        minimum = raw.get("min", 1 if required else 0) if kind == "multi" else 0
+        maximum = raw.get("max", len(choices)) if kind == "multi" else 0
+        if type(minimum) is not int or type(maximum) is not int:
+            raise ChatActionError("invalid_type")
+        if not (0 <= minimum <= maximum <= len(choices)) or (kind == "multi" and required and minimum < 1):
+            raise ChatActionError("invalid_param")
+        result.append(InputField(field_id, label, kind, required, tuple(choices), minimum, maximum))
+    return InputRequest(title, tuple(result))
+
+
+def validate_input_answers(request: InputRequest, answers: object) -> dict[str, object]:
+    """Validate and normalize answers; refusals never include user content."""
+    if not isinstance(answers, dict):
+        raise ChatActionError("invalid_type")
+    if set(answers) - {field.id for field in request.fields}:
+        raise ChatActionError("unknown_param")
+    result: dict[str, object] = {}
+    for field in request.fields:
+        value = answers.get(field.id)
+        if value is None and field.id not in answers:
+            if field.required or (field.kind == "multi" and field.minimum):
+                raise ChatActionError("missing_param")
+            continue
+        if field.kind == "text":
+            text = _printable_text(value, limit=2000)
+            if not text:
+                if field.required:
+                    raise ChatActionError("missing_param")
+                continue
+            result[field.id] = text
+        elif field.kind == "single":
+            if value == "" and not field.required:
+                continue
+            if not isinstance(value, str) or value not in {choice.id for choice in field.choices}:
+                raise ChatActionError("invalid_param")
+            result[field.id] = value
+        else:
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise ChatActionError("invalid_type")
+            selected = set(value)
+            if len(selected) != len(value) or not selected <= {choice.id for choice in field.choices}:
+                raise ChatActionError("invalid_param")
+            if not field.minimum <= len(selected) <= field.maximum:
+                raise ChatActionError("invalid_param")
+            if selected:
+                result[field.id] = [choice.id for choice in field.choices if choice.id in selected]
+    return result
+
+
+@dataclass(frozen=True, slots=True)
 class ChatAction:
     id: str
     kind: ActionKind
@@ -89,6 +302,9 @@ class ChatAction:
     params: Mapping[str, str]
     error: str = ""
     created_at: float = 0.0
+    input_request: InputRequest | None = None
+    revision: str = ""
+    mail_draft: MailDraft | None = None
 
 
 def _text(
@@ -351,7 +567,7 @@ def action_key(kind: str, params: Mapping[str, str]) -> str:
 
 def action_payload(action: ChatAction) -> dict[str, object]:
     """The wire shape of one action. A fresh dict and a fresh params dict."""
-    return {
+    payload: dict[str, object] = {
         "id": action.id,
         "kind": action.kind,
         "origin": action.origin,
@@ -360,6 +576,29 @@ def action_payload(action: ChatAction) -> dict[str, object]:
         "error": action.error,
         "created_at": action.created_at,
     }
+    if action.input_request is not None:
+        fields: list[dict[str, object]] = []
+        for field in action.input_request.fields:
+            item: dict[str, object] = {
+                "id": field.id, "label": field.label, "kind": field.kind, "required": field.required,
+            }
+            if field.kind != "text":
+                item["choices"] = [{"id": c.id, "label": c.label} for c in field.choices]
+            if field.kind == "multi":
+                item["min"] = field.minimum
+                item["max"] = field.maximum
+            fields.append(item)
+        payload["input"] = {"question": action.input_request.question, "fields": fields}
+        payload["revision"] = action.revision
+    if action.mail_draft is not None:
+        draft = action.mail_draft
+        payload["draft"] = {
+            "from_account": draft.from_account, "to": list(draft.to),
+            "cc": list(draft.cc), "bcc": list(draft.bcc), "subject": draft.subject,
+            "body": draft.body, "attachments": list(draft.attachments),
+        }
+        payload["revision"] = action.revision
+    return payload
 
 
 def _printable_text(text: object, *, limit: int) -> str:

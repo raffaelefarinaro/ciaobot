@@ -63,10 +63,13 @@ async function assertFenceQuiet(canvas: Parameters<NonNullable<Story['play']>>[0
 
 export const InitialLoading: Story = {
   render: () => renderState('initial-loading'),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await assertFenceQuiet(canvas)
     expect(canvas.getByRole('status', { name: 'Loading usage' })).toBeTruthy()
     expect(canvas.queryByText('Chats opened')).toBeNull()
+    // The grid and the four panels under it, not three generic cards.
+    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(7)
+    expect(canvasElement.querySelectorAll('.usage-skeleton-panels .usage-card')).toHaveLength(4)
   },
 }
 
@@ -77,7 +80,7 @@ export const Loaded: Story = {
     await assertFenceQuiet(canvas)
     expect(canvas.getByText('248')).toBeTruthy()
     expect(canvas.getByText('Activity')).toBeTruthy()
-    expect(canvas.getByText('Memory pipeline')).toBeTruthy()
+    expect(canvas.queryByText('Memory pipeline')).toBeNull()
   },
 }
 
@@ -111,9 +114,11 @@ export const RangeFocus: Story = {
   render: () => renderState('loaded'),
   play: async ({ canvas, userEvent }) => {
     await waitFor(() => expect(canvas.getByText('30 days')).toBeTruthy())
-    const seven = canvas.getByRole('button', { name: '7 days' })
-    await userEvent.click(seven)
-    expect(document.activeElement).toBe(seven)
-    expect(seven.getAttribute('aria-pressed')).toBe('true')
+    const today = canvas.getByRole('button', { name: 'Today' })
+    await userEvent.click(today)
+    await waitFor(() => expect(canvas.getAllByText('Messages sent, today.')).toHaveLength(2))
+    expect(document.activeElement).toBe(today)
+    expect(today.getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()
   },
 }

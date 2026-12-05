@@ -580,6 +580,22 @@ class NoteVerification:
         }
 
 
+def never_aged(path: str) -> bool:
+    """Whether this note is bookkeeping that is never flagged as stale.
+
+    ``Workspace/`` files, templates and completed projects keep their age but are
+    never reported as unchecked, so the audit, the Memory Map and ``note related``
+    agree about which notes count.
+    """
+    from pathlib import Path
+
+    from ciao.vault_lint import is_template_stem
+
+    parts = [part.casefold() for part in Path(path).parts]
+    completed = any(a == "projects" and b == "completed" for a, b in zip(parts, parts[1:]))
+    return "workspace" in parts or is_template_stem(Path(path).stem) or completed
+
+
 def note_verification(
     note_type: str,
     updated: str,
@@ -726,7 +742,7 @@ def find_stale_notes(
 #   *future* stamp is nobody having checked either. A bullet with no stamp at all
 #   **inherits the note's date**, so it is current exactly as far as the note is
 #   — selecting it unconditionally made every bullet written before `[verified:]`
-#   stamps existed read as never checked, and turned a nightly plan into a list
+#   stamps existed read as never checked, and turned a care plan into a list
 #   of one-day-old entries in any vault that had been re-stamped. That is the
 #   failure the whole level was supposed to prevent, in a different costume.
 # * **Event-shaped entries and explicit event sections are exempt.** A log entry
@@ -997,7 +1013,7 @@ class EntryVerdict:
     worklist and the proposal queue all use, and the one value a caller cannot
     rederive without reimplementing a hash. ``start``/``end`` are the entry's own
     character span, ``fingerprint`` is the text the verdict is about, and
-    ``revision`` is the note's :func:`ciao.memory_receipts.content_revision`, so
+    ``revision`` is the note's :func:`ciao.file_kernel.content_revision`, so
     a caller can hand the whole thing to the managed operation without re-reading
     anything.
 
@@ -1262,7 +1278,7 @@ def note_entry_coverage(
     exempt entries and notes of an exempt type contribute counts and no verdict,
     which is what keeps a finding list short enough to read.
     """
-    from ciao import memory_receipts as mr
+    from ciao import file_kernel as fk
 
     current = today or datetime.date.today()
     prefix = Path("memory-vault") if path_prefix is None else Path(path_prefix)
@@ -1283,7 +1299,7 @@ def note_entry_coverage(
     note_exempt = verification.exempt if verification is not None else is_stale_exempt_type(
         note_type, registry=registry
     )
-    revision = mr.content_revision(text)
+    revision = fk.content_revision(text)
     shown = title or relative
 
     checked = exempt = unverified = stale = 0
@@ -1337,7 +1353,7 @@ def note_entry_coverage(
             # exactly as far as the note is, and counting it as `unverified`
             # would make every bullet in a vault written before `[verified:]`
             # stamps existed read as never checked. Selecting those regardless
-            # is what filled a nightly plan with one-day-old entries: the note
+            # is what filled a care plan with one-day-old entries: the note
             # was re-stamped, not the facts.
             continue
         selected.append(

@@ -222,6 +222,11 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$short_version</string>
 <key>CFBundleVersion</key><string>$bundle_build</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleURLName</key><string>local.ciaobot.mac.chats</string>
+<key>CFBundleURLSchemes</key><array><string>ciaobot-widget</string></array>
+</dict></array>
 <key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHighResolutionCapable</key><true/>
@@ -231,6 +236,29 @@ $update_plist
 PLIST
 plutil -lint "$bundle/Contents/Info.plist"
 test -s "$resources/AppIcon.icns"
+
+widget="$bundle/Contents/PlugIns/CiaobotChatWidget.appex/Contents"
+mkdir -p "$widget/MacOS" "$widget/Resources"
+cp "$binary_dir/CiaobotChatWidget" "$widget/MacOS/"
+cp Sources/CiaobotMac/Resources/mark_template.png "$widget/Resources/"
+cat > "$widget/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>CiaobotChatWidget</string>
+<key>CFBundleIdentifier</key><string>local.ciaobot.mac.chats</string>
+<key>CFBundleDisplayName</key><string>Ciaobot Chats</string>
+<key>CFBundleName</key><string>Ciaobot Chats</string>
+<key>CFBundlePackageType</key><string>XPC!</string>
+<key>CFBundleShortVersionString</key><string>$short_version</string>
+<key>CFBundleVersion</key><string>$bundle_build</string>
+<key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
+<key>NSExtension</key><dict>
+<key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+</dict>
+</dict></plist>
+PLIST
+plutil -lint "$widget/Info.plist"
 
 # The bundled engine: a relocatable CPython 3.12 prefix with this commit's
 # ciaobot wheel and PWA, built only from the committed pins by

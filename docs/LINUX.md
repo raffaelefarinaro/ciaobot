@@ -219,9 +219,9 @@ cannot read is skipped.
 
 ## HTTPS access
 
-For HTTPS reverse proxy hosting, set Settings → Access & devices → Network access to
-**This computer only** (the bind address, `127.0.0.1`) and restart the service,
-and keep the port in the workspace `.env`:
+Ciaobot always listens on every network interface; the dashboard password
+protects it. For HTTPS reverse proxy hosting, keep the port in the workspace
+`.env`:
 
 ```dotenv
 PWA_PORT=8443
@@ -232,7 +232,7 @@ The proxy must forward the public host as `X-Forwarded-Host` (nginx:
 browser are rejected as cross-origin.
 
 Use Tailscale Serve for private HTTPS access, or point a domain at the VPS and
-put Caddy in front of the loopback backend. A minimal Caddyfile is:
+put Caddy in front of the backend. A minimal Caddyfile is:
 
 ```caddyfile
 bot.example.com {
@@ -240,9 +240,12 @@ bot.example.com {
 }
 ```
 
-Allow SSH and the chosen HTTPS ingress through the firewall. Keep port 8443
-on loopback. Caddy handles WebSocket upgrades; HTTPS enables PWA browser
-features. For initial local-only browser onboarding, use an SSH tunnel:
+Allow only SSH and the chosen HTTPS ingress through the firewall (for example
+ufw with its default `deny incoming` and `sudo ufw allow OpenSSH`,
+`sudo ufw allow 443/tcp`). Do not open port 8443: the engine listens on it on
+every interface, so the firewall is what keeps the plain-HTTP backend reachable
+only from the host itself (Caddy) and over an SSH tunnel. Caddy handles
+WebSocket upgrades; HTTPS enables PWA browser features. For initial local-only browser onboarding, use an SSH tunnel:
 
 ```sh
 ssh -L 8543:127.0.0.1:8443 your-admin@your-vps

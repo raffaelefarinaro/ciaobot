@@ -26,7 +26,7 @@ Ciaobot uses the provider CLI the user already has, rather than creating a
 second model account or storing a second provider credential. For Anthropic,
 the user installs and signs into [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview),
 then chooses Claude Code in Ciaobot; Ciaobot adds workspace/project context and
-handles the end-of-conversation memory pass around that session. For Codex, the user installs the Codex CLI and signs in with `codex login`
+keeps the chat in the selected workspace. For Codex, the user installs the Codex CLI and signs in with `codex login`
 (install and sign-in are in Settings → Providers), then chooses Codex in Ciaobot.
 For OpenRouter, Ollama, or another cloud/local backend, the user
 installs [OpenCode 2.3.2+](https://opencode.ai/v2/docs/), configures and
@@ -36,11 +36,11 @@ in the Ciaobot picker. Point users to the live
 for current commands; do not invent version-sensitive install or login syntax.
 
 For provider login or installation prefer the existing Settings flow. For MCP
-sign-in use **Chat details → MCP**, which runs the agent's own MCP command;
-[MCP servers](/settings/mcp) opens the same command. Read `references/install-and-settings.md` for setup,
-manual fallback and `ciao chat needs-action` details. For an operator-run command,
-offer a reviewed `ciao chat needs-action command --command-file FILE` suggestion
-or point to **Chat details → Open → Terminal**; the user runs it. See
+sign-in use [MCP servers](/settings/mcp) (Settings → MCP), whose button runs the
+agent's own MCP command. Read `references/install-and-settings.md` for setup,
+manual setup details. For an operator-run command,
+provide the command for review and point to **Chat details → Open → Terminal**;
+the user runs it. See
 `references/terminal.md` for the shell's boundaries.
 
 ## Capability areas
@@ -49,12 +49,12 @@ Each area has a reference file next to this one. Open only the file the question
 
 | Area | What it covers | Read |
 |---|---|---|
-| Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics (`ciao stats`) and the Usage page, `ciao project`, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
-| Memory and the vault | the memory pass, what is automatic vs yours, To decide, History and Undo, the optional reason on every decision, Memory Map, Vault Review, retirement candidates, conversation import, memory backup, shared brains, weekly care cycle | `references/memory.md` |
+| Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
+| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup, shared brains | `references/memory.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, document conversion, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
-| Task board | the Tasks page, Delegate to agent, Approve Done, "After this update" tasks | `references/tasks.md` |
+| Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
 | App and system | Settings page, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
@@ -64,7 +64,7 @@ Ciaobot deliberately does not build in dictation, keeping the host awake, an age
 
 ## Privacy and trust posture
 
-Local-first: the server, vault, and runtime state live on the user's machine; traffic leaves only toward the configured model providers. Memory is reviewable: confident state-shaped facts are filed by the memory pass, the unsure ones wait as proposals, every individual accept or dismiss in the queue asks for an optional reason before it writes (picking a re-home destination is the exception; the destination is the answer), and no unattended run promotes a new always-loaded fact (unless the operator set Memory handover to Dismiss and accept). An existing notes folder is never discarded or rewritten during onboarding, and the vault stays portable plain markdown. Ciaobot does not limit the agent's file access; each CLI's permission mode does, and bypass gives full access to what the user account can reach (`references/workspaces-and-chats.md`).
+Local-first: the server, vault, and runtime state live on the user's machine; traffic leaves only toward the configured model providers. New eligible evidence is reviewable in Memory → Queue, and existing Unsure decisions stay in their Markdown file. Queue approval alone does not change the vault. An existing notes folder is never discarded or rewritten during onboarding, and the vault stays portable plain markdown. Ciaobot does not limit an ordinary chat's file access; each CLI's permission mode does, and bypass gives full access to what the user account can reach (`references/workspaces-and-chats.md`).
 
 ## Guided tour (new users)
 
@@ -73,7 +73,7 @@ When onboarding someone, walk through these hands-on:
 1. **Orient** — workspaces → projects → chats; create or rename a project for something they're working on.
 2. **Chat** — model picker and project context the agent always sees.
 3. **Annotate & files** — message comments, inline file cards, pin, line comments, and rich previews.
-4. **Memory** — archive → memory pass; confident facts are filed, unsure ones wait, and no unattended run promotes a new always-loaded fact (unless the operator let Workspace care accept that kind in Settings, or set Memory handover to Dismiss and accept).
+4. **Memory** — archive a chat and open **Memory → Queue → Captured activity**; show how to draft in an ordinary chat and save any suggested statement for review.
 5. **Schedules** — set up one small routine they'd actually use.
 6. **Task board** — file one task with a due date, open it and press **Delegate to agent**, watch the badge go running, open the chat it works in, then **Approve Done** when the result lands. The step worth stopping on is that the agent's turn finishing never marks the task done: that gesture is theirs (an agent can close a manual task only when you tell it the task is done).
 7. **Webhooks** — point an external system at one trigger URL, if they have something that reports events.
@@ -84,5 +84,5 @@ Close with: they can ask "what can Ciaobot do?" (or about any specific feature) 
 ## Where the details live
 
 - Workspace customization surface (env vars, workspaces registry, tool deny-lists, model routing): `CIAO_CUSTOMIZATION.md` in the workspace root.
-- Automations how-to: `ciao schedule` commands in `ciao help schedule`. Webhook triggers: `ciao webhook` commands in `ciao help webhook`, and the manage + sender recipes in `PWA_API.md`. Spawning chats: `ciao chat create`. Reaching another model: `ciao chat handover`. Vault read conventions are inline system-prompt policy.
+- Automation, webhook and chat workflows are in the relevant references above. Discover the attached ciaobot MCP tools for their arguments; use the signed-in app where a managed action is unavailable. Vault read conventions are inline system-prompt policy.
 - Canonical docs in the Ciaobot GitHub repo (`raffaelefarinaro/ciaobot`, also present in source checkouts): `README.md`, `docs/ARCHITECTURE.md`, and `PWA_API.md` (routes, auth, agent recipes).

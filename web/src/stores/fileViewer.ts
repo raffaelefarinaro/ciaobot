@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { isPinnableFilePath } from '../lib/pinnableFile'
+export { isPinnableFilePath }
 import { askConfirm } from '../lib/confirm'
 import { fileLoadErrorMessage } from '../lib/fileLoadError'
 import { isImageFilePath } from '../lib/chatActivity'
@@ -15,7 +17,7 @@ import { useProjectStore } from './projects'
 // The viewer has one reading surface: the current on-disk preview (which also
 // becomes the editing surface when editing is available).
 
-export type FileViewerKind = 'text' | 'image' | 'pdf' | 'html' | 'folder'
+export type FileViewerKind = 'text' | 'image' | 'pdf' | 'video' | 'html' | 'folder'
 // Artifacts render by default and show their source on demand. Code view is
 // also the only place they can be edited, since editing needs the source.
 export type HtmlArtifactView = 'preview' | 'code'
@@ -23,6 +25,7 @@ export type HtmlArtifactView = 'preview' | 'code'
 export function fileViewerKindForPath(filePath: string): FileViewerKind {
   const cleaned = filePath.replace(/:\d+$/, '').toLowerCase()
   if (/\.(pdf|pptx)$/i.test(cleaned)) return 'pdf'
+  if (cleaned.endsWith('.mp4')) return 'video'
   if (/\.html?$/i.test(cleaned)) return 'html'
   return 'text'
 }
@@ -30,18 +33,6 @@ export function fileViewerKindForPath(filePath: string): FileViewerKind {
 /** A folder pin is stored with one trailing slash (PATCH /api/chats/{id} pin contract, D1). */
 export function isFolderPin(path: string): boolean {
   return /[/\\]$/.test(path)
-}
-
-// Mirrors `_WORKSPACE_FILE_EXTS` in ciao/web/routes_api.py: the only files the
-// server accepts as a pin. Anything else would 415 and toast, so the tile
-// opens it in the viewer instead of trying to dock it.
-const PINNABLE_FILE_EXTS = new Set([
-  'md', 'markdown', 'txt', 'py', 'ts', 'tsx', 'js', 'jsx', 'vue', 'css', 'html', 'htm', 'json',
-  'yaml', 'yml', 'toml', 'sh', 'rs', 'go', 'java', 'xml', 'sql', 'cfg', 'ini', 'log', 'csv',
-])
-export function isPinnableFilePath(path: string): boolean {
-  const m = /\.([^./\\]+)$/.exec(path.replace(/:\d+$/, ''))
-  return !!m && PINNABLE_FILE_EXTS.has(m[1].toLowerCase())
 }
 
 export const useFileViewerStore = defineStore('fileViewer', () => {
@@ -53,6 +44,9 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   // attachment opens by URL, which `/api/workspace-image` cannot resolve.
   const imageUrl = ref('')
   const line = ref<number | null>(null)
+  // A heading the open lands on in a Markdown file ('' for none): the viewer
+  // scrolls to it once and marks it briefly.
+  const heading = ref('')
   const content = ref('')
   const loading = ref(false)
   const error = ref('')
@@ -205,6 +199,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     sourceError.value = ''
     sourceLoaded.value = false
     line.value = null
+    heading.value = ''
     content.value = ''
     error.value = ''
     loading.value = false
@@ -251,13 +246,16 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     filePath: string,
     lineNumber: number | null = null,
     chat: string = '',
+    atHeading: string = '',
   ): Promise<boolean> {
     if (!filePath || !await canReplaceOpenFile(filePath)) return false
-    if (lineNumber === null && await dockInstead(filePath, chat)) return true
+    // A line or a heading to land on keeps the viewer: the docked tile has neither.
+    if (lineNumber === null && !atHeading && await dockInstead(filePath, chat)) return true
     _reset()
     isOpen.value = true
     path.value = filePath
     line.value = lineNumber
+    heading.value = atHeading
     chatId.value = chat
     // Provisional until the chat path resolves, so the window opens at its
     // final size (the prose width or the wide one) instead of resizing.
@@ -283,8 +281,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         if (/\.pptx$/i.test(resolvedPath.replace(/:\d+$/, ''))) void checkLibreofficeStatus()
         return true
       }
-      if (kind.value === 'html') {
-        // The frame loads /api/workspace-html on its own, keyed off loadToken.
+      if (kind.value === 'html' || kind.value === 'video') {
+        // The preview loads its own URL, keyed off loadToken.
         content.value = ''
         return true
       }
@@ -542,22 +540,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     return true
   }
 
-  /**
-   * Close the viewer. When this open was the chat's shared-pin surface, closing
-   * it is a request to unpin that file through the server (one PATCH); an
-   * ordinary manual open just dismisses locally. Respects the dirty-edit guard
-   * before touching server state, and never double-pins or repins.
-   */
-  async function dismissSharedPin(): Promise<void> {
-    const cid = sharedPinChatId.value
-    if (!cid) {
-      await close()
-      return
-    }
-    if (!(await close())) return
-    await projectStore.unpinFile(cid)
-  }
-
   // ── Edit mode ──────────────────────────────────────────────────────────
 
   function startEditing(): void {
@@ -619,6 +601,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     path,
     imageUrl,
     line,
+    heading,
     content,
     loading,
     error,
@@ -655,7 +638,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     loadSource,
     setHtmlView,
     close,
-    dismissSharedPin,
     loadMarkdownPaths,
     startEditing,
     cancelEditing,

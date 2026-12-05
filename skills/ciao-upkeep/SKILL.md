@@ -1,6 +1,6 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
@@ -18,7 +18,7 @@ Two things to keep straight:
 - **Adopt** — change a pin, fix a doc, edit the site. A normal PR against
   `develop`, with the gates. Never bundled into a release.
 
-Everything here runs in the main checkout on a branch. No worktree.
+Work on a branch off `develop`, preferably in a worktree (`AGENTS.md`).
 
 ## 0. The watchlist first
 
@@ -34,7 +34,7 @@ row you did not check is worse than no date.
 
 ## 1. Dependencies — everything we install
 
-`ciao/dependency_updates.py::check_available_updates` reports updates for
+`scripts/dependency_updates.py::check_available_updates` reports updates for
 **two files only**: `pyproject.toml` and `web/package.json`. It is correct for
 what it covers, and it covers less than we install. `AUTO_UPDATE_KEYS` is
 empty (since #3138 C2b nothing is auto-applied), so `--apply` during a release
@@ -43,8 +43,9 @@ this one.
 
 ```bash
 env -u PYTHONPATH .venv/bin/python -c "
-import pathlib
-from ciao.dependency_updates import check_available_updates
+import pathlib, sys
+sys.path.insert(0, 'scripts')
+from dependency_updates import check_available_updates
 for u in check_available_updates(pathlib.Path('$(pwd)')):
     flags = ('auto' if u.auto else 'manual', 'safe' if u.is_safe else 'major')
     print(f'{u.key:28} {u.ecosystem:7} {u.current:12} -> {u.latest:12} {\" \".join(flags)}')"
@@ -60,6 +61,9 @@ The full inventory — what is pinned where, and what the checker misses:
 | GitHub Actions | `.github/workflows/*.yml` | **no** |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
+| ACP adapters (`claude-agent-acp`, `codex-acp`) | `ADAPTERS` in `ciao/adapter_install.py` **and** `ciao/stock/adapters/<name>/package*.json` | **no** |
+| Paired Codex CLI install line | `CODEX_CLI_INSTALL` in `ciao/adapter_install.py` | **no** |
+| Provider CLIs a release was tested with | `ciao/stock/provider-versions.json` | **no** |
 
 The unchecked ones need their own check:
 
@@ -97,6 +101,53 @@ activity check on its GitHub default branch:
 A FLAG on something user-facing that Ciaobot wraps in its own code (as it did
 `gws`) is the expensive kind: the wrapper, its skills and its Settings card all
 age with it. Decide early.
+
+### ACP adapters and provider CLIs
+
+The engine never bundles a provider CLI: each adapter drives the `claude`,
+`codex` or `opencode` installed on the machine. So a pin can be current on
+npm and still broken against the CLI people actually run. Check both sides
+on every upkeep pass:
+
+```bash
+# Our pins against npm latest
+grep -nE 'AdapterPin\(|CODEX_CLI_INSTALL' ciao/adapter_install.py
+for p in @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp @openai/codex @anthropic-ai/claude-code opencode-ai; do
+  printf '%-40s %s\n' "$p" "$(npm view "$p" version 2>/dev/null)"; done
+# The CLI range each pinned adapter is built against
+grep -n '"@openai/codex":' ciao/stock/adapters/codex-acp/package-lock.json | head -1
+# What a release recorded as tested, and what this machine runs
+cat ciao/stock/provider-versions.json
+claude --version; codex --version; opencode --version
+```
+
+Then prove each installed adapter still opens a session against the
+installed CLI. `references/acp-smoke.cjs` sends `initialize` and
+`session/new` and prints the time, the model count and any error; exit 1 is
+a failure. Pass the same CLI path the engine does:
+
+```bash
+A="$HOME/Library/Application Support/Ciaobot/adapters"   # the engine's adapter prefix on macOS
+CLAUDE_CODE_EXECUTABLE="$(command -v claude)" node skills/ciao-upkeep/references/acp-smoke.cjs "$A/claude-agent-acp/node_modules/.bin/claude-agent-acp"
+CODEX_PATH="$(command -v codex)" node skills/ciao-upkeep/references/acp-smoke.cjs "$A/codex-acp/node_modules/.bin/codex-acp"
+```
+
+A healthy adapter answers in a few seconds with a non-zero model count. To
+judge a candidate bump, `npm install --omit=optional` it into a scratch folder
+and smoke that bin the same way. Record each result in the adapter row of
+`docs/UPKEEP.md`:
+
+- **Behind npm**: bump on a branch. Change the `ADAPTERS` pin, regenerate the
+  stock manifests (`npm install --package-lock-only --ignore-scripts
+  --omit=optional` in `ciao/stock/adapters/<name>/`), move
+  `CODEX_CLI_INSTALL` to the CLI version the new codex-acp lock resolves, and
+  update `INTEGRATIONS.md` and `tests/test_adapter_install.py`.
+- **Smoke fails**: find which side stalls before blaming the pin. Run the
+  CLI on its own (`codex exec --skip-git-repo-check "reply OK" < /dev/null`
+  under a time limit). If the CLI hangs too, it is the CLI or the machine:
+  note it, and do not roll the pin back.
+- **Installed CLI newer than the tested record**: say so in the report; the
+  release runbook refreshes `provider-versions.json`.
 
 **The Node floor is a paired edit and the failure is silent.** `.nvmrc` and
 `SUPPORTED_RANGE` in `web/scripts/check-node.mjs` must move together. Below the
@@ -174,12 +225,12 @@ For each one, check it appears in:
       done
   ```
   And the reverse: a stock skill nobody links from the site.
-- `ciao/stock/skills/ciao-cli/commands.json` must map to the `OPERATIONS` table
-  in `ciao/mcp_server.py` and agree with `docs/AGENT_CLI.md`. Run both
-  `test_every_documented_command_parses` and
-  `test_every_agent_command_is_in_the_telemetry_table` in
-  `tests/test_agent_surface.py`; together they check command/parser and
-  parser/catalog consistency.
+- Managed MCP discovery uses `OPERATIONS` in `ciao/mcp_server.py`.
+  For changes to the retained operator CLI, run
+  `test_every_cli_command_resolves_to_a_registered_cli_operation` in
+  `tests/test_agent_surface.py` for parser/registry parity and
+  `tests/test_cli_docs_drift.py` for help syntax. Operator entry points
+  and the transport boundaries are documented in `docs/AGENT_CLI.md`.
 
 **Capabilities** — for a user-facing feature, `ciao-capabilities` is the answer
 to "can you…?". After any feature that adds one: add the entry to the right
@@ -193,8 +244,9 @@ shipped without one.
 wrong claim goes live the moment it merges, and `workflow_dispatch` means a fix
 does not need a release.
 
-It has no tests. Nothing compares it to the code it describes. That is the whole
-argument for checking it.
+Only its links and a few fixed strings are tested
+(`tests/test_documentation_navigation.py`). Nothing compares its claims to the code it
+describes. That is the whole argument for checking it.
 
 For each release's removals and renames, sweep it:
 
@@ -234,6 +286,14 @@ env -u PYTHONPATH .venv/bin/python -m pytest \
 Then, for identifiers the range removed, sweep by hand across `README.md`,
 `INTEGRATIONS.md`, `PWA_API.md`, `docs/`, `DESIGN.md` **and** `site/`.
 
+**Docs and credits.** Run the per-document checklist in
+[references/docs-and-credits.md](references/docs-and-credits.md):
+`docs/CREDITS.md` against what ships (manifests, adapters, invoked CLIs, Mac
+runtime, fonts and assets), README requirements and install commands against
+the code, site claims spot-checked against their source, docs via the doc
+tests. **Check, do not bloat:** fix a wrong sentence in place or delete it;
+never append a section. Report what you verified and what you could not.
+
 ## 5. Advisories and triage
 
 `pip-audit`, `npm audit` and `npm run lint` are `|| true` in `ci.yml` — advisory
@@ -258,7 +318,7 @@ coverage it does not have.
 ## Traps
 
 - **A green `npm test` proves nothing about the Node floor.** Below
-  `^20.19 || ^22.13 || >=24`, vitest prints `Test Files N passed` for the files
+  `SUPPORTED_RANGE` in `web/scripts/check-node.mjs`, vitest prints `Test Files N passed` for the files
   that ran. Check `node --version` and read the count.
 - **`check_available_updates` fails open.** Every network call is wrapped in
   `except Exception: pass`, and `release.py` prints "Dependency update check

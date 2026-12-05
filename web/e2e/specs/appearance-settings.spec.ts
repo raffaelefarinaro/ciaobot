@@ -1,5 +1,5 @@
 import { devices, expect, test, type Page } from '@playwright/test'
-import { boot, horizontalOverflow, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Appearance is engine-wide: the engine holds the value, the browser keeps a
@@ -54,8 +54,8 @@ test.describe('Settings › Appearance', () => {
       await page.getByRole('radio', { name: theme, exact: true }).click()
       await expect(brand).toBeVisible()
       await expect(brand).toHaveAttribute('aria-label', 'Reload Ciaobot')
-      await expect(brand).toHaveCSS('width', '30px')
-      await expect(brand).toHaveCSS('height', '30px')
+      await expect(brand.locator('svg')).toHaveCSS('width', '27px')
+      await expect(brand.locator('svg')).toHaveCSS('height', '27px')
       await expect(brand.locator('svg path')).toHaveAttribute('stroke', 'currentColor')
       await expect(brand).toHaveCSS('color', color)
       await expect(brand.locator('svg circle').first()).toHaveAttribute('fill', 'var(--accent)')
@@ -244,7 +244,7 @@ test('on a touch device every control is at least 44px and the page does not scr
 
 test('the more-colours swatch reveals the extra accent presets', async ({ page }, testInfo) => {
   await isolate(page, `accent-more-${testInfo.workerIndex}`)
-  await boot(page, '/settings/workspace', '.settings-main .section-title')
+  await boot(page, '/settings/workspaces', '.workspace-row')
   await page.getByRole('button', { name: 'New workspace' }).click()
   const swatches = page.locator('#new-workspace .workspace-color-swatch[role=radio]')
   await expect(swatches).toHaveCount(5)
@@ -260,7 +260,7 @@ test('on a touch device every accent swatch, including the plus, is at least 44p
   const page = await context.newPage()
   try {
     await isolate(page, `accent-touch-${testInfo.workerIndex}`)
-    await boot(page, '/settings/workspace', '.settings-main .section-title')
+    await boot(page, '/settings/workspaces', '.workspace-row')
     await page.getByRole('button', { name: 'New workspace' }).click()
     await page.locator('#new-workspace').getByRole('button', { name: 'More colours' }).click()
     const sizes = await page.$$eval('#new-workspace .workspace-color-swatch', (els) =>
@@ -268,8 +268,8 @@ test('on a touch device every accent swatch, including the plus, is at least 44p
     )
     expect(sizes).toHaveLength(10)
     for (const [w, h] of sizes) {
-      expect(w).toBeGreaterThanOrEqual(TOUCH_MIN)
-      expect(h).toBeGreaterThanOrEqual(TOUCH_MIN)
+      expect(w).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(h).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   } finally {

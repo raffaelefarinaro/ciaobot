@@ -79,9 +79,31 @@ test('a markdown pin opens rendered from the phone chip', async ({ page }, testI
   await expect(viewer.locator('.fv-md h1')).toHaveText('Pinned report')
 })
 
-test('an HTML artifact pin opens in the artifact frame from the phone chip', async ({ page }, testInfo) => {
-  const viewer = await tapChip(page, '/synthetic/beta/page.html', `phone-pin-html-${testInfo.workerIndex}`)
-  const frame = viewer.locator('.hav-frame')
-  await expect(frame).toBeVisible()
+test('an HTML artifact pin closes and reopens without changing the pin or chat draft', async ({ page }, testInfo) => {
+  const pin = '/synthetic/beta/receiving-app-map.html'
+  await isolate(page, `phone-pin-html-${testInfo.workerIndex}`)
+  await pinTo(page, pin)
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === `/api/chats/${CHAT}`
+      && Object.hasOwn(request.postDataJSON() ?? {}, 'pin')) writes.push(request.url())
+  })
+  await boot(page, `/chat/${CHAT}`, COMPOSER)
+  const composer = page.locator(COMPOSER)
+  await composer.fill('Unsent chat draft')
+  const chip = page.locator('.narrow-pin-btn')
+  await chip.tap()
+  const viewer = page.locator('.fv-modal')
+  await expect(viewer).toBeVisible()
   await expect(page.frameLocator('.fv-modal .hav-frame').locator('h1')).toHaveText('Pinned artifact')
+  await viewer.getByRole('button', { name: 'Close', exact: true }).tap()
+  await expect(viewer).toBeHidden()
+  await expect(composer).toHaveValue('Unsent chat draft')
+  await expect(chip).toBeVisible()
+  await expect(chip).toHaveAttribute('title', pin)
+  expect(writes).toEqual([])
+  await chip.tap()
+  await expect(viewer.locator('.hav-frame')).toBeVisible()
+  await expect(page.frameLocator('.fv-modal .hav-frame').locator('h1')).toHaveText('Pinned artifact')
+  expect(writes).toEqual([])
 })

@@ -164,10 +164,10 @@ def test_read_operation_defaults_app_false_for_old_records(
 
 def test_operation_round_trips_app_and_runtime_root(tmp_path: Path) -> None:
     root = tmp_path / "state"
-    _store(root, _op(tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime"))
-    assert _state_dir(root) == _op(
-        tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime"
-    )
+    # One record: building it twice can straddle a second and differ in its stamps.
+    op = _op(tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime")
+    _store(root, op)
+    assert _state_dir(root) == op
 
 
 # ── the forward move across the exec restart ────────────────────────
@@ -216,6 +216,26 @@ def test_forward_moves_rewrites_and_repoints(
     assert not agents.exists() or not any(agents.iterdir())
 
 
+def test_move_rewrites_registry_in_the_pointer_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ciao.workspaces import acquire_registry_at
+
+    _app_mode(monkeypatch)
+    source = _workspace(tmp_path / "ws")
+    target = tmp_path / "moved"
+    runtime = tmp_path / "pointer-runtime"
+    app_engine.write_pointer(source, runtime)
+    root = _store(tmp_path / "state", _op(source, target, runtime_root=str(runtime)))
+    with acquire_registry_at(runtime) as owner:
+        owner.replace(json.dumps([{"name": "personal", "vault_root": str(source / "vault")}]).encode(),
+                      expected=None)
+
+    assert workspace_move_app.before_boot(state_dir=root) == "moved"
+    pointer = app_engine.read_pointer()
+    assert pointer is not None and pointer.runtime_root == runtime
+    assert json.loads((runtime / "workspaces.json").read_bytes())[0]["vault_root"] == str(target / "vault")
+    assert not (target / ".runtime" / "workspaces.json").exists()
+
+
 def test_pointer_untouched_when_rewrite_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -225,10 +245,10 @@ def test_pointer_untouched_when_rewrite_fails(
     real_write = app_engine.write_pointer
     writes: list[Path] = []
 
-    def rewrite(root_path: Path, old: str, new: str) -> None:
+    def rewrite(root_path: Path, old: str, new: str, *, registry_runtime: Path) -> None:
         if old == str(source):  # the forward rewrite
             raise RuntimeError("rewrite failed")
-        real_rewrite(root_path, old, new)
+        real_rewrite(root_path, old, new, registry_runtime=registry_runtime)
 
     def write_pointer(w: Path, runtime_root: Path, **kwargs: object) -> Path:
         writes.append(w)
@@ -1155,7 +1175,7 @@ def test_rollback_resumes_after_dying_post_rename_back(
     source, target, root = _mid_move_setup(tmp_path, monkeypatch, "rolling_back")
     real_rewrite = workspace_move.rewrite_workspace_state
 
-    def dies(root_path: Path, old: str, new: str) -> None:
+    def dies(root_path: Path, old: str, new: str, *, registry_runtime: Path) -> None:
         raise RuntimeError("process died here")
 
     monkeypatch.setattr(workspace_move, "rewrite_workspace_state", dies)
@@ -1233,7 +1253,7 @@ def test_denial_bookkeeping_failure_cannot_skip_the_rollback(
     source, target, root = _forward_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(workspace_move, "_is_privacy_denial", lambda exc, platform=None: True)
 
-    def rewrite(root_path: Path, old: str, new: str) -> None:
+    def rewrite(root_path: Path, old: str, new: str, *, registry_runtime: Path) -> None:
         raise PermissionError(errno.EPERM, "denied")
 
     def boom(*args: object, **kwargs: object) -> None:

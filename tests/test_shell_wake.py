@@ -271,6 +271,9 @@ def _manager(chat: Any, recorder: _Chats | None = None) -> ProjectChatManager:
     manager._providers = {}
     manager._chats = {chat.chat_id: chat}
     manager._shutting_down = False
+    manager._restart_draining = False
+    manager._background_followup_owners = {}
+    manager._broker = project_chats.ChatStreamBroker()
     manager._events = recorder.events
     manager._save = lambda: None  # type: ignore[method-assign]
     manager.queue_message = recorder.queue_message  # type: ignore[method-assign]
@@ -280,14 +283,13 @@ def _manager(chat: Any, recorder: _Chats | None = None) -> ProjectChatManager:
     return manager
 
 
-def _chat(**overrides: Any) -> SimpleNamespace:
+def _chat(**overrides: Any) -> project_chats.ChatInfo:
     base: dict[str, Any] = dict(
-        chat_id="chat-1", project_id="p", archived=False, helper={}, pending_question="",
-        pending_permission="", retry_status="", retry_prompt="", user_turn_count=1,
-        user_turn_unattended={}, user_turn_origin={}, title="t", mode="bypass",
+        chat_id="chat-1", project_id="p", user_turn_count=1, user_turn_ids={"0": "turn-0"},
+        title="t", mode="bypass",
     )
     base.update(overrides)
-    return SimpleNamespace(**base)
+    return project_chats.ChatInfo(**base)
 
 
 def test_a_fresh_chat_wakes_once_for_shells_in_one_window_with_the_real_delivery(
@@ -418,6 +420,7 @@ def test_a_question_resolved_into_a_pending_retry_still_delivers_the_notice(monk
     asyncio.run(run())
     assert manager._recorder.started == []
     assert "1 background run finished" in chat.retry_prompt
+    assert chat.retry_prompt_parts == (("background_run", chat.retry_prompt),)
 
 
 def test_a_chat_running_a_shell_is_not_reaped_until_the_shell_settles() -> None:
@@ -508,3 +511,44 @@ def test_forgetting_a_chat_drops_its_held_notices_and_cancels_its_flush(monkeypa
 
     asyncio.run(run())
     assert manager._recorder.started == []
+
+
+def test_a_subagent_end_is_labelled_as_a_subagent_with_its_description() -> None:
+    event = ShellFinishedEvent(
+        type="shell_finished", tool_use_id="call_9", command="[general] Curate the vault",
+        duration_s=28.2, subagent=True,
+    )
+    head = shell_wake.shell_finished_prompt([event]).splitlines()[2]
+    assert head == "— subagent [general] Curate the vault (ran 28 s) (call_9, exit status unknown)"
+    bare = ShellFinishedEvent(type="shell_finished", tool_use_id="call_9", duration_s=3.0, subagent=True)
+    assert shell_wake.shell_finished_prompt([bare]).splitlines()[2].startswith("— subagent (ran 3 s)")
+
+
+@pytest.mark.asyncio
+async def test_a_held_shell_notice_keeps_a_follow_up_pending_until_its_wake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A schedule run waiting on a background subagent asks this: between the provider's late turn
+    # closing and the held notice's wake, it is the only sign that a turn is still coming.
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0.05)
+    manager = _manager(_chat())
+    assert manager._follow_up_pending("chat-1") is False
+    manager._note_shell_finished("chat-1", _event("a", "one", None))
+    assert manager._follow_up_pending("chat-1") is True
+    await manager._shell_finished_flushes["chat-1"]
+    assert manager._recorder.started  # type: ignore[attr-defined]
+    assert manager._follow_up_pending("chat-1") is False
+
+
+def test_waiting_claimed_and_unsent_notices_keep_a_follow_up_pending() -> None:
+    manager = _manager(_chat())
+    manager._shell_finished_waiting["chat-1"] = [_event("a", "one", None)]
+    assert manager._follow_up_pending("chat-1") is True
+    manager._shell_finished_waiting.clear()
+    manager._claimed_notices["chat-1"] = [_event("a", "one", None)]
+    assert manager._follow_up_pending("chat-1") is True
+    manager._claimed_notices.clear()
+    manager._unsent_echo["chat-1"] = "notice"
+    assert manager._follow_up_pending("chat-1") is True
+    manager._unsent_echo.clear()
+    assert manager._follow_up_pending("chat-1") is False

@@ -7,59 +7,50 @@ import { mapNoteIds, mapRoutes, mountMapFixture } from './memoryMapFixture'
 /**
  * The MemoryMapView composition over the fail-closed fixture boundary. Every
  * story mounts the production component (whose own imports own its children)
- * with the synthetic storybook vault; the review queues answer empty so the
- * To decide section renders its own chrome only. The queue bodies themselves
- * belong to their own component rows.
+ * with the synthetic storybook vault. The Unsure section reads its list from
+ * the declared `/api/memory/unsure` route (thirteen synthetic lines).
  */
 
 /** Which seeded note the tile shows; the tile reads the note's own file. */
 function selectedIdFor(state: MapState): string | undefined {
   switch (state) {
-    case 'detail-plain': return mapNoteIds.reference
     case 'detail-stale': return mapNoteIds.project
-    case 'detail-pending': return mapNoteIds.pending
-    case 'detail-conflicted': return mapNoteIds.conflicted
     case 'detail-facts': return mapNoteIds.facts
     default: return undefined
   }
 }
 
-/** Reads the selected note and (for the plain detail) the neighbour the play swaps to. */
-function noteFilesFor(state: MapState): string[] {
-  switch (state) {
-    case 'detail-plain': return [mapNoteIds.reference, 'storybook-vault/Storybook hub.md']
-    case 'detail-stale': return [mapNoteIds.project]
-    case 'detail-pending': return [mapNoteIds.pending]
-    case 'detail-conflicted': return [mapNoteIds.conflicted]
-    case 'detail-facts': return [mapNoteIds.facts]
-    default: return []
-  }
-}
-
 type MapState =
-  | 'default' | 'loading' | 'error'
-  | 'detail-plain' | 'detail-stale' | 'detail-pending' | 'detail-conflicted' | 'detail-facts'
+  | 'default' | 'shared' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
+  | 'skills' | 'skills-phone' | 'queue'
+  | 'detail-stale' | 'detail-facts'
 
 const stateDescription: Record<MapState, string> = {
-  default: 'the store default section (To decide): filter chips over the two queues',
+  default: 'the store default section (the map): toolbar over the drawing',
+  shared: 'the local vault and three shared brains on one graph',
+  unsure: 'the Unsure queue: thirteen lines, one approved, the first open in full, with the rail windows',
+  'unsure-phone': 'the Unsure queue in a 390px pane: one card at a time with the buttons under it',
+  'unsure-empty': 'the Unsure section with nothing waiting',
+  'unsure-error': 'the Unsure section when the list cannot be read',
+  'unsure-many': 'the Unsure section with sixty lines',
+  skills: 'the Skills queue: three skill-edit proposals, the first (a diff) open in full',
+  queue: 'the unified queue with its source selector',
+  'skills-phone': 'the Skills queue in a 390px pane: one card at a time with Reject and Approve under it',
   loading: 'a held vault graph read behind the graph skeleton',
   error: 'a failed vault graph read',
-  'detail-plain': 'a selected note with no callout, neighbours swappable in play',
-  'detail-stale': 'a selected stale note with the review callout',
-  'detail-pending': 'a selected note whose verification filed a proposal',
-  'detail-conflicted': 'a selected note whose verification no longer applies',
+  'detail-stale': 'a selected stale note with the age callout',
   'detail-facts': 'a selected note with facts nobody re-checked',
 }
 
 function mountState(host: HTMLElement, state: MapState) {
-  // Every state except the default To decide section lives in the map section.
   return mountMapFixture(host, MemoryMapView, {
-    view: state === 'default' ? undefined : 'graph',
+    section: state === 'queue' ? 'queue' : state.startsWith('unsure') ? 'unsure' : state.startsWith('skills') ? 'skills' : undefined,
+    view: state === 'default' || state === 'queue' || state.startsWith('unsure') || state.startsWith('skills') ? undefined : 'graph',
     selectedId: selectedIdFor(state),
   })
 }
 
-function renderState(state: MapState) {
+function renderState(state: MapState, paneWidth?: number) {
   return defineComponent({
     setup() {
       const host = ref<HTMLElement>()
@@ -72,7 +63,15 @@ function renderState(state: MapState) {
       onBeforeUnmount(() => fixture.value?.dispose())
       return () => h('div', {}, [
         h('p', `Synthetic ${state} fixture: production MemoryMapView with ${stateDescription[state]}.`),
-        h('div', { ref: host }),
+        // The host supplies the pane width and the app's chat-pane container for queues.
+        h('div', {
+          ref: host,
+          style: {
+            container: 'chat-pane / inline-size',
+            maxWidth: paneWidth === undefined ? undefined : `${paneWidth}px`,
+            height: state === 'shared' ? 'calc(100dvh - 108px)' : undefined,
+          },
+        }),
         h('p', { role: 'status' }, `Fixture requests: ${fixture.value?.boundary.requests.length ?? 0}. Violations: ${fixture.value?.boundary.violations.length ?? 0}.`),
         error.value ? h('p', { role: 'alert' }, error.value) : null,
         ...(fixture.value?.boundary.violations ?? []).map((message) => h('p', { role: 'alert' }, message)),
@@ -100,23 +99,219 @@ type Story = StoryObj<typeof meta>
 async function assertSettled(canvas: Parameters<NonNullable<Story['play']>>[0]['canvas']) {
   await waitFor(() => expect(canvas.getByText(/Fixture requests: [1-9]/)).toBeTruthy())
   await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(canvas.queryAllByText(/Story network violation/).map(node => node.textContent)).toEqual([])
   expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()
-  expect(canvas.queryByText(/Story network violation/)).toBeNull()
 }
 
-// The store's default section is To decide, so the composition's default render
-// is the review chrome: the two-queue filter chips with counts and no zero chips.
+type PlayCanvas = Parameters<NonNullable<Story['play']>>[0]['canvas']
+
+async function assertToolbarGeometry(canvas: PlayCanvas, wrapped = false) {
+  const checked = await canvas.findByRole('button', { name: /unchecked/ })
+  await document.fonts.ready
+  const track = canvas.getByRole('group', { name: 'View' })
+  const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
+  const toolbar = track.closest<HTMLElement>('.mm-toolbar')!
+  const stats = checked.parentElement!
+  const trackBox = track.getBoundingClientRect()
+  const filterBox = filter.getBoundingClientRect()
+  const statsBox = stats.getBoundingClientRect()
+  const toolbarStyle = getComputedStyle(toolbar)
+  expect(Math.abs(trackBox.height - filterBox.height), 'control heights').toBeLessThanOrEqual(0.5)
+  expect(Math.abs(trackBox.top - filterBox.top), 'control alignment').toBeLessThanOrEqual(0.5)
+  expect(Math.abs(filterBox.left - trackBox.right - parseFloat(toolbarStyle.columnGap)), 'gap between controls').toBeLessThanOrEqual(0.5)
+  const radius = getComputedStyle(track).borderTopLeftRadius
+  expect(getComputedStyle(filter).borderTopLeftRadius, 'filter radius').toBe(radius)
+  expect(getComputedStyle(checked).borderTopLeftRadius, 'unchecked chip radius').toBe(radius)
+
+  // Every count has the same type style; compare the numeral's text box,
+  // so the unchecked chip can be taller without shifting its text off the row.
+  const statsGap = parseFloat(getComputedStyle(stats).columnGap)
+  const numbers = [...stats.querySelectorAll('strong')]
+  for (const [index, number] of numbers.entries()) {
+    const item = number.parentElement!.getBoundingClientRect()
+    const previous = numbers[index - 1]
+    const previousItem = previous?.parentElement?.getBoundingClientRect()
+    if (previousItem && item.top < previousItem.bottom) {
+      expect(Math.abs(number.getBoundingClientRect().top - previous.getBoundingClientRect().top), 'numeral alignment').toBeLessThanOrEqual(1)
+      expect(Math.abs(item.left - previousItem.right - statsGap), 'gap between counts').toBeLessThanOrEqual(0.5)
+    } else {
+      expect(Math.abs(item.left - statsBox.left), 'start of a count row').toBeLessThanOrEqual(0.5)
+    }
+  }
+  const toolbarBox = toolbar.getBoundingClientRect()
+  expect(Math.abs((toolbarBox.right - statsBox.right) - (trackBox.left - toolbarBox.left)), 'symmetric page gutters').toBeLessThanOrEqual(0.5)
+  expect(stats.scrollWidth).toBeLessThanOrEqual(stats.clientWidth + 1)
+  if (wrapped) {
+    expect(Math.abs(statsBox.top - trackBox.bottom - parseFloat(toolbarStyle.rowGap)), 'gap below the controls').toBeLessThanOrEqual(0.5)
+    expect(Math.abs(statsBox.left - trackBox.left), 'left alignment after wrapping').toBeLessThanOrEqual(0.5)
+  }
+}
+
+// The store's default section is the map: toolbar over the drawing.
 export const Default: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
   render: () => renderState('default'),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'All 0' })).toBeTruthy())
-    const all = canvas.getByRole('button', { name: 'All 0' })
-    expect(all.getAttribute('aria-pressed')).toBe('true')
-    expect(canvas.queryByRole('button', { name: /Suggested/ })).toBeNull()
-    expect(canvas.queryByRole('button', { name: /To revisit/ })).toBeNull()
-    expect(canvas.getByText('Memory · To decide')).toBeTruthy()
-    expect(canvas.getByRole('complementary', { name: 'Always loaded' })).toBeTruthy()
+    await waitFor(() => expect(canvas.getByRole('group', { name: 'View' })).toBeTruthy())
+    expect(canvas.getByText('Memory · Map')).toBeTruthy()
+    expect(canvas.queryByRole('complementary', { name: 'Always loaded' })).toBeNull()
+    await assertToolbarGeometry(canvas)
+    await assertSettled(canvas)
+  },
+}
+
+// A narrow pane moves the counts to a separate row without changing the gutters.
+export const ToolbarNarrow: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  render: () => renderState('default', 720),
+  play: async ({ canvas }) => {
+    await assertToolbarGeometry(canvas, true)
+    await assertSettled(canvas)
+  },
+}
+
+// A phone-width pane can wrap individual counts onto additional rows.
+export const ToolbarPhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
+  render: () => renderState('default', 390),
+  play: async ({ canvas }) => {
+    await assertToolbarGeometry(canvas, true)
+    await assertSettled(canvas)
+  },
+}
+
+export const Shared: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', dense: true, shared: true }) } },
+  render: () => renderState('shared'),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Note citation ·', { exact: false })).toBeTruthy()
+    expect(canvas.getByRole('region', { name: 'Vault graph' })).toBeTruthy()
+    await assertSettled(canvas)
+  },
+}
+
+export const Queue: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'loaded' }) } },
+  render: () => renderState('queue'),
+}
+
+const NORTHWIND = 'Is the live Northwind deployment unaffected by the December 11 model retirement?'
+
+// The Unsure queue: the list beside the first item in full (with the line it
+// saves and where), the rail's two docked windows, S skipping without a write,
+// and Approve writing the tick through the one route and moving to the next.
+export const Unsure: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'empty' }) } },
+  render: () => renderState('unsure'),
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Waiting for you' })).toBeTruthy())
+    expect(canvas.getByText('Memory · Queue')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Unsure' })).toHaveAttribute('aria-pressed', 'true')
+    expect(canvas.getByRole('heading', { name: NORTHWIND, level: 3 })).toBeTruthy()
+    expect(canvas.getByText('The live Northwind deployment uses no model that retires on December 11.')).toBeTruthy()
+    // The destination note opens from the box.
+    expect(canvas.getByText('projects/active/Northwind/Northwind.md').tagName).toBe('BUTTON')
+    expect(canvas.getByRole('heading', { name: 'How this works' })).toBeTruthy()
+    expect(canvas.getByRole('heading', { name: 'Always loaded' })).toBeTruthy()
+    expect(canvasElement.querySelector('[data-unsure-count]')?.textContent).toBe('1 of 12')
+    await userEvent.keyboard('s')
+    await waitFor(() => expect(canvasElement.querySelector('[data-unsure-count]')?.textContent).toBe('2 of 12'))
+    expect(canvas.getByLabelText('Add context (optional)')).toBeTruthy()
+    expect(canvas.queryByRole('button', { name: /^Approve: Does the November 27/ })).toBeNull()
+    await userEvent.click(canvasElement.querySelector<HTMLElement>('[data-unsure-row]')!)
+    await waitFor(() => expect(canvas.getByRole('heading', { name: NORTHWIND, level: 3 })).toBeTruthy())
+    await waitFor(() => expect(canvas.getByRole('button', { name: `Approve: ${NORTHWIND}` })).toBeEnabled())
+    await userEvent.click(canvas.getByRole('button', { name: `Approve: ${NORTHWIND}` }))
+    await waitFor(() => expect(canvas.getByText(`Approved “${NORTHWIND}”. The next Workspace care run saves it.`)).toBeTruthy())
+    expect(canvas.getByRole('button', { name: 'Undo' })).toBeTruthy()
+    expect(canvas.getByRole('heading', { name: /^Does the November 27 summary/, level: 3 })).toBeTruthy()
+    await assertSettled(canvas)
+  },
+}
+
+// The same queue in a phone-wide pane: one card, its place, the swipe hints and
+// the two 44px buttons under it; Approve sends the card off and shows the next.
+export const UnsurePhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'empty' }) } },
+  render: () => renderState('unsure-phone', 390),
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')).toBeTruthy())
+    expect(canvasElement.querySelector('[data-unsure-count]')?.textContent).toBe('1 of 12')
+    expect(canvas.getByText('← swipe left to dismiss')).toBeTruthy()
+    const approve = canvas.getByRole('button', { name: `Approve: ${NORTHWIND}` })
+    await waitFor(() => expect(approve).toBeEnabled())
+    expect(approve.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    expect(canvas.getByRole('button', { name: `Dismiss: ${NORTHWIND}` }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    await userEvent.click(approve)
+    await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')?.textContent).toContain('Does the November 27 summary'))
+    expect(canvas.getByLabelText('Add context (optional)')).toBeTruthy()
+    await assertSettled(canvas)
+  },
+}
+
+const WEEKLY = 'Weekly summary: ask for the date range first'
+
+// Memory · Skills: the open skill-edit proposals beside the first one in full,
+// its change as a diff (+2 −1), where it came from, and S moving to the next.
+export const Skills: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'loaded' }) } },
+  render: () => renderState('skills'),
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Suggestions' })).toBeTruthy())
+    expect(canvas.getByText('Memory · Queue')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Proposals' })).toHaveAttribute('aria-pressed', 'true')
+    expect(canvas.getByRole('heading', { name: WEEKLY, level: 3 })).toBeTruthy()
+    expect(canvasElement.querySelector('.pd-change-count')?.textContent).toBe('+2 −1')
+    expect(canvas.getByRole('link', { name: 'Open the chat chat-a290cb48' })).toBeTruthy()
+    expect(canvasElement.querySelector('[data-skills-count]')?.textContent).toBe('1 of 3')
+    await userEvent.keyboard('s')
+    await waitFor(() => expect(canvasElement.querySelector('[data-skills-count]')?.textContent).toBe('2 of 3'))
+    expect(canvas.getByText('proposed text')).toBeTruthy()
+    await assertSettled(canvas)
+  },
+}
+
+// The same queue on a phone: one card, REJECT and APPROVE stamps, the two 44px buttons.
+export const SkillsPhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', skills: 'loaded' }) } },
+  render: () => renderState('skills-phone', 390),
+  play: async ({ canvas, canvasElement }) => {
+    await waitFor(() => expect(canvasElement.querySelector('[data-review-card]')).toBeTruthy())
+    expect(canvasElement.querySelector('[data-skills-count]')?.textContent).toBe('1 of 3')
+    expect(canvas.getByText('← swipe left to reject')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: `Approve in a chat: ${WEEKLY}` }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    expect(canvas.getByRole('button', { name: `Reject: ${WEEKLY}` }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    await assertSettled(canvas)
+  },
+}
+
+export const UnsureEmpty: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'empty', skills: 'empty' }) } },
+  render: () => renderState('unsure-empty'),
+  play: async ({ canvas }) => {
+    await waitFor(() => expect(canvas.getByText(/Nothing is waiting\. Care adds a line here only when/)).toBeTruthy())
+    expect(canvas.getByRole('button', { name: 'Open Unsure.md' }).getAttribute('disabled')).not.toBeNull()
+    await assertSettled(canvas)
+  },
+}
+
+export const UnsureError: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'error', skills: 'empty' }) } },
+  render: () => renderState('unsure-error'),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText(/Could not read the list\. Synthetic Unsure read failure/)).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    await assertSettled(canvas)
+  },
+}
+
+export const UnsureMany: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', unsure: 'many', skills: 'empty' }) } },
+  render: () => renderState('unsure-many'),
+  play: async ({ canvas, canvasElement }) => {
+    await waitFor(() => expect(canvas.getByRole('heading', { name: 'Waiting for you' })).toBeTruthy())
+    expect(canvasElement.querySelectorAll('[data-unsure-row]')).toHaveLength(60)
+    expect(canvasElement.querySelector('[data-unsure-count]')?.textContent).toBe('1 of 60')
     await assertSettled(canvas)
   },
 }
@@ -146,64 +341,21 @@ export const Error: Story = {
   },
 }
 
-// A selected note without callouts: the tile is a dialog naming the note, and a
-// linked note swaps the tile to that note (the production neighbour path).
-export const SelectionDetail: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-plain') }) } },
-  render: () => renderState('detail-plain'),
-  play: async ({ canvas, userEvent }) => {
-    await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook reference' })).toBeTruthy())
-    const neighbour = canvas.getByRole('button', { name: 'Show Storybook hub on the map' })
-    await userEvent.click(neighbour)
-    await waitFor(() => expect(canvas.getByRole('dialog', { name: 'Details for Storybook hub' })).toBeTruthy())
-    expect(canvas.getByRole('heading', { name: /Linked notes/ })).toBeTruthy()
-    expect(canvas.getByRole('button', { name: 'Close note' })).toBeTruthy()
-    await assertSettled(canvas)
-  },
-}
-
-// A stale note: the tile suppresses nothing else and offers the To decide link.
+// A stale note: the tile names the age and the rule, and links nowhere.
 export const DetailStale: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-stale') }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: [mapNoteIds.project] }) } },
   render: () => renderState('detail-stale'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Unchecked for/)).toBeTruthy())
     expect(canvas.getByText(/Notes like this are due every 30 days\./)).toBeTruthy()
-    const link = canvas.getByRole('link', { name: 'Review in To decide' })
-    expect(link.getAttribute('href')).toBe('/memory/review?show=revisit')
-    await assertSettled(canvas)
-  },
-}
-
-// A note with a verification that filed a proposal: the tile answers why the
-// note is not being asked again on top of the pending question.
-export const DetailPending: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-pending') }) } },
-  render: () => renderState('detail-pending'),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText(/Being checked\./)).toBeTruthy())
-    const link = canvas.getByRole('link', { name: 'Open the proposal' })
-    expect(link.getAttribute('href')).toBe('/memory/review?show=suggested')
-    await assertSettled(canvas)
-  },
-}
-
-// A note whose verification answers an older revision: the verdict is dead and
-// the tile routes to the revisit queue.
-export const DetailConflicted: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-conflicted') }) } },
-  render: () => renderState('detail-conflicted'),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText(/A verification is out of date for this note\./)).toBeTruthy())
-    const link = canvas.getByRole('link', { name: 'Review in To decide' })
-    expect(link.getAttribute('href')).toBe('/memory/review?show=revisit')
+    expect(canvas.queryByRole('link', { name: 'Review in To decide' })).toBeNull()
     await assertSettled(canvas)
   },
 }
 
 // A note with per-fact coverage: the facts list names the overdue bullet.
 export const DetailFacts: Story = {
-  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: noteFilesFor('detail-facts') }) } },
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: [mapNoteIds.facts] }) } },
   render: () => renderState('detail-facts'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Facts inside this note/)).toBeTruthy())

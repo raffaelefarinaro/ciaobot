@@ -35,7 +35,8 @@ class ProviderDescriptor:
     # Long form for settings rows and workspace pickers, naming the vendor:
     # "Anthropic (via Claude Code)".
     label: str
-    # Compact form for chat headers and badges: "Claude".
+    # Compact form for chat headers, model chips and picker headings: the CLI
+    # the chat runs on, "Claude Code".
     short_label: str
     # The CLI product's own name, for text about what the tool loaded:
     # "Claude Code".
@@ -70,8 +71,8 @@ class ProviderDescriptor:
     default_model_config_key: str = ""
     # module:attr of the AgentSpec when this provider runs over ACP.
     acp_spec_path: str = ""
-    # The flags below default to False, so an unknown id and every provider that
-    # does not set them take the non-Claude side of each host branch.
+    # The flags below are opt-in. A provider without the capability takes the
+    # default path.
     #
     # The agent's own session blob (Claude's ``<session>.jsonl``) is evidence that
     # a chat's session still exists on disk.
@@ -91,6 +92,8 @@ class ProviderDescriptor:
     # History is read from the CLI's own session JSONL lineage. Other providers
     # serve Ciaobot's local transcript when no ACP journal answers.
     session_jsonl_history: bool = False
+    # The adapter reports canonical child execution rounds for background work.
+    tracks_child_execution_rounds: bool = False
 
     def factory(self) -> type["BaseProvider"]:
         """Import and return the provider class."""
@@ -137,7 +140,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
     ProviderDescriptor(
         id="claude",
         label="Anthropic (via Claude Code)",
-        short_label="Claude",
+        short_label="Claude Code",
         cli_label="Claude Code",
         factory_path="ciao.providers.acp.agents:ClaudeAcpProvider",
         auth_command_path="ciao.providers.acp.agents:claude_auth_command",
@@ -164,6 +167,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         system_skills_path="ciao.opencode_cli:opencode_system_skills",
         status_probe_path="ciao.setup_status:opencode_status_probe",
         default_model_settings_attr="opencode",
+        tracks_child_execution_rounds=True,
         # opencode calls reasoning effort a model `variant`. The catalog is
         # authoritative and narrows this per model; the union is the validation
         # fallback when discovery is unavailable.
@@ -198,6 +202,15 @@ def descriptors() -> tuple[ProviderDescriptor, ...]:
 def provider_ids() -> tuple[str, ...]:
     """Provider ids accepted by chats, schedules, and the CLI."""
     return tuple(_BY_ID)
+
+
+def is_enabled(config: object, provider: str) -> bool:
+    return provider not in getattr(config, "disabled_providers", ())
+
+
+def require_enabled(config: object, provider: str) -> None:
+    if not is_enabled(config, provider):
+        raise ValueError(f"{label(provider, short=True)} is disabled in Settings → Providers.")
 
 
 def get(provider: str) -> ProviderDescriptor | None:

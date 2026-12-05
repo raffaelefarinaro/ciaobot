@@ -556,17 +556,8 @@ def score_retrieval(
 # The archive (`ProjectChatManager.archive_chat`), the memory-pass gating and
 # queueing (`run_archive_postprocess`), the pass prompt, the context capsule,
 # the agent control plane the pass's `ciao` commands call, the workspace seed
-# (`sync_workspace_skills`), and the proposal accept/dismiss route
-# (`proposals_batch`) all run unmodified.
-
-PROPOSAL_MODES = ("accept", "drop", "leave")
-
-#: Queue kinds `--proposals accept` promotes. Their accept is a deterministic
-#: file write. The others either call a model through the engine's own provider
-#: (`project` folds into a doc with a one-shot call) or need a person to choose
-#: something (`review`, `category`, `rehome`, `note_edit`, `repo`, `skill`), so
-#: they stay queued and are counted as `unaccepted`.
-ACCEPTABLE_PROPOSAL_KINDS = frozenset({"memory", "profile", "user", "people", "learnings"})
+# (`sync_workspace_skills`) all run unmodified. The pass writes memory directly,
+# so there is no review queue to resolve.
 
 #: Frontmatter keys whose value changes on every rewrite of a note. A line that
 #: only re-stamps one of them is not evidence of anything a session said.
@@ -660,7 +651,7 @@ def isolated_ciao_env(install_root: Path, memory_dir: Path) -> Iterator[None]:
 def refuse_engine_model_calls(blocked: list[str]) -> Iterator[None]:
     """Fail any one-shot model call the engine makes on its own.
 
-    The extracting model must be the operator's command and nothing else. A few
+    Only the operator's chosen extractor may call a model. A few
     engine paths (a `[project]` fold, an opt-in reconcile, an LLM chat title)
     call a provider directly; during curated ingest they raise instead, and the
     attempt is recorded so the question is reported incomplete.
@@ -673,7 +664,7 @@ def refuse_engine_model_calls(blocked: list[str]) -> Iterator[None]:
         del args, kwargs
         blocked.append("run_oneshot")
         raise RuntimeError(
-            "curated ingest: the engine tried a model call outside --extract-cmd"
+            "curated ingest: the engine tried an unselected one-shot model call"
         )
 
     oneshot.run_oneshot = _refused  # type: ignore[assignment]
@@ -738,10 +729,10 @@ class CommandProvider:
     """Stand in for the chat's provider: run `--extract-cmd` for one turn.
 
     Receives the `AgentRequest` the engine built — the context capsule plus the
-    memory-pass prompt, the turn's environment (the agent control-plane URL and
-    token included, so `ciao memory update` and friends reach this install),
-    and the tools the engine would deny. The command runs in the workspace's
-    agent root, where the seeded `AGENTS.md` and skills are.
+    memory-pass prompt, the turn's environment, and the tools the engine would
+    deny. The command runs in the workspace's agent root, where the seeded
+    `AGENTS.md` and skills are. This command adapter does not transport the
+    managed MCP attachment or supply legacy agent CLI credentials.
     """
 
     current_session_id = None
@@ -1000,18 +991,20 @@ class HeadlessEngine:
     """
 
     def __init__(
-        self, install_root: Path, *, extract_cmd: str, workdir: Path, timeout: float
+        self, install_root: Path, *, extract_cmd: str, workdir: Path, timeout: float,
+        extract_provider: str = "", extract_model: str = "",
     ) -> None:
         self.root = install_root
         self.extract_cmd = extract_cmd
         self.workdir = workdir
         self.timeout = timeout
+        self.extract_provider = extract_provider
+        self.extract_model = extract_model
         self.providers: list[CommandProvider] = []
 
     async def start(self) -> None:
         import socket
 
-        import httpx
         import uvicorn
         from starlette.applications import Starlette
         from starlette.routing import Route
@@ -1022,15 +1015,23 @@ class HeadlessEngine:
         from ciao.sessions import StateStore
         from ciao.sync_skills import sync_workspace_skills
         from ciao.transcripts import TranscriptStore
+        from ciao.web.memory_pass import MemoryPassCoordinator
         from ciao.web.project_chats import ProjectChatManager
         from ciao.web.routes_agent import agent_dispatch_endpoint
-        from ciao.web.routes_api import list_proposals, proposals_batch
+        from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
         from ciao.workspace_guide import guide_path
 
         engine = self
 
+        class EvalMemoryPassCoordinator(MemoryPassCoordinator):
+            @property
+            def dispatch_enabled(self) -> bool:
+                return True
+
         class HeadlessChatManager(ProjectChatManager):
             def _get_provider(self, chat_id: str) -> Any:  # type: ignore[override]
+                if engine.extract_provider:
+                    return super()._get_provider(chat_id)
                 provider = CommandProvider(
                     engine.extract_cmd,
                     self._agent_root_for_chat(chat_id),
@@ -1040,9 +1041,13 @@ class HeadlessEngine:
                 engine.providers.append(provider)
                 return provider
 
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+            def _insights_model_for(self, chat: Any, workspace: str) -> str:
+                return engine.extract_model or super()._insights_model_for(chat, workspace)
+
+        self._socket = socket.socket()
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.listen()
+        port = self._socket.getsockname()[1]
         runtime = self.root / ".runtime"
         runtime.mkdir(parents=True, exist_ok=True)
         config = CiaoConfig(
@@ -1055,6 +1060,7 @@ class HeadlessEngine:
         )
         self.config = config
         self.workspace = config.primary_workspace()
+        config.persist_workspace_registry()
         # The seed every install's agent root gets at startup (stock guide with
         # empty memory regions, stock skills and commands), minus the upstream
         # refresh, which is network.
@@ -1073,6 +1079,7 @@ class HeadlessEngine:
             transcript_store=transcripts,
             path=runtime / "web_projects.json",
         )
+        pcm._memory_pass = EvalMemoryPassCoordinator(pcm)
         transcripts.set_archive_root_resolver(pcm.chat_archive_root)
         service = CiaoMcpService(config)
         service.bind(CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None))
@@ -1082,9 +1089,15 @@ class HeadlessEngine:
         self.project = pcm.create_project("General", self.workspace)
 
         agent_app = Starlette(
-            routes=[Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"])]
+            routes=[
+                Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]),
+                Route("/agent/mcp", ManagedMcpEndpoint()),
+            ]
         )
         agent_app.state.mcp_service = service
+        agent_app.state.mcp_manager = make_manager(service)
+        self._mcp_run = agent_app.state.mcp_manager.run()
+        await self._mcp_run.__aenter__()
         self._server = uvicorn.Server(
             uvicorn.Config(
                 agent_app,
@@ -1095,30 +1108,36 @@ class HeadlessEngine:
                 lifespan="off",
             )
         )
-        self._serve = asyncio.create_task(self._server.serve())
-        while not self._server.started:
-            if self._serve.done():
-                self._serve.result()
-                raise RuntimeError("the agent control plane did not start")
-            await asyncio.sleep(0.01)
-
-        api_app = Starlette(
-            routes=[
-                Route("/api/proposals", list_proposals, methods=["GET"]),
-                Route("/api/proposals/batch", proposals_batch, methods=["POST"]),
-            ]
-        )
-        api_app.state.config = config
-        api_app.state.project_chat_manager = pcm
-        self._api = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=api_app), base_url="http://engine"
-        )
+        self._serve = asyncio.create_task(self._server.serve(sockets=[self._socket]))
+        try:
+            while not self._server.started:
+                if self._serve.done():
+                    self._serve.result()
+                    raise RuntimeError("the agent control plane did not start")
+                await asyncio.sleep(0.01)
+        except BaseException:
+            self._server.should_exit = True
+            if not self._serve.done():
+                await self._serve
+            await self._mcp_run.__aexit__(None, None, None)
+            self._socket.close()
+            raise
 
     async def close(self) -> None:
-        await self._settle()
-        await self._api.aclose()
-        self._server.should_exit = True
-        await self._serve
+        try:
+            await self._settle()
+            await self.pcm.stop_provider_reaper()
+            for chat_id in list(self.pcm._providers):
+                provider = self.pcm._pop_provider(chat_id)
+                if not await self.pcm._disconnect_provider(chat_id, provider):
+                    raise RuntimeError("the native extractor could not disconnect")
+        finally:
+            self._server.should_exit = True
+            try:
+                await self._serve
+            finally:
+                await self._mcp_run.__aexit__(None, None, None)
+                self._socket.close()
 
     async def _settle(self) -> None:
         """Let detached hooks a turn spawned finish (as the engine's tests do)."""
@@ -1129,47 +1148,21 @@ class HeadlessEngine:
             await asyncio.gather(*pending, return_exceptions=True)
             await asyncio.sleep(0)
 
-    async def pending_proposals(self) -> list[dict[str, Any]]:
-        response = await self._api.get("/api/proposals")
-        response.raise_for_status()
-        return list(response.json().get("rows") or [])
-
-    async def resolve_proposals(self, mode: str) -> dict[str, Any]:
-        """Apply `--proposals` to what is queued now, through the review route."""
-        rows = await self.pending_proposals()
-        result: dict[str, Any] = {"accepted": 0, "dropped": 0, "unaccepted": {}, "failed": 0}
-        if mode == "leave" or not rows:
-            return result
-        if mode == "accept":
-            ids = [row["id"] for row in rows if row.get("kind") in ACCEPTABLE_PROPOSAL_KINDS]
-            for row in rows:
-                if row.get("kind") not in ACCEPTABLE_PROPOSAL_KINDS:
-                    kind = str(row.get("kind") or "?")
-                    result["unaccepted"][kind] = result["unaccepted"].get(kind, 0) + 1
-            action = "accept"
-        else:
-            ids = [row["id"] for row in rows]
-            action = "dismiss"
-        if not ids:
-            return result
-        await self._api.post("/api/proposals/batch", json={"action": action, "ids": ids})
-        remaining = {row["id"] for row in await self.pending_proposals()}
-        done = sum(1 for pid in ids if pid not in remaining)
-        result["accepted" if action == "accept" else "dropped"] = done
-        result["failed"] = len(ids) - done
-        return result
-
     async def ingest_session(
         self, title: str, turns: list[dict[str, Any]], when: Any
     ) -> dict[str, Any]:
-        """Archive one conversation the way the PWA's archive route does, and
-        wait for the memory pass it queues to settle."""
+        """Archive one synthetic conversation and run the benchmark's legacy pass."""
         from ciao.models import AgentRequest, ChatContext
+        from ciao.transcripts import transcript_has_human_turn
 
         pcm = self.pcm
         record: dict[str, Any] = {"status": "", "latency_ms": 0.0}
         with session_clock(when):
-            chat = pcm.create_chat(self.project.project_id, title=title)
+            chat = pcm.create_chat(
+                self.project.project_id, title=title,
+                provider=self.extract_provider or None,
+                model=self.extract_model or None,
+            )
             ctx = ChatContext.for_web(chat.chat_id)
             for prompt, reply in _session_pairs(turns):
                 self.transcripts.record_turn(
@@ -1184,32 +1177,40 @@ class HeadlessEngine:
                     context_label=title,
                     provider=chat.provider,
                 )
-            chat_meta = pcm.get_chat(chat.chat_id)
-            project_meta = pcm.get_project(chat.project_id)
             outcome = await pcm.archive_chat(chat.chat_id)
             if outcome is None:
                 record["status"] = "empty"
                 return record
-            before = len(self.providers)
-            started = time.perf_counter()
-            await pcm.run_archive_postprocess(chat.chat_id, outcome, chat_meta, project_meta)
-            pass_chat = next(
-                (
-                    other
-                    for other in pcm._chats.values()
-                    if (other.helper or {}).get("kind") == "memory_pass"
-                    and (other.helper or {}).get("source_chat_id") == chat.chat_id
-                ),
-                None,
-            )
-            if pass_chat is None:
+            await pcm.run_archive_postprocess(chat.chat_id, outcome, chat, self.project)
+            if outcome.turn_count == 0 or not transcript_has_human_turn(outcome.path):
                 await self._settle()
                 record["status"] = "skipped"
+                return record
+            before = len(self.providers)
+            started = time.perf_counter()
+            pass_id = pcm.enqueue_memory_pass(chat, self.project, outcome.path, "")
+            pass_chat = pcm.get_chat(pass_id) if pass_id else None
+            if pass_chat is None:
+                await self._settle()
+                record.update(status="failed", error="the benchmark memory pass was not admitted")
                 return record
             while True:
                 turn = pcm._streaming.drive_task(pass_chat.chat_id)
                 if turn is not None:
-                    await turn
+                    if not self.extract_provider:
+                        await turn
+                        await self._settle()
+                        state = (pass_chat.helper or {}).get("state")
+                        if state not in {"queued", "running"}:
+                            break
+                        continue
+                    try:
+                        await asyncio.wait_for(asyncio.shield(turn), timeout=self.timeout)
+                    except TimeoutError:
+                        await pcm.stop_chat(pass_chat.chat_id)
+                        await self._settle()
+                        record.update(status="failed", error=f"extractor timed out after {self.timeout:g}s")
+                        return record
                 await self._settle()
                 state = (pass_chat.helper or {}).get("state")
                 if state not in {"queued", "running"} or turn is None:
@@ -1235,9 +1236,10 @@ async def _curate(
     entry: dict[str, Any],
     *,
     extract_cmd: str,
-    proposals: str,
     workdir: Path,
     timeout: float,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Feed one question's haystack through the memory pass, oldest session first."""
     session_ids = list(entry["haystack_session_ids"])
@@ -1272,13 +1274,12 @@ async def _curate(
     )
 
     engine = HeadlessEngine(
-        install_root, extract_cmd=extract_cmd, workdir=workdir, timeout=timeout
+        install_root, extract_cmd=extract_cmd, workdir=workdir, timeout=timeout,
+        extract_provider=extract_provider, extract_model=extract_model,
     )
     blocked: list[str] = []
     passes: list[dict[str, Any]] = []
     attribution: dict[tuple[str, str], str] = {}
-    filed = 0
-    resolved: dict[str, Any] = {"accepted": 0, "dropped": 0, "failed": 0, "unaccepted": {}}
     with refuse_engine_model_calls(blocked):
         await engine.start()
         try:
@@ -1286,18 +1287,9 @@ async def _curate(
             baseline = store_size(engine.vault, base, engine.guide)
             snapshot = store_snapshot(engine.vault, base, engine.guide)
             for _, (session_id, neutral, date, turns) in ordered:
-                known = {row["id"] for row in await engine.pending_proposals()}
                 record = await engine.ingest_session(
                     f"Chat session {neutral}", turns, parse_session_date(date)
                 )
-                queued = await engine.pending_proposals()
-                new = [row for row in queued if row["id"] not in known]
-                filed += len(new)
-                outcome = await engine.resolve_proposals(proposals)
-                for key in ("accepted", "dropped", "failed"):
-                    resolved[key] += outcome[key]
-                for kind, count in outcome["unaccepted"].items():
-                    resolved["unaccepted"][kind] = resolved["unaccepted"].get(kind, 0) + count
                 after = store_snapshot(engine.vault, base, engine.guide)
                 added = 0
                 for key, lines in after.items():
@@ -1310,7 +1302,6 @@ async def _curate(
                         "session": neutral,
                         "date": date,
                         **record,
-                        "proposals_filed": len(new),
                         "lines_added": added,
                     }
                 )
@@ -1321,7 +1312,6 @@ async def _curate(
                     break
             final = store_size(engine.vault, base, engine.guide)
             preamble = regions_block(engine.guide)
-            pending_at_end = len(await engine.pending_proposals())
         finally:
             await engine.close()
 
@@ -1349,7 +1339,7 @@ async def _curate(
     if failed:
         error = f"{len(failed)} of {len(passes)} memory passes failed: {failed[0].get('error', '')}"
     elif blocked:
-        error = f"the engine attempted {len(blocked)} model call(s) outside --extract-cmd"
+        error = f"the engine attempted {len(blocked)} unselected one-shot model call(s)"
     return {
         "haystack_sessions": len(unique),
         "sessions": len(passes),
@@ -1358,12 +1348,6 @@ async def _curate(
         "passes_skipped": sum(1 for item in passes if item["status"] in {"skipped", "empty"}),
         "sessions_with_writes": sum(1 for item in passes if item["lines_added"]),
         "extract_latency_ms": round(sum(float(item.get("latency_ms") or 0) for item in passes), 1),
-        "proposals": {
-            "mode": proposals,
-            "filed": filed,
-            **resolved,
-            "pending_at_end": pending_at_end,
-        },
         "store": final,
         "baseline_store": baseline,
         "raw_chars": raw_chars,
@@ -1389,8 +1373,9 @@ def curated_index(
     entry: dict[str, Any],
     *,
     extract_cmd: str,
-    proposals: str,
     timeout: float,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any], str, dict[str, Any]]]:
     """Curate one question's haystack, then index only what the store kept.
 
@@ -1401,10 +1386,10 @@ def curated_index(
     `haystack` has the raw-ingest shape, keyed by note path, so the answer
     modes run unchanged.
     """
-    if proposals not in PROPOSAL_MODES:
-        raise ValueError(f"--proposals must be one of {', '.join(PROPOSAL_MODES)}")
-    if not extract_cmd.strip():
-        raise ValueError("curated ingest needs --extract-cmd")
+    if bool(extract_cmd.strip()) == bool(extract_provider):
+        raise ValueError("curated ingest needs exactly one extractor")
+    if extract_model and not extract_provider:
+        raise ValueError("extract model requires a native provider")
     refuse_guide_above(workdir)
     install_root = workdir / "install"
     install_root.mkdir(parents=True, exist_ok=True)
@@ -1417,9 +1402,10 @@ def curated_index(
                 install_root,
                 entry,
                 extract_cmd=extract_cmd,
-                proposals=proposals,
                 workdir=workdir / "extract",
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             )
         )
     curation["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -1775,8 +1761,9 @@ def open_index(
     *,
     ingest: str = "raw",
     extract_cmd: str = "",
-    proposals: str = "",
     timeout: float = 300.0,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any], str, dict[str, Any] | None]]:
     """The per-question index for either ingest, as `(conn, haystack, preamble, curation)`.
 
@@ -1794,8 +1781,9 @@ def open_index(
         workdir,
         entry,
         extract_cmd=extract_cmd,
-        proposals=proposals,
         timeout=timeout,
+        extract_provider=extract_provider,
+        extract_model=extract_model,
     ) as (conn, haystack, preamble, curation):
         yield conn, haystack, preamble, curation
 
@@ -1839,12 +1827,11 @@ def _record_retrieval(
 
 
 def _curated_row_fields(
-    row: dict[str, Any], curation: dict[str, Any] | None, proposals: str
+    row: dict[str, Any], curation: dict[str, Any] | None
 ) -> None:
     if curation is None:
         return
     row["ingest"] = "curated"
-    row["proposals"] = proposals
     row["curation"] = curation
     row["latency_ms"]["curate"] = curation.get("latency_ms")
     if curation.get("error"):
@@ -1860,8 +1847,9 @@ def retrieve_for_question(
     temp_root: Path | None = None,
     ingest: str = "raw",
     extract_cmd: str = "",
-    proposals: str = "",
     timeout: float = 300.0,
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Index one question's haystack and record the top-5 retrieval.
 
@@ -1879,13 +1867,14 @@ def retrieve_for_question(
                 entry,
                 ingest=ingest,
                 extract_cmd=extract_cmd,
-                proposals=proposals,
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             ) as (conn, haystack, _preamble, curation):
                 row["latency_ms"]["index"] = round(
                     (time.perf_counter() - started) * 1000, 1
                 )
-                _curated_row_fields(row, curation, proposals)
+                _curated_row_fields(row, curation)
                 if not row["error"]:
                     search_started = time.perf_counter()
                     hits = search_hits(
@@ -1914,7 +1903,8 @@ def run_question(
     temp_root: Path | None = None,
     ingest: str = "raw",
     extract_cmd: str = "",
-    proposals: str = "",
+    extract_provider: str = "",
+    extract_model: str = "",
 ) -> dict[str, Any]:
     """Retrieve, answer with `mode`, and judge one question."""
     row = _base_row(entry, dataset_sha256)
@@ -1928,13 +1918,14 @@ def run_question(
                 entry,
                 ingest=ingest,
                 extract_cmd=extract_cmd,
-                proposals=proposals,
                 timeout=timeout,
+                extract_provider=extract_provider,
+                extract_model=extract_model,
             ) as (conn, haystack, preamble, curation):
                 row["latency_ms"]["index"] = round(
                     (time.perf_counter() - started) * 1000, 1
                 )
-                _curated_row_fields(row, curation, proposals)
+                _curated_row_fields(row, curation)
                 if row["error"]:
                     # The store is not what Ciaobot would hold, so the question
                     # is incomplete rather than answered over a partial vault.
@@ -2186,24 +2177,15 @@ def summarize_curation(
         for item in complete
         if item.get("evidence_in_context") is not None
     ]
-    unaccepted: dict[str, int] = {}
-    for item in complete:
-        for kind, count in ((item.get("proposals") or {}).get("unaccepted") or {}).items():
-            unaccepted[kind] = unaccepted.get(kind, 0) + int(count)
-
     def split(name: str) -> dict[str, Any] | None:
         bucket = summary["by_type"].get(name)
         if summary["accuracy"] is None or not bucket:
             return None
         return {key: bucket[key] for key in ("n", "correct", "judged", "fraction")}
 
-    def total(key: str) -> int:
-        return sum(int((item.get("proposals") or {}).get(key) or 0) for item in complete)
-
     return {
         "n": len(curated),
         "complete": len(complete),
-        "proposals_mode": sorted({str(row.get("proposals") or "") for row in rows if row.get("curation")}),
         "sessions": sum(int(item.get("sessions") or 0) for item in curated),
         "passes_ok": sum(int(item.get("passes_ok") or 0) for item in curated),
         "passes_failed": sum(int(item.get("passes_failed") or 0) for item in curated),
@@ -2218,12 +2200,6 @@ def summarize_curation(
         "added_chars": _mean(added),
         "raw_chars": mean_of(("raw_chars",)),
         "stored_to_raw": _mean(ratios),
-        "proposals_filed": total("filed"),
-        "proposals_accepted": total("accepted"),
-        "proposals_dropped": total("dropped"),
-        "proposals_failed": total("failed"),
-        "proposals_unaccepted": unaccepted,
-        "proposals_pending_at_end": mean_of(("proposals", "pending_at_end")),
         "evidence_retained": sum(1 for value in retained if value),
         "evidence_answerable": len(retained),
         "evidence_in_context": sum(1 for value in in_context if value),
@@ -2245,7 +2221,7 @@ def _format_curation(curation: dict[str, Any]) -> list[str]:
         return f"{_pct(count / n)} ({count}/{n})" if n else "n/a (no answerable questions)"
 
     lines = [
-        "Curated ingest (proposals: " + ", ".join(curation["proposals_mode"]) + ")",
+        "Curated ingest",
         (
             f"  questions curated completely: {curation['complete']} of {curation['n']} "
             "(store, proposal and evidence figures cover these only)"
@@ -2268,19 +2244,7 @@ def _format_curation(curation: dict[str, Any]) -> list[str]:
             f"{num(curation['raw_chars'])} raw (added/raw "
             f"{num(curation['stored_to_raw'], '.3f')})"
         ),
-        (
-            f"  proposals: {curation['proposals_filed']} filed, "
-            f"{curation['proposals_accepted']} accepted, "
-            f"{curation['proposals_dropped']} dropped, "
-            f"{curation['proposals_failed']} failed to resolve, "
-            f"{num(curation['proposals_pending_at_end'], '.1f')} pending at end (mean)"
-        ),
     ]
-    if curation["proposals_unaccepted"]:
-        kinds = ", ".join(
-            f"{kind} {count}" for kind, count in sorted(curation["proposals_unaccepted"].items())
-        )
-        lines.append(f"  left queued, not auto-acceptable: {kinds}")
     lines.append(
         "  retained evidence (an answer session's pass wrote a line still stored): "
         + ratio(curation["evidence_retained"], curation["evidence_answerable"])
@@ -2449,7 +2413,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=300.0,
-        help="Seconds allowed per answer or judge command.",
+        help="Seconds allowed per answer, judge, or extraction turn.",
     )
     parser.add_argument(
         "--temp-dir",
@@ -2470,22 +2434,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--extract-cmd",
         default="",
         help=(
-            "Curated ingest only, required: the agent command that runs each memory "
+            "Curated ingest only: a local command that runs each memory "
             "pass. Placeholders {prompt_file}, {out_file}, {system_prompt_file}, "
             "{disallowed_tools}; it runs in the temp install's agent root with the "
             "pass's environment."
         ),
     )
-    parser.add_argument(
-        "--proposals",
-        choices=PROPOSAL_MODES,
-        default=None,
-        help=(
-            "Curated ingest only, required: what happens to proposals a pass queues "
-            "for review. accept: promote every deterministic kind after each pass; "
-            "drop: dismiss every proposal; leave: keep them queued."
-        ),
-    )
+    parser.add_argument("--extract-provider", choices=("claude", "opencode"),
+                        default="", help="Run managed extraction through the native provider.")
+    parser.add_argument("--extract-model", default="",
+                        help="Native extraction model; defaults to the provider's insights model.")
     return parser
 
 
@@ -2495,20 +2453,19 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("pass --sample or --questions, not both")
     if args.sample is not None and args.sample < 1:
         raise SystemExit("--sample must be at least 1")
+    if args.extract_cmd.strip() and args.extract_provider:
+        raise SystemExit("pass --extract-cmd or --extract-provider, not both")
+    if args.extract_model and not args.extract_provider:
+        raise SystemExit("--extract-model requires --extract-provider")
     if args.ingest == "curated":
-        if not args.extract_cmd.strip():
-            raise SystemExit("--ingest curated needs --extract-cmd")
-        if args.proposals is None:
-            raise SystemExit(
-                "--ingest curated needs --proposals accept|drop|leave: a proposal "
-                "waits for a person, and the run must say what that person does"
-            )
+        if not args.extract_cmd.strip() and not args.extract_provider:
+            raise SystemExit("--ingest curated needs --extract-cmd or --extract-provider")
         try:
             refuse_guide_above(Path(args.temp_dir or tempfile.gettempdir()))
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
-    elif args.extract_cmd or args.proposals is not None:
-        raise SystemExit("--extract-cmd and --proposals apply to --ingest curated only")
+    elif args.extract_cmd or args.extract_provider or args.extract_model:
+        raise SystemExit("extractor options apply to --ingest curated only")
 
     dataset_sha256 = verify_dataset(
         args.dataset, allow_other=args.allow_other_dataset
@@ -2543,11 +2500,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Mode: {args.mode}")
     curated: dict[str, Any] = {}
     if args.ingest == "curated":
-        print(f"Ingest: curated (proposals: {args.proposals})")
+        print("Ingest: curated")
         curated = {
             "ingest": "curated",
             "extract_cmd": args.extract_cmd,
-            "proposals": args.proposals,
+            "extract_provider": args.extract_provider,
+            "extract_model": args.extract_model,
         }
 
     rows: list[dict[str, Any]] = []

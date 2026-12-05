@@ -206,9 +206,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let openWindow: () -> Void
     private let quit: () -> Void
     private let chatList: ChatListProviding?
-    /// The multi-host feed. When present it replaces `chatList`/`activity`:
-    /// every saved host renders its own section and the badge is their sum.
-    private let fleet: HostFleetProviding?
     /// The Dock badge reads the same snapshot as the status-bar badge; it is
     /// optional so a test never touches the real Dock tile.
     private let dockBadge: DockBadgeApplying?
@@ -236,8 +233,11 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// This Mac can run the bundled engine (arm64 and a usable engine), the same
     /// predicate the connection screen uses to offer **Use Ciaobot on This Mac**.
     private let localEngineAvailable: Bool
+    /// The bundled engine's own loopback ports, read when the menu is built.
+    private let ownPorts: () -> Set<Int>
     /// Hands a Servers row's request to the connection screen.
     private let serverSwitch: ((ServerSwitchRequest) -> Void)?
+    private let widgetFeed: WidgetFeed?
     private let updates: ClientUpdateControlling?
     private let now: () -> Date
     /// Draws the working grid. Injected so a test records the chase frames
@@ -249,10 +249,18 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// Only running while the menu is open. A closed menu must run neither.
     private let glyphTicker: MenuTicking
     private let menuRefreshTicker: MenuTicking
+    /// The menu-bar mark's working loop (C → ring → C). Its frames, ticker and
+    /// monotonic clock are injected so a test drives it by hand.
+    private let markImages: TrayMarkImageProviding
+    private let markTicker: MenuTicking
+    private let uptime: () -> TimeInterval
+    /// Present while the status item shows the bundled mark; a missing mark
+    /// leaves the text fallback, which does not animate.
+    private var markAnimator: TrayMarkAnimator?
+    private var reduceMotionObserver: NSObjectProtocol?
     private var subscription: AnyCancellable?
     private var chatStateSubscription: AnyCancellable?
     private var activityStateSubscription: AnyCancellable?
-    private var fleetSubscription: AnyCancellable?
     private var notificationStateSubscription: AnyCancellable?
     private var notificationStreamSubscription: AnyCancellable?
     /// Rebuilds the menu when the local engine's state changes, so the restart
@@ -267,7 +275,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// The chat rows actually built into the menu. The 5 s menu-open tick
     /// rebuilds only their elapsed labels, never the menu structure or the
     /// network.
-    private var chatRowItems: [(item: NSMenuItem, chat: MenubarChat, originKey: String?)] = []
+    private var chatRowItems: [(item: NSMenuItem, chat: MenubarChat)] = []
     /// The rows whose glyph is the animated working grid.
     private var animatedRows: [NSMenuItem] = []
     /// The instant the current open menu started its animation clock.
@@ -287,7 +295,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         openWindow: @escaping () -> Void,
         quit: @escaping () -> Void,
         chatList: ChatListProviding? = nil,
-        fleet: HostFleetProviding? = nil,
         dockBadge: DockBadgeApplying? = nil,
         openChat: ((String) -> Bool)? = nil,
         chatUnavailable: ((String) -> Void)? = nil,
@@ -305,14 +312,19 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         localEngineMode: Bool = false,
         hosts: HostListStoring? = nil,
         localEngineAvailable: Bool = false,
+        ownPorts: @escaping () -> Set<Int> = { [] },
         serverSwitch: ((ServerSwitchRequest) -> Void)? = nil,
+        widgetFeed: WidgetFeed? = nil,
         now: @escaping () -> Date = Date.init,
         reduceMotion: @escaping () -> Bool = {
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         },
         glyphRenderer: MenuGlyphRendering = WorkingGlyphRenderer(),
         glyphTicker: MenuTicking = RunLoopMenuTicker(),
-        menuRefreshTicker: MenuTicking = RunLoopMenuTicker()
+        menuRefreshTicker: MenuTicking = RunLoopMenuTicker(),
+        markImages: TrayMarkImageProviding = TrayMarkImageCache(),
+        markTicker: MenuTicking = RunLoopMenuTicker(),
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.status = status
         self.statusItemFactory = statusItemFactory
@@ -320,7 +332,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.openWindow = openWindow
         self.quit = quit
         self.chatList = chatList
-        self.fleet = fleet
         self.dockBadge = dockBadge
         self.openChatHandler = openChat
         self.chatUnavailableHandler = chatUnavailable ?? Self.presentChatUnavailable
@@ -335,13 +346,18 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.localEngineMode = localEngineMode
         self.hosts = hosts
         self.localEngineAvailable = localEngineAvailable
+        self.ownPorts = ownPorts
         self.serverSwitch = serverSwitch
+        self.widgetFeed = widgetFeed
         self.updates = updates
         self.now = now
         self.reduceMotion = reduceMotion
         self.glyphRenderer = glyphRenderer
         self.glyphTicker = glyphTicker
         self.menuRefreshTicker = menuRefreshTicker
+        self.markImages = markImages
+        self.markTicker = markTicker
+        self.uptime = uptime
         super.init()
     }
 
@@ -367,6 +383,22 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             template.size = AppAssets.menuBarImagePointSize
             item.image = template
             item.title = ""
+            markAnimator = TrayMarkAnimator(
+                idleImage: template,
+                images: markImages,
+                ticker: markTicker,
+                clock: uptime,
+                reduceMotion: reduceMotion,
+                apply: { [weak item] image in item?.image = image }
+            )
+            // Reduce Motion can change while the app runs; the mark follows it.
+            reduceMotionObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.markAnimator?.reduceMotionChanged() }
+            }
         } else {
             item.image = nil
             item.title = Self.fallbackTitle
@@ -399,11 +431,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             // next main-loop turn so the row reads the settled state.
             DispatchQueue.main.async { self?.chatStateChanged() }
         }
-        fleetSubscription = fleet?.feedsPublisher.sink { [weak self] _ in
-            // Same settlement rule: the fleet publishes the new array from its
-            // own `@Published` before it is stored.
-            DispatchQueue.main.async { self?.chatStateChanged() }
-        }
         notificationStateSubscription = notifications?.statePublisher.sink { [weak self] _ in
             // `@Published` sends before the new value is stored. Rebuild on the
             // next main-loop turn so the row reads the settled state.
@@ -418,12 +445,18 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         chatList?.start()
         activity?.start()
-        fleet?.start()
         updateToolTip()
+        updateWorkingMark()
     }
 
     func stop() {
         stopMenuTickers()
+        markAnimator?.stop()
+        markAnimator = nil
+        if let reduceMotionObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(reduceMotionObserver)
+        }
+        reduceMotionObserver = nil
         engineStateSubscription?.cancel()
         engineStateSubscription = nil
         notificationStreamSubscription?.cancel()
@@ -432,13 +465,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         notificationStateSubscription = nil
         activityStateSubscription?.cancel()
         activityStateSubscription = nil
-        fleetSubscription?.cancel()
-        fleetSubscription = nil
         chatStateSubscription?.cancel()
         chatStateSubscription = nil
         chatList?.stop()
         activity?.stop()
-        fleet?.stop()
         notifications?.stop()
         subscription?.cancel()
         subscription = nil
@@ -476,11 +506,18 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         statusEntry?.title = Self.stoppingTitle
     }
 
-    static func statusTitle(for connection: AppSessionStatus.Connection) -> String {
+    static func statusTitle(
+        for connection: AppSessionStatus.Connection,
+        localAvailable: Bool = false,
+        ownPorts: Set<Int> = []
+    ) -> String {
         switch connection {
         case .disconnected:
             return disconnectedTitle
         case .connected(let origin):
+            if let parsed = Origin(origin), ServerSwitchChoices.isThisMac(parsed, ownPorts: ownPorts, localAvailable: localAvailable) {
+                return connectedTitlePrefix + thisMacTitle
+            }
             return connectedTitlePrefix + origin
         }
     }
@@ -630,7 +667,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     private func statusChanged(_ connection: AppSessionStatus.Connection) {
-        statusEntry?.title = quitting ? Self.stoppingTitle : Self.statusTitle(for: connection)
+        statusEntry?.title = quitting ? Self.stoppingTitle : Self.statusTitle(for: connection, localAvailable: localEngineAvailable, ownPorts: ownPorts())
         // `@Published` sends before the stored connection is updated. A genuine
         // disconnect or origin switch clears the badge from the emitted fact
         // now, so the previous origin's count cannot survive even one frame. A
@@ -643,6 +680,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         if !keepsBadge { clearBadge() }
         updateToolTip()
+        updateWorkingMark()
         if menuIsOpen {
             // A connection change invalidates every chat row on screen. Close
             // the tracking session so the deferred rebuild cannot leave the
@@ -664,6 +702,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
     private func chatStateChanged() {
         updateToolTip()
+        updateWorkingMark()
         updateBadge()
         if menuIsOpen {
             needsChatRebuild = true
@@ -673,18 +712,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     /// The only source of the status-bar number and the Dock badge is the
-    /// server's validated `attention_count`. With a fleet it is the sum of the
-    /// known positive counts, so the one number covers every saved host; a zero
-    /// sum or no known count paints no number on either surface.
+    /// connected server's validated `attention_count`; a zero or unknown count
+    /// paints no number on either surface.
     private func updateBadge() {
-        if let fleet {
-            guard status.isConnected, let origin = status.currentOrigin?.canonicalKey else {
-                clearBadge()
-                return
-            }
-            setBadge(fleet.knownAttentionTotal, origin: origin)
-            return
-        }
         guard status.isConnected,
               let origin = status.currentOrigin?.canonicalKey,
               let chatList,
@@ -723,10 +753,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     private func updateToolTip() {
-        if let fleet {
-            updateFleetToolTip(fleet)
-            return
-        }
         guard status.isConnected, let chatList else {
             statusItem?.toolTip = Self.toolTip
             return
@@ -739,11 +765,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         if let count = snapshot.attentionCount, count > 0 {
             parts.append(Self.attentionTitle(count))
         }
-        let workingCount = TrayChatList.sections(
-            snapshot: snapshot,
-            activity: activity?.state,
-            now: now()
-        ).flatMap(\.rows).filter(\.working).count
+        let workingCount = workingCount(snapshot, activity: activity?.state)
         if workingCount > 0 {
             parts.append(workingCount == 1 ? "1 working" : "\(workingCount) working")
         }
@@ -752,34 +774,25 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             : "\(Self.toolTip) — \(parts.joined(separator: ", "))"
     }
 
-    /// One sentence part per loaded host. The label is only shown when there is
-    /// more than one host, so a single-host tooltip is byte-for-byte the one
-    /// the legacy single feed produced.
-    private func updateFleetToolTip(_ fleet: HostFleetProviding) {
-        guard status.isConnected else {
-            statusItem?.toolTip = Self.toolTip
-            return
-        }
-        let showsLabels = fleet.feeds.count > 1
-        var parts: [String] = []
-        for feed in fleet.feeds {
-            guard case .loaded(let snapshot) = feed.list else { continue }
-            let prefix = showsLabels ? "\(feed.label): " : ""
-            if let count = snapshot.attentionCount, count > 0 {
-                parts.append(prefix + Self.attentionTitle(count))
-            }
-            let workingCount = TrayChatList.sections(
-                snapshot: snapshot,
-                activity: feed.activity,
-                now: now()
-            ).flatMap(\.rows).filter(\.working).count
-            if workingCount > 0 {
-                parts.append(prefix + (workingCount == 1 ? "1 working" : "\(workingCount) working"))
-            }
-        }
-        statusItem?.toolTip = parts.isEmpty
-            ? Self.toolTip
-            : "\(Self.toolTip) — \(parts.joined(separator: ", "))"
+    /// The chats the tray lists as working: the tooltip's "N working" and the
+    /// animated mark read this one predicate.
+    private func workingCount(_ snapshot: ChatListSnapshot, activity: ChatActivityState?) -> Int {
+        TrayChatList.sections(snapshot: snapshot, activity: activity, now: now())
+            .flatMap(\.rows)
+            .filter(\.working)
+            .count
+    }
+
+    /// True while the connected server's tray list has a working chat.
+    var anyChatWorking: Bool {
+        guard status.isConnected else { return false }
+        guard let chatList, case .loaded(let snapshot) = displayState(chatList.state) else { return false }
+        return workingCount(snapshot, activity: activity?.state) > 0
+    }
+
+    /// Plays the mark's C → ring loop while something works (see `TrayMarkAnimator`).
+    private func updateWorkingMark() {
+        markAnimator?.setWorking(anyChatWorking)
     }
 
     private func rebuildMenu() {
@@ -790,7 +803,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         animatedRows.removeAll()
 
         let entry = NSMenuItem(
-            title: quitting ? Self.stoppingTitle : Self.statusTitle(for: status.connection),
+            title: quitting ? Self.stoppingTitle : Self.statusTitle(for: status.connection, localAvailable: localEngineAvailable, ownPorts: ownPorts()),
             action: nil,
             keyEquivalent: ""
         )
@@ -801,21 +814,17 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Servers sit directly under the status line: a switch is one click
-        // away, and the chat sections below still belong to the connected host.
+        // away, and the chats below belong to the connected server only.
         if appendServerSection(to: menu) {
             menu.addItem(.separator())
         }
 
         var addedChatSection = false
-        if let fleet {
-            addedChatSection = appendFleetChatSections(to: menu, fleet: fleet)
-        } else if status.isConnected, let chatList {
+        if status.isConnected, let chatList {
             addedChatSection = appendChatSection(
                 to: menu,
                 state: displayState(chatList.state),
-                originKey: nil,
-                activityState: activity?.state,
-                isActive: true
+                activityState: activity?.state
             )
         }
         if addedChatSection {
@@ -851,11 +860,13 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
         // The rebuilt rows and the status item read the same settled snapshot.
         updateToolTip()
+        updateWorkingMark()
         updateBadge()
     }
 
     private var hasSettingsControls: Bool {
         notifications != nil || loginItem != nil || dockIcon != nil || changeHost != nil || updates != nil
+            || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
     /// The secondary controls live in one submenu instead of competing with
@@ -895,6 +906,25 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
         }
+        if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
+            let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
+            let choices = NSMenu(title: workspaceItem.title)
+            choices.autoenablesItems = false
+            let follow = NSMenuItem(title: "Follow Ciaobot", action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
+            follow.target = self
+            follow.state = widgetFeed.selectedWorkspace == nil ? .on : .off
+            choices.addItem(follow)
+            for name in widgetFeed.workspaceChoices {
+                let title = MenuTextSanitizer.sanitize(name, limit: 48, fallback: "Workspace")
+                let choice = NSMenuItem(title: title, action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
+                choice.target = self
+                choice.representedObject = name
+                choice.state = widgetFeed.selectedWorkspace == name ? .on : .off
+                choices.addItem(choice)
+            }
+            workspaceItem.submenu = choices
+            otherItems.append(workspaceItem)
+        }
         if changeHost != nil {
             otherItems.append(changeHostItem())
         }
@@ -930,15 +960,11 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
     }
 
-    /// Renders one host's chat content. `originKey` and `isActive` are nil/true
-    /// on the legacy single-feed path; with a fleet, only the active host's rows
-    /// may open a chat in this slice.
+    /// Renders the connected server's chat content.
     private func appendChatSection(
         to menu: NSMenu,
         state: ChatListState,
-        originKey: String?,
-        activityState: ChatActivityState?,
-        isActive: Bool
+        activityState: ChatActivityState?
     ) -> Bool {
         switch state {
         case .disconnected:
@@ -1006,7 +1032,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                     menu.addItem(sectionHeader(group.workspace))
                 }
                 for row in group.rows {
-                    menu.addItem(chatItem(row, originKey: originKey, isActive: isActive))
+                    menu.addItem(chatItem(row))
                 }
             }
             if let note = activityState?.note(for: snapshot.origin) {
@@ -1015,46 +1041,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             }
             return true
         }
-    }
-
-    /// Flat per-host sections. A host header is added only when there is more
-    /// than one host, mirroring the workspace-header rule: the header is the
-    /// fact that separates two otherwise identical lists. A remote host with no
-    /// saved sign-in still gets its header and its existing disabled "Sign in"
-    /// row, and was never contacted to produce it.
-    private func appendFleetChatSections(to menu: NSMenu, fleet: HostFleetProviding) -> Bool {
-        guard status.isConnected else { return false }
-        let feeds = fleet.feeds
-        guard !feeds.isEmpty else { return false }
-        let showsHostHeaders = feeds.count > 1
-        let activeKey = status.currentOrigin?.canonicalKey
-        var added = false
-        for feed in feeds {
-            if showsHostHeaders {
-                menu.addItem(disabledItem(MenuTextSanitizer.sanitize(
-                    feed.label,
-                    limit: HostRecord.labelLimit,
-                    fallback: HostRecord.defaultLabel(for: feed.originKey)
-                )))
-            }
-            let state: ChatListState
-            if case .disconnected = feed.list {
-                // A feed that has not started yet is loading, not absent.
-                state = .loading
-            } else {
-                state = feed.list
-            }
-            if appendChatSection(
-                to: menu,
-                state: state,
-                originKey: feed.originKey,
-                activityState: feed.activity,
-                isActive: feed.originKey == activeKey
-            ) {
-                added = true
-            }
-        }
-        return added
     }
 
     private func disabledItem(_ title: String) -> NSMenuItem {
@@ -1087,7 +1073,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             hosts: hosts.hosts,
             connected: status.isConnected ? status.currentOrigin : nil,
             localMode: localEngineMode,
-            localAvailable: localEngineAvailable
+            localAvailable: localEngineAvailable,
+            ownPorts: ownPorts()
         )
         guard ServerSwitchChoices.showsSection(rows) else { return false }
         menu.addItem(sectionHeader(Self.serversTitle))
@@ -1135,7 +1122,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         serverSwitch(request)
     }
 
-    private func chatItem(_ row: TrayChatRow, originKey: String?, isActive: Bool) -> NSMenuItem {
+    private func chatItem(_ row: TrayChatRow) -> NSMenuItem {
         let item = NSMenuItem(
             title: Self.chatRowTitle(row),
             action: #selector(openChat(_:)),
@@ -1143,19 +1130,13 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         )
         item.target = self
         item.representedObject = row.chat.chatID
-        // Only the active host's rows can open a chat in this slice. Another
-        // host's row is visible but disabled, and says why.
-        item.isEnabled = isActive && openChatHandler != nil && ChatLink.isValidChatID(row.chat.chatID)
+        item.isEnabled = openChatHandler != nil && ChatLink.isValidChatID(row.chat.chatID)
         item.image = workingOrTierImage(row)
-        chatRowItems.append((item: item, chat: row.chat, originKey: originKey))
+        chatRowItems.append((item: item, chat: row.chat))
         if row.tier == .working {
             // Only the pixel grid animates; a needs-you or unread row that is
             // also running keeps its own static glyph.
             animatedRows.append(item)
-        }
-        if !isActive {
-            item.toolTip = "Switch to this host to open"
-            return item
         }
         let title = MenuTextSanitizer.sanitize(row.chat.title, limit: 120, fallback: "Untitled chat")
         let workspace = MenuTextSanitizer.sanitize(row.chat.workspace, limit: 48, fallback: "")
@@ -1281,6 +1262,11 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                 : reason
         }
         return item
+    }
+
+    @objc private func selectWidgetWorkspace(_ item: NSMenuItem) {
+        widgetFeed?.selectWorkspace(item.representedObject as? String)
+        rebuildMenu()
     }
 
     private func dockIconItem(_ dockIcon: DockIconControlling) -> NSMenuItem {
@@ -1422,7 +1408,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         rebuildMenu()
         chatList?.refreshIfNeeded()
         activity?.refreshIfNeeded()
-        fleet?.refreshIfNeeded()
         notifications?.refreshIfNeeded()
         startMenuTickers()
     }
@@ -1440,7 +1425,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// refresh ticker, so a closed or offline menu never polls.
     private func startMenuTickers() {
         menuOpenedAt = now()
-        if status.isConnected, chatList != nil || fleet != nil {
+        if status.isConnected, chatList != nil {
             menuRefreshTicker.start(interval: Self.menuRefreshInterval) { [weak self] in
                 self?.menuRefreshTick()
             }
@@ -1481,7 +1466,6 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         guard menuIsOpen else { return }
         refreshChatLabels()
         chatList?.refreshIfNeeded()
-        fleet?.refreshIfNeeded()
     }
 
     private func refreshChatLabels() {

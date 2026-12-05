@@ -6,7 +6,7 @@ This document is for agents and operators working inside an installed Ciaobot wo
 
 - `CIAO_CUSTOMIZATION.md`: this guide.
 - `.env`: server config (auth, host/port) and runtime paths.
-- `.runtime/workspaces.json`: logical workspaces, managed from Settings → Overview → All workspaces.
+- `.runtime/workspaces.json`: logical workspaces, managed from Settings → Workspaces.
 - `.claude/agents/`: project agents available to Claude-backed chats.
 - `.claude/commands/`: slash commands available to Claude-backed chats.
 - `.claude/skills/`: skills available to Claude-backed chats.
@@ -23,7 +23,7 @@ Ciaobot has two workspace concepts:
 - `CIAO_WORKSPACE`: the filesystem root for this local Ciaobot instance. It contains `.env`, `.runtime/`, `.claude/`, and usually `memory-vault/`.
 - Logical workspaces: named chat spaces such as `default`, `personal`, `work`, or `client-a`. These appear in the PWA sidebar and route projects, chats, vault roots, model defaults, and integration profiles.
 
-Logical workspaces are managed from Settings → Overview → All workspaces and stored in `.runtime/workspaces.json`, the only source of the workspace list. `.env` does not configure them: the retired `CIAO_WORKSPACES` variable is ignored (a server start imports it into the registry once, then warns until it is removed from `.env`).
+Logical workspaces are managed from Settings → Workspaces and stored in `.runtime/workspaces.json`, the only source of the workspace list. `.env` does not configure them: the retired `CIAO_WORKSPACES` variable is ignored (a server start imports it into the registry once, then warns until it is removed from `.env`).
 
 Example `.runtime/workspaces.json`:
 
@@ -81,7 +81,7 @@ Agents may check whether a key is set, but must not print the value.
 
 Workspaces can limit tool access with `disallowed_tools`. It is added on top of Ciaobot's Claude trim defaults, so it never re-enables a trimmed tool.
 
-Settings → Overview → Claude context trimming toggles the built-in Claude Code tools, bundled skills and features Ciaobot hides; it is stored as `claude_trim`.
+Settings → Providers → Claude context trimming toggles the built-in Claude Code tools, bundled skills and features Ciaobot hides; it is stored as `claude_trim`.
 
 Use this when a workspace should not see certain MCPs, connectors, or high-risk tools. Examples:
 
@@ -120,7 +120,7 @@ Common paths:
 - `memory-vault/projects/completed/`: completed projects.
 - `Logs/Chats/`: this workspace's archived chat transcripts, written by Ciaobot (derived; not part of the vault or of backups).
 
-Use `ciao vault-index` after larger vault edits. Use `ciao vault search` to search existing memory before adding duplicate facts.
+Use `ciao vault-index` after larger vault edits. Use `vault_search` to search existing memory before adding duplicate facts.
 
 ## Schedules and Automations
 
@@ -139,7 +139,7 @@ Important fields:
 
 Safe workspace-level changes:
 
-- Add, reorder and archive workspaces in Settings → Overview → All workspaces.
+- Add, reorder and archive workspaces in Settings → Workspaces.
 - Add project docs, vault references, and memory pages.
 - Add or update canonical `skills/`, `subagents/`, and `commands/` assets, then run `ciao sync-skills`.
 

@@ -382,6 +382,8 @@ enum TakeoverCopy {
             return "The existing Ciaobot was installed in a way the app cannot take over. It stays in place."
         case "no_workspace":
             return "The existing Ciaobot's data could not be found by this app. It stays in place."
+        case "unfinished_migration":
+            return "The existing Ciaobot has a 1.10 update that is not finished. Open Ciaobot 1.10 and finish its update task, then use Ciaobot on This Mac to try again. Nothing was changed."
         case "already_settled":
             return alreadyCompleted
         case "plist_changed":
@@ -397,6 +399,15 @@ enum TakeoverCopy {
         }
     }
 
+    static let doneTitle = "Ciaobot now runs inside this app"
+
+    /// The completed move names the old install the engine left untouched
+    /// (in practice the checkout its LaunchAgent still points at).
+    static func doneNotice(left: [String]) -> String {
+        if left.count == 1 { return "Your old install at \(left[0]) was left untouched." }
+        return "Your old install was left untouched: " + left.joined(separator: ", ")
+    }
+
     /// The notice for an outcome, or nil when the screen says nothing.
     static func notice(for outcome: EngineTakeover.Outcome) -> String? {
         switch outcome {
@@ -404,7 +415,7 @@ enum TakeoverCopy {
             return nil
         case .done(let left):
             guard !left.isEmpty else { return nil }
-            return "Ciaobot moved into the app. These 1.x items were left in place: " + left.joined(separator: ", ")
+            return doneNotice(left: left)
         case .refused(let code, let origin):
             let text: String
             if code == "rollback_failed" {
@@ -474,6 +485,9 @@ final class EngineTakeover: ObservableObject {
     private let confirmMove: @MainActor (Int) -> Bool
     private let windowVisible: @MainActor () -> Bool
     private let probe: (Origin) async -> Bool
+    /// The saved hosts. A completed takeover drops the ones that point at the
+    /// engine it moved, which the bundled engine now serves as This Mac.
+    private let hosts: HostListStoring?
     private let readyTimeout: TimeInterval
     private let pollInterval: TimeInterval
     private var inFlight: Task<Outcome, Never>?
@@ -492,8 +506,10 @@ final class EngineTakeover: ObservableObject {
         windowVisible: @escaping @MainActor () -> Bool,
         readyTimeout: TimeInterval = EngineTakeover.readyTimeout,
         pollInterval: TimeInterval = EngineTakeover.pollInterval,
-        probe: @escaping (Origin) async -> Bool = EngineTakeover.probeOrigin
+        probe: @escaping (Origin) async -> Bool = EngineTakeover.probeOrigin,
+        hosts: HostListStoring? = nil
     ) {
+        self.hosts = hosts
         self.runner = runner
         self.supervisor = supervisor
         self.trashing = trash
@@ -647,6 +663,9 @@ final class EngineTakeover: ObservableObject {
         if await call(["finish", "--json", "--id", id, "--done"])?.ok != true {
             NSLog("Ciaobot takeover: the finish record was not written; the next launch closes the takeover.")
         }
+        // The old engine's origin is This Mac now. A host saved for it would list
+        // every chat twice, so it is not offered again.
+        hosts?.removeLoopbackHosts(ports: [plan.port])
         return .done(left: left)
     }
 

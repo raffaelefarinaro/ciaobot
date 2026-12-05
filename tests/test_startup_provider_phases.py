@@ -19,11 +19,11 @@ from ciao.setup_status import claude_status_probe
 
 # The phase has no install button, so it points at Settings; the card keeps its button wording.
 _PHASE_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
     "Open Settings → Providers to install it."
 )
 _CARD_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
     "Install it with the button below, or run: "
     f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
 )
@@ -180,3 +180,55 @@ def test_an_absent_cli_never_starts_the_adapter_install(monkeypatch, claude_prob
 
     assert installs == []
     assert _phase(tracker).status == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("binary", "version", "expected_status", "expected_message"),
+    [
+        ("/fake/opencode", "2.3.2", "done", "installed; credential state unknown"),
+        (None, "", "skipped", "opencode is not installed on this machine."),
+        ("/fake/opencode", "1.0.0", "failed", None),
+    ],
+)
+def test_opencode_startup_checks_version_without_opening_auth_or_inventory(
+    monkeypatch, binary, version, expected_status, expected_message
+) -> None:
+    from ciao import opencode_cli
+    from ciao.main import check_provider_startup
+
+    monkeypatch.setattr(opencode_cli, "resolve_opencode_binary", lambda: binary)
+    monkeypatch.setattr(opencode_cli, "opencode_version_line", lambda *a, **k: version)
+    monkeypatch.setattr("ciao.provider_versions.release_check", lambda *a, **k: {})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("startup must not open OpenCode auth or inventory")
+
+    monkeypatch.setattr(opencode_cli, "_credential_count", forbidden)
+    monkeypatch.setattr(opencode_cli, "_opencode_inventory", forbidden)
+    descriptor = next(d for d in provider_registry.descriptors() if d.id == "opencode")
+    tracker = StartupTracker()
+    tracker.start("connect_opencode")
+    asyncio.run(check_provider_startup(tracker, "connect_opencode", descriptor))
+
+    phase = tracker.phase("connect_opencode")
+    assert phase.status == expected_status
+    assert phase.message == (expected_message or opencode_cli.OPENCODE_V2_REQUIRED)
+
+
+def test_opencode_settings_probe_still_reads_auth_and_inventory(monkeypatch) -> None:
+    from ciao import opencode_cli
+
+    monkeypatch.setattr(opencode_cli, "resolve_opencode_binary", lambda: "/fake/opencode")
+    monkeypatch.setattr(opencode_cli, "opencode_version_line", lambda *a, **k: "2.3.2")
+    monkeypatch.setattr("ciao.provider_versions.release_check", lambda *a, **k: {})
+    monkeypatch.setattr(opencode_cli, "_credential_count", lambda *a, **k: 2)
+    monkeypatch.setattr(
+        opencode_cli, "_opencode_inventory",
+        lambda *a, **k: opencode_cli._Inventory(["example"], ["built-in"]),
+    )
+    descriptor = next(d for d in provider_registry.descriptors() if d.id == "opencode")
+    status = descriptor.status_probe({})
+    assert status["auth"] == "oauth"
+    assert status["detail"] == "2 provider credential(s)"
+    assert status["skills"] == ["example"]
+    assert status["bundled_skills"] == ["built-in"]

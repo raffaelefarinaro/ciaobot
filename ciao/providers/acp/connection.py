@@ -18,24 +18,34 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
 import sys
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import acp
+from acp._transport import NdjsonTransport
 from acp.connection import StreamDirection, StreamEvent
 from acp.exceptions import RequestError
 from acp.router import MessageRouter, Route
 from acp.schema import ClientCapabilities
+from acp.task.sender import MessageSender
 
 from ciao import __version__
-from ciao.adapter_install import ADAPTERS, AdapterNotReady, launch_argv
+from ciao.adapter_install import (
+    ADAPTERS,
+    LAUNCH_WAIT_S,
+    AdapterInstalling,
+    AdapterNotReady,
+    launch_argv,
+)
 from ciao.os_support.child_env import child_env
 from ciao.os_support.processes import descendant_processes, process_table, signal_processes
 from ciao.providers.acp.spec import AgentSpec
@@ -54,6 +64,13 @@ _WATCH_FAST_INTERVAL = 0.25
 _WATCH_SLOW_INTERVAL = 3.0
 _KILL_SETTLE_TIMEOUT = 3.0
 _EXIT_POLL_INTERVAL = 0.05
+# How often a live connection checks that its agent is still running (``wait_exited``).
+_LIFETIME_EXIT_POLL_INTERVAL = 1.0
+# How often a launch re-checks an adapter whose install is running.
+_INSTALL_POLL_S = 1.0
+# When a launch waited the whole cap, the install holding the lock is stuck (npm itself is killed
+# at that cap), so launches within one more cap after it refuse at once instead of waiting again.
+_GAVE_UP: dict[str, float] = {}
 # The ACP layer is POSIX-only for now; Windows gets the closest signal Python defines.
 if sys.platform == "win32":
     _SIGKILL = signal.SIGTERM
@@ -69,8 +86,19 @@ class StderrRing:
         self._max_bytes = max_bytes
         self._lines: deque[str] = deque()
         self._bytes = 0
+        self._secrets: set[str] = set()
+
+    def add_secret(self, secret: str) -> None:
+        if secret:
+            self._secrets.add(secret)
+
+    def sanitize(self, line: str) -> str:
+        for secret in self._secrets:
+            line = line.replace(secret, "[REDACTED]")
+        return line
 
     def feed(self, line: str) -> None:
+        line = self.sanitize(line)
         self._lines.append(line)
         self._bytes += len(line.encode("utf-8", "replace"))
         while self._lines and (len(self._lines) > self._max_lines or self._bytes > self._max_bytes):
@@ -93,6 +121,34 @@ class AgentStartError(RuntimeError):
 
 class AgentVersionError(AgentStartError):
     """The agent reports a version below its floor. The message is the gate's fixed refusal text."""
+
+
+async def _adapter_argv(name: str) -> list[str]:
+    """The launch argv of a pinned adapter, waiting up to ``LAUNCH_WAIT_S`` for an install in flight.
+
+    On a first launch, or after an adapter upgrade, the startup install may still be running when a
+    chat or a startup job opens its agent. The launch waits for it instead of failing; an install
+    that fails, or one still running at the cap, raises the adapter's own sentence.
+    """
+    deadline = time.monotonic() + LAUNCH_WAIT_S
+    while True:
+        try:
+            argv = await asyncio.to_thread(launch_argv, name)
+        except AdapterInstalling as exc:
+            now = time.monotonic()
+            gave_up = _GAVE_UP.get(name)
+            if gave_up is not None and now - gave_up < LAUNCH_WAIT_S:
+                raise AgentStartError(str(exc)) from exc
+            if now >= deadline:
+                _GAVE_UP[name] = now
+                raise AgentStartError(str(exc)) from exc
+        except AdapterNotReady as exc:
+            _GAVE_UP.pop(name, None)
+            raise AgentStartError(str(exc)) from exc
+        else:
+            _GAVE_UP.pop(name, None)
+            return argv
+        await asyncio.sleep(_INSTALL_POLL_S)
 
 
 class _TreeWatch:
@@ -202,6 +258,44 @@ class _ExtensionClient(Protocol):
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None: ...
 
 
+PromptWrite = Callable[[Callable[[], None]], None]
+
+
+class _StdioSender:
+    """Serialize SDK frames and let a managed prompt gate the actual write.
+
+    ACP 1.0's MessageSender enqueues bytes and awaits a separate writer task.
+    A hook at ClientSideConnection.prompt (or Transport.send) would run too
+    early with that sender. Keep SDK NDJSON receiving and RPC handling, and
+    serialize writes here so the guard and StreamWriter.write share one step.
+    """
+
+    def __init__(self, writer: asyncio.StreamWriter) -> None:
+        self._writer = writer
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._prompt_write: ContextVar[tuple[str, PromptWrite] | None] = ContextVar("acp_prompt_write", default=None)
+
+    async def send(self, payload: dict[str, Any]) -> None:
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        async with self._lock:
+            if self._closed or self._writer.is_closing():
+                raise ConnectionError("ACP stdio is closed")
+            if payload.get("method") == "session/prompt":
+                guard = self._prompt_write.get()
+                if guard is None:
+                    raise RuntimeError("A managed ACP prompt requires a write guard")
+                if payload["params"]["sessionId"] != guard[0]:
+                    raise RuntimeError("ACP prompt guard does not match the outbound session")
+                guard[1](lambda: self._writer.write(data))
+            else:
+                self._writer.write(data)
+            await self._writer.drain()
+
+    async def close(self) -> None:
+        self._closed = True  # AcpConnection owns process and pipe teardown.
+
+
 def connect_client(
     client: _ExtensionClient,
     stdin: asyncio.StreamWriter,
@@ -209,6 +303,7 @@ def connect_client(
     *,
     observers: list[Any],
     extension_notifications: tuple[str, ...],
+    guarded_prompts: bool = False,
 ) -> acp.ClientSideConnection:
     """``acp.connect_to_agent`` over stdio, plus the spec's unprefixed extension notifications.
 
@@ -219,7 +314,12 @@ def connect_client(
     router that hands its payload to ``client.ext_notification`` under the name as sent. Any other
     unknown notification is dropped by ``_drop_unknown_notifications``. Requests are unchanged.
     """
-    conn = acp.connect_to_agent(client, stdin, stdout, observers=observers)  # type: ignore[arg-type]
+    if guarded_prompts:
+        # NdjsonTransport only requires send/close from its concretely typed sender.
+        transport = NdjsonTransport(stdout, cast(MessageSender, _StdioSender(stdin)))
+        conn = acp.connect_to_agent(client, transport, observers=observers)  # type: ignore[arg-type]
+    else:
+        conn = acp.connect_to_agent(client, stdin, stdout, observers=observers)  # type: ignore[arg-type]
     # The SDK builds the router inside ClientSideConnection and keeps no public handle on it.
     core = cast(Any, conn._conn)
     router = cast(MessageRouter, core._handler)
@@ -298,14 +398,12 @@ class AcpConnection:
         cwd: Path,
         env: Mapping[str, str],
         client: acp.Client,
+        guarded_prompts: bool = False,
     ) -> AcpConnection:
         if spec.binary in ADAPTERS:
             # A pinned adapter runs from the private prefix, under the machine's own node. It
             # never starts while its CLI or node is missing, or the adapter is not the pin.
-            try:
-                argv = await asyncio.to_thread(launch_argv, spec.binary)
-            except AdapterNotReady as exc:
-                raise AgentStartError(str(exc)) from exc
+            argv = await _adapter_argv(spec.binary)
         else:
             binary = resolve_tool(spec.binary)
             if binary is None:
@@ -343,6 +441,7 @@ class AcpConnection:
                 process.stdout,
                 observers=[flushed.observe],
                 extension_notifications=spec.extension_notifications,
+                guarded_prompts=guarded_prompts,
             )
         except BaseException:
             await asyncio.shield(asyncio.ensure_future(_stop(process, watch, stderr_task)))
@@ -461,6 +560,19 @@ class AcpConnection:
     def conn(self) -> acp.ClientSideConnection:
         return self._conn
 
+    @contextlib.contextmanager
+    def guard_prompt_write(self, session_id: str, write: PromptWrite) -> Iterator[None]:
+        """Bind one prompt to its guarded stdio write, or fail before calling the SDK."""
+        transport = cast(Any, self._conn._conn)._transport
+        sender = transport._sender if isinstance(transport, NdjsonTransport) else None
+        if not isinstance(sender, _StdioSender):
+            raise RuntimeError("Managed prompt requires the guarded ACP sender")
+        token = sender._prompt_write.set((session_id, write))
+        try:
+            yield
+        finally:
+            sender._prompt_write.reset(token)
+
     def wait_until_responses_flushed(self, count: int) -> asyncio.Future[None]:
         """Resolves once ``count`` outgoing JSON-RPC responses have been written and drained.
 
@@ -469,8 +581,16 @@ class AcpConnection:
         """
         return self._flushed.arm(count)
 
+    async def wait_exited(self) -> int:
+        """The agent's exit code, once its process has exited. Polled once a second: it runs for the connection's life."""
+        return await _wait_child_exit(self._process, _LIFETIME_EXIT_POLL_INTERVAL)
+
     def stderr_tail(self, lines: int = 20) -> str:
         return self._stderr.tail(lines)
+
+    def register_secret(self, secret: str) -> None:
+        """Redact the exact attachment bearer from subsequent adapter diagnostics."""
+        self._stderr.add_secret(secret)
 
     async def close(self) -> None:
         """Stop the agent and its whole tree; survives cancellation of the caller.
@@ -501,7 +621,7 @@ class AcpConnection:
             task.exception()
 
 
-async def _wait_child_exit(process: asyncio.subprocess.Process) -> int:
+async def _wait_child_exit(process: asyncio.subprocess.Process, interval: float = _EXIT_POLL_INTERVAL) -> int:
     """Return this process's exit code once the process itself has exited.
 
     Python 3.12 wakes ``Process.wait`` only from ``_call_connection_lost``,
@@ -515,7 +635,7 @@ async def _wait_child_exit(process: asyncio.subprocess.Process) -> int:
         code = process.returncode
         if code is not None:
             return code
-        await asyncio.sleep(_EXIT_POLL_INTERVAL)
+        await asyncio.sleep(interval)
 
 
 async def _drain_stderr(stream: asyncio.StreamReader, ring: StderrRing, agent_id: str) -> None:
@@ -530,7 +650,7 @@ async def _drain_stderr(stream: asyncio.StreamReader, ring: StderrRing, agent_id
             return
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
         ring.feed(line)
-        log.debug("%s", redact_text(line))
+        log.debug("%s", redact_text(ring.sanitize(line)))
 
 
 def _signal_leader(process: asyncio.subprocess.Process, sig: int) -> None:

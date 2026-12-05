@@ -49,46 +49,29 @@ class ProviderService:
         provider: str = "",
         *,
         agent_root: Path | None = None,
-        workspace: str = "",
     ) -> None:
         self._config = config
         self._agent_root = agent_root
-        # The logical workspace this service's provider runs in. Used to resolve
-        # the owning vault so an automatic prune's receipt lands in the journal
-        # the receipts API and startup recovery actually scan, rather than the
-        # guide-local fallback under the agent root.
-        self._workspace = workspace
         self._provider: ProviderImpl | None = None
         self._continuation_hook: Callable[[list[Any]], str | None] | None = None
+        self._shells_hook: Callable[[], None] | None = None
+        self._idle_checkpoint_hook: Callable[[], None] | None = None
         self._active_handle: ActiveHandle | None = None
         if provider:
             self._ensure_provider(provider)
 
-    def _prune_vault_root(self) -> Path | None:
-        """The owning workspace's vault, or None when it cannot be resolved.
-
-        Best-effort: a broken registry entry leaves the receipt on the
-        guide-local fallback journal, which discovery still reconciles.
-        """
-        workspace = self._workspace
-        if not workspace:
-            return None
-        try:
-            return Path(self._config.workspace_vault_root(workspace))
-        except (AttributeError, ValueError, OSError):
-            return None
-
     def _ensure_provider(self, provider: str) -> ProviderImpl:
         """Create the provider instance on first use based on provider name."""
+        provider_registry.require_enabled(self._config, provider)
         if self._provider is None:
             factory = provider_registry.require(provider).factory()
             # The agent root is data threaded from the caller, not re-derived
-            # here. A caller that supplies none still lands on ``workspace_root``,
-            # which matches ``CiaoConfig.agent_root`` today, so this is a no-op
-            # seam until the re-rooting release flips ``agent_root``.
+            # here. A caller that supplies none lands on ``workspace_root``.
             root = self._agent_root if self._agent_root is not None else self._config.workspace_root
             self._provider = factory(root, config=self._config)
             self._provider.continuation_hook = self._continuation_hook
+            self._provider.shells_hook = self._shells_hook
+            self._provider.idle_checkpoint_hook = self._idle_checkpoint_hook
         return self._provider
 
     def ensure_provider(self, provider: str) -> ProviderImpl:
@@ -128,11 +111,7 @@ class ProviderService:
                 if self._agent_root is not None
                 else Path(getattr(self._config, "workspace_root", "."))
             )
-            result = prune_expired_entries(
-                guide_path(guide_root),
-                vault_root=self._prune_vault_root(),
-                workspace=self._workspace,
-            )
+            result = prune_expired_entries(guide_path(guide_root))
             memory_changed = bool(
                 result.get("removed", {}).get("memory", 0)
                 or result.get("removed", {}).get("profile", 0)
@@ -142,7 +121,10 @@ class ProviderService:
                 # Native guide content is loaded when the provider process or
                 # session starts. Reconnect before resuming so the current
                 # turn cannot keep a just-expired fact in its native snapshot.
-                if self._provider is not None and self.background_work_outstanding:
+                if self._provider is not None and (
+                    self.background_work_outstanding
+                    or (request.managed_mcp is not None and self.native_followups_unsettled)
+                ):
                     # Reconnecting would kill background shells/subagents the
                     # provider process still owns (#1391). The pruned guide
                     # loads at the next reconnect, which an idle reconnect or
@@ -168,6 +150,30 @@ class ProviderService:
         self._continuation_hook = hook
         if self._provider is not None:
             self._provider.continuation_hook = hook
+
+    def set_shells_hook(self, hook: Callable[[], None]) -> None:
+        """Ask to be told when the live provider's running background-shell count changes."""
+        self._shells_hook = hook
+        if self._provider is not None:
+            self._provider.shells_hook = hook
+
+    def set_idle_checkpoint_hook(self, hook: Callable[[], None]) -> None:
+        self._idle_checkpoint_hook = hook
+        if self._provider is not None:
+            self._provider.idle_checkpoint_hook = hook
+
+    @property
+    def native_followups_unsettled(self) -> bool:
+        return self._provider is not None and self._provider.native_followups_unsettled
+
+    @property
+    def running_shells(self) -> int:
+        """Background shells the live provider runs now; 0 with no provider."""
+        return self._provider.running_shells if self._provider is not None else 0
+
+    @property
+    def running_agents(self) -> int:
+        return self._provider.running_agents if self._provider is not None else 0
 
     @property
     def continues_after_shell(self) -> bool:

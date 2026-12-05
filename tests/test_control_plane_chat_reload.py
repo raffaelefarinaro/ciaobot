@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.agent_surface import AgentDispatcher
+from ciao.mcp_server import CiaoMcpService
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
-from ciao.schedules import ScheduleEntry
 
 
 class _FakeProvider:
@@ -63,76 +63,6 @@ def _principal(chat_id: str, project_id: str) -> AgentPrincipal:
     )
 
 
-async def test_managed_care_acquisition_requires_the_active_scheduler_dispatch(tmp_path: Path) -> None:
-    from ciao import curation_run
-    from ciao.agent_surface import AgentDispatcher
-    from ciao.mcp_server import CiaoMcpService
-
-    pcm, plane, project = _setup(tmp_path)
-    chat = pcm.create_chat(project.project_id, title="care")
-    principal = _principal(chat.chat_id, project.project_id)
-    vault = Path(plane.config.workspace_vault_root("work"))
-    (vault / "Workspace").mkdir(parents=True)
-    with pytest.raises(ControlPlaneError):
-        await plane.managed_care_begin(principal, 600.0, str(vault))
-    result: list[dict] = []
-    service = CiaoMcpService(plane.config)
-    service.bind(plane)
-    token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="work", provider="claude")
-
-    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
-        status, foreign = await AgentDispatcher(service).dispatch(
-            token, "care_begin", {"ttl_s": 600.0, "vault": str(tmp_path / "foreign")}
-        )
-        assert status == 422 and foreign["error"]["code"] == "invalid_workspace"
-        assert curation_run.active_lease(vault) is None
-        status, envelope = await AgentDispatcher(service).dispatch(token, "care_begin", {"ttl_s": 600.0, "vault": str(vault)})
-        assert status == 200
-        result.append(envelope)
-        holder = envelope["data"]["holder"]
-        curation_run.record_plan(vault, holder=holder, plan={
-            "planned": [["proposals", "synthetic-key"]], "blocked": [],
-            "blocked_overflow": 0, "deferred_count": 0,
-        })
-        curation_run.record_done(vault, ["synthetic-key"], holder=holder)
-        status, settled = await AgentDispatcher(service).dispatch(
-            token, "care_end", {"holder": holder, "status": "ok", "reasons": []}
-        )
-        assert status == 200
-        result.append(settled)
-        yield {"type": "result", "text": "done", "is_error": False}
-
-    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
-    entry = ScheduleEntry(
-        schedule_id="system-memory-curation@work", scope="system", workspace="work",
-        last_dispatch_id="synthetic-dispatch", daily_time_utc="08:00", prompt="care",
-        chat_id=0, created_at="2026-01-01T00:00:00Z", frequency="daily",
-        web_chat_id=chat.chat_id, archive_policy="manual",
-    )
-    await pcm._schedule_dispatcher_for().dispatch_schedule(entry, "care", "opus", "auto", "claude")
-    assert len(result) == 2
-    holder = result[0]["data"]["holder"]
-    assert "proof" not in str(result[0])
-    assert curation_run.active_lease(vault) is None
-    assert curation_run.load_state(vault).last_run["run_id"] == holder
-    managed = curation_run.load_state(vault).last_run
-    assert managed["dispatch_id"] == "synthetic-dispatch"
-    assert managed["report"]["items"] == [{
-        "item_key": "synthetic-key", "pass_id": "proposals", "status": "done_unverified",
-        "detail": "the pass reports done, with no effect receipt", "receipt_ids": [],
-    }]
-    assert managed["report"]["weekly"] == {"marker": "not_advanced"}
-    sidecars = list((plane.config.state_path.parent / "secrets" / "share-evidence").rglob("care-leases/*.json"))
-    assert not sidecars
-    receipts = list((plane.config.state_path.parent / "secrets" / "share-evidence").rglob("care-settlements/*.json"))
-    assert len(receipts) == 1 and receipts[0].stat().st_mode & 0o077 == 0
-    stored = json.loads(receipts[0].read_text())
-    assert stored["payload"]["dispatch_id"] == "synthetic-dispatch"
-    assert stored["payload"]["chat_id"] == chat.chat_id
-    assert stored["payload"]["holder"] == holder
-
-
 async def test_own_chat_with_a_foreground_stream_arms_the_reload(tmp_path: Path) -> None:
     pcm, plane, project = _setup(tmp_path)
     chat = pcm.create_chat(project.project_id, title="own")
@@ -156,6 +86,43 @@ async def test_own_chat_with_a_foreground_stream_arms_the_reload(tmp_path: Path)
     assert result["data"]["reload"] == "after_turn"
     assert stream.reload_continue is True
     gate.set()
+
+
+async def test_mcp_reload_keeps_attendance_plan_scope_and_busy_guards(tmp_path: Path) -> None:
+    pcm, plane, project = _setup(tmp_path)
+    chat = pcm.create_chat(project.project_id, title="own")
+    service = CiaoMcpService(plane.config)
+    service.bind(plane)
+    dispatcher = AgentDispatcher(service)
+
+    def grant(*, unattended: bool) -> str:
+        token, _ = service.registry.issue(
+            chat_id=chat.chat_id, project_id=project.project_id,
+            workspace="work", provider="claude", audience="mcp", fresh=True,
+        )
+        assert service.registry.mark_discovered(token)
+        assert service.registry.begin_execution(token, unattended=unattended)
+        return token
+
+    unattended = grant(unattended=True)
+    status, result = await dispatcher.dispatch(unattended, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "execution_unverified"
+    token = grant(unattended=False)
+    chat.mode = "plan"
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "plan_mode_read_only"
+    chat.mode = "auto"
+    status, result = await dispatcher.dispatch(token, "chat_reload", {"chat_id": "missing"}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_not_found"
+    provider = _FakeProvider()
+    provider.background_work_outstanding = True
+    pcm._providers[chat.chat_id] = provider  # type: ignore[assignment]
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_busy"
+    provider.background_work_outstanding = False
+    chat.pending_question = '{"request_id": "q-1"}'
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "chat_busy"
 
 
 async def test_busy_chat_is_refused(tmp_path: Path) -> None:
@@ -201,3 +168,39 @@ async def test_unknown_chat_is_not_found(tmp_path: Path) -> None:
     with pytest.raises(ControlPlaneError) as exc:
         plane.chat_reload(_principal("chat-x", project.project_id), "missing")
     assert exc.value.code == "chat_not_found"
+
+
+async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> None:
+    pcm, plane, project = _setup(tmp_path)
+    chat = pcm.create_chat(project.project_id, title="own")
+    service = CiaoMcpService(plane.config)
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=chat.chat_id, project_id=project.project_id,
+        workspace="work", provider="claude", audience="mcp",
+    )
+    dispatcher = AgentDispatcher(service)
+    assert service.registry.mark_discovered(token)
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 422 and result["error"]["code"] == "execution_unverified"
+    assert service.registry.begin_execution(token, unattended=False)
+
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        entered.set()
+        await gate.wait()
+        return
+        yield
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    stream = pcm.start_stream(chat.chat_id, "initial")
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 200 and result["data"]["reload"] == "after_turn"
+    assert stream.reload_continue
+    service.registry.revoke(token)
+    status, _ = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    assert status == 401
+    gate.set()

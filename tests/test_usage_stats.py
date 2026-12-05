@@ -42,10 +42,10 @@ NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 WINDOW = (datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 10, tzinfo=UTC))
 CONTRACT_KEYS = {
     "workspace", "range_days", "generated_at", "today", "totals", "previous", "daily_messages",
-    "projects", "memory_pipeline", "hours", "models",
+    "projects", "hours", "models",
 }
 TOTAL_KEYS = {
-    "chats_opened", "messages_sent", "chats_archived", "memories_saved",
+    "chats_opened", "messages_sent", "chats_archived",
     "tasks_completed", "projects_worked_on", "automation_runs", "tokens",
 }
 
@@ -120,6 +120,41 @@ def test_cli_ranges_match_engine() -> None:
     assert agent_cli.STATS_RANGES == usage_stats.RANGES
 
 
+@pytest.mark.parametrize(("selection", "current", "previous"), [
+    ("today", 2, 2), ("yesterday", 2, 1),
+])
+def test_calendar_ranges_use_local_days_across_dst(
+    tmp_path: Path, selection: str, current: int, previous: int
+) -> None:
+    zone = ZoneInfo("Europe/Zurich")
+    chat = _chat(tmp_path, sent=(
+        "2026-03-28T22:59:00Z",  # March 28 local
+        "2026-03-28T23:00:00Z",  # March 29 local
+        "2026-03-29T21:59:00Z",  # March 29 local, DST day
+        "2026-03-29T22:00:00Z",  # March 30 local
+        "2026-03-30T10:00:00Z",
+    ))
+    result = compute_usage_stats(
+        _sources(tmp_path, (chat,)), selection,
+        now=datetime(2026, 3, 30, 12, tzinfo=UTC), tz=zone,
+    )
+    assert result["totals"]["messages_sent"] == current
+    assert result["previous"]["messages_sent"] == previous
+    assert sum(result["hours"]) == current
+    assert usage_stats.parse_range(selection) == selection
+
+
+def test_yesterday_includes_both_repeated_dst_hours(tmp_path: Path) -> None:
+    chat = _chat(tmp_path, sent=("2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z",
+                                  "2026-10-25T23:00:00Z"))
+    result = compute_usage_stats(
+        _sources(tmp_path, (chat,)), "yesterday",
+        now=datetime(2026, 10, 26, 12, tzinfo=UTC), tz=ZoneInfo("Europe/Zurich"),
+    )
+    assert result["totals"]["messages_sent"] == 2
+    assert result["hours"][2] == 2
+
+
 # ── bucket_events ────────────────────────────────────────────────────────
 
 
@@ -133,23 +168,18 @@ def test_bucket_events_counts_messages_by_local_day_and_hour() -> None:
     assert bucket.project_messages == {"p1": 1}
 
 
-def test_bucket_events_tokens_models_and_funnel() -> None:
+def test_bucket_events_tokens_and_models() -> None:
     at = datetime(2026, 11, 9, 10, tzinfo=UTC)
     buckets = bucket_events(
         [
             Event("turn", at, model="opus", tokens=120),
             Event("turn", at, model="", tokens=5),
-            Event("proposal_decided", at, accepted=True),
-            Event("proposal_decided", at, accepted=False),
-            Event("proposal_pending", at),
-            Event("note_updated", at),
         ],
         UTC,
     )
     bucket = buckets[date(2026, 11, 9)]
     assert bucket.tokens == 125
     assert bucket.models == {"opus": 1}
-    assert (bucket.proposed, bucket.accepted, bucket.notes_updated) == (3, 1, 1)
 
 
 # ── build_response ───────────────────────────────────────────────────────
@@ -190,12 +220,11 @@ def test_build_response_today_averages_use_the_30_days_before_today() -> None:
 
 def test_build_response_today_averages_every_row() -> None:
     buckets = {TODAY - timedelta(days=offset): _bucket(
-        chats_archived=1, accepted=2, tasks_completed=3, project_messages={"a": 1, "b": 1},
+        chats_archived=1, tasks_completed=3, project_messages={"a": 1, "b": 1},
     ) for offset in range(1, 31)}
     buckets[TODAY - timedelta(days=1)] = _bucket()
     today = _build(buckets)["today"]
     assert today["avg_chats_archived_30d"] == 1.0
-    assert today["avg_memories_saved_30d"] == 1.9
     assert today["avg_tasks_completed_30d"] == 2.9
     # Distinct projects per day, averaged (58/30); the month's distinct count would be 2.
     assert today["avg_projects_worked_on_30d"] == 1.9
@@ -264,30 +293,6 @@ def test_collect_turn_and_archive_events_from_transcripts(
     assert [e.at for e in archived] == [datetime(2026, 11, 5, 10, tzinfo=UTC)]
 
 
-def test_collect_proposal_events_skips_skill_rows_and_counts_pending(tmp_path: Path) -> None:
-    sources = _sources(tmp_path)
-    workspace = sources.vault_root / "Workspace"
-    workspace.mkdir(parents=True)
-    rows = [
-        {"promoted_at": "2026-11-05T09:00:00+00:00", "kind": "memory", "text": "a"},
-        {"dismissed_at": "2026-11-05T09:00:00+00:00", "kind": "profile", "text": "b"},
-        {"promoted_at": "2026-11-05T09:00:00+00:00", "kind": "skill", "text": "c"},
-        {"promoted_at": "2026-10-01T09:00:00+00:00", "kind": "memory", "text": "d"},
-    ]
-    (workspace / "Memory-Proposals.dismissed.jsonl").write_text(
-        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-    )
-    (workspace / "Memory-Proposals.md").write_text(
-        "# Memory Proposals\n\n## 2026-11-06T08:00:00+00:00\n\n- [memory] fact one\n- [profile] likes tea\n"
-        "\n## 2026-10-01T08:00:00+00:00\n\n- [memory] old fact\n",
-        encoding="utf-8",
-    )
-    events = collect_events(sources, *WINDOW)
-    decided = sorted(e.accepted for e in events if e.kind == "proposal_decided")
-    assert decided == [False, True]
-    assert len([e for e in events if e.kind == "proposal_pending"]) == 2
-
-
 def test_collect_task_completion_events(tmp_path: Path) -> None:
     sources = _sources(tmp_path)
     clock = SimpleNamespace(now=datetime(2026, 11, 5, 12, tzinfo=UTC))
@@ -313,21 +318,6 @@ def test_collect_automation_events_filters_job_and_workspace(tmp_path: Path) -> 
                                      encoding="utf-8")
     events = collect_events(sources, *WINDOW)
     assert len([e for e in events if e.kind == "automation_run"]) == 1
-
-
-def test_collect_note_events_counts_applied_changed_note_writes(tmp_path: Path) -> None:
-    sources = _sources(tmp_path)
-    journal = sources.vault_root / "Workspace" / "Memory-Receipts.jsonl"
-    journal.parent.mkdir(parents=True)
-    rows = [
-        {"id": "r1", "ts": "2026-11-05T09:00:00+00:00", "kind": "note_apply", "status": "applied", "changed": True},
-        {"id": "r2", "ts": "2026-11-05T09:00:00+00:00", "kind": "note_apply", "status": "applied", "changed": False},
-        {"id": "r3", "ts": "2026-11-05T09:00:00+00:00", "kind": "note_apply", "status": "prepared"},
-        {"id": "r4", "ts": "2026-11-05T09:00:00+00:00", "kind": "region_apply", "status": "applied"},
-    ]
-    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    events = collect_events(sources, *WINDOW)
-    assert len([e for e in events if e.kind == "note_updated"]) == 1
 
 
 # ── compute_usage_stats: cache ───────────────────────────────────────────
@@ -405,6 +395,95 @@ def test_snapshot_sources_keeps_typed_turns_of_the_workspace(tmp_path: Path) -> 
     assert sources.project_names == {project.project_id: project.name}
 
 
+def test_automation_turns_contribute_to_workspace_usage(tmp_path: Path) -> None:
+    config, pcm = _engine(tmp_path, ("work", "home"))
+    project = pcm.create_project("work project", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="routine")
+    chat.created_at = "2026-11-09T08:00:00Z"
+    chat.schedule_id = "sched-123"
+    for index, origin in enumerate(("schedule", "loop", "webhook", "retry", "background_run")):
+        chat.user_turn_timings[str(index)] = {"sent_at": f"2026-11-09T{9 + index:02}:00:00Z"}
+        chat.user_turn_origin[str(index)] = origin
+        chat.user_turn_unattended[str(index)] = True
+    foreign = pcm.create_project("foreign", workspace="home")
+    pcm.create_chat(foreign.project_id, title="foreign")
+
+    sources = usage_stats.snapshot_sources(config, pcm, "work")
+    result = compute_usage_stats(sources, 7, now=NOW, tz=UTC)
+    assert result["totals"]["chats_opened"] == 1
+    assert result["totals"]["messages_sent"] == 3
+    assert result["today"]["projects_worked_on"] == 1
+    assert result["daily_messages"][-1]["count"] == 3
+    assert sum(result["hours"]) == 3
+    assert result["projects"] == [{"project_id": project.project_id, "name": project.name, "messages": 3}]
+
+
+@pytest.mark.parametrize("origin", ["schedule", "loop", "webhook", "background_run", "retry"])
+async def test_stats_reads_origins_written_by_real_turn_admission(tmp_path: Path, origin: str) -> None:
+    from tests.test_turn_origin import _run_turn
+
+    config, pcm = _engine(tmp_path)
+    project = pcm.create_project("admission", workspace="work")
+    chat = pcm.create_chat(project.project_id, title=origin)
+    await _run_turn(pcm, chat, "input", origin=origin, unattended=origin != "webhook")
+    facts = usage_stats.snapshot_sources(config, pcm, "work").chats[0]
+    assert len(facts.person_sent_at) == (1 if origin in {"schedule", "loop", "webhook"} else 0)
+
+
+async def test_real_automation_dispatches_feed_workspace_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.schedules import ScheduleEntry
+    from ciao.webhook_dispatch import dispatch_receipt
+    from ciao.webhooks import WebhookReceiver, WebhookStore, _RateWindow
+    from tests.test_turn_origin import _result
+
+    monkeypatch.setattr("ciao.web.chat_service._now_iso", lambda: "2026-11-09T12:00:00Z")
+    config, pcm = _engine(tmp_path, ("work", "home"))
+    project = pcm.create_project("automation", workspace="work")
+
+    async def provider(chat_id, prompt, images=None, **kwargs):
+        yield _result(pcm.get_chat(chat_id))
+
+    pcm.stream_chat = provider  # type: ignore[method-assign]
+    entry = ScheduleEntry(
+        schedule_id="sched-stats", daily_time_utc="08:00", prompt="brief",
+        chat_id=0, created_at=datetime.now(UTC).isoformat(), frequency="daily",
+        web_project_id=project.project_id, workspace="work", archive_policy="manual",
+    )
+    scheduled = await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+    scheduled_id = scheduled["chat_id"]
+    assert scheduled["status"] == "ok"
+
+    loop = ScheduleEntry(
+        schedule_id="loop-stats", daily_time_utc="", prompt="continue",
+        chat_id=0, created_at=datetime.now(UTC).isoformat(), frequency="interval",
+        web_chat_id=scheduled_id, owner_chat_id=scheduled_id, workspace="work",
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(), max_runs=3,
+    )
+    loop_result = await pcm.dispatch_schedule(loop, loop.prompt, "opus", "auto", "claude")
+    assert loop_result["chat_id"] == scheduled_id
+
+    store = WebhookStore(tmp_path / "webhooks.json")
+    trigger, _ = store.create(name="event", workspace="work", project_id=project.project_id,
+                              instructions="Handle the event.")
+    store.update(trigger.trigger_id, expected_revision=trigger.revision, enabled=True)
+    trigger = store.get(trigger.trigger_id)
+    receiver = WebhookReceiver(store.path, window=_RateWindow(limit=100, window_seconds=60))
+    receipt = receiver.receive(trigger, idempotency_key="one", body=b'{"text":"event"}').id
+    launched = await dispatch_receipt(receiver, store, pcm, receipt)
+    replayed = await dispatch_receipt(receiver, store, pcm, receipt)
+    assert launched is not None and launched.status == "launched"
+    assert replayed is not None and replayed.status == "launched"
+
+    now = datetime(2026, 11, 9, 13, tzinfo=UTC)
+    work = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "work"), "today", now=now, tz=UTC)
+    home = compute_usage_stats(usage_stats.snapshot_sources(config, pcm, "home"), "today", now=now, tz=UTC)
+    assert work["totals"]["chats_opened"] == 2
+    assert work["totals"]["messages_sent"] == 3
+    assert home["totals"]["chats_opened"] == home["totals"]["messages_sent"] == 0
+
+
 def _client(config: CiaoConfig, pcm: ProjectChatManager):
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -424,6 +503,8 @@ def test_stats_route_validates_workspace_and_range(tmp_path: Path) -> None:
     assert client.get("/api/stats", cookies=cookies).status_code == 400
     assert client.get("/api/stats?workspace=nope", cookies=cookies).status_code == 400
     assert client.get("/api/stats?workspace=work&range=14", cookies=cookies).status_code == 400
+    assert client.get("/api/stats?workspace=work&range=today", cookies=cookies).json()["range_days"] == 1
+    assert client.get("/api/stats?workspace=work&range=yesterday", cookies=cookies).json()["range_days"] == 1
 
 
 def test_stats_route_returns_the_contract(tmp_path: Path) -> None:
@@ -433,7 +514,8 @@ def test_stats_route_returns_the_contract(tmp_path: Path) -> None:
     response = client.get("/api/stats?workspace=work&range=7", cookies=cookies)
     assert response.status_code == 200
     data = response.json()
-    assert set(data) == CONTRACT_KEYS
+    assert set(data) == CONTRACT_KEYS | {"managed_notes"}
+    assert data["managed_notes"] == {"user": None}
     assert data["workspace"] == "work"
     assert data["range_days"] == 7
     assert data["totals"]["messages_sent"] == 1
@@ -482,7 +564,7 @@ def test_cli_resolves_stats_command() -> None:
 
 def test_compute_does_not_cache_days_collected_with_a_read_failure(tmp_path: Path) -> None:
     sources = _sources(tmp_path, (_chat(tmp_path, sent=("2026-11-08T10:00:00Z",)),))
-    queue = sources.vault_root / "Workspace" / "Memory-Proposals.md"
+    queue = sources.job_runs_path
     queue.mkdir(parents=True)  # a directory: read_text raises IsADirectoryError
     compute_usage_stats(sources, 7, now=NOW, tz=UTC)
     assert not [key for key in usage_stats._DAY_CACHE if key[0] == "work"]
@@ -497,8 +579,8 @@ def test_compute_does_not_cache_days_collected_with_a_read_failure(tmp_path: Pat
 def test_corrupt_store_content_is_cached_as_read(tmp_path: Path) -> None:
     # Undecodable bytes are permanent: retrying every request would rescan forever.
     sources = _sources(tmp_path)
-    queue = sources.vault_root / "Workspace" / "Memory-Proposals.md"
-    queue.parent.mkdir(parents=True)
+    queue = sources.job_runs_path
+    queue.parent.mkdir(parents=True, exist_ok=True)
     queue.write_bytes(b"\xff\xfe\xfa not utf-8")
     compute_usage_stats(sources, 7, now=NOW, tz=UTC)
     assert ("work", TODAY - timedelta(days=1)) in usage_stats._DAY_CACHE
@@ -534,8 +616,9 @@ def test_snapshot_sources_excludes_automation_helper_system_and_origin_turns(tmp
     others = []
     scheduled = pcm.create_chat(project.project_id, title="scheduled")
     scheduled.schedule_id = "s1"
-    others.append(scheduled)
-    for kind in ("memory_pass", "update_task", "proposal"):
+    scheduled.user_turn_timings["0"] = {"sent_at": sent}
+    scheduled.user_turn_origin["0"] = "schedule"
+    for kind in ("memory_pass",):
         helper_chat = pcm.create_chat(project.project_id, title=kind)
         helper_chat.helper = {"kind": kind}
         others.append(helper_chat)
@@ -548,6 +631,8 @@ def test_snapshot_sources_excludes_automation_helper_system_and_origin_turns(tmp
     by_id = {c.chat_id: c for c in sources.chats}
     assert by_id[normal.chat_id].person is True
     assert len(by_id[normal.chat_id].person_sent_at) == 1
+    assert by_id[scheduled.chat_id].person is True
+    assert by_id[scheduled.chat_id].person_sent_at == (sent,)
     for chat in others:
         assert by_id[chat.chat_id].person is False
         assert by_id[chat.chat_id].person_sent_at == ()

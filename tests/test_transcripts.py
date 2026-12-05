@@ -4,9 +4,24 @@ from pathlib import Path
 
 
 from ciao.models import AgentRequest, ChatContext
-from ciao.transcripts import TranscriptStore, read_archive_skills
+from ciao.transcripts import TranscriptStore, parse_archive_turns, read_archive_skills, transcript_has_human_turn
 
 CTX = ChatContext(chat_id=1)
+
+
+def test_archive_can_leave_live_transcript_for_later_commit(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    request = AgentRequest(prompt="hello", model="sonnet", mode="bypass", resume_session=None, images=[])
+    store.record_turn(
+        request, ctx=CTX, response_text="reply", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text",
+    )
+    result = store.archive_session(
+        ctx=CTX, active_model="sonnet", last_effective_model="sonnet",
+        session_id="session", consume_current=False,
+    )
+    assert result is not None and "reply" in result.read_text()
+    assert store.current_path(CTX).exists()
 
 
 def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) -> None:
@@ -205,6 +220,27 @@ def test_archive_keeps_user_turn_indices_across_a_wake_turn(tmp_path: Path) -> N
     assert [row["content"] for row in rows if row["role"] == "assistant"] == [
         "one", "woke", "two",
     ]
+
+
+def test_archive_does_not_count_unproven_resends_or_engine_continuations_as_human(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    inputs = {
+        "retry": "Old retry input without saved provenance.",
+        "restart_resume": "Continue after restart.",
+        "reload": "Continue after reload.",
+    }
+    for origin, prompt in inputs.items():
+        store.record_turn(
+            AgentRequest(prompt=prompt, model="m", mode="auto"),
+            ctx=CTX, response_text="Done.", effective_model="m", session_id="ses_1",
+            usage={}, quota={}, input_kind="text", foreground_origin=origin,
+        )
+    path = store.archive_session(ctx=CTX, active_model="m", last_effective_model="m", session_id="ses_1")
+    assert path is not None
+    turns = parse_archive_turns(path.read_text(encoding="utf-8"))
+    assert [turn["user"] for turn in turns] == [None, None, None]
+    assert {turn["foreground_origin"]: turn["notice"] for turn in turns} == inputs
+    assert not transcript_has_human_turn(path)
 
 
 # ── Skill evidence in the archive ─────────────────────────────────────────

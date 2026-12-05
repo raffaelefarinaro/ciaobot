@@ -11,30 +11,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
-import hashlib
 import json
 import logging
-import math
 import os
-import stat
 import sqlite3
 import sys
 import threading
-import time
 import uuid
-import weakref
-from collections import deque
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Literal, NoReturn, Protocol, cast
+from typing import Any, Literal, cast
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from ciao import decision_rules, vault_index
-from ciao.agent_surface import RECALL_CHECK_MAX_REQUEST_BYTES
 from ciao.async_reads import keyed_lock, run_read
 from ciao.execution_modes import MODE_RANK
-from ciao.jsonio import MAX_JSON_DEPTH, json_nesting_exceeds
 from ciao.fts_search import (
     connected_db_path,
     connected_index_connection,
@@ -51,6 +45,9 @@ from ciao.fts_search import (
     search_vault,
     vault_key_prefix,
 )
+from ciao.memory_queue_capture import CaptureStore
+from ciao.memory_queue_question import QuestionChoice, QuestionConflict, QuestionSource
+from ciao.memory_tool import marker_cap
 from ciao.memory_tool import memory_status as memory_status_payload
 from ciao.memory_tool import (
     DEFAULT_MEMORY_CHAR_LIMIT,
@@ -58,8 +55,10 @@ from ciao.memory_tool import (
     resolve_region,
     update_region,
 )
+from ciao.note_paths import canonical_vault, resolve_note_path
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
+from ciao.provider_service import supported_providers
 from ciao.schedules import (
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_TIMEZONE,
@@ -78,6 +77,9 @@ from ciao.schedules import (
     loop_until_minutes,
     normalize_days_of_week,
     normalize_interval_minutes,
+    normalize_archive_policy,
+    wall_clock_time_value_error,
+    _draft_fields,
     parse_loop_span,
     publish_automations_changed,
     stamp_fallback_project,
@@ -95,6 +97,7 @@ from ciao.task_attempts import (
     build_prompt,
     build_resume_prompt,
     task_delegation_helper,
+    _workspace_lock as _attempt_workspace_lock,
 )
 from ciao.task_board import Actor, TaskBoardError, TaskBoardStore, TaskDocument
 from ciao.task_decisions import append_decision, clean_reason
@@ -119,7 +122,6 @@ from ciao.chat_actions import (
     check_agent_params,
     validate_params,
 )
-from ciao.web.chat_service import MEMORY_PASS_RESOLUTION_MAX
 from ciao.web.memory_pass import MemoryProjectRefused
 from ciao.web.transcript_service import _assemble_chat_messages
 from ciao.web.routes_webhooks import webhook_store
@@ -265,164 +267,6 @@ def _lifecycle_conflicts() -> Iterator[None]:
         raise ControlPlaneError("chat_busy", str(exc), retryable=True) from exc
 
 
-MANAGED_RECALL_CHECK_ENABLED = True
-MANAGED_RECALL_OPERATION_TIMEOUT_S = 45.0
-MANAGED_RECALL_MAX_IN_FLIGHT = 2
-MANAGED_RECALL_MAX_ADMISSIONS = 12
-MANAGED_RECALL_WINDOW_S = 60.0
-
-
-def _managed_recall_now() -> float:
-    return time.monotonic()
-
-
-class _ManagedRecallRefusal(ControlPlaneError):
-    """A fixed, operation-owned policy refusal safe to return to the caller."""
-
-
-class ManagedRecallAuthorization(Protocol):
-    def is_active(self) -> bool: ...
-    async def wait_invalid(self) -> None: ...
-
-
-async def _settle_managed_recall_tasks(
-    *tasks: asyncio.Task[Any] | None,
-    classified: set[asyncio.Task[Any]] | None = None,
-) -> None:
-    owned = [task for task in tasks if task is not None]
-    requested: set[asyncio.Task[Any]] = set()
-    for task in owned:
-        if not task.done():
-            requested.add(task)
-            task.cancel()
-    if not owned:
-        return
-    joined = asyncio.gather(*owned, return_exceptions=True)
-    pending_cancel = False
-    while True:
-        try:
-            outcomes = await asyncio.shield(joined)
-            break
-        except asyncio.CancelledError:
-            current = asyncio.current_task()
-            if current is not None and current.cancelling():
-                pending_cancel = True
-                continue
-            # A child cancellation is reported by gather as a value.
-            outcomes = await asyncio.shield(joined)
-            break
-    failures = [
-        outcome for task, outcome in zip(owned, outcomes)
-        if isinstance(outcome, BaseException)
-        and task not in (classified or set())
-        and (
-            not isinstance(outcome, asyncio.CancelledError)
-            or task not in requested
-        )
-    ]
-    if pending_cancel:
-        raise asyncio.CancelledError
-    if failures:
-        raise _ManagedRecallRefusal(
-            "unavailable", "The recall check is unavailable."
-        ) from None
-
-
-@dataclass(frozen=True, slots=True)
-class _ManagedRecallSnapshot:
-    token_id: str
-    chat_id: str
-    project_id: str
-    workspace: str
-    provider: str
-    source_model: str
-    turn_index: int
-    project_workspace: str
-    project_kind: str
-    helper_kind: str
-    chat: Any
-    project: Any
-    stream: Any
-    turn_task: asyncio.Task[Any]
-    driver_task: asyncio.Task[Any]
-    helper_model: str
-    vault_root: Path
-    cwd: Path
-
-
-def _json_native_copy(value: Any) -> Any:
-    """Copy only JSON-native result values, rejecting custom and nonfinite data."""
-    if value is None or type(value) in {str, bool, int}:
-        if isinstance(value, str):
-            value.encode("utf-8", errors="strict")
-        return value
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise ValueError("invalid result")
-        return value
-    if type(value) is list:
-        return [_json_native_copy(item) for item in value]
-    if type(value) is dict:
-        copied: dict[str, Any] = {}
-        for key, item in value.items():
-            if type(key) is not str:
-                raise ValueError("invalid result")
-            key.encode("utf-8", errors="strict")
-            copied[key] = _json_native_copy(item)
-        return copied
-    raise ValueError("invalid result")
-
-
-def _parse_managed_recall_claims(raw: str) -> list[Any]:
-    from ciao.vault_verification import RecallClaim, _validate_recall_request
-
-    if not isinstance(raw, str):
-        raise ValueError("invalid request")
-    encoded = raw.encode("utf-8", errors="strict")
-    if len(encoded) > RECALL_CHECK_MAX_REQUEST_BYTES or encoded.startswith(b"\xef\xbb\xbf"):
-        raise ValueError("invalid request")
-    if json_nesting_exceeds(raw, MAX_JSON_DEPTH):
-        raise ValueError("invalid request")
-
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in items:
-            key.encode("utf-8", errors="strict")
-            if key in result:
-                raise ValueError("invalid request")
-            result[key] = value
-        return result
-
-    def constant(_: str) -> None:
-        raise ValueError("invalid request")
-
-    parsed = json.loads(raw, object_pairs_hook=pairs, parse_constant=constant)
-
-    def check_strings(value: Any) -> None:
-        if isinstance(value, str):
-            value.encode("utf-8", errors="strict")
-        elif isinstance(value, list):
-            for item in value:
-                check_strings(item)
-        elif isinstance(value, dict):
-            for key, item in value.items():
-                key.encode("utf-8", errors="strict")
-                check_strings(item)
-
-    check_strings(parsed)
-    if not isinstance(parsed, list):
-        raise ValueError("invalid request")
-    claims = []
-    for item in parsed:
-        if type(item) is not dict or set(item) != {"id", "text", "source_paths"}:
-            raise ValueError("invalid request")
-        if type(item["id"]) is not str or type(item["text"]) is not str or type(item["source_paths"]) is not list:
-            raise ValueError("invalid request")
-        if any(type(path) is not str for path in item["source_paths"]):
-            raise ValueError("invalid request")
-        claims.append(RecallClaim(item["id"], item["text"], tuple(item["source_paths"])))
-    return _validate_recall_request(claims)
-
 def _ok(data: Any = None, **extra: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {"ok": True}
     if data is not None:
@@ -431,7 +275,7 @@ def _ok(data: Any = None, **extra: Any) -> dict[str, Any]:
     return payload
 
 
-#: Ceiling for any paged listing (`chats_list`, `memory-proposals`). The CLI
+#: Ceiling for any paged listing (`chats_list`). The CLI
 #: default is a separate, smaller constant in `ciao/agent_cli.py`.
 PAGE_MAX_LIMIT = 200
 CONTEXT_LOGS_DEFAULT_LINES = 200
@@ -845,565 +689,6 @@ def _task_payload(document: TaskDocument, *, include_body: bool = False) -> dict
     return payload
 
 
-# ---- Note verification (#726-D) --------------------------------------------
-#
-# The `verify_note` operation is the one managed path from a stale note to a
-# verdict, so its boundaries are stated once here rather than re-derived at each
-# call site.
-
-
-MAX_VERIFY_PAYLOAD_BYTES = 512 * 1024
-"""Largest payload document one verification will read.
-
-A bound on work one agent call can ask of the server, not a statement about how
-big a note may be: the payload carries a verdict's text and its citations, and
-an agent that has none should be told to cite a source rather than allowed to
-paste a vault into an argument.
-"""
-
-MAX_VERIFY_NOTE_BYTES = 512 * 1024
-"""Largest note body one verification will judge.
-
-The same ceiling as the payload, and for the same reason: a note nobody could
-read in full has not been verified by anyone, so a verdict about it is not a
-verdict. A note over it is reported ``unverified`` — the honest ``unknown`` —
-rather than applied, which is the direction the parent's contract requires and
-the one that leaves the note itself untouched.
-"""
-
-
-def _payload_text(raw: Any, field: str) -> str:
-    """One payload field as text, or ``""`` when it is absent or not a string.
-
-    Total on purpose: the fields a verdict does not need (``before``/``after``
-    for a re-stamp, say) are legitimately absent, and a payload that omits one
-    is a request whose outcome the service already knows how to refuse. What is
-    **not** tolerated is a field of the wrong *type* carrying prose: that reads
-    as an empty field here and would be a silent substitution at the write, so
-    a non-string where text belongs is refused by the callers below rather than
-    coerced.
-    """
-    if field not in raw:
-        return ""
-    value = raw[field]
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ControlPlaneError(
-            "payload_invalid", f"'{field}' must be a string, not {type(value).__name__}."
-        )
-    return value
-
-
-def _verification_request(raw: dict[str, Any], *, nv: Any, workspace: str) -> Any:
-    """One payload document as a :class:`ciao.note_verification.VerificationRequest`.
-
-    The request's own fields are the contract; this maps the wire spelling onto
-    them and refuses the three things a payload could ask for that the service
-    has no business being asked: another workspace, a verdict outside the
-    service's four outcomes, and a coverage value it does not have. The
-    remaining judgement — whether complete coverage plus a citation naming the
-    note may re-stamp it, whether every evidence row carries a source — belongs
-    to :func:`ciao.note_verification.plan_note_verification` and is not
-    duplicated here.
-    """
-    _refuse_foreign_workspace(raw, workspace=workspace)
-    outcome = _payload_text(raw, "outcome").strip()
-    if not outcome:
-        raise ControlPlaneError(
-            "payload_invalid",
-            "'outcome' is required: one of "
-            f"{', '.join(nv.OUTCOMES)}.",
-        )
-    if outcome not in nv.OUTCOMES:
-        # Refused before the service rather than by it, so the caller is told
-        # the payload is wrong instead of receiving a verdict-shaped `failed`
-        # it would reasonably record as "this note could not be checked".
-        raise ControlPlaneError(
-            "payload_invalid",
-            f"unknown verification outcome {outcome!r}; expected one of "
-            f"{', '.join(nv.OUTCOMES)}.",
-        )
-    coverage = _payload_text(raw, "coverage").strip() or nv.COVERAGE_PARTIAL
-    if coverage not in (nv.COVERAGE_COMPLETE, nv.COVERAGE_PARTIAL):
-        raise ControlPlaneError(
-            "payload_invalid",
-            f"unknown coverage {coverage!r}; expected "
-            f"{nv.COVERAGE_COMPLETE!r} or {nv.COVERAGE_PARTIAL!r}.",
-        )
-    before = _payload_text(raw, "before")
-    after = _payload_text(raw, "after")
-    evidence = nv.Evidence.from_mappings(raw.get("evidence"))
-    edit = None
-    if before or after:
-        # Only a payload that actually carries a replacement is an edit. A
-        # `still_valid` re-stamp derives its text from the note itself, and
-        # passing an empty `NoteEdit` there would be a request to replace the
-        # note with nothing, which is a deletion the service refuses — for a
-        # verdict that never asked for one.
-        edit = nv.NoteEdit(before=before, after=after)
-    return nv.VerificationRequest(
-        workspace=workspace,
-        relative_path=_payload_text(raw, "relative_path").strip(),
-        expected_revision=_payload_text(raw, "expected_revision").strip(),
-        outcome=outcome,
-        edit=edit,
-        evidence=evidence,
-        coverage=coverage,
-        reason=_payload_text(raw, "reason").strip(),
-    )
-
-
-def _refuse_foreign_workspace(raw: dict[str, Any], *, workspace: str) -> None:
-    """Refuse a payload naming a workspace other than the caller's own.
-
-    The same refusal shape `schedule` uses for a cross-workspace `workspace`
-    argument, and the reason it holds for both request shapes: the check state and
-    the note-edit sidecar are filed per workspace, so pairing one workspace's name
-    with another workspace's vault records a verdict in a vault nobody claimed and
-    pins the wrong note's cooldown.
-    """
-    named = _payload_text(raw, "workspace")
-    if named and named != workspace:
-        raise ControlPlaneError(
-            "workspace_forbidden",
-            f"This provider process is scoped to workspace '{workspace}'; a "
-            "verification payload may not name another.",
-        )
-
-
-def _entry_verification_request(
-    raw: dict[str, Any], *, ev: Any, workspace: str
-) -> Any:
-    """One payload document as an :class:`ciao.entry_verification.EntryVerificationRequest`,
-    or ``None`` when it is about a whole note.
-
-    The same payload file, and the same four outcomes, with one extra field: an
-    ``entry`` identity. Which request a payload is depends on that one field and
-    nothing else, so a caller cannot end up with a whole-note verdict filed under
-    an entry's identity or the other way round — and the entry's fingerprint is
-    required alongside it, because an entry selector that cannot say WHICH version
-    of the fact was read is a selector that could name any version.
-
-    ``before``/``after`` change meaning with the selector, deliberately and in the
-    direction of the smaller unit: for a whole-note request they are the note's
-    full text, and for an entry request they are the **entry's** text, because a
-    whole-note replacement in an entry payload would be the caller rewriting every
-    other fact to correct one.
-    """
-    identity = _payload_text(raw, "entry").strip()
-    if not identity:
-        return None
-    _refuse_foreign_workspace(raw, workspace=workspace)
-    fingerprint = _payload_text(raw, "entry_fingerprint").strip()
-    if not fingerprint:
-        raise ControlPlaneError(
-            "payload_invalid",
-            "'entry' needs 'entry_fingerprint': an entry selector that cannot say "
-            "which version of the fact was read is a selector that could name any "
-            "version.",
-        )
-    return _entry_request(
-        raw, ev=ev, workspace=workspace, identity=identity, fingerprint=fingerprint
-    )
-
-
-def _entry_request(
-    raw: dict[str, Any], *, ev: Any, workspace: str, identity: str, fingerprint: str
-) -> Any:
-    """The entry-level request body, once the selector has been validated."""
-    outcome = _payload_text(raw, "outcome").strip()
-    if not outcome:
-        raise ControlPlaneError(
-            "payload_invalid",
-            "'outcome' is required: one of " + ", ".join(ev.OUTCOMES) + ".",
-        )
-    if outcome not in ev.OUTCOMES:
-        raise ControlPlaneError(
-            "payload_invalid",
-            f"unknown verification outcome {outcome!r}; expected one of "
-            f"{', '.join(ev.OUTCOMES)}.",
-        )
-    coverage = _payload_text(raw, "coverage").strip() or ev.COVERAGE_PARTIAL
-    if coverage not in (ev.COVERAGE_COMPLETE, ev.COVERAGE_PARTIAL):
-        raise ControlPlaneError(
-            "payload_invalid",
-            f"unknown coverage {coverage!r}; expected "
-            f"{ev.COVERAGE_COMPLETE!r} or {ev.COVERAGE_PARTIAL!r}.",
-        )
-    before = _payload_text(raw, "before")
-    after = _payload_text(raw, "after")
-    edit = ev.EntryEdit(before=before, after=after) if before or after else None
-    return ev.EntryVerificationRequest(
-        workspace=workspace,
-        relative_path=_payload_text(raw, "relative_path").strip(),
-        identity=identity,
-        entry_fingerprint=fingerprint,
-        expected_revision=_payload_text(raw, "expected_revision").strip(),
-        outcome=outcome,
-        edit=edit,
-        evidence=ev.Evidence.from_mappings(raw.get("evidence")),
-        coverage=coverage,
-        reason=_payload_text(raw, "reason").strip(),
-    )
-
-
-def _verification_digest(request: Any) -> str:
-    """A short, stable id for the verdict question this payload asks.
-
-    The off-loop read is coalesced by key, so the key has to carry the whole
-    verdict and not only the note it is about. Keyed on the note and the expected
-    revision alone, two calls about the same text are the same key however
-    differently they are answered: a second caller's `retire` joins an in-flight
-    `still_valid`, is handed the first caller's reply, and its own outcome,
-    evidence and before/after are never evaluated by anything. That is a wrong
-    verdict reported as a correct one, which is worse than the duplicate write
-    coalescing exists to avoid.
-
-    Over the fields that decide the answer — outcome, coverage, evidence and the
-    edit's two images — and not over request identity, which the surrounding key
-    already spells out. Sorted keys make payloads that differ only in field
-    order the same question. This is shared by note and entry verification.
-    """
-    edit = request.edit
-    body = {
-        "outcome": str(request.outcome or ""),
-        "coverage": str(request.coverage or ""),
-        "evidence": [row.as_dict() for row in request.evidence],
-        "before": "" if edit is None else edit.before,
-        "after": "" if edit is None else edit.after,
-    }
-    return hashlib.sha256(
-        json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()[:16]
-
-
-def _oversized_note(vault_root: Path, request: Any, *, nr: Any, mr: Any) -> dict[str, Any] | None:
-    """The ``unverified`` report for a note too large to judge, else ``None``.
-
-    A size, not a read: the point is to refuse *before* pulling a multi-megabyte
-    body into a worker, and ``stat`` is the only way to know. The path is
-    resolved through ``note_receipts`` first so the size checked is a file
-    inside this vault, not whatever a ``..`` in the payload would have named.
-    """
-    from ciao import note_verification as nv
-
-    try:
-        target = nr.resolve_note_path(vault_root, request.relative_path)
-    except mr.MemoryReceiptError:
-        # `verify_note` reports an unresolvable path precisely; leave that
-        # verdict to it rather than answering the same question worse here.
-        return None
-    try:
-        size = target.stat().st_size
-    except OSError as exc:
-        return _verification_reply(nv.FAILED, f"the note could not be measured: {exc}")
-    if size <= MAX_VERIFY_NOTE_BYTES:
-        return None
-    return _verification_reply(
-        nv.UNVERIFIED,
-        f"the note is {size} bytes, over the {MAX_VERIFY_NOTE_BYTES}-byte cap "
-        "for one verification, so this pass cannot say whether it is still true; "
-        "nothing was written and no check was recorded",
-    )
-
-
-def _file_review_proposal(
-    result: Any,
-    *,
-    request: Any,
-    config: Any,
-    workspace: str,
-    today: date,
-    nv: Any,
-    nep: Any,
-    mr: Any,
-) -> tuple[dict[str, Any] | None, str]:
-    """File the one ``note_edit`` proposal a ``needs_review`` verdict becomes.
-
-    This is the wiring #726-C was written for and could not have: the kind was
-    complete and nothing in production produced one, so a refused verdict
-    recorded a check and asked nobody. The operation carried on the record is
-    the *plan's*, not the caller's request — a payload asking to retire a note
-    reaches ``needs_review`` under the outcome the rule actually reached, and
-    filing that as anything else would queue an operation nobody decided on.
-
-    The before/after images are the caller's own exact text, which is what a
-    reviewer is entitled to see; a re-stamp's date is today's, fixed here rather
-    than read off the clock at accept time, so a card previewed before midnight
-    and clicked after it applies the same bytes it advertised.
-
-    Nothing is applied. A retirement is a human click all the way down, and this
-    module cannot reach a delete primitive any more than the service can.
-
-    Returns the filed record and the reason it could not be filed (empty on
-    success). The verdict stands and its check is recorded either way, so a
-    failure has to reach the caller: the note was judged, and nobody was asked.
-    """
-    operation = {
-        nv.RETIRE: nep.RETIRE,
-        nv.STILL_VALID: nep.RESTAMP,
-        nv.UPDATE: nep.REPLACE,
-    }.get(str(request.outcome or "").strip(), "")
-    if not operation:
-        # Unreachable through `verify_note` (a `needs_review` is one of those
-        # three outcomes) and refused rather than filed as something plausible.
-        return None, (
-            f"a needs_review verdict with outcome {request.outcome!r} has no "
-            "note-edit operation to file; nothing was queued"
-        )
-    before = request.edit.before if request.edit is not None else ""
-    after = request.edit.after if request.edit is not None else ""
-    try:
-        proposal = nep.file_note_edit(
-            config,
-            workspace=workspace,
-            relative_path=request.relative_path,
-            expected_revision=request.expected_revision,
-            operation=operation,
-            before=before,
-            after=after,
-            outcome=str(request.outcome).strip(),
-            coverage=request.coverage,
-            evidence=request.evidence,
-            # The rule's own reason when it gave one: it says which gap sent
-            # this to a person, and the reviewer's card carries it verbatim.
-            reason=result.message or request.reason,
-            today=today,
-        )
-    except (
-        nep.NoteEditError,
-        nv.NoteCheckRefused,
-        mr.MemoryReceiptError,
-        # A journal it would not write, a lock this thread could not take, and a
-        # filesystem that said no. `QueueLockError` is not a
-        # `MemoryReceiptError` and an `OSError` is neither, so both escaped the
-        # caller's report and reached the operation as an `internal_error` —
-        # after the check and its cooldown were already recorded. The note was
-        # judged and nobody was asked, and the agent was told the call failed
-        # rather than told a verdict exists with a filing error against it.
-        mr.QueueLockError,
-        OSError,
-    ) as exc:
-        return None, (
-            f"the note-edit proposal could not be filed: {exc}. The verdict is "
-            f"recorded, but nobody has been asked about {request.relative_path}."
-        )
-    return {
-        "id": proposal.id,
-        "relative_path": proposal.relative_path,
-        "operation": proposal.operation,
-        "proposal_id": proposal.proposal_id,
-        # A sidecar with no queue row is litter the next pass overwrites: the
-        # proposal is on file but nothing is asking the owner, and reporting
-        # that as a working row would be the one wrong answer here.
-        "queued": bool(proposal.proposal_id),
-    }, ""
-
-
-def _entry_verification_reply(
-    status: str,
-    message: str,
-    *,
-    receipt_id: str = "",
-    check: Any = None,
-    proposal: dict[str, Any] | None = None,
-    proposal_error: str = "",
-) -> dict[str, Any]:
-    """One entry verification's whole report, in the shape every exit shares.
-
-    The same flat shape as :func:`_verification_reply` and the same key set, with
-    the check's own subject fields swapped for an entry's — an agent reading either
-    reply must not have to learn two shapes, and a missing `proposal` must still
-    mean "nothing was filed" rather than "the reply was cut off".
-    """
-    from ciao import entry_verification as ev
-
-    return {
-        "status": status,
-        "receipt_id": receipt_id,
-        "message": message,
-        "scope": "entry",
-        "check": (
-            None
-            if check is None
-            else {
-                "identity": check.identity,
-                "note_path": check.note_path,
-                "content_fingerprint": check.content_fingerprint,
-                "outcome": check.outcome,
-                "checked_at": check.checked_at.isoformat(),
-                "retry_after": check.retry_after.isoformat(),
-                "coverage": check.coverage,
-                "reason": check.reason,
-                "proposal_id": check.proposal_id,
-                "evidence": [row.as_dict() for row in check.evidence],
-            }
-        ),
-        "proposal": proposal,
-        "proposal_error": proposal_error,
-        "auto_applied": status == ev.APPLIED,
-    }
-
-
-def _file_entry_review_proposal(
-    result: Any,
-    *,
-    request: Any,
-    note_text: str,
-    config: Any,
-    workspace: str,
-    today: date,
-    ev: Any,
-    nep: Any,
-    mr: Any,
-) -> tuple[dict[str, Any] | None, str]:
-    """File the one entry ``note_edit`` proposal an entry verdict becomes.
-
-    The entry-level twin of :func:`_file_review_proposal`, and the same three
-    things it gets right: the operation comes from the outcome the *rule* reached
-    rather than the one the caller asked for, nothing is applied, and a filing
-    that fails is reported rather than swallowed — the fact was judged and nobody
-    was asked.
-
-    What it composes is the ``after`` image, and it composes it through
-    :func:`ciao.note_receipts.compose_entry_edit` over the note's own bytes: the
-    entry's span, the caller's replacement for an update, this verification's date
-    for a re-stamp, and nothing at all for a retirement. ``file_note_edit`` then
-    measures the span again from the note and refuses if the entry is not the one
-    the verdict was about, so a stale payload cannot file a splice at offsets that
-    now mean other words.
-    """
-    from ciao import note_receipts as nr
-
-    operation = {
-        ev.RETIRE: nep.RETIRE_ENTRY,
-        ev.STILL_VALID: nep.RESTAMP_ENTRY,
-        ev.UPDATE: nep.REPLACE_ENTRY,
-    }.get(str(request.outcome or "").strip(), "")
-    if not operation:
-        return None, (
-            f"a needs_review verdict with outcome {request.outcome!r} has no "
-            "entry-edit operation to file; nothing was queued"
-        )
-    entry = nr.find_entry(
-        note_text,
-        identity=request.identity,
-        note_path=request.relative_path,
-        workspace=workspace,
-    )
-    if entry is None:
-        return None, (
-            f"{request.relative_path} holds no entry with identity "
-            f"{str(request.identity)[:12]}, so no entry edit could be composed for "
-            f"it; nothing was queued about {request.relative_path}"
-        )
-    if entry.fingerprint != str(request.entry_fingerprint or "").strip():
-        return None, (
-            f"the entry {str(request.identity)[:12]} in {request.relative_path} is "
-            "not the text this verdict was reached about, so no entry edit was "
-            f"composed; nothing was queued about {request.relative_path}"
-        )
-    if operation == nep.RESTAMP_ENTRY:
-        replacement: str | None = ev.stamp_entry(entry.text, today.isoformat())
-    elif operation == nep.REPLACE_ENTRY:
-        replacement = request.edit.after if request.edit is not None else None
-    else:
-        replacement = None
-    after, refusal = nr.compose_entry_edit(
-        note_text, entry, replacement=replacement, delete=operation == nep.RETIRE_ENTRY
-    )
-    if refusal:
-        return None, (
-            f"the entry edit could not be composed ({refusal}); nothing was queued "
-            f"about {request.relative_path}"
-        )
-    try:
-        proposal = nep.file_note_edit(
-            config,
-            workspace=workspace,
-            relative_path=request.relative_path,
-            expected_revision=request.expected_revision,
-            operation=operation,
-            before=note_text,
-            after=after,
-            outcome=str(request.outcome).strip(),
-            coverage=request.coverage,
-            evidence=request.evidence,
-            reason=result.message or request.reason,
-            today=today,
-            entry_identity=entry.identity,
-            entry_fingerprint=entry.fingerprint,
-        )
-    except (
-        nep.NoteEditError,
-        ev.EntryCheckRefused,
-        mr.MemoryReceiptError,
-        mr.QueueLockError,
-        OSError,
-    ) as exc:
-        return None, (
-            f"the entry-edit proposal could not be filed: {exc}. The verdict is "
-            f"recorded, but nobody has been asked about entry "
-            f"{str(request.identity)[:12]} of {request.relative_path}."
-        )
-    return {
-        "id": proposal.id,
-        "relative_path": proposal.relative_path,
-        "operation": proposal.operation,
-        "proposal_id": proposal.proposal_id,
-        "entry_identity": proposal.entry_identity,
-        "entry_span": list(proposal.entry_span),
-        "queued": bool(proposal.proposal_id),
-    }, ""
-
-
-def _verification_reply(
-    status: str,
-    message: str,
-    *,
-    receipt_id: str = "",
-    check: Any = None,
-    proposal: dict[str, Any] | None = None,
-    proposal_error: str = "",
-) -> dict[str, Any]:
-    """One verification's whole report, in the shape every exit shares.
-
-    Flat on purpose: the caller is an agent deciding what to do next, and the
-    distinction it must not get wrong is ``applied`` (the note was written) from
-    ``needs_review`` (a human now has a row) from ``unverified`` (nobody could
-    tell). Every key is always present, because an agent reading a missing
-    ``proposal`` cannot tell "nothing was filed" from "the reply was cut off".
-    The check's evidence travels too: the run's log needs the citations, and the
-    check state is where they survive the turn.
-    """
-    from ciao import note_verification as nv
-
-    return {
-        "status": status,
-        "receipt_id": receipt_id,
-        "message": message,
-        "check": (
-            None
-            if check is None
-            else {
-                "relative_path": check.relative_path,
-                "content_revision": check.content_revision,
-                "outcome": check.outcome,
-                "checked_at": check.checked_at.isoformat(),
-                "retry_after": check.retry_after.isoformat(),
-                "coverage": check.coverage,
-                "reason": check.reason,
-                "proposal_id": check.proposal_id,
-                "evidence": [row.as_dict() for row in check.evidence],
-            }
-        ),
-        "proposal": proposal,
-        "proposal_error": proposal_error,
-        "auto_applied": status == nv.APPLIED,
-    }
-
-
 class CiaoControlPlane:
     """Application operations shared by agent-facing transports."""
 
@@ -1423,9 +708,6 @@ class CiaoControlPlane:
         self.app_settings = app_settings
         self.startup_tracker = startup_tracker
         self._deferred_actions: dict[str, dict[str, Any]] = {}
-        self._managed_recall_attempts: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
-        self._managed_recall_tasks: set[asyncio.Task[Any]] = set()
-        self._managed_recall_admissions: deque[float] = deque()
         # Optional: the app-wide ConnectionTracker, used by file_surface to
         # report real connected clients instead of a per-turn stream proxy.
         self.connection_tracker = connection_tracker
@@ -1468,6 +750,8 @@ class CiaoControlPlane:
         principal: AgentPrincipal,
         action: str,
         operation: Callable[[], Any],
+        *,
+        waiting: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return before applying a mutation that would tear down its own tool caller."""
         action_id = f"action-{uuid.uuid4().hex[:8]}"
@@ -1482,10 +766,11 @@ class CiaoControlPlane:
             "error": "",
         }
         self._deferred_actions[action_id] = record
+        should_wait = waiting if waiting is not None else lambda: self._chat_is_working(principal.chat_id)
 
         async def _run() -> None:
             try:
-                while self._chat_is_working(principal.chat_id):
+                while should_wait():
                     await asyncio.sleep(0.25)
                 record["status"] = "running"
                 value = operation()
@@ -1726,103 +1011,6 @@ class CiaoControlPlane:
         # callers and no second spelling of the fallback to drift from it.
         return self.workspace_vault_root(self._workspace(principal))
 
-    async def managed_care_begin(self, principal: AgentPrincipal, ttl_s: float, vault: str) -> dict[str, Any]:
-        """Take a care lease only for the engine's currently running care dispatch."""
-        import math  # noqa: PLC0415
-        from ciao import curation_run, curation_share  # noqa: PLC0415
-
-        workspace = self._workspace(principal)
-        dispatcher = self.pcm._schedule_dispatcher_for()
-        dispatch_id = dispatcher.active_care_dispatch(principal.chat_id, workspace)
-        if not dispatch_id or not principal.token_id or not self._unattended_turn(principal):
-            raise ControlPlaneError("not_care_dispatch", "A live managed Workspace care dispatch is required.")
-        if not vault or Path(vault).resolve() != self._vault_root(principal).resolve():
-            raise ControlPlaneError("invalid_workspace", "The care vault does not match the managed workspace.")
-        if not math.isfinite(ttl_s) or ttl_s < 1 or ttl_s > 86400:
-            raise ControlPlaneError("invalid_request", "Care lease duration must be between 1 and 86400 seconds.")
-        try:
-            lease = curation_share.begin(
-                self.config, workspace=workspace, chat_id=principal.chat_id,
-                token_id=principal.token_id, dispatch_id=dispatch_id, ttl_s=ttl_s,
-            )
-        except curation_run.CurationBusy as exc:
-            raise ControlPlaneError("curation_busy", str(exc)) from None
-        try:
-            await asyncio.to_thread(curation_share.dispatch_ready, self.config, workspace=workspace)
-        except Exception:  # noqa: BLE001 - private intake remains retryable
-            logger.warning("Unable to file settled Workspace care candidates; they remain private")
-        return _ok({**lease.as_dict(), "vault": str(lease.vault_root.resolve())})
-
-    def managed_care_checkpoint(self, principal: AgentPrincipal, holder: str, key: str) -> dict[str, Any]:
-        """Stage only witnesses for a completed item of this live care dispatch."""
-        from ciao import curation_share  # noqa: PLC0415
-
-        workspace = self._workspace(principal)
-        dispatch_id = self.pcm._schedule_dispatcher_for().active_care_dispatch(principal.chat_id, workspace)
-        if not dispatch_id or not principal.token_id or not self._unattended_turn(principal):
-            raise ControlPlaneError("not_care_dispatch", "A live managed Workspace care dispatch is required.")
-        if not holder or len(holder) > 512 or not key or len(key) > 512:
-            raise ControlPlaneError("invalid_request", "A valid care lease and work item are required.")
-        staged = curation_share.checkpoint(
-            self.config, self.pcm, workspace=workspace, chat_id=principal.chat_id,
-            token_id=principal.token_id, dispatch_id=dispatch_id, holder=holder, key=key,
-        )
-        return _ok({"staged": staged})
-
-    async def managed_care_end(
-        self, principal: AgentPrincipal, holder: str, status: str, reasons: list[str]
-    ) -> dict[str, Any]:
-        """Derive the run outcome and settle it under the active care dispatch."""
-        from ciao import curation_run, curation_share  # noqa: PLC0415
-        from ciao.cli import _derive_run_counts  # noqa: PLC0415
-        from ciao.entity_types import load_entity_types  # noqa: PLC0415
-        from ciao.proposal_predictions import HandoverPolicy  # noqa: PLC0415
-        from ciao.vault_index import VAULT_RENDER_PREFIX  # noqa: PLC0415
-        from ciao.workspace_guide import guide_path  # noqa: PLC0415
-
-        workspace = self._workspace(principal)
-        dispatcher = self.pcm._schedule_dispatcher_for()
-        dispatch_id = dispatcher.active_care_dispatch(principal.chat_id, workspace)
-        if not dispatch_id or not principal.token_id or not self._unattended_turn(principal):
-            raise ControlPlaneError("not_care_dispatch", "A live managed Workspace care dispatch is required.")
-        if status not in ("ok", "failed") or not holder or len(holder) > 512 or len(reasons) > 100:
-            raise ControlPlaneError("invalid_request", "The care settlement request is invalid.")
-        if any(len(reason) > 4096 for reason in reasons):
-            raise ControlPlaneError("invalid_request", "The care settlement reasons are too long.")
-        vault = Path(self.config.workspace_vault_root(workspace))
-
-        def settle() -> dict[str, Any]:
-            counts = _derive_run_counts(vault, holder=holder, workspace=workspace)
-            state = curation_run.load_state(vault)
-            views = curation_run.build_worklist_views(
-                policy=HandoverPolicy.of(self.config.workspace(workspace)), vault_root=vault,
-                guide_path=guide_path(self.config.agent_root(workspace)),
-                workspace_dir=self.config.workspace_root, done_keys=frozenset(state.done_keys),
-                category_registry=load_entity_types(Path(self.config.agent_vault_root(workspace))),
-                config=self.config, path_prefix=VAULT_RENDER_PREFIX, workspace=workspace,
-            )
-            live_keys = frozenset(key for item in views.remaining.items for key in item.keys)
-            summary = curation_share.end(
-                self.config, workspace=workspace, chat_id=principal.chat_id, token_id=principal.token_id,
-                dispatch_id=dispatch_id, holder=holder, status=status, planned=counts.planned,
-                completed=counts.completed, deferred=counts.deferred, reasons=[*reasons, *counts.reasons],
-                live_keys=live_keys, failed=counts.failed, counts_complete=counts.complete, report=counts.report,
-                dispatch_active=lambda: dispatcher.active_care_dispatch(principal.chat_id, workspace) == dispatch_id,
-            )
-            try:
-                curation_share.dispatch_ready(self.config, workspace=workspace)
-            except Exception:  # noqa: BLE001 - the durable receipt is retried on the next run
-                logger.warning("Unable to file settled Workspace care candidates; they remain private")
-            return summary
-
-        try:
-            summary = await asyncio.to_thread(settle)
-        except curation_run.CurationBusy as exc:
-            raise ControlPlaneError("curation_busy", str(exc)) from None
-        except curation_run.CurationStateError as exc:
-            raise ControlPlaneError("curation_state_error", str(exc)) from None
-        return _ok(summary)
-
     def _unattended_turn(self, principal: AgentPrincipal) -> bool:
         """Whether the turn asking right now was fired by a schedule, not a person.
 
@@ -1849,7 +1037,7 @@ class CiaoControlPlane:
     #: engine's.
     _PERSON_TURN_ORIGINS = frozenset({"", "retry"})
     #: Helper chats the engine starts from its own prompt, not a typed one.
-    _ENGINE_HELPER_KINDS = frozenset({"memory_pass", "update_task", "proposal"})
+    _ENGINE_HELPER_KINDS = frozenset({"memory_pass"})
 
     def _person_typed_turn(self, principal: AgentPrincipal) -> bool:
         """Whether the turn asking right now is one a person typed into this chat.
@@ -2007,6 +1195,56 @@ class CiaoControlPlane:
             guide,
         ))
 
+    def _attended_question_store(self, principal: AgentPrincipal) -> tuple[CaptureStore, Path]:
+        """Use the registry claim already held by the attended MCP dispatch."""
+        from ciao.workspaces import active_registry_owner
+
+        config = self.config
+        owner = active_registry_owner(config.state_path.parent)
+        workspace = config.workspace(principal.workspace)
+        if owner is None or owner.current is None or workspace is None or not workspace._lifetime_persisted:
+            raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.")
+        vault = config.workspace_vault_root(workspace.name)
+        return CaptureStore(Path(owner.key), workspace, vault_root=vault), vault
+
+    def memory_queue_question_ask(
+        self, principal: AgentPrincipal, question: str, *,
+        choices: tuple[QuestionChoice, ...] = (), sources: tuple[QuestionSource, ...] = (),
+        item_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Save a structured question under the caller's current workspace lifetime."""
+        store, vault = self._attended_question_store(principal)
+        source_rows: list[dict[str, str]] = []
+        if sources:
+            try:
+                root = canonical_vault(vault)
+                for source in sources:
+                    path = resolve_note_path(root, source.path).relative_to(root).as_posix()
+                    source_rows.append({"path": path, "label": source.label})
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ControlPlaneError("invalid_request", "A source is not a note in the active vault.") from exc
+        try:
+            row = store.ask_question(
+                question, choices=[choice.model_dump() for choice in choices], sources=source_rows,
+                item_id=item_id,
+            )
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("file_not_found", "The linked Unsure line is unavailable.") from exc
+        except QuestionConflict as exc:
+            raise ControlPlaneError(
+                "memory_queue_question_conflict", "The linked Unsure line already has a question.",
+            ) from exc
+        return _ok({**row.model_dump(mode="json"), "href": f"/memory/queue?question={row.id}"})
+
+    def memory_queue_question_get(self, principal: AgentPrincipal, question_id: str) -> dict[str, Any]:
+        """Read one answer receipt from the caller's current workspace lifetime."""
+        store, _ = self._attended_question_store(principal)
+        try:
+            row = store.read_question(question_id)
+        except FileNotFoundError as exc:
+            raise ControlPlaneError("memory_queue_question_not_found", "The Queue question is unavailable.") from exc
+        return _ok(row.model_dump(mode="json"))
+
     def memory_update(
         self,
         principal: AgentPrincipal,
@@ -2023,16 +1261,12 @@ class CiaoControlPlane:
         if action not in {"add", "replace", "remove"}:
             raise ControlPlaneError("invalid_action", "action must be add, replace, or remove.")
         canonical = resolve_region(region)
-        limit = (
+        guide = guide_path(self.config.agent_root(workspace))
+        limit = marker_cap(guide, canonical) or (
             DEFAULT_MEMORY_CHAR_LIMIT
             if canonical == "memory"
             else DEFAULT_USER_CHAR_LIMIT
         )
-        guide = guide_path(self.config.agent_root(workspace))
-        try:
-            vault_root = Path(self.config.workspace_vault_root(workspace))
-        except (AttributeError, ValueError):
-            vault_root = None
         try:
             result = update_region(
                 guide,
@@ -2041,10 +1275,6 @@ class CiaoControlPlane:
                 entry=entry,
                 match=match,
                 char_limit=limit,
-                actor="agent",
-                source="mcp",
-                workspace=workspace,
-                vault_root=vault_root,
             )
         except MemoryLockError as exc:
             # Retryable, and explicitly not a success: the region is unchanged.
@@ -2062,169 +1292,14 @@ class CiaoControlPlane:
         text: str,
         source: str = "",
         request: str = "",
-        allow_dismissed: bool = False,
     ) -> dict[str, Any]:
-        """Record one reusable lesson directly in ``Workspace/Learnings.md``.
+        """Refuse scripted calls to the retired Learnings writer."""
+        raise ControlPlaneError(
+            "learnings_retired",
+            "Learnings.md is history. Open Memory → Queue to draft a proposal from captured evidence.",
+        )
 
-        A person-typed turn or a trusted post-archive memory-pass turn only.
-        Other engine origins and helpers are refused even when their unattended
-        flag is absent. The text is flattened, redacted and bounded before
-        :func:`ciao.memory_proposals.append_learning` writes it. A sighting needs
-        a ``source`` or a ``request`` to count as evidence. A source-less first
-        filing keeps the append writer's behavior, but a no-op is reported as
-        such. At
-        :data:`ciao.learning_records.MAX_LEARNING_OBSERVATIONS` a new sighting is
-        refused (``evidence_full``) rather than folded in. A replayed sighting is
-        ``already_recorded``: nothing is written.
-
-        The check and the write run under the queue lock, so a held lock is a
-        retryable error and never an unlocked write.
-        """
-        from ciao import learning_records as lr
-        from ciao import memory_proposals
-        from ciao.memory_receipts import QueueLockError, queue_lock
-        from ciao.redact import redact_text
-
-        if not self._memory_learning_turn(principal):
-            raise ControlPlaneError(
-                "unattended_forbidden",
-                "Recording a learning requires a person-typed turn or a post-archive memory pass.",
-            )
-        workspace = self._workspace(principal)
-        if source and (
-            len(source) > lr.MAX_LEARNING_SOURCE_CHARS
-            or not lr._IDENTIFIER_RE.fullmatch(source)
-        ):
-            raise ControlPlaneError("invalid_source", "source must be a plain identifier.")
-        if request and not lr.REQUEST_ID_RE.match(request):
-            raise ControlPlaneError("invalid_request", "request must be a plain request identifier.")
-        statement = redact_text(" ".join(text.split()))
-        if not statement:
-            raise ControlPlaneError("learning_text_empty", "The learning text is empty.")
-        if len(statement) > lr.MAX_LEARNING_CHARS:
-            raise ControlPlaneError(
-                "learning_too_long",
-                f"A learning is at most {lr.MAX_LEARNING_CHARS} characters; shorten it.",
-            )
-        refusal = lr.learning_text_refusal(statement)
-        if refusal:
-            raise ControlPlaneError(
-                "learning_text_refused", f"A learning cannot carry {refusal}."
-            )
-        vault_root = self._vault_root(principal)
-        if not allow_dismissed and memory_proposals.was_dismissed(vault_root, statement):
-            raise ControlPlaneError(
-                "learning_dismissed",
-                "The user dismissed this text before; ask them before recording it again.",
-            )
-
-        observation = lr.LearningObservation(source=source, request=request)
-        wanted = lr.normalized_statement(statement)
-        try:
-            path = memory_proposals.validated_learnings_path(vault_root)
-            with queue_lock(path):
-                with memory_proposals._learning_workspace_fd(
-                    vault_root, create=True
-                ) as workspace_handle:
-                    assert workspace_handle is not None
-                    existing = memory_proposals.read_learning_file(
-                        vault_root,
-                        secure_destination=True,
-                        workspace_handle=workspace_handle,
-                    )
-                    document = lr.parse_learnings(existing, workspace=workspace)
-                    for entry in document.entries:
-                        record = entry.record
-                        if record is None or lr.normalized_statement(record.text) != wanted:
-                            continue
-                        if observation.identity is not None and any(
-                            seen.identity == observation.identity for seen in record.observations
-                        ):
-                            return _ok({"outcome": "none", "reason": "already_recorded"})
-                        if (
-                            observation.identity is not None
-                            and len(record.observations) >= lr.MAX_LEARNING_OBSERVATIONS
-                        ):
-                            return _ok({"outcome": "none", "reason": "evidence_full"})
-                    _, operation = memory_proposals.render_learning_append(
-                        existing,
-                        statement,
-                        workspace=workspace,
-                        source=source,
-                        request=request,
-                    )
-                    if operation == "none":
-                        reason = (
-                            "no_identity" if observation.identity is None else "already_recorded"
-                        )
-                        return _ok({"outcome": "none", "reason": reason})
-                    memory_proposals.append_learning(
-                        vault_root,
-                        statement,
-                        workspace=workspace,
-                        source=source,
-                        request=request,
-                        _secure_destination=True,
-                        _workspace_handle=workspace_handle,
-                    )
-        except memory_proposals.LearningPathError as exc:
-            message = (
-                "Learnings.md must stay inside the selected vault."
-                if exc.code == "learning_path_forbidden"
-                else (
-                    "Workspace changed while recording; retry the learning."
-                    if exc.code == "learning_path_changed"
-                    else (
-                        "The learning could not be published; retry."
-                        if exc.code == "learning_write_failed"
-                        else "Safe learning writes are unavailable on this platform."
-                    )
-                )
-            )
-            raise ControlPlaneError(
-                exc.code, message, retryable=exc.retryable
-            ) from exc
-        except QueueLockError as exc:
-            raise ControlPlaneError(
-                "learning_busy", f"learnings are busy; retry: {exc}", retryable=True
-            ) from exc
-        return _ok({"outcome": "recorded", "reason": ""})
-
-    def _memory_learning_turn(self, principal: AgentPrincipal) -> bool:
-        """Allow a person-typed turn or a validated archived-chat memory pass."""
-        if self._unattended_turn(principal):
-            return False
-        chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
-        if chat is None:
-            return True
-
-        current_turn = str(max(0, int(chat.user_turn_count) - 1))
-        origin = str(chat.user_turn_origin.get(current_turn) or "")
-        if origin not in self._PERSON_TURN_ORIGINS:
-            return False
-
-        from ciao.web.chat_service import _normalize_chat_helper
-
-        raw_helper = chat.helper if isinstance(chat.helper, dict) else {}
-        if not raw_helper:
-            return True
-        if raw_helper.get("kind") != "memory_pass":
-            return False
-        helper = _normalize_chat_helper(raw_helper)
-        if helper.get("kind") == "memory_pass":
-            if helper.get("source_kind") in {"task_completion", "project_closure"}:
-                # These are attended memory passes too, but their normalized,
-                # hashed task resolution or closure note is the source instead
-                # of an archived chat and transcript path.
-                return True
-            return bool(
-                helper.get("source_chat_id")
-                and helper.get("archive_path")
-                and helper.get("archive_policy") == "when_clean"
-            )
-        return False
-
-    # ---- note verification ---------------------------------------------
+    # ---- related notes -------------------------------------------------
 
     async def note_related(
         self, principal: AgentPrincipal, *, path: str = "", limit: int = RELATED_NOTES_LIMIT
@@ -2233,29 +1308,23 @@ class CiaoControlPlane:
 
         Read-only and model-free: it scans the vault itself rather than the FTS
         index, so it records no retrieval hits. Each related note carries the
-        ``revision`` and ``due`` flag a ``verify_note`` payload for it needs.
+        content ``revision``.
         """
-        from ciao import memory_receipts as mr
+        from ciao.note_paths import NoteTargetRefused
         from ciao.note_related import find_related_notes
 
         if not str(path or "").strip():
             raise ControlPlaneError("note_related_invalid", "A note path is required.")
         workspace = self._workspace(principal)
         root = Path(self.config.workspace_vault_root(workspace))
-        today = date.today()
-        # The same attended split verify_note makes: a scheduled turn cannot reopen a cooldown.
-        attended = not self._unattended_turn(principal)
-
         def _run() -> dict[str, Any]:
             try:
-                found = find_related_notes(
-                    root, path, workspace=workspace, today=today, attended=attended, limit=limit
-                )
-            except mr.MemoryReceiptError as exc:
+                found = find_related_notes(root, path, workspace=workspace, limit=limit)
+            except NoteTargetRefused as exc:
                 raise ControlPlaneError("note_related_invalid", str(exc)) from exc
             return found.as_dict()
 
-        reported: dict[str, Any] = await run_read(f"note_related:{root}:{path}:{limit}:{attended}", _run)
+        reported: dict[str, Any] = await run_read(f"note_related:{root}:{path}:{limit}", _run)
         return _ok(reported)
 
     async def note_create(
@@ -2268,6 +1337,7 @@ class CiaoControlPlane:
         tags: list[str] | None = None,
         body_file: str = "",
         path: str = "",
+        effect_guard: Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create one vault note with canonical frontmatter in this workspace's vault.
 
@@ -2277,8 +1347,8 @@ class CiaoControlPlane:
         folder unless ``path`` (a vault-relative folder) overrides it. An
         existing note is never overwritten.
         """
-        from ciao import memory_receipts as mr
         from ciao import note_create as nc
+        from ciao.note_paths import NoteTargetRefused
         from ciao.frontmatter import split_frontmatter
 
         if not str(title or "").strip():
@@ -2307,7 +1377,7 @@ class CiaoControlPlane:
                 )
         today = date.today()
 
-        def _run() -> dict[str, Any]:
+        def _run(before_write: Callable[[], None] | None) -> dict[str, Any]:
             try:
                 created = nc.create_note(
                     notes_root,
@@ -2319,171 +1389,21 @@ class CiaoControlPlane:
                     body=body,
                     path=path,
                     today=today,
+                    before_write=before_write,
                 )
             except nc.NoteCreateError as exc:
                 raise ControlPlaneError(exc.code, str(exc)) from exc
-            except mr.MemoryReceiptError as exc:
+            except NoteTargetRefused as exc:
                 raise ControlPlaneError("note_path_invalid", str(exc)) from exc
             return created.as_dict()
 
+        def _effect() -> dict[str, Any]:
+            return effect_guard(_run) if effect_guard is not None else _run(None)
+
         reported: dict[str, Any] = await run_read(
-            f"note-create:{notes_root}:{title}", _run, coalesce=False
+            f"note-create:{notes_root}:{title}", _effect, coalesce=False
         )
         return _ok(reported)
-
-    def _share_body_bytes(self, workspace: str, relative: str) -> bytes:
-        """Read one regular file beneath this workspace's vault through its descriptor."""
-        from ciao.share_proposals import MAX_BYTES
-
-        if not relative or Path(relative).is_absolute() or "\\" in relative or "\x00" in relative:
-            raise ControlPlaneError("note_file_invalid", "--body-file must be a relative path inside this workspace vault.")
-        parts = relative.split("/")
-        if any(part in {"", ".", ".."} for part in parts):
-            raise ControlPlaneError("note_file_invalid", "--body-file must be a relative path inside this workspace vault.")
-        root = Path(self.config.workspace_vault_root(workspace)).resolve()
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        descriptor = -1
-        try:
-            descriptor = os.open(root, directory_flags)
-            for component in parts[:-1]:
-                next_descriptor = os.open(component, directory_flags, dir_fd=descriptor)
-                os.close(descriptor)
-                descriptor = next_descriptor
-            file_descriptor = os.open(parts[-1], file_flags, dir_fd=descriptor)
-            with os.fdopen(file_descriptor, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise ControlPlaneError("note_file_invalid", "--body-file must name an ordinary file.")
-                data = handle.read(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
-                    raise ControlPlaneError("note_file_invalid", f"--body-file exceeds the {MAX_BYTES}-byte limit.")
-                return data
-        except ControlPlaneError:
-            raise
-        except (OSError, ValueError) as exc:
-            raise ControlPlaneError("note_file_invalid", f"--body-file cannot be read inside this workspace vault: {exc}") from exc
-        finally:
-            if descriptor >= 0:
-                os.close(descriptor)
-
-    async def note_share(
-        self, principal: AgentPrincipal, *, path: str, body_file: str, brain: str = ""
-    ) -> dict[str, Any]:
-        """Queue an exact note body for a human to review before it reaches a shared brain."""
-        import hashlib
-        from ciao import share_proposals as sp
-
-        workspace = self._workspace(principal)
-        chat, project = self._chat_scope(principal)
-        if (
-            project.workspace != workspace
-            or str(chat.chat_id) != principal.chat_id
-            or str(chat.project_id) != principal.project_id
-            or str(chat.provider) != principal.provider
-        ):
-            raise ControlPlaneError("chat_required", "Sharing a note requires an attributable chat in this workspace.")
-        stream = self.pcm.get_active_stream(principal.chat_id)
-        if stream is None:
-            raise ControlPlaneError("note_share_inactive", "Sharing a note requires the active foreground user turn.")
-        with stream.publish_lock:
-            turn_count = int(getattr(chat, "user_turn_count", 0) or 0)
-            if turn_count < 1:
-                raise ControlPlaneError("chat_required", "Sharing a note requires an attributable user turn in this chat.")
-            turn_index = turn_count - 1
-            turn_key = str(turn_index)
-            publish_generation = stream.publish_generation
-            origins = getattr(chat, "user_turn_origin", None)
-            timings = getattr(chat, "user_turn_timings", None)
-            turn_ids = getattr(chat, "user_turn_ids", None)
-            # Ordinary typed turns intentionally have no origin-map entry:
-            # streaming persists only truthy engine origins. The per-turn send
-            # time proves this is a recorded user turn; absent means typed.
-            if (
-                not isinstance(timings, dict)
-                or not isinstance(timings.get(turn_key), dict)
-                or not isinstance(turn_ids, dict)
-                or not isinstance(turn_ids.get(turn_key), str)
-                or not turn_ids.get(turn_key)
-            ):
-                raise ControlPlaneError(
-                    "note_share_inactive", "Sharing a note requires the active foreground user turn."
-                )
-            if not isinstance(origins, dict) or (
-                turn_key in origins and not isinstance(origins[turn_key], str)
-            ):
-                raise ControlPlaneError("unattended_forbidden", "Sharing a note requires a verifiable user turn.")
-            turn_id = str(turn_ids[turn_key])
-
-        def _require_active_turn_locked() -> None:
-            current_count = int(getattr(chat, "user_turn_count", 0) or 0)
-            origins = getattr(chat, "user_turn_origin", None)
-            timings = getattr(chat, "user_turn_timings", None)
-            turn_ids = getattr(chat, "user_turn_ids", None)
-            current_turn_id = turn_ids.get(turn_key) if isinstance(turn_ids, dict) else None
-            if (
-                self.pcm.get_chat(principal.chat_id) is not chat
-                or self.pcm.get_project(principal.project_id) is not project
-                or current_count != turn_index + 1
-                or stream.publish_generation != publish_generation
-                or not stream.publish_active
-                or stream.publish_turn_index != turn_index
-                or not isinstance(origins, dict)
-                or not isinstance(timings, dict)
-                or not isinstance(timings.get(turn_key), dict)
-                or not isinstance(turn_ids, dict)
-                or current_turn_id != turn_id
-                or (turn_key in origins and not isinstance(origins[turn_key], str))
-                or self.pcm.get_active_stream(principal.chat_id) is not stream
-                or getattr(stream, "background", False)
-                or getattr(stream, "done", False)
-                or getattr(stream, "user_stopped", False)
-                or getattr(stream, "running_turn_index", None) != turn_index
-            ):
-                raise ControlPlaneError(
-                    "note_share_inactive", "Sharing a note requires the active foreground user turn."
-                )
-            self._require_person_typed_turn(principal, "Sharing a note")
-
-        @contextlib.contextmanager
-        def _queue_publish_guard() -> Iterator[None]:
-            # Turn start/end, count changes, Stop, and stream finish publish
-            # their lifecycle generation under this lock. The queue writer
-            # stages first and holds it only around atomic replace.
-            with stream.publish_lock:
-                try:
-                    _require_active_turn_locked()
-                except ControlPlaneError as exc:
-                    raise sp.ShareDraftError(sp.ShareRefusal(exc.code, str(exc))) from exc
-                yield
-
-        with stream.publish_lock:
-            _require_active_turn_locked()
-
-        def _run() -> dict[str, Any]:
-            with stream.publish_lock:
-                _require_active_turn_locked()
-            proposed = self._share_body_bytes(workspace, body_file)
-            with stream.publish_lock:
-                _require_active_turn_locked()
-            identity = json.dumps(
-                [principal.chat_id, turn_id, turn_index, brain, path, hashlib.sha256(proposed).hexdigest()],
-                ensure_ascii=False, separators=(",", ":"),
-            )
-            draft = sp.draft_share(
-                self.config, workspace=workspace, brain=brain, relative_path=path,
-                operation=None, proposed=proposed,
-                request_key="chat-share:" + hashlib.sha256(identity.encode("utf-8")).hexdigest(),
-                publish_guard=_queue_publish_guard,
-            )
-            if isinstance(draft, sp.ShareRefusal):
-                error = ControlPlaneError(draft.code, draft.message)
-                if draft.eligible_brains:
-                    error.suggestions = ["Choose one linked shared brain: " + ", ".join(draft.eligible_brains)]
-                raise error
-            return {"status": "queued", "proposal_id": draft.proposal_id, "review_path": draft.review_path}
-
-        key = f"note-share:{self._search_runtime_dir()}:{workspace}:{principal.chat_id}:{turn_id}:{brain}:{path}"
-        return _ok(await run_read(key, _run, coalesce=False))
 
     def _workspace_text_file(self, workspace: str, relative: str, *, flag: str) -> str:
         """One UTF-8 prose file confined to the caller's workspace root, or a refusal."""
@@ -2505,341 +1425,6 @@ class CiaoControlPlane:
             raise ControlPlaneError(
                 "note_file_invalid", f"{flag} is not readable UTF-8: {exc}"
             ) from exc
-
-    async def verify_note(self, principal: AgentPrincipal, *, payload_file: str = "") -> dict[str, Any]:
-        """Record one stale note's verdict through the managed verification service.
-
-        The attended/scoped operation #726-D exists so the nightly run stops
-        hand-editing notes. Every argument arrives as a **payload file** inside
-        the caller's workspace, never as argv prose: a verification carries a
-        note's full before/after text and a list of citations, all of it
-        arbitrary user prose that a shell would mangle (``$()``, backticks,
-        quotes) or expose in the process table. The document is the same shape
-        :class:`ciao.note_verification.VerificationRequest` already defines, so
-        nothing here re-decides what a verdict means.
-
-        What this method adds is scoping, and the one write #726-C was waiting
-        for:
-
-        * the payload path is resolved **inside this caller's workspace root**
-          and refused if it escapes, so an agent cannot read a document belonging
-          to another workspace to fabricate a verdict about this one;
-        * a ``workspace`` in the payload naming anything but the caller's own is
-          refused, because the check state and the note-edit sidecar are filed
-          per workspace and a cross-workspace pair would record a verdict about
-          the wrong vault;
-        * the service's own vault, path, revision and symlink confinement
-          applies unchanged (:func:`ciao.note_verification.verify_note` is
-          called, not reimplemented);
-        * a ``needs_review`` verdict is filed as exactly one typed ``note_edit``
-          proposal, which pins the check to the queue row's id. Before this
-          wiring, that verdict recorded a check and asked nobody.
-
-        Retirement is **not** applied here and cannot be: it reaches the same
-        ``needs_review`` a note with no frontmatter reaches, and its proposal is
-        a human click all the way down.
-
-        **The same call, one entry.** A payload carrying an ``entry`` identity and
-        the ``entry_fingerprint`` it was read at is a request about one Markdown
-        list item rather than the whole note, and it runs the same pipeline one
-        level in: the same payload confinement, the same workspace scope, the same
-        coalesced bounded read, the same ``source`` from the turn, and the same
-        "a ``needs_review`` verdict files exactly one proposal" wiring — filing a
-        ``replace_entry`` / ``restamp_entry`` / ``retire_entry`` instead of the
-        whole-note kinds. The service is :func:`ciao.entry_verification.verify_entry`
-        (called, not reimplemented) and the reply carries ``scope: "entry"`` so a
-        caller reading both shapes of reply is never guessing which one it got.
-
-        ``before``/``after`` change meaning with the selector, in the direction of
-        the smaller unit: they are the *entry's* text for an entry request, because
-        a whole-note replacement in an entry payload is the caller rewriting every
-        other fact in the file to correct one.
-
-        The verification and the filing are one bounded off-loop read
-        (:func:`ciao.async_reads.run_read`), coalesced by workspace, note, expected
-        revision **and the payload's own content** — two agents judging the same
-        revision of the same note in the same workspace share one read rather than
-        racing each other to write it, but only when they are asking the same
-        question. Coalescing on the note alone let a second caller's `retire`
-        join an in-flight `still_valid` and be answered with the first caller's
-        verdict, so its own payload was never evaluated at all.
-
-        ``source`` is derived from the turn, not fixed. A receipt says who
-        decided, and an interactive verification journaled as the nightly job is a
-        false provenance line: the unattended schedule gets ``curation``, an
-        attended chat gets ``chat``.
-
-        ``attended`` is "not an unattended turn", the same signal, so an
-        unattributable principal counts as attended. An attended verification is
-        not held off by an earlier unattended ``unverified`` check; the cooldown
-        still holds for everything else.
-
-        The caps are refusals shaped as ``unverified``, not as ``applied``: a
-        payload or a note too large to be the thing the caller says it read is
-        an input we cannot settle, and reporting it as a completed verification
-        would pin a verdict about text nobody showed the service.
-        """
-        from ciao import entry_verification as ev
-        from ciao import memory_receipts as mr
-        from ciao import note_edit_proposals as nep
-        from ciao import note_receipts as nr
-        from ciao import note_verification as nv
-
-        workspace = self._workspace(principal)
-        raw_payload = self._verification_payload(principal, payload_file, workspace=workspace)
-        # One payload file, two requests, and the `entry` field is the only thing
-        # that says which: an identity plus a fingerprint names one fact inside one
-        # note, and its absence means the note itself. Decided here rather than in
-        # the service so a caller cannot get a whole-note verdict filed under an
-        # entry's identity, or the other way round.
-        entry_request = _entry_verification_request(raw_payload, ev=ev, workspace=workspace)
-        if entry_request is not None:
-            return await self._verify_one_entry(
-                entry_request,
-                principal=principal,
-                raw_payload=raw_payload,
-                workspace=workspace,
-                nep=nep,
-                nr=nr,
-                ev=ev,
-                nv=nv,
-            )
-        request = _verification_request(raw_payload, nv=nv, workspace=workspace)
-        # The same answer `note_verification` and `note_edit_proposals` resolve
-        # the vault through, so the service, the check state and the sidecar
-        # cannot end up describing three different vaults. `CiaoConfig` always
-        # answers it, so this is the call and nothing else.
-        vault_root = Path(self.config.workspace_vault_root(workspace))
-        today = date.today()
-        source = "curation" if self._unattended_turn(principal) else "chat"
-        attended = not self._unattended_turn(principal)
-
-        def _run() -> dict[str, Any]:
-            """Verify, then file the proposal a refused verdict becomes.
-
-            Nested rather than split so the check state and the sidecar that
-            pins it are written under one bounded read: a caller that filed
-            outside the read could interleave a second verdict for the same
-            revision between the two writes.
-            """
-            oversized = _oversized_note(vault_root, request, nr=nr, mr=mr)
-            if oversized is not None:
-                return oversized
-            result = nv.verify_note(
-                request,
-                vault_root=vault_root,
-                config=self.config,
-                actor="agent",
-                source=source,
-                today=today,
-                attended=attended,
-            )
-            if result.status != nv.NEEDS_REVIEW:
-                return _verification_reply(
-                    result.status,
-                    result.message,
-                    receipt_id=result.receipt_id,
-                    check=result.check,
-                )
-            filed, filing_error = _file_review_proposal(
-                result,
-                request=request,
-                config=self.config,
-                workspace=workspace,
-                today=today,
-                nv=nv,
-                nep=nep,
-                mr=mr,
-            )
-            # The check the reply carries is re-read, not the row
-            # `verify_note` returned: filing is what pins it, so the
-            # `proposal_id` holding this note off a second proposal is written
-            # after that result was built, and reporting the pre-filing row
-            # would tell the agent a verdict nobody is waiting on.
-            pinned = (
-                nv.read_note_checks(vault_root).get(result.check.relative_path)
-                if result.check is not None
-                else None
-            )
-            return _verification_reply(
-                result.status,
-                result.message,
-                receipt_id=result.receipt_id,
-                check=result.check if pinned is None else pinned,
-                proposal=filed,
-                proposal_error=filing_error,
-            )
-
-        # Same key shape as `update_tasks`: the install's runtime directory is
-        # the one part of an identity a workspace, a note and a revision cannot
-        # supply, so two installs in one process never share a read. The payload's
-        # own digest is the rest: the note and the revision say *which text* is
-        # being judged, and the digest says *what is being claimed about it*, so
-        # two callers only share a read when they are asking the same question.
-        key = (
-            f"verify-note:{self._search_runtime_dir()}:"
-            f"{workspace}:{request.relative_path}:{request.expected_revision}:"
-            f"{_verification_digest(request)}"
-        )
-        reported: dict[str, Any] = await run_read(key, _run, coalesce=True)
-        return _ok(reported)
-
-    async def _verify_one_entry(
-        self,
-        request: Any,
-        *,
-        principal: AgentPrincipal,
-        raw_payload: dict[str, Any],
-        workspace: str,
-        nep: Any,
-        nr: Any,
-        ev: Any,
-        nv: Any,
-    ) -> dict[str, Any]:
-        """Run one entry verdict through the same pipeline as one note's.
-
-        The whole-note path above, in the order it does everything: read the note's
-        exact bytes, call the entry service, and file the one proposal a refused
-        verdict becomes — all three inside one bounded off-loop read, so a second
-        caller cannot interleave a different verdict for the same entry between the
-        check being recorded and the proposal that pins it.
-
-        The read is coalesced on the entry's identity AND its fingerprint AND a
-        digest of the whole payload, not on the note: two agents judging the same
-        fact at the same revision in the same workspace share one read only when
-        they are asking the same question, and the answer to "is this entry still
-        what I read it as" is not the answer to "is this note still what I read it
-        as".
-        """
-        from ciao import memory_receipts as mr
-
-        del raw_payload  # the request already carries everything the read needs
-        vault_root = Path(self.config.workspace_vault_root(workspace))
-        today = date.today()
-        source = "curation" if self._unattended_turn(principal) else "chat"
-        attended = not self._unattended_turn(principal)
-
-        def _run() -> dict[str, Any]:
-            try:
-                target = nr.resolve_note_path(vault_root, request.relative_path)
-                note_text = target.read_bytes().decode("utf-8")
-            except (mr.MemoryReceiptError, OSError, UnicodeDecodeError) as exc:
-                return _entry_verification_reply(
-                    ev.FAILED, f"the note could not be read: {exc}"
-                )
-            result = ev.verify_entry(
-                request,
-                vault_root=vault_root,
-                config=self.config,
-                actor="agent",
-                source=source,
-                today=today,
-                attended=attended,
-            )
-            if result.status != ev.NEEDS_REVIEW:
-                return _entry_verification_reply(
-                    result.status,
-                    result.message,
-                    receipt_id=result.receipt_id,
-                    check=result.check,
-                )
-            filed, filing_error = _file_entry_review_proposal(
-                result,
-                request=request,
-                note_text=note_text,
-                config=self.config,
-                workspace=workspace,
-                today=today,
-                ev=ev,
-                nep=nep,
-                mr=mr,
-            )
-            if filed is None or not filed.get("queued"):
-                # The verdict stands and its check is recorded, but nothing is
-                # waiting on it: a proposal that was not filed, or filed with no
-                # queue row, is a verdict nobody is ever asked about. A pending
-                # check's whole suppression is that pending proposal, so release
-                # the cooldown instead of leaving the entry settled against a
-                # question that does not exist — otherwise the fact is not planned
-                # again for a month and nothing re-files it.
-                ev.release_entry_check(vault_root, request.identity, today=today)
-            # The check the reply carries is re-read, not the row `verify_entry`
-            # returned: filing is what pins it, and reporting the pre-filing row
-            # would tell the agent a verdict nobody is waiting on.
-            pinned = ev.read_entry_checks(vault_root).get(request.identity)
-            return _entry_verification_reply(
-                result.status,
-                result.message,
-                receipt_id=result.receipt_id,
-                check=result.check if pinned is None else pinned,
-                proposal=filed,
-                proposal_error=filing_error,
-            )
-
-        key = (
-            f"verify-entry:{self._search_runtime_dir()}:{workspace}:"
-            f"{request.relative_path}:{request.identity}:"
-            f"{request.entry_fingerprint}:{request.expected_revision}:"
-            f"{_verification_digest(request)}"
-        )
-        reported: dict[str, Any] = await run_read(key, _run, coalesce=True)
-        return _ok(reported)
-
-    def _verification_payload(
-        self, principal: AgentPrincipal, payload_file: str, *, workspace: str
-    ) -> dict[str, Any]:
-        """The one JSON document this call carries its verdict in, or a refusal.
-
-        Confined to the caller's own workspace root, the same root
-        :meth:`file_surface` validates against, and capped before the bytes are
-        read. The cap is a bound on work an agent can ask the server to do with
-        one call, not a bound on note size: it is here because the payload
-        arrives as an arbitrary document and nothing else bounds it.
-        """
-        if not payload_file.strip():
-            raise ControlPlaneError(
-                "payload_required",
-                "A verification needs a payload file: --payload-file <file>. "
-                "The verdict's text and citations never travel as arguments.",
-            )
-        root = Path(self.config.agent_root(workspace)).resolve()
-        target = self._safe_relative(root, payload_file, must_exist=True)
-        if not target.is_file():
-            raise ControlPlaneError("payload_invalid", "The payload must be a file.")
-        try:
-            size = target.stat().st_size
-        except OSError as exc:
-            raise ControlPlaneError(
-                "payload_unreadable", f"The payload file could not be read: {exc}"
-            ) from exc
-        if size > MAX_VERIFY_PAYLOAD_BYTES:
-            raise ControlPlaneError(
-                "payload_too_large",
-                f"The payload is {size} bytes, over the {MAX_VERIFY_PAYLOAD_BYTES}-byte "
-                "cap for one verification. Put the evidence in the vault and cite it.",
-            )
-        try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ControlPlaneError(
-                "payload_unreadable", f"The payload file is not readable UTF-8: {exc}"
-            ) from exc
-        except ValueError as exc:
-            raise ControlPlaneError(
-                "payload_invalid", f"The payload is not valid JSON: {exc}"
-            ) from exc
-        if not isinstance(raw, dict):
-            raise ControlPlaneError(
-                "payload_invalid", "The payload must be a JSON object."
-            )
-        return raw
-
-    # ---- memory proposals ----------------------------------------------
-
-    # Memory-proposal list/dismiss moved out of the MCP surface to the CLI
-    # (`ciao memory-proposals`, `ciao memory-proposal-dismiss`) so the nightly
-    # curation agent can review and resolve the queue through one tool instead
-    # of a synchronous MCP round-trip.
 
     # ---- workspaces ----------------------------------------------------
 
@@ -2878,10 +1463,8 @@ class CiaoControlPlane:
     def _index_stamp(self, principal: AgentPrincipal) -> str:
         """Workspace to stamp on scanned entries, or "" to infer from the path.
 
-        Empty before the re-rooting: the shared vault holds every workspace, so
-        the first-path-segment inference is what labels them. The workspace name
-        afterwards, because a root's vault holds exactly one workspace and its
-        first segment is a folder name.
+        The workspace name, because a root's vault holds exactly one workspace and
+        its first segment is a folder name.
         """
         workspace = self._workspace(principal)
         if not workspace:
@@ -2898,9 +1481,8 @@ class CiaoControlPlane:
         """The install root, which every stored search key is relative to.
 
         Falls back to the configured vault root's parent, which is the install
-        root in both layouts: before the re-rooting the vault sits directly under
-        it, and after it ``config.vault_root`` still names that same path even
-        though each root now owns its own vault. The fallback exists because
+        root: ``config.vault_root`` names that path even though each root owns
+        its own vault. The fallback exists because
         several call sites build a minimal config stub.
         """
         base = getattr(self.config, "workspace_root", None)
@@ -2922,343 +1504,6 @@ class CiaoControlPlane:
             return Path(state_path).parent
         base = self._search_key_base()
         return base / ".runtime"
-
-    async def vault_recall_check(
-        self,
-        principal: AgentPrincipal,
-        *,
-        claims_json: str = "",
-        authorization_factory: Callable[[], ManagedRecallAuthorization | None] | None = None,
-    ) -> dict[str, Any]:
-        """Run one bounded recall check for the current foreground provider pass."""
-        checker: asyncio.Task[Any] | None = None
-        watcher: asyncio.Task[Any] | None = None
-        issued_refusals: dict[int, tuple[_ManagedRecallRefusal, str, str]] = {}
-
-        def refuse(code: str, message: str) -> NoReturn:
-            error = _ManagedRecallRefusal(code, message)
-            issued_refusals[id(error)] = (error, code, message)
-            raise error from None
-        try:
-            async with asyncio.timeout(MANAGED_RECALL_OPERATION_TIMEOUT_S):
-                if not MANAGED_RECALL_CHECK_ENABLED:
-                    refuse("feature_inactive", "Managed recall checking is inactive.")
-                if authorization_factory is None:
-                    refuse(
-                        "unauthorized", "The managed agent session is no longer authorized."
-                    )
-                try:
-                    authorization = authorization_factory()
-                    authorized = authorization is not None and authorization.is_active()
-                except Exception:
-                    refuse(
-                        "unavailable", "The recall check is unavailable."
-                    )
-                if authorization is None or not authorized:
-                    refuse(
-                        "unauthorized", "The managed agent session is no longer authorized."
-                    )
-                try:
-                    claims = _parse_managed_recall_claims(claims_json)
-                except (ValueError, TypeError, UnicodeError):
-                    refuse(
-                        "invalid_request", "The recall-check request is invalid."
-                    )
-                if not principal.chat_id:
-                    refuse("recall_check_not_running", "Recall checking requires a running foreground pass.")
-                chat = self.pcm.get_chat(principal.chat_id)
-                project = self.pcm.get_project(principal.project_id)
-                stream = self.pcm.get_active_stream(principal.chat_id)
-                settings = getattr(getattr(self.app_settings, "settings", None), "verify_vault_answers", None)
-                if settings is not True:
-                    refuse("verification_disabled", "Vault verification is disabled.")
-                if (
-                    chat is None or project is None or chat.chat_id != principal.chat_id
-                    or chat.project_id != principal.project_id or project.project_id != principal.project_id
-                    or project.workspace != principal.workspace
-                    or chat.provider != principal.provider or chat.provider not in {"claude", "opencode"}
-                    or getattr(project, "kind", "") == "memory"
-                    or not stream or getattr(stream, "background", False) or stream.done
-                    or stream.user_stopped or not stream.turn_task or stream.turn_task.done()
-                ):
-                    refuse("recall_check_scope_mismatch", "Recall checking is not available for this pass.")
-                helper = chat.helper if isinstance(chat.helper, dict) else {}
-                if helper.get("kind") in self._ENGINE_HELPER_KINDS:
-                    refuse("recall_check_helper_forbidden", "Recall checking is unavailable in helper chats.")
-                running = getattr(stream, "running_turn_index", None)
-                driver = self.pcm._streaming.drive_task(principal.chat_id, stream)
-                if running is None or driver is None or driver.done():
-                    refuse("recall_check_not_running", "Recall checking requires a running foreground pass.")
-                if claims and stream.turn_task in self._managed_recall_attempts:
-                    refuse("recall_check_budget_exhausted", "This provider pass already used its recall-check attempt.")
-                from ciao.insights import resolve_helper_model
-                from ciao.vault_verification import verify_recall_claims
-                provider = chat.provider
-                model = chat.model
-                workspace = project.workspace
-                helper_model = resolve_helper_model(self.config, workspace, provider, source_model=model)
-                root = self._vault_root(principal)
-                cwd = self.pcm._agent_root_for_chat(principal.chat_id)
-                snapshot = _ManagedRecallSnapshot(
-                    str(principal.token_id), str(principal.chat_id), str(principal.project_id),
-                    str(principal.workspace), str(principal.provider), str(model), int(cast(int, running)),
-                    str(project.workspace), str(getattr(project, "kind", "")),
-                    str(helper.get("kind") or ""), chat, project, stream,
-                    stream.turn_task, driver, str(helper_model), Path(root), Path(cwd),
-                )
-                # Final admission check has no await between it and task creation.
-                if (
-                    not MANAGED_RECALL_CHECK_ENABLED
-                    or self.pcm.get_chat(snapshot.chat_id) is not snapshot.chat
-                    or self.pcm.get_project(snapshot.project_id) is not snapshot.project
-                    or self.pcm.get_active_stream(snapshot.chat_id) is not snapshot.stream
-                    or snapshot.chat.chat_id != snapshot.chat_id
-                    or snapshot.chat.project_id != snapshot.project_id
-                    or snapshot.chat.provider != snapshot.provider
-                    or snapshot.chat.model != snapshot.source_model
-                    or str(snapshot.project.workspace) != snapshot.project_workspace
-                    or str(getattr(snapshot.project, "kind", "")) != snapshot.project_kind
-                    or not isinstance(snapshot.chat.helper, dict)
-                    or str(snapshot.chat.helper.get("kind") or "") != snapshot.helper_kind
-                    or snapshot.stream.turn_task is not snapshot.turn_task
-                    or snapshot.turn_task.done() or snapshot.driver_task.done()
-                    or snapshot.stream.running_turn_index != snapshot.turn_index
-                    or getattr(getattr(self.app_settings, "settings", None), "verify_vault_answers", None) is not True
-                ):
-                    refuse("recall_check_stale", "The current pass changed before checking began.")
-                if claims:
-                    # Reserve synchronously before any checker work can be scheduled.
-                    self._managed_recall_attempts.add(stream.turn_task)
-                if claims:
-                    assert authorization is not None
-                    if not authorization.is_active():
-                        refuse(
-                            "unauthorized", "The managed agent session is no longer authorized."
-                        )
-                    now = _managed_recall_now()
-                    while self._managed_recall_admissions and now - self._managed_recall_admissions[0] >= MANAGED_RECALL_WINDOW_S:
-                        self._managed_recall_admissions.popleft()
-                    self._managed_recall_tasks.difference_update(
-                        {task for task in self._managed_recall_tasks if task.done()}
-                    )
-                    unfinished = len(self._managed_recall_tasks)
-                    if unfinished >= MANAGED_RECALL_MAX_IN_FLIGHT:
-                        self._managed_recall_attempts.discard(snapshot.turn_task)
-                        refuse("recall_check_busy", "Managed recall checking is busy.")
-                    if len(self._managed_recall_admissions) >= MANAGED_RECALL_MAX_ADMISSIONS:
-                        self._managed_recall_attempts.discard(snapshot.turn_task)
-                        refuse(
-                            "recall_check_rate_limited",
-                            "Managed recall checking attempt limit reached.",
-                        )
-
-                    def before_helper() -> None:
-                        if not authorization.is_active():
-                            refuse(
-                                "unauthorized", "The managed agent session is no longer authorized."
-                            )
-
-                    admitted_at = _managed_recall_now()
-                    checker_coro = verify_recall_claims(
-                        claims, vault_root=snapshot.vault_root, model=snapshot.helper_model,
-                        provider=snapshot.provider, cwd=snapshot.cwd,
-                        before_helper=before_helper,
-                    )
-                    self._managed_recall_admissions.append(admitted_at)
-                    try:
-                        checker = asyncio.create_task(checker_coro)
-                    except BaseException:
-                        checker_coro.close()
-                        raise
-                    self._managed_recall_tasks.add(checker)
-                    checker.add_done_callback(self._managed_recall_tasks.discard)
-                    watcher_coro = authorization.wait_invalid()
-                    try:
-                        watcher = asyncio.create_task(watcher_coro)
-                    except BaseException:
-                        watcher_coro.close()
-                        raise
-                    assert watcher is not None and checker is not None
-                    done, _ = await asyncio.wait(
-                        {checker, watcher, snapshot.turn_task, snapshot.driver_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if not authorization.is_active():
-                        classified: set[asyncio.Task[Any]] = set()
-                        if watcher in done:
-                            try:
-                                watcher.result()
-                            except BaseException:
-                                pass
-                            else:
-                                classified.add(watcher)
-                        if checker in done:
-                            try:
-                                checker.result()
-                            except _ManagedRecallRefusal as child_refusal:
-                                issued = issued_refusals.get(id(child_refusal))
-                                if issued is not None and issued[0] is child_refusal:
-                                    classified.add(checker)
-                            except BaseException:
-                                pass
-                            else:
-                                classified.add(checker)
-                        await _settle_managed_recall_tasks(
-                            checker, watcher, classified=classified,
-                        )
-                        checker = watcher = None
-                        refuse(
-                            "unauthorized", "The managed agent session is no longer authorized."
-                        )
-                    if watcher in done:
-                        try:
-                            watcher.result()
-                        except asyncio.CancelledError:
-                            refuse("unavailable", "The recall check is unavailable.")
-                        refuse("unavailable", "The recall check is unavailable.")
-                    if checker not in done or snapshot.turn_task in done or snapshot.driver_task in done:
-                        await _settle_managed_recall_tasks(checker, watcher)
-                        checker = watcher = None
-                        refuse("recall_check_stale", "The current pass ended before checking completed.")
-                    try:
-                        checker_result = checker.result()
-                    except asyncio.CancelledError:
-                        refuse("unavailable", "The recall check is unavailable.")
-                    candidate = checker_result
-                else:
-                    candidate = {"status": "not_applicable", "claims": [], "coverage": {"truncated": False, "omitted_sources": []}}
-            if checker is not None or watcher is not None:
-                await _settle_managed_recall_tasks(checker, watcher)
-            checker = watcher = None
-            if (
-                not MANAGED_RECALL_CHECK_ENABLED
-                or str(principal.token_id) != snapshot.token_id
-                or str(principal.chat_id) != snapshot.chat_id
-                or str(principal.project_id) != snapshot.project_id
-                or str(principal.workspace) != snapshot.workspace
-                or str(principal.provider) != snapshot.provider
-                or self.pcm.get_chat(snapshot.chat_id) is not snapshot.chat
-                or self.pcm.get_project(snapshot.project_id) is not snapshot.project
-                or self.pcm.get_active_stream(snapshot.chat_id) is not snapshot.stream
-                or self.pcm._streaming.drive_task(snapshot.chat_id, snapshot.stream) is not snapshot.driver_task
-                or snapshot.chat.chat_id != snapshot.chat_id
-                or snapshot.chat.project_id != snapshot.project_id
-                or snapshot.chat.provider != snapshot.provider
-                or snapshot.chat.model != snapshot.source_model
-                or snapshot.project.project_id != snapshot.project_id
-                or str(snapshot.project.workspace) != snapshot.project_workspace
-                or str(getattr(snapshot.project, "kind", "")) != snapshot.project_kind
-                or not isinstance(snapshot.chat.helper, dict)
-                or str(snapshot.chat.helper.get("kind") or "") != snapshot.helper_kind
-                or snapshot.stream.turn_task is not snapshot.turn_task or snapshot.turn_task.done()
-                or snapshot.driver_task.done() or snapshot.stream.running_turn_index != snapshot.turn_index
-                or snapshot.stream.done or getattr(snapshot.stream, "background", False)
-                or snapshot.stream.user_stopped
-                or getattr(getattr(self.app_settings, "settings", None), "verify_vault_answers", None) is not True
-                or resolve_helper_model(
-                    self.config, snapshot.project_workspace, snapshot.provider,
-                    source_model=snapshot.chat.model,
-                ) != snapshot.helper_model
-                or self._vault_root(principal) != snapshot.vault_root
-                or Path(self.pcm._agent_root_for_chat(snapshot.chat_id)) != snapshot.cwd
-            ):
-                refuse("recall_check_stale", "The current pass changed before results were returned.")
-            result = _json_native_copy(candidate)
-            if type(result) is not dict or set(result) != {"status", "claims", "coverage"}:
-                raise ValueError("invalid result")
-            if result["status"] not in {"checked", "not_applicable", "unavailable"}:
-                raise ValueError("invalid result")
-            if type(result["claims"]) is not list or type(result["coverage"]) is not dict:
-                raise ValueError("invalid result")
-            if set(result["coverage"]) != {"truncated", "omitted_sources"}:
-                raise ValueError("invalid result")
-            if type(result["coverage"]["truncated"]) is not bool or type(result["coverage"]["omitted_sources"]) is not list:
-                raise ValueError("invalid result")
-            if result["status"] == "checked":
-                if any(
-                    type(row) is not dict or set(row) != {"id", "status", "sources", "reason"}
-                    or type(row["id"]) is not str or len(row["id"]) > 64
-                    or type(row["status"]) is not str
-                    or row["status"] not in {"supported", "contradicted", "insufficient_evidence"}
-                    or type(row["sources"]) is not list or len(row["sources"]) > 6
-                    or any(type(path) is not str or len(path) > 512 for path in row["sources"])
-                    or type(row["reason"]) is not str or len(row["reason"]) > 300
-                    for row in result["claims"]
-                ):
-                    raise ValueError("invalid result")
-                if len(result["claims"]) > 12 or len({row["id"] for row in result["claims"]}) != len(result["claims"]):
-                    raise ValueError("invalid result")
-                from ciao.vault_verification import _validate_recall_source
-                claims_by_id = {claim.id: set(claim.source_paths) for claim in claims}
-                if {row["id"] for row in result["claims"]} != set(claims_by_id):
-                    raise ValueError("invalid result")
-                for row in result["claims"]:
-                    if not row["reason"].strip() or any(
-                        _validate_recall_source(path) not in claims_by_id[row["id"]]
-                        for path in row["sources"]
-                    ):
-                        raise ValueError("invalid result")
-            elif result["claims"]:
-                raise ValueError("invalid result")
-            if len(result["coverage"]["omitted_sources"]) > 12 * 6 or any(
-                type(path) is not str or len(path) > 512
-                for path in result["coverage"]["omitted_sources"]
-            ):
-                raise ValueError("invalid result")
-            from ciao.vault_verification import _validate_recall_source
-            declared_sources = {path for claim in claims for path in claim.source_paths}
-            if any(
-                _validate_recall_source(path) not in declared_sources
-                for path in result["coverage"]["omitted_sources"]
-            ):
-                raise ValueError("invalid result")
-            encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8", errors="strict")
-            if len(encoded) > RECALL_CHECK_MAX_REQUEST_BYTES:
-                raise ValueError("invalid result")
-            if not authorization.is_active():
-                refuse(
-                    "unauthorized", "The managed agent session is no longer authorized."
-                )
-            return _ok(result)
-        except _ManagedRecallRefusal as exc:
-            if checker is not None or watcher is not None:
-                try:
-                    await _settle_managed_recall_tasks(checker, watcher)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    refuse("unavailable", "The recall check is unavailable.")
-            trusted = issued_refusals.get(id(exc))
-            if trusted is not None and trusted[0] is exc:
-                refuse(trusted[1], trusted[2])
-            refuse("unavailable", "The recall check is unavailable.")
-        except asyncio.CancelledError:
-            if checker is not None or watcher is not None:
-                try:
-                    await _settle_managed_recall_tasks(checker, watcher)
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
-                    pass
-            raise
-        except TimeoutError:
-            if checker is not None or watcher is not None:
-                try:
-                    await _settle_managed_recall_tasks(checker, watcher)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    refuse("unavailable", "The recall check is unavailable.")
-            refuse("recall_check_timeout", "The recall check timed out.")
-        except Exception:
-            if checker is not None or watcher is not None:
-                try:
-                    await _settle_managed_recall_tasks(checker, watcher)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    refuse("unavailable", "The recall check is unavailable.")
-            refuse("unavailable", "The recall check is unavailable.")
 
     async def vault_search(self, principal: AgentPrincipal, query: str, limit: int = 10) -> dict[str, Any]:
         """Search this workspace's notes, and only this workspace's notes.
@@ -3349,12 +1594,9 @@ class CiaoControlPlane:
     async def vault_index_refresh(self, principal: AgentPrincipal) -> dict[str, Any]:
         """Rebuild the entity index covering this chat, and its search index.
 
-        The index root is ``agent_vault_root(workspace)``, which is correct in
-        both layouts and for the same reason each time: it is the vault whose
-        INDEX.md this chat's entity lookup reads. Before the re-rooting that is
-        the ONE shared index, holding every workspace's prefixed paths and
-        filtered per workspace at read time; after it, this root's own index,
-        which needs no prefix because the root holds one vault.
+        The index root is ``agent_vault_root(workspace)``, which is the vault whose
+        INDEX.md this chat's entity lookup reads: this root's own index, which
+        needs no prefix because the root holds one vault.
 
         Deliberately not ``_workspace_vault_root``: before the migration that is
         a subtree of the shared vault, and writing an index there produced one
@@ -3447,106 +1689,6 @@ class CiaoControlPlane:
         })
 
     # ---- vault review --------------------------------------------------
-
-    def vault_review(self, principal: AgentPrincipal, action: str = "list", *, path: str = "", candidate_id: str = "", disposition: str = "", confirm: str = "") -> dict[str, Any]:
-        """Inspect candidates or record an explicit, scoped note disposition.
-
-        Destructive operations are intentionally separate from ``decide`` and
-        require a candidate generated from the current content hash.
-
-        ``complete`` and ``restore_completed`` are the project-completion pair,
-        reachable here for the same reason they are reachable from the panel:
-        a candidate payload now advertises ``completable``, and an agent that
-        could see a note was a project with somewhere to go had no way to close
-        it out.
-        """
-        from ciao import vault_review as review
-
-        workspace = self._workspace(principal)
-        resolver = getattr(self.config, "workspace_vault_root", None)
-        root = Path(resolver(workspace) if callable(resolver) else self._vault_root(principal)).resolve()
-        # Every mutating action, and nothing else: an unattended schedule may
-        # list and inspect, never dispose of a note. `complete` joins the set
-        # rather than sitting outside it — it is the destructive class (a
-        # folder move, a backlink rewrite across the vault, a terminal ledger
-        # row) and the panel already requires an attended, confirmed click —
-        # and `restore_completed` joins it because `restore` from the trash is
-        # guarded on the same grounds, an undo of a disposition being exactly
-        # as much of a decision as the disposition.
-        if action in review.ATTENDED_ONLY_ACTIONS:
-            if self._unattended_turn(principal):
-                raise ControlPlaneError("unattended_forbidden", "Vault review mutations require an attended turn.")
-        # `restore_completed` belongs here rather than below for the same reason
-        # `restore` does: a completed project left the queue, so the candidate
-        # scan below cannot resolve its id, and the restore repoints links on the
-        # way back rather than disposing of a candidate.
-        if action in {"restore", "delete", "restore_completed"}:
-            try:
-                if action == "restore":
-                    result = review.restore_note(root, candidate_id)
-                elif action == "delete":
-                    result = review.delete_permanently(root, candidate_id, confirm=confirm)
-                else:
-                    result = review.restore_completed(root, candidate_id, workspace=workspace)
-                review.generate_candidates(root, workspace=workspace, write_queue=True)
-            except (ValueError, OSError) as exc:
-                raise ControlPlaneError("vault_review_invalid", str(exc)) from exc
-            return _ok(result)
-        # Validated before the queue is regenerated below: `record_decision`
-        # raises on a bad disposition, but by then `write_queue=True` has
-        # already rewritten `Workspace/Vault-Review.md`, so a rejected call
-        # still did work. Naming the valid set also makes the error actionable
-        # for an agent following a stale instruction.
-        if action == "decide" and disposition not in review.DECISION_DISPOSITIONS:
-            raise ControlPlaneError(
-                "vault_review_invalid",
-                f"disposition must be one of {sorted(review.DECISION_DISPOSITIONS)}.",
-            )
-        # `list` and `inspect` are declared read-only to the MCP host, so they
-        # must not refresh the queue projection either.
-        #
-        # Generated at the full ceiling so an id or path the PWA shows (it lists
-        # the whole queue) resolves here too; only the `list` reply is trimmed
-        # to the short batch an agent works through.
-        candidates = review.generate_candidates(
-            root,
-            workspace=workspace,
-            max_candidates=review.MAX_CANDIDATES_CEILING,
-            write_queue=action not in {"list", "inspect"},
-        )
-        by_id = {item.candidate_id: item for item in candidates}
-        if action == "list":
-            return _ok({"candidates": [item.as_dict() for item in candidates[: review.MAX_CANDIDATES]]})
-        item = by_id.get(candidate_id)
-        if item is None and path:
-            item = next((candidate for candidate in candidates if candidate.path == path), None)
-        if item is None:
-            raise ControlPlaneError("candidate_not_found", "Review candidate was not found or has changed.")
-        try:
-            if action == "inspect":
-                return _ok(item.as_dict())
-            if action == "decide":
-                result = review.record_decision(root, item, disposition)
-                review.generate_candidates(root, workspace=workspace, write_queue=True)
-                return _ok(result)
-            if action == "trash":
-                result = review.trash_note(root, item)
-                review.generate_candidates(root, workspace=workspace, write_queue=True)
-                return _ok(result)
-            if action == "complete":
-                # The candidate comes off `generate_candidates`, so it carries
-                # the `vault_root` the completion's destination check needs; the
-                # review module refuses when it does not rather than answering
-                # from the path alone.
-                result = review.complete_project_note(root, item)
-                review.generate_candidates(root, workspace=workspace, write_queue=True)
-                return _ok(result)
-        except (ValueError, OSError) as exc:
-            raise ControlPlaneError("vault_review_invalid", str(exc)) from exc
-        raise ControlPlaneError(
-            "invalid_action",
-            "action must be list, inspect, decide, trash, restore, complete, restore_completed, or delete.",
-        )
 
     # ---- projects/chats ------------------------------------------------
 
@@ -3754,7 +1896,15 @@ class CiaoControlPlane:
         model: str | None = None,
         mode: str | None = None,
         prompt: str | None = None,
+        report_launch_failure: bool = False,
     ) -> dict[str, Any]:
+        if report_launch_failure:
+            source, source_project = self._chat_scope(principal)
+            if (getattr(source, "chat_id", None) != principal.chat_id
+                    or getattr(source, "project_id", None) != principal.project_id
+                    or getattr(source, "archived", False)
+                    or getattr(source_project, "archived", False)):
+                raise ControlPlaneError("chat_not_found", "The source chat is unavailable.")
         project = self._resolve_project(principal, project_id)
         requested_mode = mode
         mode = self._child_mode(principal, mode)
@@ -3773,11 +1923,18 @@ class CiaoControlPlane:
             result["requested_mode"] = requested_mode
         text = (prompt or "").strip()
         if text:
-            if self.pcm.queue_message(chat.chat_id, text):
-                result["send_status"] = "queued"
-            else:
-                self.pcm.start_stream(chat.chat_id, text)
-                result["send_status"] = "started"
+            try:
+                if self.pcm.queue_message(chat.chat_id, text, _evidence_excluded=True):
+                    result["send_status"] = "queued"
+                else:
+                    self.pcm.start_stream(chat.chat_id, text, _evidence_excluded=True)
+                    result["send_status"] = "started"
+            except Exception:
+                if not report_launch_failure:
+                    raise
+                # Creation has already committed; a failed admission may also
+                # have started work. Return the id, not a retryable error.
+                result["send_status"] = "unknown"
         return _ok(result)
 
     def chat_update(
@@ -3840,10 +1997,56 @@ class CiaoControlPlane:
         text = prompt.strip()
         if not text:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
-        if self.pcm.queue_message(chat_id, text):
+        if self.pcm.queue_message(chat_id, text, _evidence_excluded=True):
             return _ok({"chat_id": chat_id, "status": "queued"})
-        self.pcm.start_stream(chat_id, text)
+        self.pcm.start_stream(chat_id, text, _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
+
+    def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
+        """Offer an unsent, transient draft to the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A mail draft")
+        try:
+            receipt = self.pcm.actions_runtime.propose_mail_draft(principal, draft)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
+    def request_input(self, principal: AgentPrincipal, question: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
+        """Ask the signed-in user for information in this attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        if not self.pcm.actions_runtime.is_input_answer_turn(principal):
+            self._require_person_typed_turn(principal, "A request for input")
+        try:
+            receipt = self.pcm.actions_runtime.request_input(principal, question, fields)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
+
+    def request_provider_settings(self, principal: AgentPrincipal, destination: str) -> dict[str, Any]:
+        """Propose a provider-owned settings handoff in the calling attended chat."""
+        chat_id = principal.chat_id
+        if not chat_id or self.pcm.get_chat(chat_id) is None:
+            raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
+        chat, _project = self._chat_scope(principal, chat_id)
+        if chat.archived:
+            raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        self._require_person_typed_turn(principal, "A request for provider settings")
+        try:
+            receipt = self.pcm.actions_runtime.request_provider_settings(principal, destination)
+        except ChatActionError as exc:
+            raise ControlPlaneError("invalid_action", f"The request was refused ({exc.reason}).") from None
+        return _ok({"status": "pending", **receipt})
 
     def chat_needs_action(
         self, principal: AgentPrincipal, kind: str, params: Mapping[str, Any]
@@ -4040,10 +2243,13 @@ class CiaoControlPlane:
             raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
         return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
 
+    @staticmethod
+    def _archive_target(principal: AgentPrincipal, chat_id: str) -> str:
+        target = chat_id.strip()
+        return principal.chat_id if not target or target.lower() in {"this", "this chat", "current", "self"} else target
+
     async def chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
-        target_id = chat_id.strip()
-        if not target_id or target_id.lower() in {"this", "this chat", "current", "self"}:
-            target_id = principal.chat_id
+        target_id = self._archive_target(principal, chat_id)
         chat = self._chat(principal, target_id)
         # `_chat` also accepts a title, so take the id back from the chat it
         # resolved rather than from what the caller typed.
@@ -4065,6 +2271,77 @@ class CiaoControlPlane:
             # still waits for this turn to finish before anything happens.
             return self._defer_until_chat_idle(principal, "chat_archive", _archive)
         return _ok(await _archive())
+
+    def request_managed_chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
+        """Capture the attached turn synchronously under the MCP admission guard."""
+        from ciao.workspaces import (
+            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+        )
+
+        target_id = self._archive_target(principal, chat_id)
+        if target_id != principal.chat_id:
+            raise ControlPlaneError("managed_write_forbidden", "Managed MCP can only archive its own chat.")
+        self._require_person_typed_turn(principal, "Archiving a chat")
+        chat = self.pcm.get_chat(target_id)
+        project = self.pcm.get_project(principal.project_id)
+        stream = self.pcm._broker.get(target_id)
+        execution = stream.execution if stream is not None else None
+        turn = execution.turn if execution is not None else None
+        if (
+            chat is None or project is None or stream is None or stream.background
+            or stream.managed_mcp is None or turn is None
+            or turn != chat.turn_reference(chat.user_turn_count - 1)
+        ):
+            raise ControlPlaneError("execution_unverified", "The current chat turn cannot be verified.")
+        if stream.foreground_origin and not (
+            stream.foreground_origin == "excluded" and chat.user_turn_origin.get(str(turn[0])) == "retry"
+        ):
+            raise ControlPlaneError("unattended_forbidden", "Archiving requires a turn the user typed.")
+        if chat.pending_queue or stream.has_pending:
+            raise ControlPlaneError("chat_busy", "The chat has queued messages.", retryable=True)
+
+        lifetime = stream.managed_mcp.workspace_lifetime
+        stop_count = self.pcm._stop_count(target_id)
+        activity_generation = chat.archive_activity_generation
+
+        @contextlib.contextmanager
+        def commit_guard() -> Iterator[None]:
+            try:
+                with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
+                    ensure_registry_current(self.config)
+                    workspace = self.config.workspace(principal.workspace)
+                    if (
+                        owner.current is None or workspace is None or not workspace._lifetime_persisted
+                        or workspace.lifetime_id != lifetime
+                        or self.pcm.get_chat(target_id) is not chat or chat.archived
+                        or chat.project_id != principal.project_id or chat.provider != principal.provider
+                        or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
+                        or self.chat_mode(principal) == "plan"
+                        or self.pcm._stop_count(target_id) != stop_count
+                        or chat.archive_activity_generation != activity_generation
+                        or chat.turn_reference(chat.user_turn_count - 1) != turn
+                        or not stream.done or stream.completed_execution != execution
+                        or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
+                        or chat.retry_status == "pending"
+                        or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
+                    ):
+                        raise ControlPlaneError("chat_busy", "The chat changed or its turn did not finish successfully.")
+                    yield
+            except WorkspaceRegistryConflict as exc:
+                raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
+
+        async def archive() -> dict[str, Any]:
+            with _lifecycle_conflicts():
+                outcome = await self.pcm.archive_chat(target_id, commit_guard=commit_guard)
+            if outcome is None:
+                raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
+            await self.pcm.run_archive_postprocess(target_id, outcome, chat, project)
+            return {"chat_id": target_id, "archived_to": str(outcome.path)}
+
+        return self._defer_until_chat_idle(
+            principal, "chat_archive", archive,
+            waiting=lambda: self.pcm._broker.get(target_id) is stream,
+        )
 
     def chat_delete(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
         chat_id = self._chat_id(principal, chat_id)
@@ -4426,18 +2703,35 @@ class CiaoControlPlane:
                 planned[key] = self._task_project(workspace, str(value)) if value else None
             else:
                 planned[key] = value
-        document = self._task_call(
-            workspace,
-            lambda store: store.update(
-                str(task_id or "").strip(),
+        clean_id = str(task_id or "").strip()
+        capture_workspace = self.config.workspace(workspace) if planned.get("status") == "done" else None
+
+        def update(store: TaskBoardStore) -> tuple[TaskDocument, bool]:
+            closing = (
+                capture_workspace is not None and capture_workspace._lifetime_persisted
+                and store.get(clean_id).record.status != "done"
+            )
+            written = store.update(
+                clean_id,
                 expected_revision=str(expected_revision or ""),
                 changes=planned,
                 body=body,
                 actor=actor,
                 resolution=resolution,
                 placement=planned_placement,
-            ),
-        )
+            )
+            return written, closing
+
+        document, closing = self._task_call(workspace, update)
+        if closing and document.record.status == "done":
+            completion = _latest_completion(document.body)
+            if completion is not None:
+                from ciao.memory_queue_intake import capture_event
+
+                capture_event(
+                    self.config, capture_workspace, "task_completion", document.record.id, completion.id,
+                    completion.resolution, private=actor != "user",
+                )
         return self._task_with_attempt(workspace, document, include_body=True)
 
     def _check_resolution_target(
@@ -4505,48 +2799,50 @@ class CiaoControlPlane:
                 "the task changed since this note was planned; nothing was written",
                 retryable=True,
             )
-        live = self._attempt_live(workspace, clean)
-        attempt_id = ""
-        linked_chat = ""
-        if actor == "agent":
-            # Same gate as `task report`: an agent note is that agent's word about
-            # its own work, so only the chat holding a live attempt may write one.
-            # A chat linked to the task with `task link-chat` may also write one,
-            # stamped with that chat and no attempt (#1334).
-            holds_live = live is not None and live.chat_id == chat_id
-            linked = bool(chat_id) and chat_id in document.record.linked_chats
-            if live is not None and holds_live:
-                attempt_id = live.attempt_id
-                linked_chat = live.chat_id
-            elif linked:
-                linked_chat = chat_id
-            else:
-                raise ControlPlaneError(
-                    "task_report_not_holder",
-                    "only the chat working on this task, or a chat linked to it with "
-                    "`task link-chat`, can add a progress note to it.",
+        try:
+            # Attempt settlement takes this same lock. Acquire it before the
+            # board's write lock, and never call a locking attempt mutation here.
+            with _attempt_workspace_lock(workspace, Path(self.config.state_path).parent):
+                live = self._attempt_live(workspace, clean)
+                attempt_id = ""
+                linked_chat = ""
+                if actor == "agent":
+                    holds_live = live is not None and live.chat_id == chat_id
+                    linked = bool(chat_id) and chat_id in document.record.linked_chats
+                    if live is not None and holds_live:
+                        attempt_id = live.attempt_id
+                        linked_chat = live.chat_id
+                    elif linked:
+                        linked_chat = chat_id
+                    else:
+                        raise ControlPlaneError(
+                            "task_report_not_holder",
+                            "only the chat working on this task, or a chat linked to it with "
+                            "`task link-chat`, can add a progress note to it.",
+                        )
+                if send and (live is None or not live.is_live):
+                    raise ControlPlaneError(
+                        "invalid_action",
+                        "there is no live attempt to send this progress note to.",
+                    )
+                written = self._task_call(
+                    workspace,
+                    lambda store: store.add_update(
+                        clean,
+                        expected_revision=document.revision,
+                        actor=actor,
+                        text=text.strip(),
+                        attempt_id=attempt_id,
+                        chat_id=linked_chat,
+                    ),
                 )
-        if send and (live is None or not live.is_live):
-            raise ControlPlaneError(
-                "invalid_action",
-                "there is no live attempt to send this progress note to.",
-            )
-        written = self._task_call(
-            workspace,
-            lambda store: store.add_update(
-                clean,
-                expected_revision=document.revision,
-                actor=actor,
-                text=text.strip(),
-                attempt_id=attempt_id,
-                chat_id=linked_chat,
-            ),
-        )
-        if live is not None and live.task_revision == document.revision:
-            live = self._attempt_call(
-                workspace,
-                lambda store: store.bind_revision(live.attempt_id, written.revision),
-            )
+                if live is not None and live.task_revision == document.revision:
+                    live = self._attempt_call(
+                        workspace,
+                        lambda store: store._bind_revision_locked(live.attempt_id, written.revision),
+                    )
+        except TaskAttemptError as exc:
+            raise _attempt_error(exc) from exc
         sent = False
         if send and live is not None:
             message = "Progress note on this task:\n\n" + text.strip()
@@ -4698,8 +2994,8 @@ class CiaoControlPlane:
         ``complete`` is an ordinary status edit to ``done``, and the only route
         by which an agent caller reaches it: an agent must pass a non-empty
         ``reason`` (why the user says it is done), which is stored as the
-        completion's resolution, recorded as a ``complete`` decision and handed
-        to the learning pass. A ``move`` to ``done`` or a status edit by an agent
+        completion's resolution and recorded as a ``complete`` decision.
+        A ``move`` to ``done`` or a status edit by an agent
         is refused by the store (``completion_requires_user``). An agent is also
         refused a task linked to a live chat or attempt, including one ready for
         review: the user approves those on the board.
@@ -4787,10 +3083,6 @@ class CiaoControlPlane:
         if verb == "complete" and actor == "agent":
             self._record_task_decision(
                 workspace, kind="complete", task=task, actor=actor, reason=note
-            )
-        if verb == "complete" and (resolution or "").strip():
-            self._learn_from_task_completion(
-                workspace, task_id, relayed_by_agent=actor == "agent"
             )
         return task
 
@@ -4903,108 +3195,28 @@ class CiaoControlPlane:
             attempt_id=attempt.attempt_id,
             attempt_state=attempt.state,
         )
-        self._learn_from_approved(
-            workspace,
-            attempt,
-            document.record.title,
-            _latest_completion(done.body),
-            task_path=done.relative_path,
-        )
+        self._archive_approved_task_chat(attempt)
         return self._task_with_attempt(workspace, done, include_body=True)
 
-    def _learn_from_approved(
-        self,
-        workspace: str,
-        attempt: TaskAttempt,
-        title: str,
-        completion: Completion | None,
-        task_path: str = "",
-    ) -> None:
-        """Archive an approved task's chat and run a procedure-focused memory pass.
-
-        The user approving a delegated result says this conversation is how that
-        kind of work is done correctly (#1069). Archiving it runs the ordinary
-        memory pass with an ``approved_task`` focus: the pass extracts the
-        procedure and files skill proposals or new-skill drafts, and facts as
-        usual — all waiting in To decide for the user. Archiving is the natural
-        end of an approved task's chat, and the attempt is already released, so
-        the archive hook leaves the task alone.
-
-        Scheduled on the engine's loop, never awaited: an approval must not wait
-        on a transcript render, and nothing here may fail the approval. The
-        ``/complete`` route runs the approval in a worker thread
-        (``asyncio.to_thread``), where there is no running loop, so the work is
-        handed to the loop this plane was built on — the same one
-        ``tasks_changed`` is published on. Without one (a test calling the
-        service outside any loop) it does nothing.
-
-        ``completion`` is the task's latest completion record (#1154). Its
-        resolution rides in the focus as the user's own words, separate from the
-        agent's summary, and empty when the approval saved none.
-        """
-        resolution = completion.resolution if completion is not None else ""
-        if len(resolution) > MEMORY_PASS_RESOLUTION_MAX:
-            # Dropped, not sliced: a cut resolution would reach the pass as the
-            # user's words. The pass still runs on the transcript.
-            logger.warning(
-                "Resolution for task %r is %d characters, over the %d limit; "
-                "the approved-task pass runs without it",
-                title,
-                len(resolution),
-                MEMORY_PASS_RESOLUTION_MAX,
-            )
-            resolution = ""
-        focus = {
-            "focus": "approved_task",
-            "task_title": title,
-            "task_summary": attempt.summary,
-            "completion_id": completion.id if completion is not None else "",
-            "completed_at": (
-                completion.completed_at.isoformat() if completion is not None else ""
-            ),
-            "user_resolution": resolution,
-            "task_path": task_path,
-        }
-
+    def _archive_approved_task_chat(self, attempt: TaskAttempt) -> None:
+        """Archive a newly approved task's chat; never reread an existing archive."""
         async def _run() -> None:
             try:
                 chat = self.pcm.get_chat(attempt.chat_id)
-                if chat is None:
+                if chat is None or chat.archived:
                     return
-                project = self.pcm.get_project(str(getattr(chat, "project_id", "") or ""))
-                if getattr(chat, "archived", False):
-                    archive_path = str(getattr(chat, "archive_path", "") or "")
-                    if archive_path:
-                        path = Path(archive_path)
-                        if not path.is_absolute():
-                            path = Path(self.config.workspace_root) / path
-                        # The capture lands before the pass it describes, off the
-                        # loop (the vault may be a stalled mount), and is best-effort.
-                        await asyncio.to_thread(
-                            self.pcm.capture_for_enqueue,
-                            attempt.chat_id,
-                            path,
-                            int(getattr(chat, "user_turn_count", 0) or 0),
-                            workspace,
-                            focus,
-                        )
-                        self.pcm.enqueue_memory_pass(
-                            chat, project, path,
-                            project.vault_doc_path if project is not None and not project.is_auto else "",
-                            focus,
-                        )
-                    return
+                project = self.pcm.get_project(chat.project_id)
                 outcome = await self.pcm.archive_chat(attempt.chat_id)
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(
-                        attempt.chat_id, outcome, chat, project, focus
+                        attempt.chat_id, outcome, chat, project
                     )
             except Exception:  # noqa: BLE001 — the approval already succeeded
                 logger.exception(
-                    "tasks: could not learn from the approved task in chat %s", attempt.chat_id
+                    "tasks: could not archive the approved task's chat %s", attempt.chat_id
                 )
 
-        self._run_on_engine_loop(f"task-learn-{attempt.attempt_id[:8]}", _run)
+        self._run_on_engine_loop(f"task-archive-{attempt.attempt_id[:8]}", _run)
 
     def _run_on_engine_loop(
         self, name: str, run: Callable[[], Coroutine[Any, Any, None]]
@@ -5036,89 +3248,25 @@ class CiaoControlPlane:
         except RuntimeError:
             logger.warning("tasks: the loop closed before %s could run", name)
 
-    def _learn_from_task_completion(
-        self, workspace: str, task_id: str, *, relayed_by_agent: bool = False
-    ) -> None:
-        """Queue a learning pass for the resolution a manual completion saved (#1154).
-
-        ``relayed_by_agent`` marks a resolution an agent recorded on the user's
-        behalf: the pass is told it is unverified.
-
-        Runs after the completion is written, so nothing here can undo Done: a
-        read failure, a refused resolution or a queue failure is logged and the
-        completion stands. The enqueue itself runs on the engine loop, because
-        starting the pass's turn needs one.
-        """
-        try:
-            document = self._task_call(workspace, lambda store: store.get(task_id))
-            latest = _latest_completion(document.body)
-        except Exception:  # noqa: BLE001 — the completion already stands
-            logger.exception("tasks: could not read task %s to learn from it", task_id)
-            return
-        if latest is None:
-            return
-        task_path = document.relative_path
-
-        async def _queue() -> None:
-            try:
-                self._enqueue_task_resolution(
-                    workspace, task_path, latest, relayed_by_agent=relayed_by_agent
-                )
-            except Exception:  # noqa: BLE001 — the completion already stands
-                logger.exception(
-                    "tasks: could not queue a learning pass for task %s", task_id
-                )
-
-        self._run_on_engine_loop(f"task-resolution-{task_id[:8]}", _queue)
-
-    def _enqueue_task_resolution(
-        self,
-        workspace: str,
-        task_path: str,
-        completion: Completion,
-        *,
-        relayed_by_agent: bool = False,
-    ) -> str | None:
-        """Hand one saved resolution to the memory pass queue (#1154)."""
-        queued: str | None = self.pcm.enqueue_task_completion(
-            workspace=workspace,
-            task_path=task_path,
-            completion_id=completion.id,
-            resolution=completion.resolution,
-            completed_at=completion.completed_at.isoformat(),
-            relayed_by_agent=relayed_by_agent,
-        )
-        return queued
-
     async def workspace_task_resolution_review(
         self, workspace: str, task_id: str, *, expected_revision: str
     ) -> dict[str, Any]:
-        """Queue a learning pass for a task's saved resolution, on request (#1154).
-
-        Editing a resolution never queues a pass by itself. This is the explicit
-        ask, and it answers from the queue: the same text on the same completion
-        returns the pass already queued rather than extracting it twice. Runs on
-        the engine loop, so a queue failure reaches the caller instead of being
-        logged; a refused resolution raises ``invalid_task``.
-        """
+        """Direct explicit review to the Queue without recapturing a saved task."""
         clean = str(task_id or "").strip()
-        task_path, latest = await asyncio.to_thread(
+        latest = await asyncio.to_thread(
             self._resolution_to_review, workspace, clean, str(expected_revision or "")
         )
-        try:
-            chat_id = self._enqueue_task_resolution(workspace, task_path, latest)
-        except ValueError as exc:
-            raise ControlPlaneError("invalid_task", str(exc)) from exc
         return {
-            "queued": chat_id is not None,
+            "queued": False,
             "completion_id": latest.id,
-            "memory_chat_id": chat_id or "",
+            "memory_chat_id": "",
+            "reason": "Open Memory → Queue to draft a proposal from captured evidence.",
         }
 
     def _resolution_to_review(
         self, workspace: str, task_id: str, expected_revision: str
-    ) -> tuple[str, Completion]:
-        """The task's path and latest completion, once the caller's read is current."""
+    ) -> Completion:
+        """The latest completion, once the caller's read is current."""
         document = self._task_call(workspace, lambda store: store.get(task_id))
         if document.revision != expected_revision:
             raise ControlPlaneError(
@@ -5128,7 +3276,7 @@ class CiaoControlPlane:
         latest = _latest_completion(document.body)
         if latest is None or not latest.resolution.strip():
             raise ControlPlaneError("invalid_task", "nothing to review: no resolution is saved.")
-        return document.relative_path, latest
+        return latest
 
     def _relink_after_refusal(
         self,
@@ -5506,6 +3654,7 @@ class CiaoControlPlane:
             previous_attempts=self._previous_attempts(workspace, record.id),
             instructions=note,
             task_rules=rules,
+            managed_mcp=True,
         )
         attempt_id = uuid.uuid4().hex
         # Two revisions are in play from here, and they are not the same one. The
@@ -6507,6 +4656,7 @@ class CiaoControlPlane:
             task_id=document.record.id,
             detail=attempt.detail,
             updates=pending,
+            managed_mcp=True,
         )
         running = self._attempt_call(
             workspace, lambda store: store.reopen(attempt.attempt_id)
@@ -6848,8 +4998,11 @@ class CiaoControlPlane:
         expected_revision: str,
         changes: Mapping[str, object],
         body: str | None = None,
+        require_person_typed_turn: bool = False,
     ) -> dict[str, Any]:
         """Edit one task at the revision it was read at; done goes through ``complete``."""
+        if require_person_typed_turn:
+            self._require_person_typed_turn(principal, "Task editing")
         return _ok(
             self.workspace_task_update(
                 self._workspace(principal),
@@ -6860,6 +5013,22 @@ class CiaoControlPlane:
                 actor="agent",
             )
         )
+
+    def task_delete_review(
+        self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
+    ) -> dict[str, Any]:
+        """Return a signed-app confirmation link; do not write or delete."""
+        self._require_person_typed_turn(principal, "Task deletion review")
+        workspace = self._workspace(principal)
+        task = self.workspace_task_get(workspace, task_id)
+        if task["revision"] != expected_revision:
+            raise ControlPlaneError("task_revision_conflict", "Task changed. Read its current revision.", retryable=True)
+        return _ok({
+            "state": "review_required",
+            "task_id": task["id"],
+            "title": task["title"],
+            "href": f"/tasks/{task['id']}?reviewDelete={task['revision']}&reviewWorkspace={quote(workspace, safe='')}",
+        })
 
     def task_delete(
         self,
@@ -7237,12 +5406,15 @@ class CiaoControlPlane:
         if current is None:
             return self._schedule_payload(entry)
         stored, revision = current
-        return self._schedule_payload(stored, revision)
+        data = self._schedule_payload(stored, revision)
+        data["href"] = f"/schedules/{quote(stored.schedule_id, safe='')}"
+        return data
 
     def schedules_list(self, principal: AgentPrincipal) -> dict[str, Any]:
         workspace = self._workspace(principal)
         rows = [
-            self._schedule_payload(entry, revision)
+            {**self._schedule_payload(entry, revision),
+             "href": f"/schedules/{quote(entry.schedule_id, safe='')}"}
             for entry, revision in self.schedules.snapshot()
             if (not entry.workspace or entry.workspace == workspace)
             # Another chat's loop is that chat's: its prompt and ids stay out of this chat's view.
@@ -7269,11 +5441,6 @@ class CiaoControlPlane:
             raise ControlPlaneError("invalid_command", str(exc)) from exc
         if not command or command == current:
             return command
-        if self._unattended_turn(principal):
-            raise ControlPlaneError(
-                "unattended_forbidden",
-                "A schedule's command can be set only from an attended turn.",
-            )
         if self.chat_mode(principal) != "bypass":
             raise ControlPlaneError(
                 "command_requires_operator",
@@ -7283,6 +5450,74 @@ class CiaoControlPlane:
                 "schedule → Prompt → Edit → Command.",
             )
         return command
+
+    def schedule_draft(self, principal: AgentPrincipal, *, schedule_id: str | None = None,
+                       **values: Any) -> dict[str, Any]:
+        """Store an inactive, incomplete proposal; only a browser operator can commit it."""
+        workspace = self._workspace(principal)
+        chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
+        project = self.pcm.get_project(principal.project_id) if principal.project_id else None
+        if (chat is None or project is None
+                or getattr(chat, "chat_id", None) != principal.chat_id
+                or getattr(chat, "project_id", None) != principal.project_id
+                or getattr(chat, "archived", False) or getattr(project, "archived", False)
+                or getattr(project, "workspace", None) != principal.workspace
+                or getattr(chat, "user_turn_count", 0) < 1
+                or principal.chat_id not in self.pcm.active_stream_chat_ids()
+                or self.pcm.background_stream_active(principal.chat_id)):
+            raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
+        self._require_schedule_operator(principal)
+        self._require_person_typed_turn(principal, "Proposing a schedule")
+        try:
+            fields = _draft_fields(values)
+            edit_target = None
+            if schedule_id is not None:
+                if set(fields) != {"prompt"} or not fields["prompt"]:
+                    raise ValueError("a prompt proposal requires only a nonempty prompt")
+                current = self.schedules.get_with_revision(schedule_id)
+                if current is None:
+                    raise ControlPlaneError("draft_unavailable", "This schedule is unavailable for a prompt proposal.")
+                entry, revision = current
+                if (entry.scope != "user" or entry.owner_chat_id or entry.workspace != workspace or not revision):
+                    raise ControlPlaneError("draft_unavailable", "This schedule is unavailable for a prompt proposal.")
+                edit_target = (entry.schedule_id, revision)
+            if "frequency" in fields and fields["frequency"] not in FREQUENCIES:
+                raise ValueError("invalid frequency")
+            if "daily_time" in fields and wall_clock_time_value_error("daily", str(fields["daily_time"])):
+                raise ValueError("invalid time")
+            if "timezone" in fields:
+                ZoneInfo(str(fields["timezone"]))
+            if "days_of_week" in fields:
+                days = normalize_days_of_week(fields["days_of_week"])
+                if not days:
+                    raise ValueError("invalid days")
+                fields["days_of_week"] = days
+            if "day_of_month" in fields and (
+                not isinstance(fields["day_of_month"], int) or not 1 <= fields["day_of_month"] <= 31
+            ):
+                raise ValueError("invalid day")
+            if "interval_minutes" in fields:
+                normalize_interval_minutes(fields["interval_minutes"])
+            if "run_at_date" in fields:
+                date.fromisoformat(str(fields["run_at_date"]))
+            if "archive_policy" in fields:
+                normalize_archive_policy(str(fields["archive_policy"]))
+            if "provider" in fields and fields["provider"] and fields["provider"] not in supported_providers():
+                raise ValueError("invalid provider")
+            if "project_id" in fields:
+                target = self.pcm.get_project(fields["project_id"])
+                if (target is None or getattr(target, "workspace", None) != principal.workspace
+                        or getattr(target, "archived", False)):
+                    raise ValueError("invalid target")
+            record = self.schedules._store.create_draft(
+                source_chat_id=principal.chat_id, source_project_id=principal.project_id,
+                workspace=workspace, fields=fields, edit_target=edit_target,
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ControlPlaneError("invalid_schedule_draft", "The schedule proposal is invalid or capacity is full.") from exc
+        except (ScheduleStoreCorrupt, OSError) as exc:
+            raise ControlPlaneError("schedule_store_unavailable", "The schedule store is unavailable.") from exc
+        return _ok({"draft_id": record["draft_id"], "href": f"/automations/drafts/{record['draft_id']}"})
 
     def schedule_preview(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         """Validate schedule fields and resolve workspace/project targets.
@@ -7419,11 +5654,6 @@ class CiaoControlPlane:
 
     def schedule_create(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         self._require_schedule_operator(principal)
-        if values.get("frequency") == INTERVAL_FREQUENCY:
-            # An interval made by an unattended run has no expiry and no run cap,
-            # so it would outlive the chat that asked for it. Chat-bound loops
-            # go through ``loop_start``, which is bounded.
-            self._require_person_typed_turn(principal, "Creating an interval schedule")
         preview = self.schedule_preview(principal, **values)["data"]
         entry = self.schedules.create(
             daily_time_utc=preview["daily_time_utc"],
@@ -7510,14 +5740,6 @@ class CiaoControlPlane:
         entry = self._schedule(principal, schedule_id)
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
-        # An unattended run must not change what a schedule runs, whether it runs,
-        # or how often: each of those can turn one approved routine into an unbounded
-        # one nobody watches. Metadata (title, description, workspace-free fields) stays open.
-        # A loop's cadence is fixed by its lifetime check instead, below in the row checks.
-        if any(changes.get(field) is not None for field in ("prompt", "enabled")):
-            self._require_person_typed_turn(principal, "Changing what a schedule runs or whether it runs")
-        if not entry.owner_chat_id and any(changes.get(f) is not None for f in ("frequency", "interval_minutes")):
-            self._require_person_typed_turn(principal, "Changing a schedule's cadence")
         system_timing_fields: frozenset[str] = frozenset()
         if entry.scope == "system":
             try:
@@ -7781,15 +6003,10 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Wake this chat every ``every`` until ``until``, or for ``max_runs`` runs.
 
-        The chat is the token's and nothing the caller passes can aim it. A
-        loop's wake turn is unattended and not person-typed, so the second gate
-        stops a loop from starting another. Plan chats are refused by the same
-        gate ``schedule_create`` uses; the dispatcher refuses mutating operations
-        in plan mode first, so this is the gate at the door, not the one a plan
-        chat meets.
+        The chat is the token's and nothing the caller passes can aim it.
+        Plan chats are refused by the same gate as schedule creation.
         """
         self._require_schedule_operator(principal)
-        self._require_person_typed_turn(principal, "Starting a loop")
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         interval = parse_loop_span(every)
         if interval is None or interval < 1:
@@ -7838,27 +6055,70 @@ class CiaoControlPlane:
     def loop_list(self, principal: AgentPrincipal) -> dict[str, Any]:
         return _ok([self._loop_payload(entry) for entry in self._own_loops(principal)])
 
-    def loop_stop(self, principal: AgentPrincipal, loop_id: str = "") -> dict[str, Any]:
+    def loop_stop(
+        self, principal: AgentPrincipal, loop_id: str | None = None, *, _dispatch: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Stop one of this chat's loops. Its row is deleted, as an ended loop's is."""
-        own = self._own_loops(principal)
         wanted = (loop_id or "").strip()
-        if not wanted:
-            if not own:
-                raise ControlPlaneError("loop_not_found", "This chat has no loops.")
-            if len(own) > 1:
-                ids = ", ".join(loop.schedule_id for loop in own)
-                raise ControlPlaneError(
-                    "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
-                )
-            wanted = own[0].schedule_id
-        if not any(loop.schedule_id == wanted for loop in own):
-            raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
+        schedule_access = self._schedule_access_check(principal, removing=True)
+        def authorize_owned(entry: ScheduleEntry) -> None:
+            if entry.owner_chat_id != principal.chat_id or not is_interval(entry):
+                raise ControlPlaneError("loop_not_found", "This loop does not belong to the calling chat.")
+            schedule_access(entry)
+
+        authorize = authorize_owned
+        revision = None
+        if _dispatch is not None:
+            schedule_id, dispatch_id = _dispatch
+            if loop_id is not None and loop_id != schedule_id:
+                raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+            wanted = schedule_id
+
+            def authorize_dispatch(entry: ScheduleEntry) -> None:
+                if (
+                    entry.schedule_id != schedule_id
+                    or entry.owner_chat_id != principal.chat_id
+                    or entry.web_chat_id != principal.chat_id
+                    or not is_interval(entry)
+                    or entry.last_dispatch_id != dispatch_id
+                    or entry.last_status != "running"
+                ):
+                    raise ControlPlaneError("loop_not_found", "This call can only stop the running loop.")
+                authorize_owned(entry)
+
+            with self._schedule_store_errors(wanted):
+                current = self.schedules.get_with_revision(wanted)
+                if current is None:
+                    raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
+                entry, revision = current
+                authorize_dispatch(entry)
+            authorize = authorize_dispatch
+        else:
+            own = self._own_loops(principal)
+            if not wanted:
+                if not own:
+                    raise ControlPlaneError("loop_not_found", "This chat has no loops.")
+                if len(own) > 1:
+                    ids = ", ".join(loop.schedule_id for loop in own)
+                    raise ControlPlaneError(
+                        "loop_id_required", f"This chat has more than one loop; pass the id to stop: {ids}."
+                    )
+                wanted = own[0].schedule_id
+            if not any(loop.schedule_id == wanted for loop in own):
+                raise ControlPlaneError("loop_not_found", f"No loop '{wanted}' belongs to this chat.")
+            current = self.schedules.get_with_revision(wanted)
+            if current is None:
+                raise ControlPlaneError("loop_not_found", "The loop no longer exists.")
+            entry, revision = current
+            authorize_owned(entry)
         with self._schedule_store_errors(wanted):
             deleted = self.schedules.delete(
                 wanted,
-                authorize=self._schedule_access_check(principal, removing=True),
-                expected_revision=None,
+                authorize=authorize,
+                expected_revision=revision,
             )
+        if _dispatch is not None and not deleted:
+            raise ControlPlaneError("loop_not_found", "The running loop no longer exists.")
         publish_automations_changed(self.pcm)
         return _ok({"stopped": deleted, "id": wanted})
 
@@ -7924,8 +6184,7 @@ class CiaoControlPlane:
         # Root at the principal's own agent root, not the install root: sibling
         # workspaces live beside it, and both the existence check and the
         # suggestion walk would otherwise read across the workspace boundary.
-        # Pre-reroot this resolves to the install root itself, so nothing
-        # changes there; post-reroot it is the workspace's own directory.
+        # This is the workspace's own directory.
         root = Path(self.config.agent_root(workspace)).resolve()
         try:
             target = self._safe_relative(root, path, must_exist=True)

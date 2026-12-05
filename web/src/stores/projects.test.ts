@@ -12,6 +12,7 @@ import {
 } from './projects'
 import { useTaskSignalsStore } from './taskSignals'
 import { nextTick, watch } from 'vue'
+import { composerRunningWork } from '../lib/composerRunningWork'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -1777,6 +1778,11 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.map(e => e.kind)).toEqual(['text', 'subagent'])
     // The child's words never reach the parent's streaming reply.
     expect(store.streamingTextFor(chatId)).toBe('')
+    expect(composerRunningWork(store, chatId).agents).toMatchObject([
+      { tool_use_id: 'sa1', label: 'Sleep 5 then reply done', detail: 'general' },
+    ])
+    store.runningAgents = { [chatId]: 2 }
+    expect(composerRunningWork(store, chatId).agents.map(row => row.tool_use_id)).toEqual(['sa1', 'live-agent-0'])
 
     send({ type: 'tool_result', tool_use_id: 'sa1', subagent_status: 'completed' })
     expect(entry.card.state).toBe('done')
@@ -3811,12 +3817,48 @@ describe('ephemeral status events', () => {
     fakeSockets[0].onmessage?.({
       data: JSON.stringify({ type: 'status', message: 'compacting' }),
     })
-    expect(store.compactState[chatId]).toEqual({ running: true, tokens: null })
+    expect(store.compactState[chatId]).toEqual({ running: true })
 
     fakeSockets[0].onmessage?.({
-      data: JSON.stringify({ type: 'status', message: 'Compacted context: 100,000 → 20,000 tokens' }),
+      data: JSON.stringify({ type: 'status', message: 'Compacted context' }),
     })
-    expect(store.compactState[chatId]).toEqual({ running: false, tokens: { pre: 100000, post: 20000 } })
+    expect(store.compactState[chatId]).toEqual({ running: false })
+    // The figure before the compaction no longer holds until the turn reports a new one.
+    expect(store.contextReports[chatId]?.usage).toBeNull()
+    // Dated after every held message, so a browser clock behind the server cannot order it first.
+    expect(Date.parse(store.contextReports[chatId]!.at)).toBeGreaterThanOrEqual(Date.now() - 1000)
+  })
+
+  test('dates the compaction placeholder after a reply stamped ahead of the browser clock', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    const chatId = 'c-compact-skew'
+    store.activeChatId = chatId
+    const future = new Date(Date.now() + 3_600_000).toISOString()
+    store.messages[chatId] = [{ role: 'assistant', content: 'a', timestamp: future, usage: { context_pct: '40%' } }]
+    store.connectWs(chatId)
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'status', message: 'Compacted context' }) })
+    expect(Date.parse(store.contextReports[chatId]!.at)).toBeGreaterThan(Date.parse(future))
+  })
+
+  test('keeps the usage of a compaction turn that leaves no reply as the live context report', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    const chatId = 'c-compact-usage'
+    store.activeChatId = chatId
+    store.messages[chatId] = [{ role: 'user', content: 'hi', timestamp: '' }]
+    store.connectWs(chatId)
+
+    // The engine's frames for a Claude /compact over ACP: progress, completion, then the result with the new usage.
+    for (const message of ['Compacting context', 'Compacted context']) {
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'status', message }) })
+    }
+    const usage = { input_tokens: '0', output_tokens: '0', context_used: '10714', context_size: '1000000', context_pct: '1.1%' }
+    fakeSockets[0].onmessage?.({
+      data: JSON.stringify({ type: 'result', text: '', is_error: false, usage, session_id: 's1', completed_at: '2026-11-28T10:05:00Z' }),
+    })
+    expect(store.contextReports[chatId]).toEqual({ usage, at: '2026-11-28T10:05:00Z' })
+    expect((store.messages[chatId] || []).some(m => m.role === 'assistant')).toBe(false)
   })
 
   test('settles a compaction still marked running when the turn result arrives', () => {
@@ -4146,6 +4188,20 @@ describe('needs-you chat actions', () => {
     sock.onmessage?.(frame(actionsChanged('c-1', [action('a1')])))
     expect(store.chatActions['c-1']?.map(a => a.id)).toEqual(['a1'])
 
+    sock.onmessage?.(frame(actionsChanged('c-1', [])))
+    expect(store.chatActions['c-1']).toBeUndefined()
+  })
+
+  test('request input survives snapshots and live replacement events', () => {
+    const store = useProjectStore()
+    const sock = events(store)
+    const question = action('q1', { kind: 'request_input', params: {}, revision: 'r1', input: {
+      question: 'Choose', fields: [{ id: 'note', label: 'Note', kind: 'text', required: false }],
+    } })
+    sock.onmessage?.(frame(snapshotFrame({ chat_actions: { 'c-1': [question] } })))
+    expect(store.chatActions['c-1']?.[0]?.input?.question).toBe('Choose')
+    sock.onmessage?.(frame(actionsChanged('c-1', [{ ...question, id: 'q2', revision: 'r2' }])))
+    expect(store.chatActions['c-1']?.[0]?.revision).toBe('r2')
     sock.onmessage?.(frame(actionsChanged('c-1', [])))
     expect(store.chatActions['c-1']).toBeUndefined()
   })
@@ -7068,71 +7124,6 @@ describe('chat_streaming_done clears stale streaming for inactive chats', () => 
     expect(store.chats[0].repo_location).toEqual({ ...loc, exists: false })
   })
 
-  it("turn_verification sets verification on only the turn's last assistant row", () => {
-    apiGet.mockResolvedValue([])
-    const store = useProjectStore()
-    const verification = {
-      supported: 1,
-      unsupported: 1,
-      general: 0,
-      claims: [
-        { text: 'Lisbon is the capital', status: 'supported' as const, source: 'notes/geo.md' },
-        { text: 'The bridge opened in 1966', status: 'unsupported' as const, source: '' },
-      ],
-      sources: ['notes/geo.md'],
-    }
-    store.messages = {
-      'c-v': [
-        { role: 'user', content: 'q', timestamp: '2026-11-12T10:00:00Z', turn_index: 0 } as ChatMessage,
-        { role: 'assistant', content: 'first reply', timestamp: '2026-11-12T10:00:01Z' } as ChatMessage,
-        { role: 'system', content: 'tool activity', timestamp: '2026-11-12T10:00:02Z' } as ChatMessage,
-        { role: 'assistant', content: 'last reply', timestamp: '2026-11-12T10:00:03Z' } as ChatMessage,
-        { role: 'user', content: 'next question', timestamp: '2026-11-12T10:01:00Z', turn_index: 1 } as ChatMessage,
-        { role: 'assistant', content: 'next answer', timestamp: '2026-11-12T10:01:01Z' } as ChatMessage,
-      ],
-    }
-    store.connectEventsWs()
-    const sock = fakeSockets[fakeSockets.length - 1]
-    sock.onmessage?.({
-      data: JSON.stringify({ type: 'turn_verification', chat_id: 'c-v', turn_index: 0, verification }),
-    })
-    expect(store.messages['c-v'].map(row => row.verification)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      verification,
-      undefined,
-      undefined,
-    ])
-  })
-
-  it('turn_verification ignores an unknown turn and a turn without an assistant row', () => {
-    apiGet.mockResolvedValue([])
-    const store = useProjectStore()
-    const rows: ChatMessage[] = [
-      { role: 'user', content: 'q', timestamp: '2026-11-12T10:00:00Z', turn_index: 0 },
-      { role: 'assistant', content: 'another turn has an answer', timestamp: '2026-11-12T10:00:01Z' },
-      { role: 'user', content: 'next question', timestamp: '2026-11-12T10:01:00Z', turn_index: 1 },
-    ]
-    store.messages = { 'c-v': rows }
-    store.connectEventsWs()
-    const sock = fakeSockets[fakeSockets.length - 1]
-    const verification = {
-      supported: 1,
-      unsupported: 0,
-      general: 0,
-      claims: [{ text: 'Lisbon is the capital', status: 'supported' as const, source: 'notes/geo.md' }],
-      sources: ['notes/geo.md'],
-    }
-
-    for (const turn_index of [9, 1]) {
-      sock.onmessage?.({
-        data: JSON.stringify({ type: 'turn_verification', chat_id: 'c-v', turn_index, verification }),
-      })
-      expect(rows.map(row => row.verification)).toEqual([undefined, undefined, undefined])
-    }
-  })
-
   test('an inactive chat finishing clears its orphaned local streaming flag', () => {
     apiGet.mockResolvedValue([])
     const store = useProjectStore()
@@ -7474,11 +7465,19 @@ describe('deep-link chat navigation', () => {
       await store.openChatFromDeepLink(LIVE.chat_id)
       expect(store.activeChatId).toBe(LIVE.chat_id)
       apiPost.mockResolvedValue({ ok: true })
+      const haptic = vi.fn()
+      ;(globalThis as { ciaobotNative?: unknown }).ciaobotNative = { platform: 'ios', haptic }
 
-      await store.archiveChat(LIVE.chat_id)
+      try {
+        await store.archiveChat(LIVE.chat_id)
+      } finally {
+        delete (globalThis as { ciaobotNative?: unknown }).ciaobotNative
+      }
 
       expect(store.activeChatId).toBeNull()
       expect(store.chats.find(c => c.chat_id === LIVE.chat_id)?.archived).toBe(true)
+      // In the iOS app the archive answers the tap with a success haptic.
+      expect(haptic).toHaveBeenCalledWith('success')
     })
 
     test('the boot URL restore loads an archived chat transcript without going live', async () => {
@@ -7664,6 +7663,32 @@ describe('deep-link chat navigation', () => {
     await vi.waitFor(() => expect(store.workspaceRegistryStatus).toBe('ready'))
     expect(store.workspaces.map(w => w.name)).toEqual(['renamed'])
     stop()
+  })
+
+  test('workspace scope follows the successful registry and distinguishes an explicit switch', async () => {
+    const store = useProjectStore()
+    store.bootstrapped = true
+    expect(store.activeWorkspace).toBe('personal')
+    expect(store.workspaceScopeReady).toBe(false)
+
+    apiGet.mockRejectedValueOnce(new Error('registry unavailable'))
+    await expect(store.fetchWorkspaces()).rejects.toThrow('registry unavailable')
+    expect(store.workspaceScopeReady).toBe(false)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    const retry = deferred<unknown>()
+    apiGet.mockReturnValueOnce(retry.promise)
+    const loading = store.fetchWorkspaces()
+    expect(store.workspaceScopeReady).toBe(false)
+    retry.resolve({ workspaces: [{ name: 'work' }, { name: 'other' }], active: 'work' })
+    await loading
+    expect(store.activeWorkspace).toBe('work')
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toBeNull()
+
+    await store.switchWorkspace('other', { transition: false })
+    expect(store.workspaceScopeReady).toBe(true)
+    expect(store.lastWorkspaceSwitch).toEqual({ workspace: 'other' })
   })
 
   test.each([true, false])('event (rename=%s) fences a blocked read throughout the debounce', async rename => {
@@ -7914,6 +7939,44 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('a guarded late creation does not navigate away from the current workspace', async () => {
+    const store = useProjectStore()
+    const chat: ChatInfo = {
+      chat_id: 'c-late', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '2026-08-02T10:00:00Z', archived: false,
+    }
+    let resolvePost!: (value: ChatInfo) => void
+    apiPost.mockReturnValue(new Promise<ChatInfo>(resolve => { resolvePost = resolve }))
+    let current = true
+    const before = store.activeChatId
+    const creating = store.createChat('p1', 'New Chat', 'draft', undefined, { shouldOpen: () => current })
+    current = false
+    resolvePost(chat)
+    await creating
+    expect(store.activeChatId).toBe(before)
+    expect(store.chats.some(c => c.chat_id === 'c-late')).toBe(true)
+  })
+
+  test('a workspace change while the navigation guard is pending prevents late chat navigation', async () => {
+    const store = useProjectStore()
+    const gate = deferred<boolean>()
+    let entered = false
+    store.registerWorkspaceSwitchGuard(async () => { entered = true; return gate.promise })
+    const chat: ChatInfo = {
+      chat_id: 'c-guarded', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '2026-08-02T10:00:00Z', archived: false,
+    }
+    apiPost.mockResolvedValue(chat)
+    let current = true
+    const before = store.activeChatId
+    const creating = store.createChat('p1', 'New Chat', 'draft', undefined, { shouldOpen: () => current })
+    await vi.waitFor(() => expect(entered).toBe(true))
+    current = false
+    gate.resolve(true)
+    await creating
+    expect(store.activeChatId).toBe(before)
+  })
+
   test('does not duplicate a chat when its event arrives before the POST response', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {
@@ -10906,5 +10969,64 @@ describe('chatIsWorking', () => {
       }),
     })
     expect(store.chatIsWorking('c1')).toBe(false)
+  })
+})
+
+
+describe('running background shells from /ws/events', () => {
+  function send(sock: (typeof fakeSockets)[number], payload: unknown) {
+    sock.onmessage?.({ data: JSON.stringify(payload) })
+  }
+  const snapshot = (running_shells?: Record<string, number>) => ({
+    type: 'snapshot', active_streams: [], chat_pins: {}, chat_actions: {}, ...(running_shells ? { running_shells } : {}),
+  })
+
+  it('projects live subagents across reconnect and drops them only at completion', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    send(sock, { ...snapshot(), running_agents: { a: 2, other: 1 } })
+    expect(store.chatRunningAgents('a')).toBe(2)
+    expect(store.chatIsRunning('a')).toBe(true)
+    expect(store.chatIsWorking('a')).toBe(false)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 1 })
+    expect(store.chatRunningAgents('a')).toBe(1)
+    send(sock, { ...snapshot(), running_agents: { a: 1, other: 1 } })
+    expect(store.chatIsRunning('a')).toBe(true)
+    send(sock, { type: 'chat_agents', chat_id: 'a', project_id: 'p1', running_agents: 0 })
+    expect(store.chatIsRunning('a')).toBe(false)
+    send(sock, { ...snapshot(), running_agents: {} })
+    expect(store.chatRunningAgents('other')).toBe(0)
+  })
+
+  it('reads the snapshot map and chat_shells, and 0 clears a chat', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    send(sock, snapshot({ a: 3, b: 1 }))
+    expect(store.chatRunningShells('a')).toBe(3)
+    expect(store.chatRunningShells('b')).toBe(1)
+    expect(store.chatIsRunning('a')).toBe(true)
+    // Attention reads the streaming state only: shells never make a chat "working" there.
+    expect(store.chatIsWorking('a')).toBe(false)
+
+    send(sock, { type: 'chat_shells', chat_id: 'a', project_id: 'p1', running_shells: 2 })
+    send(sock, { type: 'chat_shells', chat_id: 'b', project_id: 'p1', running_shells: 0 })
+    expect(store.chatRunningShells('a')).toBe(2)
+    expect(store.chatRunningShells('b')).toBe(0)
+    expect(store.runningShells).toEqual({ a: 2 })
+  })
+
+  it('a reconnect snapshot without a chat drops its count (an engine restart runs none)', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    send(sock, snapshot({ a: 3 }))
+    send(sock, snapshot())
+    expect(store.chatRunningShells('a')).toBe(0)
+    expect(store.chatIsRunning('a')).toBe(false)
   })
 })

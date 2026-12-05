@@ -115,6 +115,7 @@ async function mountPanel(): Promise<{
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -173,6 +174,32 @@ describe('ChatPanel live trace', () => {
     scrollProto.scrollTo = originalScrollTo
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('shows background work without changing foreground send and wake behavior', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.runningAgents = { 'chat-1': 1, other: 2 }
+    store.streaming['chat-1'] = true
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(true)
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    store.streaming['chat-1'] = false
+    await flushPromises()
+    expect(wrapper.get('.background-activity').text()).toBe('Background work running')
+    await wrapper.get('textarea').setValue('hello')
+    expect(wrapper.get('.send-btn').attributes('aria-label')).toBe('Send message')
+    expect(wrapper.get('.send-btn').attributes('disabled')).toBeUndefined()
+    store.streaming['chat-1'] = true
+    store.wakeStreaming['chat-1'] = true
+    await flushPromises()
+    expect(wrapper.find('.trace-block.live').exists()).toBe(true)
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    store.streaming['chat-1'] = false
+    store.wakeStreaming['chat-1'] = false
+    store.runningAgents = { other: 2 }
+    await flushPromises()
+    expect(wrapper.find('.background-activity').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('keeps the settled turn drawn while a wake streams after it', async () => {
@@ -394,7 +421,7 @@ describe('ChatPanel live trace', () => {
     }
   })
 
-  it('falls back to Working... after a denied permission (#1618)', async () => {
+  it('falls back to a bare ellipsis after a denied permission (#1618)', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()
       send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'c1' })
@@ -402,7 +429,8 @@ describe('ChatPanel live trace', () => {
       send({ type: 'permission_resolved', request_id: 'c1' })
       send({ type: 'tool_denied', tool_use_id: 'c1' })
       await flushPromises()
-      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Working…')
+      expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('…')
+      expect(wrapper.get('.trace-block.live .live-preview-text').attributes('aria-hidden')).toBe('true')
     } finally {
       vi.unstubAllGlobals()
     }

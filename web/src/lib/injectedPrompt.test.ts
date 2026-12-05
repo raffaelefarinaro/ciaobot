@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, summarizeInjectedPrompt } from './injectedPrompt'
+import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, sameErrorMessage, summarizeInjectedPrompt } from './injectedPrompt'
 import type { InjectedPrompt } from './injectedPrompt'
+
+describe('sameErrorMessage', () => {
+  it('compares the words of the whole message without a leading Error:', () => {
+    expect(sameErrorMessage('Error: Provider quota limit reached.', 'Provider quota limit reached.')).toBe(true)
+    expect(sameErrorMessage('Error: limit\nstack line', 'limit stack line')).toBe(true)
+    expect(sameErrorMessage('Error: limit\nstack line', 'limit')).toBe(false)
+    expect(sameErrorMessage('Error: connection refused', 'weekly usage limit')).toBe(false)
+    expect(sameErrorMessage('', '')).toBe(false)
+    expect(sameErrorMessage('Error: **Rate limit** hit, see [docs](https://x.y/z)', 'Rate limit hit, see docs')).toBe(true)
+    expect(sameErrorMessage('Not logged in', 'Not logged in (provider: claude opus, action: sign in again)')).toBe(true)
+    const long = 'word '.repeat(80)
+    expect(sameErrorMessage(long + 'tail', long.trim().slice(0, 277) + '...')).toBe(true)
+    expect(sameErrorMessage('Loading failed badly', 'Loading...')).toBe(false)
+    expect(sameErrorMessage(long + 'tail', 'other '.repeat(55) + '...')).toBe(false)
+    expect(sameErrorMessage('Error:', 'manual')).toBe(false)
+  })
+})
 
 describe('retryScheduledNotice', () => {
   it.each(['manual', 'mcp', '', '  \n'])('treats %j as a neutral scheduled retry', text => {
@@ -374,10 +391,6 @@ describe('parseInjectedPrompt', () => {
     })
   })
 
-  it('update_task returns its kind', () => {
-    expect(parseInjectedPrompt('anything', 'update_task')).toEqual({ kind: 'update_task' })
-  })
-
   it('task_delegation returns null', () => {
     expect(parseInjectedPrompt('anything', 'task_delegation')).toBeNull()
   })
@@ -469,9 +482,6 @@ describe('summarizeInjectedPrompt', () => {
     })
     expect(summarizeInjectedPrompt({ kind: 'webhook', instructions: '', event: '' }, 'Nightly build')).toEqual({
       label: 'Webhook', facts: 'Nightly build', tone: null,
-    })
-    expect(summarizeInjectedPrompt({ kind: 'update_task' }, 'Update')).toEqual({
-      label: 'Update task', facts: 'Update', tone: null,
     })
   })
 
@@ -581,6 +591,12 @@ describe('loop wake', () => {
       ends: '14:30 (Europe/Zurich)',
       prompt: 'check the open PRs and comment on any that are stale',
     })
+  })
+
+  it('parses the managed MCP stop hint too', () => {
+    const candidate = wake.replace('Stop with `ciao loop stop`', 'Stop with the `loop_stop` MCP tool')
+    expect(parseInjectedPrompt(candidate, 'loop')).toEqual(parseInjectedPrompt(wake, 'loop'))
+    expect(parseInjectedPrompt(candidate)).toBeNull()
   })
 
   it('parses the last run and an end on another day', () => {

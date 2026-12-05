@@ -4,13 +4,10 @@ Read side only: nothing here records anything new. Every figure comes from a
 record another module already writes:
 
 * chats opened, user messages, hours and projects: the chat registry
-  (``ChatInfo.created_at`` and ``ChatInfo.user_turn_timings``), person chats only;
+  (``ChatInfo.created_at`` and ``ChatInfo.user_turn_timings``), excluding engine helpers;
 * chats archived: the ``ended:`` frontmatter of the chat's archived transcript;
 * tokens and models: the per-turn ``usage`` and ``effective_model`` in the live
   transcript JSON and the archived transcript Markdown;
-* memories saved and the proposal funnel: the decision sidecar
-  (``memory_proposals.read_decisions``) plus the pending queue's batch headers;
-* notes updated: applied ``note_apply`` receipts in ``Workspace/Memory-Receipts.jsonl``;
 * tasks completed: the completion records in each task file;
 * automation runs: ``schedule_dispatch`` rows in ``job_runs.jsonl`` stamped
   with this workspace.
@@ -32,10 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ciao import job_runs
-from ciao.memory_proposals import read_decisions
-from ciao.memory_receipts import journal_path, read_receipts
 from ciao.models import ChatContext
-from ciao.proposal_kinds import parse_bullet
 from ciao.task_board import TaskBoardError, TaskBoardStore
 from ciao.task_resolution import parse_completions
 from ciao.transcripts import parse_archive_turns
@@ -52,16 +46,14 @@ _TODAY_KEYS = (
     "chats_opened",
     "messages_sent",
     "chats_archived",
-    "memories_saved",
     "projects_worked_on",
     "tasks_completed",
 )
 
 # Mirrors ``CiaoControlPlane._ENGINE_HELPER_KINDS``: helper chats the engine
 # starts from its own prompt, so they are not chats a person opened.
-_ENGINE_HELPER_KINDS = frozenset({"memory_pass", "update_task", "proposal"})
-_PROPOSALS_RELATIVE = ("Workspace", "Memory-Proposals.md")
-_BATCH_HEADER_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}T\S+)")
+_ENGINE_HELPER_KINDS = frozenset({"memory_pass"})
+_AUTOMATION_ORIGINS = frozenset({"schedule", "loop", "webhook"})
 _ENDED_RE = re.compile(r"""^ended:\s*['"]?([^'"\s]+)['"]?\s*$""")
 _USAGE_LINE_RE = re.compile(
     r"^- (input_tokens|output_tokens|inputTokens|outputTokens): (\d+)\s*$", re.MULTILINE
@@ -72,12 +64,9 @@ EventKind = Literal[
     "chat_opened",
     "message",
     "chat_archived",
-    "proposal_decided",
-    "proposal_pending",
     "task_completed",
     "automation_run",
     "turn",
-    "note_updated",
 ]
 
 
@@ -116,7 +105,6 @@ class Event:
     project_id: str = ""
     model: str = ""
     tokens: int = 0
-    accepted: bool = False
 
 
 @dataclass(slots=True)
@@ -124,9 +112,6 @@ class DayBucket:
     chats_opened: int = 0
     messages_sent: int = 0
     chats_archived: int = 0
-    accepted: int = 0
-    proposed: int = 0
-    notes_updated: int = 0
     tasks_completed: int = 0
     automation_runs: int = 0
     tokens: int = 0
@@ -145,16 +130,18 @@ def clear_cache() -> None:
         _DAY_CACHE.clear()
 
 
-def parse_range(raw: str | None) -> int:
+def parse_range(raw: str | None) -> int | str:
     """The ``range`` query value as days; blank means :data:`DEFAULT_RANGE`."""
     if raw is None or not raw.strip():
         return DEFAULT_RANGE
+    if raw.strip() in ("today", "yesterday"):
+        return raw.strip()
     try:
         value = int(raw.strip())
     except ValueError:
         value = 0
     if value not in RANGES:
-        raise ValueError(f"range must be one of {', '.join(str(r) for r in RANGES)}")
+        raise ValueError(f"range must be today, yesterday, or one of {', '.join(str(r) for r in RANGES)}")
     return value
 
 
@@ -218,7 +205,6 @@ def snapshot_sources(config: Any, pcm: Any, workspace: str) -> StatsSources:
         helper = chat.helper if isinstance(chat.helper, dict) else {}
         person = (
             not project.is_system
-            and not chat.schedule_id
             and helper.get("kind") not in _ENGINE_HELPER_KINDS
         )
         sent: list[str] = []
@@ -227,7 +213,10 @@ def snapshot_sources(config: Any, pcm: Any, workspace: str) -> StatsSources:
             for key, timing in chat.user_turn_timings.items():
                 if not isinstance(timing, dict) or not timing.get("sent_at"):
                     continue
-                if chat.user_turn_unattended.get(str(key)) or chat.user_turn_origin.get(str(key)):
+                origin = chat.user_turn_origin.get(str(key)) or ""
+                if origin not in _AUTOMATION_ORIGINS and (
+                    origin or chat.user_turn_unattended.get(str(key))
+                ):
                     continue
                 sent.append(str(timing["sent_at"]))
         ctx = ChatContext.for_web(chat.chat_id)
@@ -364,40 +353,6 @@ def _turn_events(
     return events
 
 
-def _proposal_events(
-    sources: StatsSources, start: datetime, end: datetime, *, failures: list[str] | None = None
-) -> list[Event]:
-    queue = sources.vault_root.joinpath(*_PROPOSALS_RELATIVE)
-    events: list[Event] = []
-    for row in read_decisions(queue):
-        # Upstream skill drafts share this sidecar with kind "skill"; they are
-        # not memories.
-        if row["kind"] == "skill":
-            continue
-        at = _parse_ts(row["ts"])
-        if at is not None and start <= at < end:
-            events.append(Event("proposal_decided", at, accepted=row["action"] == "accepted"))
-    try:
-        lines = queue.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = []
-    except OSError:
-        _failed(failures, "proposals")
-        lines = []
-    except UnicodeDecodeError:
-        # Corrupt content is permanent, not transient: cache the day as read.
-        lines = []
-    batch: datetime | None = None
-    for line in lines:
-        header = _BATCH_HEADER_RE.match(line)
-        if header is not None:
-            batch = _parse_ts(header.group(1))
-            continue
-        if batch is not None and start <= batch < end and parse_bullet(line) is not None:
-            events.append(Event("proposal_pending", batch))
-    return events
-
-
 def _task_events(
     sources: StatsSources, start: datetime, end: datetime, *, failures: list[str] | None = None
 ) -> list[Event]:
@@ -455,21 +410,6 @@ def _automation_events(
     return events
 
 
-def _note_events(
-    sources: StatsSources, start: datetime, end: datetime, *, failures: list[str] | None = None
-) -> list[Event]:
-    events: list[Event] = []
-    for row in read_receipts(journal_path(sources.vault_root)):
-        if row.get("kind") != "note_apply" or row.get("status") != "applied":
-            continue
-        if row.get("changed") is False:
-            continue
-        at = _parse_ts(row.get("ts"))
-        if at is not None and start <= at < end:
-            events.append(Event("note_updated", at))
-    return events
-
-
 def collect_events(
     sources: StatsSources, start: datetime, end: datetime, *, failures: list[str] | None = None
 ) -> list[Event]:
@@ -480,10 +420,8 @@ def collect_events(
     return [
         *_chat_events(sources, start, end, failures=failures),
         *_turn_events(sources, start, end, failures=failures),
-        *_proposal_events(sources, start, end, failures=failures),
         *_task_events(sources, start, end, failures=failures),
         *_automation_events(sources, start, end, failures=failures),
-        *_note_events(sources, start, end, failures=failures),
     ]
 
 
@@ -506,12 +444,6 @@ def bucket_events(events: Iterable[Event], tz: tzinfo | None) -> dict[date, DayB
             )
         elif event.kind == "chat_archived":
             bucket.chats_archived += 1
-        elif event.kind == "proposal_decided":
-            bucket.proposed += 1
-            if event.accepted:
-                bucket.accepted += 1
-        elif event.kind == "proposal_pending":
-            bucket.proposed += 1
         elif event.kind == "task_completed":
             bucket.tasks_completed += 1
         elif event.kind == "automation_run":
@@ -520,13 +452,18 @@ def bucket_events(events: Iterable[Event], tz: tzinfo | None) -> dict[date, DayB
             bucket.tokens += event.tokens
             if event.model:
                 bucket.models[event.model] = bucket.models.get(event.model, 0) + 1
-        elif event.kind == "note_updated":
-            bucket.notes_updated += 1
     return buckets
 
 
 def _days(last: date, count: int) -> list[date]:
     return [last - timedelta(days=offset) for offset in range(count - 1, -1, -1)]
+
+
+def selected_days(today: date, range_days: int | str) -> list[date]:
+    """The engine-local dates included in the selected Usage period."""
+    count = range_days if isinstance(range_days, int) else 1
+    last = today - timedelta(days=1) if range_days == "yesterday" else today
+    return _days(last, count)
 
 
 def _totals(buckets: list[DayBucket]) -> dict[str, int]:
@@ -537,7 +474,6 @@ def _totals(buckets: list[DayBucket]) -> dict[str, int]:
         "chats_opened": sum(b.chats_opened for b in buckets),
         "messages_sent": sum(b.messages_sent for b in buckets),
         "chats_archived": sum(b.chats_archived for b in buckets),
-        "memories_saved": sum(b.accepted for b in buckets),
         "tasks_completed": sum(b.tasks_completed for b in buckets),
         "projects_worked_on": len(projects),
         "automation_runs": sum(b.automation_runs for b in buckets),
@@ -550,7 +486,7 @@ def build_response(
     *,
     workspace: str,
     today: date,
-    range_days: int,
+    range_days: int | str,
     generated_at: datetime,
     project_names: Mapping[str, str],
 ) -> dict[str, Any]:
@@ -559,8 +495,10 @@ def build_response(
     def pick(days: list[date]) -> list[DayBucket]:
         return [buckets.get(day) or DayBucket() for day in days]
 
-    current = pick(_days(today, range_days))
-    previous = pick(_days(today - timedelta(days=range_days), range_days))
+    dates = selected_days(today, range_days)
+    count = len(dates)
+    current = pick(dates)
+    previous = pick(_days(dates[0] - timedelta(days=1), count))
     prior = pick(_days(today - timedelta(days=1), AVG_DAYS))
     today_totals = _totals(pick([today]))
     prior_daily = [_totals([bucket]) for bucket in prior]
@@ -586,7 +524,7 @@ def build_response(
 
     return {
         "workspace": workspace,
-        "range_days": range_days,
+        "range_days": range_days if isinstance(range_days, int) else 1,
         "generated_at": generated_at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "today": {
             **{key: today_totals[key] for key in _TODAY_KEYS},
@@ -605,11 +543,6 @@ def build_response(
             {"project_id": project_id, "name": name, "messages": count}
             for project_id, name, count in ranked_projects
         ],
-        "memory_pipeline": {
-            "proposed": sum(b.proposed for b in current),
-            "accepted": sum(b.accepted for b in current),
-            "notes_updated": sum(b.notes_updated for b in current),
-        },
         "hours": hours,
         "models": [
             {"model": model, "turns": turns}
@@ -620,17 +553,18 @@ def build_response(
 
 def compute_usage_stats(
     sources: StatsSources,
-    range_days: int,
+    range_days: int | str,
     *,
     now: datetime | None = None,
     tz: tzinfo | None = None,
 ) -> dict[str, Any]:
     """The stats payload; past days come from the cache, today is live."""
-    if range_days not in RANGES:
-        raise ValueError(f"range must be one of {', '.join(str(r) for r in RANGES)}")
+    if range_days not in (*RANGES, "today", "yesterday"):
+        raise ValueError(f"range must be today, yesterday, or one of {', '.join(str(r) for r in RANGES)}")
     moment = now if now is not None else datetime.now(UTC)
     today = _local(moment, tz).date()
-    span = max(2 * range_days, DAILY_DAYS, AVG_DAYS + 1)
+    count = range_days if isinstance(range_days, int) else 1
+    span = max(2 * count, DAILY_DAYS, AVG_DAYS + 1)
     past_days = _days(today - timedelta(days=1), span - 1)
     with _CACHE_LOCK:
         missing = [day for day in past_days if (sources.workspace, day) not in _DAY_CACHE]

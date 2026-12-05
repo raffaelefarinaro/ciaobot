@@ -49,6 +49,10 @@ dependencies = [
   # release is already resolved in uv.lock (via pip-audit -> rich), so this
   # only promotes it to a direct requirement for wheel installs.
   "markdown-it-py==4.3.0",
+  # The installer pins uv's standalone Python, which ships no zoneinfo
+  # database; hosts without system tzdata (minimal containers) otherwise fail
+  # ZoneInfo("UTC") on every scheduler tick (#3670).
+  "tzdata==2026.6",
 ]
 
 [project.optional-dependencies]
@@ -67,9 +71,6 @@ test = [
 [project.scripts]
 ciao = "ciao.cli:main"
 ciaobot = "ciao.cli:main"
-ciao-public-preflight = "ciao.public_release:main"
-ciao-package-smoke = "ciao.package_smoke:main"
-ciao-prepare-release = "ciao.release:main"
 
 [tool.setuptools]
 # Auto-discover every subpackage of the engine so a new top-level module
@@ -91,22 +92,19 @@ namespaces = false
 "ciao.web" = ["static/**/*"]
 "ciao.stock" = [
   "agents/*.md",
-  "commands/*.md",
   "deploy/*.tmpl",
   "deploy/*.icns",
   "deploy/*.png",
   "deploy/*.svg",
-  "evals/*.json",
-  "evals/tasks/**/*",
   "entity-types.yaml",
   "retired-entity-types.yaml",
   "public/*.md",
   "workspace/*.md",
+  "operator_help/**/*.md",
   "skills/.gitkeep",
   "skills/**/*",
   "schedules.json",
   "provider-versions.json",
-  "update-tasks/**/*",
   "adapters/*/package.json",
   "adapters/*/package-lock.json",
 ]
@@ -141,7 +139,7 @@ warn_unused_configs = true
 ignore_missing_imports = true
 explicit_package_bases = true
 # Eval fixture code (hyphenated task dirs) is not engine code and is not a package.
-exclude = ['^ciao/stock/evals/tasks/']
+exclude = ['^evals/tasks/']
 
 [tool.coverage.run]
 source = ["ciao"]

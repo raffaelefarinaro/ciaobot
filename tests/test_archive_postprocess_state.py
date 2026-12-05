@@ -112,8 +112,9 @@ def test_archive_inputs_read_the_turn_count_before_archiving(
         lambda **_kwargs: calls.append("archive") or archive_path,
     )
 
-    turn_count, result = manager._read_archive_inputs(ChatContext.for_web(chat_id), chat)
+    outcome = manager._read_archive_inputs(ChatContext.for_web(chat_id), chat)
 
-    assert turn_count == 1
-    assert result == archive_path
+    assert outcome is not None
+    assert outcome.turn_count == 1
+    assert outcome.path == archive_path
     assert calls == ["peek:opencode", "archive"]

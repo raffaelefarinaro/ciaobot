@@ -181,7 +181,7 @@ def _preflight(path: Path, member_limit: int | None = None) -> None:
             if typ == b"2":
                 link = _field(block[157:257], 100)
                 _require(bool(link) and len(link.encode("utf-8")) <= 100)
-            mode = _octal(block[100:108])
+            _octal(block[100:108])
             _octal(block[108:116], empty_zero=True)
             _octal(block[116:124], empty_zero=True)
             _octal(block[136:148], empty_zero=True)

@@ -5,7 +5,6 @@ vi.mock('./api', () => ({ api: { get: vi.fn() } }))
 import { api } from './api'
 import { modelDisplayName } from './modelLabels'
 import {
-  STATS_RANGES,
   barPercent,
   busiestHour,
   fetchUsageStats,
@@ -20,12 +19,10 @@ import {
   heatmapMonths,
   modelShares,
   normalizeUsageStats,
-  periodLabel,
-  periodText,
-  rangeLabel,
   topProjects,
   weekdayIndex,
 } from './usageStats'
+import { STATS_RANGES, periodLabel, periodText, rangeLabel } from './usageRanges'
 import type { UsageDay, UsageModel, UsageProject } from './usageStats'
 
 function isoDay(end: string, daysBack: number): string {
@@ -47,7 +44,6 @@ describe('normalizeUsageStats', () => {
       expect(Object.values(s.totals).every(v => v === null)).toBe(true)
       expect(Object.values(s.previous).every(v => v === null)).toBe(true)
       expect(Object.values(s.today).every(v => v === null)).toBe(true)
-      expect(Object.values(s.memory_pipeline).every(v => v === null)).toBe(true)
       expect(s.hours).toHaveLength(24)
       expect(s.hours.every(v => v === null)).toBe(true)
       expect(s.daily_messages).toEqual([])
@@ -140,7 +136,7 @@ describe('formatters', () => {
     expect(rangeLabel(365)).toBe('Year')
     expect(periodLabel(30)).toBe('previous 30 days')
     expect(periodLabel(365)).toBe('previous year')
-    expect(STATS_RANGES).toEqual([7, 30, 90, 365])
+    expect(STATS_RANGES).toEqual(['today', 'yesterday', 7, 30, 90, 365])
   })
 })
 
@@ -249,7 +245,7 @@ describe('breakdown helpers', () => {
   })
 
   it('words the period', () => {
-    expect(periodText(30)).toBe('30 days')
-    expect(periodText(365)).toBe('year')
+    expect(periodText(30)).toBe('last 30 days')
+    expect(periodText(365)).toBe('last year')
   })
 })

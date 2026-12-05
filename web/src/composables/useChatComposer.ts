@@ -1,13 +1,18 @@
 import { ref, toValue, watch, nextTick, type MaybeRefOrGetter, type Ref } from 'vue'
 import {
   importDesktopDrop,
+  isImageUpload,
   postFormWithProgress,
+  sensitiveAttachmentNotice,
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
+  type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
+import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
+import { resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -29,10 +34,9 @@ export interface ComposerAttachmentStore {
   addPendingFiles(chatId: string, files: AttachedFile[]): void
   removePendingFile(chatId: string, index: number): void
   pushErrorToast(title: string, errorText: string): unknown
+  pushUploadNotice(notice: UploadNotice): unknown
+  pushToast(toast: { chat_id: string; title: string; body: string }): unknown
 }
-
-/** One upload in flight; `ComposerUploadProgress.vue` renders the list. */
-export interface ComposerUpload { id: number; label: string; loaded: number; total: number }
 
 export interface ChatComposerOptions {
   /** Draft key. `ChatLayout` keys the panel by chat id, so one panel
@@ -53,12 +57,8 @@ export interface ChatComposerOptions {
   fetchImpl?: typeof fetch
   /** Injected for tests; defaults to XHR `postFormWithProgress` (fetch cannot report upload progress). */
   postForm?: FormPoster
-}
-
-export type NativeFileDropDetail = {
-  grantId?: string
-  names?: string[]
-  error?: string
+  /** Injected for tests; defaults to the page's own window. */
+  hostWindow?: Parameters<typeof dropHost>[0]
 }
 
 export interface ChatComposer {
@@ -68,6 +68,13 @@ export interface ChatComposer {
   input: Ref<HTMLTextAreaElement | undefined>
   /** True while a drag hovers the panel, for the drop overlay. */
   dragOver: Ref<boolean>
+  /** What a drop can do here: the Mac app on its own engine can use a file
+   *  in place; a browser on that machine or elsewhere can only attach a copy. */
+  dropHost: DropHost
+  /** The drop zone under the drag, while the overlay shows zones. */
+  hoverZone: Ref<DropZone | null>
+  /** The keyboard path to "Use in place": the app's panel for files and folders. */
+  pickInPlace(): Promise<void>
   autoResize(): void
   /** ArrowUp/ArrowDown recall of this session's sent prompts. Returns true
    *  when the key was consumed. */
@@ -76,7 +83,8 @@ export interface ChatComposer {
   /** Attach picked files: images stage as thumbnails, others as file chips. */
   handleFileSelect(e: Event): Promise<void>
   handlePaste(e: ClipboardEvent): Promise<void>
-  handleDrop(e: DragEvent): Promise<void>
+  /** A drop on the panel; `zone` is where it landed (null: outside both, a copy). */
+  handleDrop(e: DragEvent, zone?: DropZone | null): Promise<void>
   removePendingImage(index: number): void
   removePendingFile(index: number): void
   /** Uploads in flight. Send is disabled while this is non-empty. */
@@ -95,12 +103,17 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const { draftChatId, store } = options
   const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args))
   const postForm: FormPoster = options.postForm ?? postFormWithProgress
-  const uploads = ref<ComposerUpload[]>([])
-  let uploadSeq = 0
+  const { uploads, trackUpload } = useComposerUploads()
 
   const draft = ref(readChatDraft(draftChatId))
   const input = ref<HTMLTextAreaElement>()
-  const dragOver = ref(false)
+  const fileInputs = useComposerFileInputs({
+    files: attachFiles,
+    native: importNativeGrant,
+    error: (title, detail) => { store.pushErrorToast(title, detail) },
+    workspace: () => toValue(options.workspace),
+    hostWindow: options.hostWindow,
+  })
 
   const promptHistoryIndex = ref(-1)
   const promptHistoryDraft = ref('')
@@ -182,26 +195,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   }
 
   function autoResize(): void {
-    const el = input.value
-    if (!el) return
-    el.style.height = 'auto'
-    // Floor at the shared touch target so an empty composer stays aligned
-    // at the shared 44px touch target inside the 61px footer.
-    const next = Math.min(Math.max(el.scrollHeight, 44), 200)
-    el.style.height = next + 'px'
-    const bar = el.closest('.input-bar')
-    if (!bar) return
-    const isTall = bar.classList.contains('tall')
-    // Hysteresis: once tall, stay tall until the text shrinks by ~2 lines;
-    // once short, stay short until it grows past the threshold. This stops
-    // the buttons from flickering when typing hovers near the boundary.
-    const enterTall = el.scrollHeight >= 120
-    const leaveTall = el.scrollHeight < 80
-    if (!isTall && enterTall) {
-      bar.classList.add('tall')
-    } else if (isTall && leaveTall) {
-      bar.classList.remove('tall')
-    }
+    resizeComposerInput(input.value)
   }
 
   function insertTextAtCursor(token: string, focus = true): void {
@@ -230,24 +224,6 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   function uploadLabel(names: string[]): string {
     return names.length === 1 ? (names[0] || 'file') : `${names.length} files`
-  }
-
-  /** Show a bar for one upload until it settles, whether it succeeds or fails. */
-  async function trackUpload<T>(
-    label: string,
-    total: number,
-    run: (onProgress: UploadProgressHandler) => Promise<T>,
-  ): Promise<T> {
-    const id = ++uploadSeq
-    uploads.value = [...uploads.value, { id, label, loaded: 0, total }]
-    const onProgress: UploadProgressHandler = (loaded, nextTotal) => {
-      uploads.value = uploads.value.map(u => (u.id === id ? { ...u, loaded, total: nextTotal } : u))
-    }
-    try {
-      return await run(onProgress)
-    } finally {
-      uploads.value = uploads.value.filter(u => u.id !== id)
-    }
   }
 
   const totalBytes = (files: File[]) => files.reduce((sum, f) => sum + (f.size || 0), 0)
@@ -282,27 +258,12 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   async function attachFiles(files: File[]): Promise<void> {
     const id = chatId()
-    const images = files.filter(f => f.type.startsWith('image/'))
-    const documents = files.filter(f => !f.type.startsWith('image/'))
+    const images = files.filter(isImageUpload)
+    const documents = files.filter(f => !isImageUpload(f))
     await Promise.all([
       documents.length ? attachDocuments(id, documents) : Promise.resolve(),
       images.length ? attachImages(id, images) : Promise.resolve(),
     ])
-  }
-
-  async function handleFileSelect(e: Event): Promise<void> {
-    const el = e.target as HTMLInputElement
-    if (!el.files?.length) return
-    const files = Array.from(el.files)
-    el.value = ''
-    await attachFiles(files)
-  }
-
-  async function handlePaste(e: ClipboardEvent): Promise<void> {
-    const items = Array.from(e.clipboardData?.items || []).filter(i => i.type.startsWith('image/'))
-    if (!items.length) return
-    e.preventDefault()
-    await attachImages(chatId(), items.map(i => i.getAsFile()).filter(Boolean) as File[])
   }
 
   /** Drop an image and its `[Image N]` from the prompt; later images move up
@@ -316,95 +277,35 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     store.removePendingFile(chatId(), index)
   }
 
-  async function importNativeFileDrop(detail: NativeFileDropDetail): Promise<void> {
-    dragOver.value = false
-    if (detail.error || !detail.grantId) {
-      store.pushErrorToast(
-        'Could not attach file',
-        detail.error || 'The native file-drop grant was missing.',
-      )
-      return
-    }
+  async function importNativeGrant(grant: NativeDropGrant, mode: 'import' | 'in_place'): Promise<void> {
     const id = chatId()
+    const inPlace = mode === 'in_place'
     try {
       // Total 0: no bytes leave the browser, so the bar reads "Processing" at once.
-      const result = await trackUpload(uploadLabel(detail.names?.length ? detail.names : ['files']), 0,
-        () => importDesktopDrop(detail.grantId as string, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch))
+      const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
+        () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch, mode))
       for (const failure of result.failures) {
-        store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+        store.pushErrorToast(`Could not ${inPlace ? 'use' : 'attach'} ${failure.filename}`, failure.error)
       }
+      for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)
-      store.addPendingImageRefs(id, result.imageRefs)
+      if (!inPlace) store.addPendingImageRefs(id, result.imageRefs)
+      const notice = sensitiveAttachmentNotice(result.files)
+      if (notice) store.pushToast(notice)
     } catch (error) {
-      store.pushErrorToast('Could not attach file', errorText(error))
+      store.pushErrorToast(inPlace ? 'Could not use the file in place' : 'Could not attach file', errorText(error))
     }
   }
-
-  function handleNativeFileDragEnter(): void {
-    dragOver.value = true
-  }
-
-  function handleNativeFileDragLeave(): void {
-    dragOver.value = false
-  }
-
-  function handleNativeFileDrop(event: Event): void {
-    const detail = (event as CustomEvent<NativeFileDropDetail>).detail || {}
-    void importNativeFileDrop(detail)
-  }
-
-  async function handleDrop(e: DragEvent): Promise<void> {
-    dragOver.value = false
-    const dt = e.dataTransfer
-    if (!dt) return
-
-    // Capture DataTransfer contents synchronously before any async upload.
-    const files: File[] = []
-    const folders: { name: string; file: File | null }[] = []
-    const items = Array.from(dt.items || [])
-    if (items.length) {
-      for (const item of items) {
-        if (item.kind !== 'file') continue
-        const entry = (item as DataTransferItem & {
-          webkitGetAsEntry?: () => { isDirectory?: boolean; name?: string } | null
-        }).webkitGetAsEntry?.()
-        if (entry?.isDirectory) {
-          folders.push({ name: entry.name || 'folder', file: item.getAsFile() })
-          continue
-        }
-        const file = item.getAsFile()
-        if (file) files.push(file)
-      }
-    } else {
-      files.push(...Array.from(dt.files || []))
-    }
-
-    if (folders.length) {
-      store.pushErrorToast(
-        'Could not attach folder',
-        'Drop individual files instead; remote clients and sandboxed browsers cannot expose an absolute folder path.',
-      )
-    }
-
-    await attachFiles(files)
-  }
-
   return {
+    ...fileInputs,
     draft,
     input,
-    dragOver,
     autoResize,
     handlePromptHistoryKey,
     insertTextAtCursor,
-    handleFileSelect,
-    handlePaste,
-    handleDrop,
     removePendingImage,
     removePendingFile,
     uploads,
-    handleNativeFileDragEnter,
-    handleNativeFileDragLeave,
-    handleNativeFileDrop,
     clearDraft,
     persistDraft,
   }

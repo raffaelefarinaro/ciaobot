@@ -16,8 +16,6 @@ worker thread (see ``routes_tasks.task_delegate``).
 from __future__ import annotations
 
 import asyncio
-import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1581,79 +1579,26 @@ async def test_an_unavailable_control_plane_is_a_503_on_delegation(
 # ── Learning from a resolution (#1154) ──────────────────────────────────
 
 
-def test_resolution_review_queues_and_complete_still_succeeds_when_enqueue_raises(
-    world,
-) -> None:
-    """A queue failure never undoes Done, and a review queues the saved text once asked.
-
-    The completion queues its pass on the engine loop, so the loop is bound here
-    to a background thread the way the running engine has one. The fake fails
-    the first time, which is the case that must not reach the completion.
-    """
+def test_resolution_review_points_to_queue_without_restarting_a_pass(world) -> None:
     client, cookies, _config, pcm = world
-    plane = client.app.state.mcp_service.control_plane
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    plane._loop = loop
-    attempts: list[dict] = []
-    failing = {"on": True}
-
-    def enqueue(**kwargs):
-        attempts.append(kwargs)
-        if failing["on"]:
-            raise RuntimeError("the queue is down")
-        return "memory-chat-1"
-
-    pcm.enqueue_task_completion = enqueue
-    try:
-        task = _create(client, cookies, title="Ship the board")
-        done = client.post(
-            f"/api/tasks/{task['id']}/complete",
-            json={
-                "workspace": "personal",
-                "expected_revision": task["revision"],
-                "resolution": "Use the staging gate.",
-            },
-            cookies=cookies,
-        )
-        assert done.status_code == 200, done.text
-        assert done.json()["task"]["status"] == "done"
-        for _ in range(200):
-            if attempts:
-                break
-            time.sleep(0.01)
-        assert attempts and attempts[0]["resolution"] == "Use the staging gate."
-        settled = client.get(f"/api/tasks/{task['id']}?workspace=personal", cookies=cookies)
-        assert settled.json()["task"]["status"] == "done"
-
-        # The review is the explicit ask: it queues the saved text, and a stale
-        # revision is refused before anything is queued.
-        failing["on"] = False
-        revision = settled.json()["task"]["revision"]
-        stale = client.post(
-            f"/api/tasks/{task['id']}/resolution-review",
-            json={"workspace": "personal", "expected_revision": task["revision"]},
-            cookies=cookies,
-        )
-        assert stale.status_code == 409
-        assert stale.json()["error"]["code"] == "task_revision_conflict"
-
-        review = client.post(
-            f"/api/tasks/{task['id']}/resolution-review",
-            json={"workspace": "personal", "expected_revision": revision},
-            cookies=cookies,
-        )
-        assert review.status_code == 200, review.text
-        body = review.json()
-        assert body["queued"] is True
-        assert body["memory_chat_id"] == "memory-chat-1"
-        assert body["completion_id"] == attempts[0]["completion_id"]
-        assert len(attempts) == 2
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=5)
-        loop.close()
+    task = _create(client, cookies, title="Ship the board")
+    done = client.post(
+        f"/api/tasks/{task['id']}/complete",
+        json={"workspace": "personal", "expected_revision": task["revision"], "resolution": "Use the staging gate."},
+        cookies=cookies,
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["task"]["status"] == "done"
+    url = f"/api/tasks/{task['id']}/resolution-review"
+    stale = client.post(url, json={"workspace": "personal", "expected_revision": task["revision"]}, cookies=cookies)
+    assert stale.status_code == 409
+    revision = done.json()["task"]["revision"]
+    review = client.post(url, json={"workspace": "personal", "expected_revision": revision}, cookies=cookies)
+    assert review.status_code == 200, review.text
+    assert review.json()["queued"] is False
+    assert review.json()["memory_chat_id"] == ""
+    assert "Memory → Queue" in review.json()["reason"]
+    assert pcm.start_stream_calls == []
 
 
 def test_link_chat_route_links_and_unlinks(world) -> None:

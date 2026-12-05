@@ -987,7 +987,7 @@ async def test_lifecycle_reservation_blocks_other_manager_firing(tmp_path: Path,
         return None
 
     if operation == "archive":
-        monkeypatch.setattr(manager, "_read_archive_inputs", lambda *args: (during_lifecycle(), None))
+        monkeypatch.setattr(manager, "_read_archive_inputs", during_lifecycle)
         await manager.archive_chat(chat.chat_id)
     elif operation == "delete":
         monkeypatch.setattr(manager._state, "delete_context", during_lifecycle)

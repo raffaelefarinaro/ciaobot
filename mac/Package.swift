@@ -5,7 +5,8 @@ let package = Package(
     name: "CiaobotMac",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "CiaobotMac", targets: ["CiaobotMac"])
+        .executable(name: "CiaobotMac", targets: ["CiaobotMac"]),
+        .executable(name: "CiaobotChatWidget", targets: ["CiaobotChatWidget"]),
     ],
     dependencies: [
         // Exactly pinned: Sparkle's prebuilt framework and its nested helpers
@@ -21,7 +22,7 @@ let package = Package(
         // checkout at runtime.
         .executableTarget(
             name: "CiaobotMac",
-            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["CiaobotWidgetData", .product(name: "Sparkle", package: "Sparkle")],
             exclude: ["Artwork"],
             resources: [.process("Resources")],
             linkerSettings: [
@@ -35,9 +36,21 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path"]),
             ]
         ),
+        .target(name: "CiaobotWidgetData"),
+        .executableTarget(
+            name: "CiaobotChatWidget",
+            dependencies: ["CiaobotWidgetData"],
+            swiftSettings: [.unsafeFlags(["-application-extension"])],
+            // SwiftPM links an executable with Swift's generated main by
+            // default. Like Xcode's app-extension target, enter the system's
+            // extension host loop so WidgetKit can request descriptors.
+            linkerSettings: [.unsafeFlags([
+                "-Xlinker", "-application_extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
+            ])]
+        ),
         .testTarget(
             name: "CiaobotMacTests",
-            dependencies: ["CiaobotMac"],
+            dependencies: ["CiaobotMac", "CiaobotWidgetData"],
             linkerSettings: [
                 // The test bundle links the executable's Sparkle dependency.
                 // SwiftPM keeps Sparkle.framework beside the test bundle in the

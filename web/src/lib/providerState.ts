@@ -19,6 +19,8 @@ export interface ProviderStateView {
 export function providerStateView(connKey: string, state: ProviderState): ProviderStateView {
   const isCli = connKey === 'opencode'
   switch (state) {
+    case 'disabled':
+      return { label: 'Disabled', tone: 'neutral' }
     case 'ready':
       return { label: isCli ? 'CLI ready' : 'Connected', tone: 'ok' }
     case 'not_installed':

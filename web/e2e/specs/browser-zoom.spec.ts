@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { BOOTED, COMPOSER, boot, horizontalOverflow, isolate, openChatDetails } from '../support/app'
+import { BOOTED, COMPOSER, boot, horizontalOverflow, isolate, openChatDetails, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Why this is a browser test and not a vitest one.
@@ -43,7 +43,7 @@ test.describe('zoom and text scaling', () => {
     ).toBeLessThanOrEqual(0)
   })
 
-  test('the phone drawer shows the 30px vector brand mark', async ({ page }) => {
+  test('the phone drawer shows the 27px vector brand mark', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await boot(page)
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
@@ -52,11 +52,13 @@ test.describe('zoom and text scaling', () => {
     await expect(brand).toHaveAttribute('aria-label', 'Reload Ciaobot')
     await expect(brand.locator('svg path')).toHaveAttribute('stroke', 'currentColor')
     await expect(brand.locator('svg circle')).toHaveCount(2)
+    await expect(brand.locator('svg')).toHaveCSS('width', '27px')
+    await expect(brand.locator('svg')).toHaveCSS('height', '27px')
     await expect(brand).toHaveCSS('width', '30px')
     await expect(brand).toHaveCSS('height', '30px')
     const box = await brand.boundingBox()
-    expect(box?.width).toBeGreaterThanOrEqual(44)
-    expect(box?.height).toBeGreaterThanOrEqual(44)
+    expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
     await expect(brand).toBeHidden()
   })

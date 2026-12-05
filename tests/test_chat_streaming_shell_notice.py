@@ -9,6 +9,7 @@ import pytest
 
 from ciao.models import AssistantTextDelta, ShellFinishedEvent
 from ciao.web.chat_streaming import ChatStreaming
+from ciao.web.project_chats import ChatInfo
 
 
 class _Host:
@@ -20,6 +21,7 @@ class _Host:
         foreground = SimpleNamespace(background=False)
         self._broker = SimpleNamespace(get=lambda chat_id: foreground)
         self._providers = {"chat-1": SimpleNamespace(drain_events=self._drain)}
+        self._chats = {"chat-1": ChatInfo(chat_id="chat-1", project_id="project-1")}
 
     async def _drain(self) -> AsyncGenerator[Any, None]:
         for event in self._events:

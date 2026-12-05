@@ -287,13 +287,15 @@ def test_update_command_rejects_unknown_providers() -> None:
 def test_cached_checks_ttl_and_invalidate(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
 
-    def fake() -> dict:
+    def fake(disabled) -> dict:
         calls.append(1)
-        return {"opencode": {"state": "current"}}
+        return {} if "opencode" in disabled else {"opencode": {"state": "current"}}
 
     monkeypatch.setattr(provider_versions, "current_checks", fake)
     now = [0.0]
-    cached = make_cached_checks(ttl=60.0, clock=lambda: now[0])
+    from types import SimpleNamespace
+    config = SimpleNamespace(disabled_providers=())
+    cached = make_cached_checks(ttl=60.0, clock=lambda: now[0], config=config)
     assert cached() == {"opencode": {"state": "current"}}
     now[0] = 59.0
     cached()
@@ -304,3 +306,5 @@ def test_cached_checks_ttl_and_invalidate(monkeypatch: pytest.MonkeyPatch) -> No
     cached.invalidate()
     cached()
     assert len(calls) == 3
+    config.disabled_providers = ("opencode",)
+    assert cached() == {}

@@ -41,6 +41,20 @@ describe('file viewer kind detection', () => {
     expect(fileViewerKindForPath('Workspace/legacy.HTM')).toBe('html')
     expect(fileViewerKindForPath('Workspace/report.html:12')).toBe('html')
   })
+
+  test('opens a chat MP4 in the standalone viewer without a text fetch', async () => {
+    vi.mocked(api.get).mockResolvedValue({ path: '/install/work/intro preview.MP4' })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const store = useFileViewerStore()
+    await store.open('intro preview.MP4', null, 'chat-work')
+
+    expect(store.kind).toBe('video')
+    expect(store.path).toBe('/install/work/intro preview.MP4')
+    expect(isPinnableFilePath(store.path)).toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('html artifacts', () => {
@@ -420,7 +434,7 @@ describe('shared-pin surface', () => {
     expect(store.sharedPinChatId).toBe('')
   })
 
-  test('local dismissal of the shared preview issues one unpin', async () => {
+  test('local dismissal preserves the shared pin and allows reopening', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('content')))
     const projectStore = seedChat('chat-1')
     projectStore.applyChatPinState('chat-1', { path: 'notes/a.txt', dismissed_paths: [], revision: 1 }, { source: 'event' })
@@ -429,11 +443,13 @@ describe('shared-pin surface', () => {
     await store.openSharedPin('notes/a.txt', 'chat-1')
     const unpin = vi.spyOn(projectStore, 'unpinFile').mockResolvedValue(undefined)
 
-    await store.dismissSharedPin()
+    await store.close()
 
-    expect(unpin).toHaveBeenCalledTimes(1)
-    expect(unpin).toHaveBeenCalledWith('chat-1')
+    expect(unpin).not.toHaveBeenCalled()
     expect(store.isOpen).toBe(false)
+    expect(projectStore.pinnedFileFor('chat-1')).toBe('notes/a.txt')
+    await store.openSharedPin('notes/a.txt', 'chat-1')
+    expect(store.isOpen).toBe(true)
   })
 
   test('event-driven close issues no unpin', async () => {
@@ -494,6 +510,22 @@ describe('docking beside the chat', () => {
     expect(projects.pinFile).not.toHaveBeenCalled()
     expect(store.isOpen).toBe(true)
     expect(store.line).toBe(120)
+  })
+
+  test('an open that targets a heading keeps the viewer, and the next open forgets it', async () => {
+    vi.mocked(api.get).mockResolvedValue({ path: '/work/Workspace/Care-Report.md' })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('# Care report')))
+    const projects = useProjectStore()
+    vi.spyOn(projects, 'pinFile').mockResolvedValue(true)
+    const store = useFileViewerStore()
+    store.setDockTarget('chat-1')
+    await store.open('Workspace/Care-Report.md', null, 'chat-1', 'Hygiene')
+    expect(projects.pinFile).not.toHaveBeenCalled()
+    expect(store.isOpen).toBe(true)
+    expect(store.heading).toBe('Hygiene')
+    store.close()
+    await store.open('notes/today.md')
+    expect(store.heading).toBe('')
   })
 
   test('a chat open replaces the current pin', async () => {

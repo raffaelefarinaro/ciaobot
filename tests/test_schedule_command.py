@@ -481,18 +481,15 @@ def test_manager_prepares_no_chat_ahead_of_a_command(tmp_path: Path) -> None:
     assert prepared == [plain.schedule_id]
 
 
-# ── Control plane: an unattended turn cannot set a command ──────────────
+# ── Control plane: command writes require Bypass mode ──────────────────
 
 
-def test_unattended_turn_cannot_set_a_command() -> None:
+def test_unattended_bypass_turn_can_set_a_command() -> None:
     fake = SimpleNamespace(
         _unattended_turn=lambda principal: True,
         chat_mode=lambda principal: "bypass",
     )
-    with pytest.raises(ControlPlaneError) as excinfo:
-        CiaoControlPlane._schedule_command(fake, None, "rm -rf x")  # type: ignore[arg-type]
-    assert excinfo.value.code == "unattended_forbidden"
-    # Clearing is always allowed, even from a scheduled turn.
+    assert CiaoControlPlane._schedule_command(fake, None, " ls ") == "ls"  # type: ignore[arg-type]
     assert CiaoControlPlane._schedule_command(fake, None, "") == ""  # type: ignore[arg-type]
 
 
@@ -609,8 +606,6 @@ def _env_dump_command() -> str:
 async def test_schedule_in_a_second_workspace_runs_in_that_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Re-rooted layout: each workspace owns its own agent root and vault.
-    monkeypatch.setattr(CiaoConfig, "_rerooted", lambda self: True)
     manager = _manager(tmp_path, connectors=True)
     (tmp_path / "work").mkdir()
     project = manager.create_project("Notes", workspace="work")
@@ -635,7 +630,6 @@ async def test_schedule_in_a_second_workspace_runs_in_that_workspace(
 async def test_schedule_command_env_matches_a_chat_in_the_same_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(CiaoConfig, "_rerooted", lambda self: True)
     manager = _manager(tmp_path, connectors=True)
     project = manager.create_project("Notes", workspace="work")
     chat = manager.create_chat(project.project_id, title="Chat", provider="claude")

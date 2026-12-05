@@ -77,6 +77,8 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
     """
     try:
         async for payload in stream.subscribe():
+            if payload.get("type") == "child_round":
+                continue  # Dispatch uses the round identity; the UI uses the existing child cards.
             try:
                 await websocket.send_json(payload)
             except (WebSocketDisconnect, RuntimeError):
@@ -395,6 +397,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # bound to this chat, so ids only ever match its own queue.
                 # Shape and size are checked here.
                 raw_ids = msg.get("entry_ids")
+                interrupt = msg.get("interrupt", False)
                 if (
                     isinstance(raw_ids, list)
                     and 0 < len(raw_ids) <= _MAX_QUEUE_FRAME_IDS
@@ -402,9 +405,14 @@ async def ws_chat(websocket: WebSocket) -> None:
                         isinstance(x, str) and 0 < len(x) <= _MAX_QUEUE_ENTRY_ID_LEN
                         for x in raw_ids
                     )
+                    and isinstance(interrupt, bool)
+                    and (not interrupt or len(raw_ids) == 1)
                 ):
                     try:
-                        await pcm.send_queued_now(chat_id, raw_ids)
+                        if interrupt:
+                            await pcm.stop_and_send_queued(chat_id, raw_ids[0])
+                        else:
+                            await pcm.send_queued_now(chat_id, raw_ids)
                     except RestartDrainingError as exc:
                         # "Send now" can start a turn; same answer as a message.
                         try:
@@ -541,10 +549,17 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # the turn never started and the client's optimistic bubble
                 # was wiped by the reconnecting history reload.
                 try:
-                    pcm.start_stream(
-                        chat_id, text, images=images or None, send_id=send_id,
+                    draft_intent = {"_memory_draft_intent": "foreground"} if getattr(target_chat, "memory_draft", None) else {}
+                    queued = pcm.queue_background_followup(
+                        chat_id, text, images or None, send_id=send_id,
+                        entry_id=str(msg["entry_id"]) if msg.get("entry_id") else None,
                         **origin_kwargs,
                     )
+                    if queued is None:
+                        pcm.start_stream(
+                            chat_id, text, images=images or None, send_id=send_id,
+                            **origin_kwargs, **draft_intent,
+                        )
                 except RestartDrainingError as exc:
                     # Not a chat failure — the server is draining for
                     # restart. Tell the client so it can show the restart
@@ -568,7 +583,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # breaking only ends this connection, and the reconnecting
                 # client replays the buffered user_echo from the live stream.
                 try:
-                    await websocket.send_json({"type": "status", "message": "thinking"})
+                    await websocket.send_json(queued or {"type": "status", "message": "thinking"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 # The attach loop picks the new stream up on its next tick;
@@ -601,7 +616,8 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_pin_changed`        {chat_id, path, dismissed_paths, revision}
     - `chat_actions_changed`    {chat_id, actions}  (the whole list; [] = none)
     - `chat_title`              {chat_id, title}
-    - `turn_verification`       {chat_id, turn_index, verification}
+    - `chat_shells`             {chat_id, project_id, running_shells}  (background shells running now)
+    - `chat_agents`             {chat_id, project_id, running_agents}  (live-session subagents tracked now)
     - `server_restarting`       {message}  (restart drain began; show overlay)
 
     On connect, sends a snapshot of currently-active streams so a fresh client
@@ -646,6 +662,10 @@ async def ws_events(websocket: WebSocket) -> None:
             "chat_pins": pcm.chat_pin_states,
             # Sparse and COMPLETE: the map replaces the client's cache, so a chat missing from it has no actions.
             "chat_actions": pcm.chat_action_states,
+            # Sparse and COMPLETE, like chat_actions: chat id -> background shells running now, read
+            # from the live sessions. A chat missing from it runs none (an engine restart empties it).
+            "running_shells": pcm.running_shells_by_chat(),
+            "running_agents": pcm.running_agents_by_chat(),
             "keyboard_shortcuts": (
                 websocket.app.state.app_settings.settings.keyboard_shortcuts or {}
                 if getattr(websocket.app.state, "app_settings", None) is not None else {}

@@ -298,6 +298,25 @@ final class AppAssetsTests: XCTestCase {
                        "Info.plist must point the Dock and Finder at the packaged icon.")
     }
 
+    func testBuiltWidgetUsesTheSystemExtensionEntryPoint() throws {
+        let contents = packageRoot.appendingPathComponent(".build/Ciaobot.app/Contents")
+        guard FileManager.default.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/CiaobotMac").path)
+        else { throw XCTSkip("Run scripts/build-app.sh first to verify the release .app layout.") }
+
+        let widget = contents.appendingPathComponent("PlugIns/CiaobotChatWidget.appex/Contents/MacOS/CiaobotChatWidget")
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nm")
+        process.arguments = ["-u", widget.path]
+        process.standardOutput = output
+        try process.run()
+        let symbols = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertTrue(symbols.split(whereSeparator: \.isNewline).contains("_NSExtensionMain"),
+                      "A Swift main starts the widget outside the system extension host and crashes in the gallery.")
+    }
+
     func testWordmarkResolvesFromReleaseAppBundle() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

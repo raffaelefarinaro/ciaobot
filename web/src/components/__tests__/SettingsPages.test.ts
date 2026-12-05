@@ -5,6 +5,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { invalidateProviderReads } from '../../lib/providerOperations'
+import { useProjectStore } from '../../stores/projects'
 import SettingsView from '../SettingsView.vue'
 
 afterEach(() => {
@@ -21,18 +23,6 @@ function stubGet(routines: unknown = {}) {
     if (url === '/api/local/status') return { git_repo: true, branch: 'main', dirty: false } as never
     if (url === '/api/workspace-move') return { workspace_root: '/srv/ciao', operation: null } as never
     if (url === '/api/agent-assets') return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
-    if (url.startsWith('/api/proposals/handover')) {
-      return {
-        workspace: 'personal', handover: 'off', memory_approval: {},
-        accept_resolved: { memory: { mode: 'approve', inherited: true }, profile: { mode: 'approve', inherited: true } },
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      } as never
-    }
     return {} as never
   })
 }
@@ -71,7 +61,7 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
-  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Network access', 'Developer', 'Workspace health', 'Memory backup', 'Update task history', 'Memory handover']
+  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Developer', 'Workspace health', 'Memory backup']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
     ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
@@ -109,7 +99,7 @@ describe('Settings pages', () => {
 
     const access = await mountSettings('/settings/access')
     try {
-      expect(titles(access.wrapper)).toEqual(['PWA password', 'Other devices', 'Network access'])
+      expect(titles(access.wrapper)).toEqual(['PWA password', 'Other devices'])
     } finally {
       access.wrapper.unmount()
     }
@@ -118,7 +108,6 @@ describe('Settings pages', () => {
     try {
       const t = titles(advanced.wrapper)
       for (const title of ['This host', 'Memory backup', 'Workspace health', 'Developer']) expect(t).toContain(title)
-      expect(t).not.toContain('Network access')
       expect(t).not.toContain('Ciaobot folder')
     } finally {
       advanced.wrapper.unmount()
@@ -134,12 +123,66 @@ describe('Settings pages', () => {
     }
   })
 
+  it('gives every navigation tab truthful context in the shared docked-window rail', async () => {
+    const cases = [
+      ['/settings', 'This install'],
+      ['/settings/appearance', 'Current appearance'],
+      ['/settings/access', 'Access'],
+      ['/settings/providers', 'Provider status'],
+      ['/settings/advanced', 'System status'],
+      ['/settings/workspaces', 'Workspace registry'],
+      ['/settings/workspace', 'Workspace tools'],
+      ['/settings/skills', 'Skills'],
+      ['/settings/subagents', 'Subagents'],
+      ['/settings/commands', 'Commands'],
+      ['/settings/mcp', 'Managed by each CLI'],
+    ] as const
+    for (const [path, contextTitle] of cases) {
+      const page = await mountSettings(path)
+      try {
+        const rail = page.wrapper.get('.settings-rail')
+        expect(rail.findAll('.docked-window').length, path).toBeGreaterThan(0)
+        expect(rail.text(), path).toContain(contextTitle)
+        expect(rail.find(':scope > .rail-section').exists(), path).toBe(false)
+        if (path === '/settings/appearance') expect(rail.text()).not.toContain('On this page')
+      } finally {
+        page.wrapper.unmount()
+      }
+    }
+  })
+
+  it('uses shared compact primaries and one action alignment in asset and workspace forms', async () => {
+    const skills = await mountSettings('/settings/skills')
+    try {
+      const toggle = skills.wrapper.findAll('button').find(button => button.text() === 'New skill')
+      expect(toggle).toBeTruthy()
+      await toggle!.trigger('click')
+      const upload = skills.wrapper.findAll('button').find(button => button.text() === 'Upload zip')
+      expect(upload?.classes()).toContain('btn-primary')
+      expect(upload?.classes()).toContain('btn-small')
+    } finally {
+      skills.wrapper.unmount()
+    }
+
+    const workspaces = await mountSettings('/settings/workspaces')
+    try {
+      const toggle = workspaces.wrapper.findAll('button').find(button => button.text() === 'New workspace')
+      expect(toggle?.element.parentElement?.classList.contains('settings-card-header-actions')).toBe(true)
+      await toggle!.trigger('click')
+      const create = workspaces.wrapper.findAll('button').find(button => button.text() === 'Create and open')
+      expect(create?.classes()).toContain('btn-primary')
+      expect(create?.classes()).toContain('btn-small')
+    } finally {
+      workspaces.wrapper.unmount()
+    }
+  })
+
   it('loaders follow the cards', async () => {
     const home = await mountSettings('/settings')
     try {
       const urls = calledUrls(home.get)
       expect(urls).toContain('/api/package/status')
-      expect(urls).toContain('/api/settings/routines')
+      expect(urls).not.toContain('/api/settings/routines')
       expect(urls).not.toContain('/api/auth/settings')
       expect(urls).not.toContain('/api/local/status')
     } finally {
@@ -160,7 +203,9 @@ describe('Settings pages', () => {
     try {
       const urls = calledUrls(access.get)
       expect(urls).toContain('/api/auth/settings')
-      expect(urls).toContain('/api/settings/routines')
+      // There is no bind-address card any more, so nothing on this page reads
+      // the routines.
+      expect(urls).not.toContain('/api/settings/routines')
       expect(urls).not.toContain('/api/package/status')
       expect(urls).not.toContain('/api/local/status')
     } finally {
@@ -180,9 +225,86 @@ describe('Settings pages', () => {
     }
   })
 
+  it('reports the failed provider refresh in both the page and rail', async () => {
+    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    try {
+      let unavailable = false
+      get.mockImplementation(async (url: string) => {
+        if (url === '/api/settings/routines') return { model_options: { anthropic: [] } } as never
+        if (url === '/api/settings/providers') {
+          if (unavailable) throw new Error('Provider read failed')
+          return { connections: {
+            claude: { name: 'claude', label: 'Claude Code', ok: true, state: 'ready', command: 'claude' },
+          } } as never
+        }
+        return {} as never
+      })
+      await router.push('/settings/providers')
+      await flushPromises()
+      const rail = wrapper.get('.settings-rail-status')
+      expect(rail.text()).toContain('Connected')
+
+      unavailable = true
+      invalidateProviderReads()
+      await flushPromises()
+      expect(wrapper.get('.settings-main').text()).toContain('Could not load provider status.')
+      expect(rail.text()).toContain('Could not load provider status.')
+      expect(rail.text()).not.toContain('Connected')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reads the new workspace health when returning to Advanced and keeps its host reads cached', async () => {
+    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    try {
+      get.mockImplementation(async (url: string) => {
+        if (url === '/api/agent-assets?workspace=alpha') {
+          return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
+        }
+        if (url === '/api/agent-assets?workspace=beta') {
+          return { subagents: [], commands: [], health: { status: 'error', checks: [] } } as never
+        }
+        return {} as never
+      })
+      const projects = useProjectStore()
+      const health = () => wrapper.get('.settings-rail').findAll('dd').at(-1)?.text()
+      projects.activeWorkspace = 'alpha'
+      await router.push('/settings/advanced')
+      await flushPromises()
+      expect(health()).toBe('Healthy')
+
+      await router.push('/settings/appearance')
+      projects.activeWorkspace = 'beta'
+      expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
+      await router.push('/settings/advanced')
+      await flushPromises()
+      expect(health()).toBe('Issues found')
+      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=alpha')
+      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
+      for (const path of ['/api/local/status', '/api/settings/routines', '/api/workspace-move']) {
+        expect(calledUrls(get).filter(url => url === path), path).toHaveLength(1)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   describe('anchors', () => {
     beforeEach(() => {
       Element.prototype.scrollIntoView = vi.fn()
+    })
+
+    it('#chat-providers scrolls after mount without moving focus on a direct visit', async () => {
+      const { wrapper } = await mountSettings('/settings/providers#chat-providers')
+      try {
+        const card = wrapper.get('#chat-providers').element
+        const scroll = vi.mocked(Element.prototype.scrollIntoView)
+        expect(scroll.mock.contexts.filter(element => element === card)).toHaveLength(1)
+        expect(document.activeElement).not.toBe(card)
+      } finally {
+        wrapper.unmount()
+      }
     })
 
     it('#other-devices scrolls on the access page', async () => {
@@ -215,6 +337,20 @@ describe('Settings pages', () => {
         await flushPromises()
         const spy = vi.mocked(Element.prototype.scrollIntoView)
         const targets = spy.mock.contexts.filter(el => (el as Element).id === 'restart-host')
+        expect(targets).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('#settings-ciaobot-folder scrolls to the Ciaobot folder card on the advanced page', async () => {
+      const { wrapper } = await mountSettings('/settings/advanced#settings-ciaobot-folder', ROUTINES)
+      try {
+        await flushPromises()
+        // The onboarding location stage links here to change the install folder.
+        expect(wrapper.find('#settings-ciaobot-folder').exists()).toBe(true)
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        const targets = spy.mock.contexts.filter(el => (el as Element).id === 'settings-ciaobot-folder')
         expect(targets).toHaveLength(1)
       } finally {
         wrapper.unmount()

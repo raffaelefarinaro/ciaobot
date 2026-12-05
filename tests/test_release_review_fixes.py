@@ -112,11 +112,12 @@ class _FakeManager:
         self._streaming = type("S", (), {"teardown_unsettled": lambda self, chat_id: False})()
         self._archive_locks: dict[str, asyncio.Lock] = {}
         self._archive_lock_users: dict[str, int] = {}
+        self._archive_send_generation: dict[str, int] = {}
         self._chats = {"c1": type("C", (), {"archived": False})()}
         self._running = running
         self._peak = peak
 
-    async def _archive_chat_unlocked(self, chat_id: str):
+    async def _archive_chat_unlocked(self, chat_id: str, *, commit_guard=None):
         self._running.append(1)
         self._peak.append(len(self._running))
         # A suspension point: without real serialization a second caller runs

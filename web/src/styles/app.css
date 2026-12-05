@@ -1,3 +1,6 @@
+/* Shared page pieces that several components draw. */
+@import './review-queue.css';
+
 :root {
   /* Font scale multiplier. The default is the platform's 16px body, not a
      designed 120%: the body token is 14px, so 14 × 1.15 = 16.1px. Settings
@@ -29,6 +32,10 @@
   --success: #4caf50;
   --warning: #facc15;   /* yellow, kept clear of the orange accent */
   --error: #f44336;
+  /* Error as TEXT. #f44336 is 4.19:1 on --bg2 and 3.53:1 on --bg3, under the 4.5:1
+     small text needs. #ff7f75 is 6.3:1 on --bg2 and 5.3:1 on --bg3, and still
+     4.7:1 on --bg3 under a 15% --error tint (badge). Fills and borders keep --error. */
+  --error-text: #ff7f75;
   /* Geometry */
   --radius-xs: 4px;     /* small squared tags: state chips, key badges */
   --radius: 10px;
@@ -105,6 +112,7 @@
   --success: #2e7d32;
   --warning: #a16207;
   --error: #c62828;
+  --error-text: #b3201f;        /* 6.7:1 on --bg2, 5.5:1 on --bg3, 4.6:1 on --bg3 under a 15% --error tint */
 }
 
 /* Text contrast: Soft. Only --fg moves; --fg2/--fg3 keep their values, so the
@@ -552,6 +560,59 @@ input:focus, textarea:focus, select:focus {
   gap: 12px;
 }
 
+/* ── Skeleton primitives ────────────────────────────────────────────────
+   The pieces a first-load placeholder is made from: a text line, a pill
+   (status / tag), a small button, a tile (an icon, workspace or avatar), a
+   field and a chart block. A page draws its skeleton with its OWN layout
+   classes and these primitives inside, so the placeholder and the loaded
+   page share the same boxes instead of two hand-kept copies. Global on
+   purpose: SkeletonLoader's scoped shapes cannot reach slot content.
+   Reduced motion keeps a slow pulse rather than the sweep. */
+.sk-line,
+.sk-pill,
+.sk-btn,
+.sk-tile,
+.sk-dot,
+.sk-input,
+.sk-block {
+  display: block;
+  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
+  background-size: 200% 100%;
+  animation: sk-sweep 1.4s ease-in-out infinite;
+}
+.sk-line { width: 100%; height: 10px; border-radius: var(--radius-pill); }
+.sk-line--title { height: 13px; width: 38%; }
+.sk-line--sub { height: 8px; width: 55%; opacity: 0.85; }
+.sk-line--label { height: 9px; width: 72px; }
+.sk-pill { height: 22px; width: 64px; border-radius: var(--radius-pill); }
+/* A squared tag (a category kind, a proposal kind) is not a pill: DESIGN.md
+   keeps --radius-xs for tags that must not read as counts. */
+.sk-pill--tag { height: 18px; width: 40px; border-radius: var(--radius-xs); }
+.sk-btn { height: 28px; width: 76px; border-radius: var(--radius-sm); }
+.sk-tile { width: 30px; height: 30px; flex: 0 0 30px; border-radius: var(--radius-sm); }
+.sk-dot { width: 22px; height: 22px; border-radius: 50%; }
+.sk-input { width: 100%; height: 32px; border-radius: var(--radius-sm); }
+.sk-block { width: 100%; border-radius: var(--radius-sm); background: var(--bg3); }
+@keyframes sk-sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-line,
+  .sk-pill,
+  .sk-btn,
+  .sk-tile,
+  .sk-dot,
+  .sk-input,
+  .sk-block {
+    animation: sk-pulse 1.8s ease-in-out infinite;
+  }
+}
+@keyframes sk-pulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
 .section-title {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -659,7 +720,7 @@ input:focus, textarea:focus, select:focus {
 }
 .badge--success { background: rgba(76, 175, 80, 0.15); color: var(--success); }
 .badge--warn { background: rgba(255, 152, 0, 0.15); color: var(--warning); }
-.badge--error { background: rgba(244, 67, 54, 0.15); color: var(--error); }
+.badge--error { background: rgba(244, 67, 54, 0.15); color: var(--error-text); }
 
 /* Compact dot-style pill for day-of-week markers */
 .badge--dot {
@@ -723,7 +784,7 @@ input:focus, textarea:focus, select:focus {
 /* ── Danger button variant ───────────────────────────────────── */
 .btn-danger {
   border-color: var(--error) !important;
-  color: var(--error) !important;
+  color: var(--error-text) !important;
 }
 
 @media (pointer: coarse) {

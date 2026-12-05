@@ -2,10 +2,10 @@
 
 Why this exists
 ---------------
-``ciao/memory_proposals.py`` used to own the one regex that reads a learnings
+the queue module used to own the one regex that reads a learnings
 entry, mint a four-word key from the statement, truncate the cited sources to
 eight, and count recurrence by comparing normalized prose, and
-``ciao/curation_run.py`` imported that same regex to decide what to promote.
+the curation pass imported that same regex to decide what to promote.
 That was the shape a retry grew: re-filing the same fact twice inflated a
 count, rewording a statement minted a different key, and a promoted entry could
 not be traced back to the episode that produced it because the prose itself was
@@ -20,9 +20,7 @@ without losing a byte of anything it does not understand.
 
 Nothing here touches disk, the network, or a model. :func:`migrate_learnings`
 returns text; a caller decides whether to write it. The production writer
-(``memory_proposals.append_learning``), the curation worklist
-(``curation_run._learning_items``) and the migration command
-(``ciao learnings-migrate``) are all callers of this module, not copies of it.
+(``learnings_writer.append_learning``) is a caller of this module, not a copy of it.
 
 The four rules everything else follows from
 -------------------------------------------
@@ -91,7 +89,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from ciao.memory_receipts import content_revision
+from ciao.file_kernel import content_revision
 
 # ── Constants ──────────────────────────────────────────────────────────────
 
@@ -186,7 +184,7 @@ LEARNINGS_STUB = (
 
 Owned here rather than by the writer because the writer, the migration command
 and the reader all need it to be the same text: two stubs would mean the first
-:func:`ciao.memory_proposals.append_learning` into one vault and the first read
+:func:`ciao.learnings_writer.append_learning` into one vault and the first read
 of another disagree about what an empty learnings file says.
 """
 
@@ -457,8 +455,7 @@ def _section_of(title: str) -> str:
     normalized = " ".join(title.split()).strip().lower()
     if normalized == "active":
         return SECTION_ACTIVE
-    # `## Promoted / Resolved` is what the curation skill writes and what
-    # `curation_run` partitions on. Both words are accepted so a workspace
+    # `## Promoted / Resolved` is what the curation skill writes. Both words are accepted so a workspace
     # that split the two headings is still read; every other heading — format
     # notes and worked examples included — is content this module leaves alone.
     if normalized.startswith("promoted") or normalized.startswith("resolved"):
@@ -1339,7 +1336,7 @@ def entry_revision(record: LearningRecord) -> str:
     one, and the reason a learning with a ninth sighting is not a learning whose
     line was rewritten behind a decision.
 
-    :func:`ciao.memory_receipts.content_revision` is used rather than a second
+    :func:`ciao.file_kernel.content_revision` is used rather than a second
     hash so one revision is one digest everywhere in the app: a caller that
     already holds ``content_revision`` of some text gets the same answer here
     that it would have computed itself, and no two surfaces can disagree about

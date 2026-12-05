@@ -1,8 +1,8 @@
 {
   "name": "ciaobot-adapter-claude-agent-acp",
-  "version": "0.108.1",
+  "version": "0.115.0",
   "private": true,
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.108.1"
+    "@agentclientprotocol/claude-agent-acp": "0.115.0"
   }
 }

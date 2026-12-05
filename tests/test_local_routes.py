@@ -26,7 +26,6 @@ from ciao.app_settings import AppSettingsStore
 from ciao.backup_service import SETUP_CHAT_TITLE, BackupService
 from ciao.claude_trim import catalog_payload
 from ciao.config import CiaoConfig
-from ciao.legacy_node_state import LegacyNodeState
 from ciao.local_session import LocalSessionManager
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
 from ciao.web.routes_api import (
@@ -115,8 +114,6 @@ def _client(*, pcm=None, tmp_path: Path | None = None):
                 vault_root="personal",
                 default_model="",
                 disallowed_tools=None,
-                memory_handover="off",
-                memory_approval={},
                 provider_overrides={},
             ),
             "work": SimpleNamespace(
@@ -124,8 +121,6 @@ def _client(*, pcm=None, tmp_path: Path | None = None):
                 vault_root="work",
                 default_model="opus",
                 disallowed_tools=[],
-                memory_handover="off",
-                memory_approval={},
                 provider_overrides={},
             ),
         },
@@ -202,8 +197,6 @@ def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None
                 "disallowed_tools": None,
                 "claude_trim": {},
                 "color": "amber",
-                "memory_handover": "off",
-                "memory_approval": {},
                 "provider_overrides": {},
                 "shared_brains": [],
             },
@@ -214,8 +207,6 @@ def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None
                 "disallowed_tools": [],
                 "claude_trim": {},
                 "color": "amber",
-                "memory_handover": "off",
-                "memory_approval": {},
                 "provider_overrides": {},
                 "shared_brains": [],
             },
@@ -223,9 +214,9 @@ def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None
         "active": "personal",
         "primary": "personal",
         "provider_options": [
-            {"value": "claude", "label": "Anthropic (via Claude Code)"},
-            {"value": "opencode", "label": "OpenCode"},
-            {"value": "codex", "label": "OpenAI (via Codex)"},
+            {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
+            {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
+            {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
         ],
         "claude_trim_options": catalog_payload(),
     }
@@ -330,7 +321,8 @@ class _FakePCM:
         self.chats.append(chat)
         return chat
 
-    def start_stream(self, chat_id, prompt, images=None):
+    def start_stream(self, chat_id, prompt, images=None, *, _evidence_excluded=False):
+        assert _evidence_excluded
         self.streamed = {"chat_id": chat_id, "prompt": prompt}
         self.sent.append(self.streamed)
         return SimpleNamespace()
@@ -413,7 +405,6 @@ def _backup_client(
     app.state.backup_service = BackupService(
         config,
         app.state.app_settings,
-        node_state=lambda: LegacyNodeState(kind="host"),
         now=lambda: datetime(2026, 9, 28, 12, 0, tzinfo=UTC),
     )
     return (

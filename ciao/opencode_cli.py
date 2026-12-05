@@ -2,8 +2,7 @@
 
 The OpenCode runtime is ``opencode acp`` (``ciao/providers/acp/agents.py``). What stays here is
 the CLI-side work Ciaobot still does outside a chat: finding the binary, the Settings status row,
-the credential and skill inventory, and the version floor shared by Settings, the releaser and
-the conversation importer.
+the credential and skill inventory, and the version floor shared by Settings, and the releaser.
 """
 
 from __future__ import annotations
@@ -31,8 +30,8 @@ if TYPE_CHECKING:
     import subprocess
 
 
-# The lowest OpenCode CLI version Ciaobot will run. Every message below and the
-# importer's refusal are derived from it, so the floor is stated once.
+# The lowest OpenCode CLI version Ciaobot will run. Every message below is
+# derived from it, so the floor is stated once.
 OPENCODE_MIN_VERSION = (2, 3, 2)
 OPENCODE_MIN_TEXT = ".".join(str(part) for part in OPENCODE_MIN_VERSION)
 
@@ -566,8 +565,10 @@ def _opencode_inventory(binary: str) -> _Inventory:
     return _Inventory(skills=skills, bundled_skills=bundled)
 
 
-def opencode_login_status(*, timeout: float = 5.0, inventory: bool = True) -> dict[str, Any]:
-    """Bounded, credential-free opencode install/auth status for Settings."""
+def opencode_login_status(
+    *, timeout: float = 5.0, inventory: bool = True, startup: bool = False
+) -> dict[str, Any]:
+    """OpenCode install/auth status; startup checks only the installed version."""
     from ciao.provider_versions import release_check
     from ciao.setup_status import PROVIDER_STATE_NOT_INSTALLED, _provider
 
@@ -618,7 +619,9 @@ def opencode_login_status(*, timeout: float = 5.0, inventory: bool = True) -> di
             terminal_action="opencode-install",
             release_check=release_check("opencode", version, binary=binary),
         )
-    credentials = _credential_count(binary, timeout=timeout)
+    # Standalone auth and inventory processes can race ACP's database migration
+    # on a fresh install. Startup needs only the version, not credential state.
+    credentials = None if startup else _credential_count(binary, timeout=timeout)
     # opencode's own free tier serves models with no credentials at all, so an
     # empty credential store still means "usable" — it does not mean "not set
     # up". Say which it is rather than implying the user has connected
@@ -632,7 +635,7 @@ def opencode_login_status(*, timeout: float = 5.0, inventory: bool = True) -> di
     else:
         detail = "no credentials — free models only"
         auth = "free"
-    found = _opencode_inventory(binary) if inventory else _Inventory(None, None)
+    found = _opencode_inventory(binary) if inventory and not startup else _Inventory(None, None)
     return _provider(
         name="opencode",
         ok=True,
@@ -678,5 +681,4 @@ def opencode_system_skills(env: Mapping[str, str] | None = None) -> list[str]:
                 names = _row_names(skill_rows)
         _system_skills_cache = (now, tuple(names))
         return names
-
 

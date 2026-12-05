@@ -106,6 +106,31 @@ export const Graph: Story = {
   },
 }
 
+// `custom` is the page's own shape: the page supplies its layout classes and
+// the shared sk-* primitives, and the component still owns the one status.
+export const CustomShape: Story = {
+  args: { label: 'Loading usage', variant: 'custom' },
+  render: (args) => ({
+    components: { SkeletonLoader },
+    setup: () => ({ args }),
+    template: `<SkeletonLoader v-bind="args">
+      <div class="page-shape">
+        <span class="sk-line" style="width: 60%"></span>
+        <span class="sk-line sk-line--sub" style="width: 40%"></span>
+      </div>
+    </SkeletonLoader>`,
+  }),
+  play: async ({ canvas, canvasElement }) => {
+    const status = canvas.getByRole('status', { name: 'Loading usage' })
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    const shapes = canvasElement.querySelector('.skeleton-shapes')
+    expect(shapes?.getAttribute('aria-hidden')).toBe('true')
+    expect(shapes?.querySelectorAll('.sk-line')).toHaveLength(2)
+    expect(canvasElement.querySelector('.skeleton-row')).toBeNull()
+    expect(getComputedStyle(status).paddingTop).toBe('0px')
+  },
+}
+
 // Reduced motion is a media query, not an arg, and the browser runner has no
 // reduced-motion emulation. This story renders the same production rows and
 // asserts the reduced-motion rule the owner ships for them: the slow pulse that

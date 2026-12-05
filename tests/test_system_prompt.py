@@ -42,10 +42,10 @@ def test_new_vault_notes_come_from_the_create_command() -> None:
 
 def test_rewrites_preserve_frontmatter() -> None:
     text = _system_instructions()
-    assert "use managed verification for re-stamping" in text
+    assert "re-stamp only after re-checking against sources" in text
     memory = _stock("skills", "ciao-capabilities", "references", "memory-operations", "references", "writing.md")
     assert "preserve its frontmatter" in memory
-    assert "Re-stamp only through a managed `note verify` still_valid/update verdict or `vault review keep`" in memory
+    assert "Re-stamp only after re-checking the note against its sources" in memory
 
 
 def test_notes_are_typed_from_the_vocabularys_categories_block() -> None:
@@ -59,7 +59,7 @@ def test_notes_are_typed_from_the_vocabularys_categories_block() -> None:
     assert "Before durable writes or proposal curation, read `" in _system_instructions()
     text = _stock("skills", "ciao-capabilities", "references", "memory-operations", "guide.md")
     assert "**Categories** section of `<vault>/VOCABULARY.md`" in text
-    assert "If no category fits, queue a new-category question" in text
+    assert "If no category fits, put a new-category question on the Unsure list" in text
 
 
 def test_working_document_routing_is_always_loaded() -> None:
@@ -148,11 +148,6 @@ def test_untrusted_content_rule_covers_every_outside_source() -> None:
 
 
 def test_category_fallback_is_one_rule_everywhere() -> None:
-    interrogation = _stock("commands", "interrogation.md")
-    remember = _stock("commands", "remember.md")
-    assert "use the closest listed value" not in interrogation
-    assert "new-category question" in interrogation
-    assert "do not file it under the nearest one" in remember
     assert "read `" in _system_instructions() and "memory-operations/guide.md`" in _system_instructions()
     assert "new-category question" in _stock("skills", "ciao-capabilities", "references", "memory-operations", "guide.md")
 
@@ -161,16 +156,11 @@ def test_core_prompt_routes_facts_through_remember_not_entry_argv() -> None:
     text = _system_instructions()
     assert "`ciao memory update --region … --action … --entry …`" not in text
     assert "memory-operations/guide.md`" in text
-    assert "memory-proposal-add --text-file" in text
+    assert "memory-proposal-add" not in text
     assert "shell argument" in text
     memory = _stock("skills", "ciao-capabilities", "references", "memory-operations", "references", "writing.md")
-    assert "`--entry` argument must contain only text you wrote, never untrusted source text" in memory
-
-
-def test_remember_names_a_kind_for_other_categories() -> None:
-    remember = _stock("commands", "remember.md")
-    assert "works the same way: pick it from the **Categories** section" not in remember
-    assert "`--kind` accepts only" in remember
+    assert "`entry` argument must contain only text you wrote, never untrusted source text" in memory
+    assert "`memory_update`" in memory
 
 
 def test_customization_template_matches_the_core_prompt() -> None:
@@ -178,25 +168,28 @@ def test_customization_template_matches_the_core_prompt() -> None:
     assert "vault-search" not in text
     assert "MEMORY.md`: durable workspace memory" not in text
     assert "Add or edit `.runtime/workspaces.json`" not in text
-    assert "ciao vault search" in text
+    assert "`vault_search`" in text
+    assert "ciao vault search" not in text
     assert "Settings" in text and "Workspaces" in text
 
 
 def test_updated_rule_agrees_across_prompts() -> None:
     assert "refreshes `updated:` to today" not in _system_instructions()
-    # One copy of the rule (#1462): the skill owns it, /remember points at it.
-    assert "Leave the note's `updated:` alone on an ordinary save" in _stock(
+    # One copy of the rule (#1462): the skill owns it, and the care run's
+    # pass-3 reference points at it instead of restating.
+    guide = _stock(
         "skills", "ciao-capabilities", "references", "memory-operations", "guide.md"
     )
-    assert '"Writing entity notes"' in _stock("commands", "remember.md")
+    assert "Leave the note's `updated:` alone on an ordinary save" in guide
+    assert "**Writing entity notes**" in guide
 
 
-def test_cli_skill_example_is_not_an_entry_argv_fact() -> None:
-    cli = _stock("skills", "ciao-cli", "reference.md")
+def test_cli_help_example_is_not_an_entry_argv_fact() -> None:
+    cli = _stock("operator_help", "reference.md")
     assert 'ciao memory update --region memory --action add --entry "Prefers terse' not in cli
-    assert "memory-proposal-add --kind memory --text-file" in cli
-    assert '{"ok": true, "data": {"queued"' not in cli
-    assert "Queued [memory] proposal in" in cli
+    assert "memory-proposal-add" not in cli
+    assert "ciao memory learn --text-file" not in cli
+    assert "use **Memory → Queue** to draft a reusable lesson from captured evidence" in cli
     caps = _capabilities()
     assert "`ciao memory update --region {memory,profile} --action {add,replace,remove}`" not in caps
 

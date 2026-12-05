@@ -102,8 +102,8 @@ def test_event_shaped_ignores_durable_state() -> None:
 
 
 def _workspace(tmp_path: Path) -> Path:
-    (tmp_path / "memory-vault" / "personal").mkdir(parents=True)
-    (tmp_path / "memory-vault" / "personal" / "MEMORY.md").write_text("x", "utf-8")
+    (tmp_path / "personal" / "memory-vault").mkdir(parents=True)
+    (tmp_path / "personal" / "memory-vault" / "MEMORY.md").write_text("x", "utf-8")
     return tmp_path
 
 
@@ -112,14 +112,14 @@ def test_stale_paths_flags_missing_file_under_existing_dir(tmp_path: Path) -> No
 
     findings, checked, unverifiable = find_stale_paths(
         "memory",
-        ["Durable notes live in `memory-vault/personal/Gone.md` these days."],
+        ["Durable notes live in `personal/memory-vault/Gone.md` these days."],
         workspace_dir=workspace,
     )
 
     assert checked == 1
     assert unverifiable == 0
     assert len(findings) == 1
-    assert findings[0]["path"] == "memory-vault/personal/Gone.md"
+    assert findings[0]["path"] == "personal/memory-vault/Gone.md"
     assert "does not exist" in findings[0]["message"]
 
 
@@ -138,7 +138,7 @@ def test_stale_paths_keeps_leading_dots(tmp_path: Path) -> None:
     findings, checked, unverifiable = find_stale_paths(
         "memory",
         [
-            "Run `./memory-vault/personal/gone.sh` first.",
+            "Run `./personal/memory-vault/gone.sh` first.",
             "Settings live in `.claude/absent.json`.",
         ],
         workspace_dir=workspace,
@@ -147,7 +147,7 @@ def test_stale_paths_keeps_leading_dots(tmp_path: Path) -> None:
     assert unverifiable == 0
     assert checked == 2
     assert {f["path"] for f in findings} == {
-        "./memory-vault/personal/gone.sh",
+        "./personal/memory-vault/gone.sh",
         ".claude/absent.json",
     }
 
@@ -157,12 +157,12 @@ def test_stale_paths_still_trims_trailing_sentence_punctuation(tmp_path: Path) -
 
     findings, checked, _ = find_stale_paths(
         "memory",
-        ["Notes moved to memory-vault/personal/Gone.md."],
+        ["Notes moved to personal/memory-vault/Gone.md."],
         workspace_dir=workspace,
     )
 
     assert checked == 1
-    assert findings[0]["path"] == "memory-vault/personal/Gone.md"
+    assert findings[0]["path"] == "personal/memory-vault/Gone.md"
 
 
 def test_stale_paths_accepts_existing_file(tmp_path: Path) -> None:
@@ -170,7 +170,7 @@ def test_stale_paths_accepts_existing_file(tmp_path: Path) -> None:
 
     findings, checked, _ = find_stale_paths(
         "memory",
-        ["Durable notes live in `memory-vault/personal/MEMORY.md`."],
+        ["Durable notes live in `personal/memory-vault/MEMORY.md`."],
         workspace_dir=workspace,
     )
 
@@ -183,12 +183,12 @@ def test_stale_paths_strips_line_number_reference(tmp_path: Path) -> None:
 
     findings, checked, _ = find_stale_paths(
         "memory",
-        ["The stale docstring is at memory-vault/personal/absent.py:9 still."],
+        ["The stale docstring is at personal/memory-vault/absent.py:9 still."],
         workspace_dir=workspace,
     )
 
     assert checked == 1
-    assert findings[0]["path"] == "memory-vault/personal/absent.py:9"
+    assert findings[0]["path"] == "personal/memory-vault/absent.py:9"
 
 
 def test_stale_paths_flags_missing_absolute_path_inside_workspace(
@@ -545,7 +545,8 @@ def test_memory_audit_command_tells_the_user_how_to_fix_over_cap(
     from ciao.cli import _memory_audit_command
     from ciao.memory_tool import ensure_regions, write_region
 
-    guide = tmp_path / "CLAUDE.md"
+    guide = tmp_path / "personal" / "CLAUDE.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
     guide.write_text("# Guide\n\n", encoding="utf-8")
     ensure_regions(guide)
     write_region(
@@ -657,7 +658,8 @@ def test_memory_audit_command_stays_quiet_when_under_cap(
     from ciao.cli import _memory_audit_command
     from ciao.memory_tool import ensure_regions, write_region
 
-    guide = tmp_path / "CLAUDE.md"
+    guide = tmp_path / "personal" / "CLAUDE.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
     guide.write_text("# Guide\n\n", encoding="utf-8")
     ensure_regions(guide)
     write_region(guide, "memory", ["one small durable lesson"])
@@ -799,66 +801,6 @@ def test_find_stale_notes_uses_the_shared_predicate_for_aliased_exempt_types() -
     assert [f["path"] for f in report["stale_notes"]] == ["memory-vault/People/Mo.md"]
     assert report["stale_notes"][0]["threshold_days"] == 30
     assert report["notes_exempt"] == 1
-
-
-def test_the_curation_stale_pass_agrees_with_the_audit_on_aliased_exempt_types(
-    tmp_path: Path,
-) -> None:
-    """The nightly plan calls this predicate, so it inherits its answers.
-
-    A fourth copy of the threshold table would be a fourth thing to keep in
-    agreement with the other three surfaces that already share this one
-    (`os-audit`, the Memory Map's `stale` flag, the review queue's `unverified`
-    signal). The aliased exempt type is the case that would break first: a
-    `hackathon-log` is a dated record that never ages, and a plan that flagged
-    it would send the nightly run to re-verify a log entry every month forever.
-
-    Run through `build_worklist` rather than the private helper, because what
-    matters is the plan the nightly run acts on, not the selection function.
-    """
-    from ciao import curation_run as cr
-    from ciao.entity_types import load_entity_types
-    from ciao.vault_index import scan_vault
-
-    today = datetime.date(2026, 9, 25)
-    vault = tmp_path / "memory-vault"
-    (vault / "Journal").mkdir(parents=True)
-    (vault / "People").mkdir(parents=True)
-    (vault / "Workspace").mkdir(parents=True)
-    (vault / cr.CURATION_LOG_RELATIVE).write_text(
-        f"---\nlast_full_pass: {today.isoformat()}\n---\n\n# Curation log\n", encoding="utf-8"
-    )
-    (vault / "Journal" / "hack.md").write_text(
-        "---\ntype: hackathon-log\nupdated: 2020-01-01\n---\n\n# Hack\n\nA dated record.\n",
-        encoding="utf-8",
-    )
-    (vault / "People" / "Mo.md").write_text(
-        "---\ntype: Person\nupdated: 2024-01-01\n---\n\n# Mo\n\nDurable fact.\n",
-        encoding="utf-8",
-    )
-    guide = tmp_path / "CLAUDE.md"
-    guide.write_text("# Workspace\n", encoding="utf-8")
-
-    worklist = cr.build_worklist(
-        vault_root=vault,
-        workspace=vault.name,
-        guide_path=guide,
-        category_registry=load_entity_types(vault),
-        workspace_dir=tmp_path,
-        today=today,
-    )
-    stale = [item for item in worklist.items if item.pass_id == cr.PASS_STALE_NOTE]
-
-    # The same note the audit lists, keyed by the same vault-relative path it
-    # resolves to — and the aliased exempt type is not among them.
-    audit = find_stale_notes(
-        [e for e in scan_vault(vault)],
-        vault_root=vault,
-        today=today,
-        registry=load_entity_types(vault),
-    )
-    assert [f["path"] for f in audit["stale_notes"]] == ["memory-vault/People/Mo.md"]
-    assert [item.keys[0] for item in stale] == [cr.item_key(cr.PASS_STALE_NOTE, "People/Mo.md")]
 
 
 def test_every_note_kind_is_reviewed_after_30_days() -> None:

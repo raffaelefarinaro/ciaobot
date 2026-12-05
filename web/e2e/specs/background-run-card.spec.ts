@@ -49,11 +49,12 @@ test.describe('background run card', () => {
 
     const card = page.locator('.injected-card--background_run')
     await expect(card).toHaveCount(1)
-    await expect(card.locator('.injected-pill--failed').first()).toBeVisible()
+    await expect(card.locator('.injected-card-toggle .injected-pill')).toHaveCount(0)
     await expect(page.getByText('Subagent failed')).toHaveCount(0)
     await card.screenshot({ path: test.info().outputPath('native-background-card.png') })
 
     await card.locator('.injected-card-toggle').click()
+    await expect(card.locator('.injected-card-body')).toContainText('exit 3')
     await expect(card.locator('.injected-card-raw-toggle')).toHaveCount(0)
     await expect(card.locator('.file-link')).toHaveCount(0)
     await expect(card).not.toContainText('No output.')

@@ -15,7 +15,7 @@ fixed?* The commit list answers none of them, so it is never the notes; it is
 linked at the bottom for anyone who wants it.
 
 `/ciao-release` calls this skill after its plan-only pass, writes the result to
-a file, and cuts with `--notes-file <file>`. `ciao.release` adds the
+a file, and cuts with `--notes-file <file>`. `scripts/release.py` adds the
 `## vX.Y.Z - date` heading and puts the notes in `CHANGELOG.md`;
 `release-on-main.yml` copies that section into the GitHub release, which is
 what the website's "What's new" link and the in-app update tile point at.
@@ -92,9 +92,9 @@ the bullets after it. Any later release follows the rules above.
 - **The Mac app updates itself** through Sparkle. Installs that stay on 1.x do not get the 2.0.0 hop after 2.0.1: reinstall them by hand to get later releases.
 - **Messages always queue.** A message sent while a reply runs waits and runs as the next turn. There is no Steer and no "While a reply is running" setting.
 - **No background panel.** Subagents show in the chat's activity trace as their dispatch row, with nested tool lines; on OpenCode only the dispatch row shows for now. There is no running list, no Stop for a background shell, no Move to background, no subagent transcript page and no live agent count. Work interrupted by an upgrade restart is not picked up again.
-- **Schedules are judged on the turn's own reply.** A run whose background agents report later may be archived first.
+- **Schedules wait for tracked background subagents** and their follow-up turns for up to 30 minutes before judging and potentially archiving the run. If the wait times out, the run is marked as an error and the chat is kept. A background shell alone does not trigger this wait.
 - **Ciaobot no longer limits what the agent can touch.** "File access: Workspace only" is gone. Every workspace has the same file access as your user account, within the agent's permission mode, and bypass means full access, including for schedules and webhook runs. The agent CLI's own permission settings (Claude Code `permissions`, OpenCode `permission`) are the only limit. Ciaobot no longer blocks agent file tools from `.env`, `.runtime/` and `secrets/`.
-- **MCP is managed in each agent's CLI.** Settings → MCP servers and Chat details → MCP open `claude mcp` or `opencode mcp`. There are no Ciaobot sign-in cards, on/off toggles or automatic reloads; servers you turned off stay off. A running chat picks up changes after `ciao chat reload` or in a new chat.
+- **MCP is managed in each agent's CLI.** Settings → MCP servers opens `claude mcp` or `opencode mcp`. There are no Ciaobot sign-in cards, on/off toggles or automatic reloads; servers you turned off stay off. A running chat picks up changes after `ciao chat reload` or in a new chat.
 - **Google Workspace is no longer built in.** The Google account card, `ciao gws` and the Google skills are gone. Connect Google through your agent instead: Claude's and Codex's own Google connectors, or the Google Workspace MCP server (see https://www.raffaelefarinaro.com/ciaobot/companions.html#google). Existing `secrets/gws*` folders are left in place.
 - **Question cards are not shown.** When the agent asks a multiple-choice question, it asks in plain text; 2.0 has no question card yet.
 - **Mac: install the 2.0 app once by hand.** Download `Ciaobot-<version>.dmg` from this release, open it and drag Ciaobot to Applications. A 1.x install does not update itself to the 2.0 app; after this one manual install, the app updates itself.
@@ -138,7 +138,7 @@ after it.
 ## Hand-off
 
 Write the body to a file (for a cut: `$TMPDIR/release-notes-vX.Y.Z.md`), show it
-to the operator, and only then hand it to `ciao.release --notes-file`. For a past
+to the operator, and only then hand it to `scripts/release.py --notes-file`. For a past
 release, the same file updates both the `## vX.Y.Z` section in `CHANGELOG.md`
 (keep its heading line) and the GitHub release (`gh release edit vX.Y.Z
 --notes-file <file>` — the release body *includes* the heading, as the workflow

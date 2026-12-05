@@ -414,6 +414,38 @@ async def test_compaction_yields_one_context_compacted_event(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_result_usage_keeps_context_occupancy_beside_prompt_tokens(tmp_path: Path) -> None:
+    """Claude answers a prompt with token counts; the usage_update before it must not be dropped.
+
+    The frames are claude-agent-acp 0.108.1's, captured from a real haiku turn and then a /compact.
+    """
+    turn = [
+        {"update": {"sessionUpdate": "usage_update", "used": 24992, "size": 1000000,
+                    "cost": {"amount": 0.00037696, "currency": "USD"}}},
+        {"stop": "end_turn", "usage": {"inputTokens": 2, "outputTokens": 4, "cachedReadTokens": 24986,
+                                       "cachedWriteTokens": 0, "totalTokens": 24992}},
+    ]
+    compact = [
+        {"update": {"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"}},
+        {"update": {"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}},
+        {"update": {"sessionUpdate": "usage_update", "used": 10714, "size": 1000000}},
+        {"stop": "end_turn", "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}},
+    ]
+    async with _started(tmp_path, prompts=[{"steps": turn}, {"steps": compact}]) as harness:
+        (result,) = [e for e in await _collect(harness) if isinstance(e, ResultEvent)]
+        assert result.usage["context_pct"] == "2.5%"
+        assert (result.usage["context_used"], result.usage["context_size"]) == ("24992", "1000000")
+        assert (result.usage["input_tokens"], result.usage["output_tokens"]) == ("2", "4")
+        assert result.usage["cost_usd"] == "0.00037696"
+
+        events = await _collect(harness, "/compact")
+        statuses = [e.status for e in events if isinstance(e, SystemStatusEvent)]
+        assert statuses == ["Compacting context", "Compacted context"]
+        (result,) = [e for e in events if isinstance(e, ResultEvent)]
+        assert (result.usage["context_used"], result.usage["context_pct"]) == ("10714", "1.1%")
+
+
+@pytest.mark.asyncio
 async def test_late_turn_with_only_usage_closes_silently(tmp_path: Path) -> None:
     async with _started(tmp_path, spec_quiet_period_s=0.2) as harness:
         seen: list[Any] = []
@@ -439,6 +471,270 @@ async def test_late_turn_with_only_usage_closes_silently(tmp_path: Path) -> None
             await watcher
         except with_suppress:
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("substantive", [False, True])
+async def test_private_idle_checkpoint_follows_late_delivery(
+    tmp_path: Path, substantive: bool
+) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        seen: list[Any] = []
+        checkpoint = asyncio.Event()
+        session._idle_checkpoint_hook = lambda: (seen.append("idle"), checkpoint.set())
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        update = _text("late") if substantive else {
+            "sessionUpdate": "usage_update", "used": 10, "size": 100
+        }
+        session.on_update({"sessionId": session.session_id, **update})
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert seen[-1] == "idle"
+        assert bool([e for e in seen if isinstance(e, ResultEvent)]) is substantive
+        assert all(event_to_json(e) is not None for e in seen[:-1])
+        journal = session._journal.path.read_text() if session._journal.path.exists() else ""
+        assert "idle" not in journal
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_private_idle_checkpoint_waits_for_end_notice(tmp_path: Path, monkeypatch: Any) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        checkpoint = asyncio.Event()
+        seen: list[Any] = []
+        session._idle_checkpoint_hook = lambda: (seen.append("idle"), checkpoint.set())
+
+        async def delayed(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+            session._deliver_end(event)
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", delayed)
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        session._end_background_work("child", "child", "", 0, None, subagent=True)
+        await entered.wait()
+        session.on_update({"sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 1, "size": 10})
+        await asyncio.sleep(0.06)
+        assert not checkpoint.is_set()
+        release.set()
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert any(isinstance(event, ShellFinishedEvent) for event in seen)
+        assert seen[-1] == "idle"
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_rechecks_new_work_before_delivery(tmp_path: Path) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        reached = asyncio.Event()
+        session._idle_checkpoint_hook = reached.set
+        session.on_update({"sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 1, "size": 10})
+        session._close_late()
+        session.on_update({"sessionId": session.session_id, **_text("new work")})
+        seen: list[Any] = []
+
+        async def watch() -> None:
+            async for event in session.late_events():
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.wait_for(reached.wait(), 2)
+        assert any(isinstance(event, ResultEvent) and event.result == "new work" for event in seen)
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_registration_on_idle_waits_for_late_reader(tmp_path: Path) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        reached = asyncio.Event()
+        session._set_idle_checkpoint_hook(reached.set)
+        assert not reached.is_set()
+        reader = session.late_events()
+        pending = asyncio.create_task(anext(reader))
+        await asyncio.wait_for(reached.wait(), 2)
+        assert not pending.done()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teardown", ["stop", "close", "replacement", "disconnect", "exit"])
+async def test_checkpoint_fenced_by_session_teardown(
+    tmp_path: Path, teardown: str, monkeypatch: Any
+) -> None:
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+
+    async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
+        session = harness.session
+        seen = asyncio.Event()
+        session._set_idle_checkpoint_hook(seen.set)
+        entered = asyncio.Event()
+
+        async def blocked(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", blocked)
+        session._end_background_work("child", "child", "", 0, None, subagent=True)
+        await entered.wait()
+        provider = OpencodeAcpProvider(tmp_path)
+        provider._session = session
+        provider._client.session = session
+        if teardown == "stop":
+            await session.cancel()
+        elif teardown == "close":
+            await session.close()
+        elif teardown == "replacement":
+            await provider._close_session()
+        elif teardown == "disconnect":
+            await provider.disconnect()
+        else:
+            session.on_agent_exit()
+            session._drop_background_shells()
+
+        async def watch() -> None:
+            async for _ in session.late_events():
+                pass
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.sleep(0.05)
+        assert not seen.is_set()
+        if teardown == "stop":
+            await _collect(harness)
+            await asyncio.wait_for(seen.wait(), 2)
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+
+@pytest.mark.asyncio
+async def test_foreground_stop_old_end_task_rechecks_new_execution_checkpoint(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        checkpoint = asyncio.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        session._set_idle_checkpoint_hook(checkpoint.set)
+        session._prompt_active = True
+
+        async def held_end(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", held_end)
+        session._end_background_work("old", "old", "", 0, None)
+        await entered.wait()
+        await session.cancel()
+
+        async def drain() -> None:
+            async for _ in session.late_events():
+                pass
+
+        reader = asyncio.create_task(drain())
+        session._prompt_active = False
+        await _collect(harness)
+        assert session.background_shells_running
+        assert not checkpoint.is_set()
+        release.set()
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert not session.background_shells_running
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_foreground_stop_old_end_task_does_not_signal_stopped_generation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        checkpoint = asyncio.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+        session._set_idle_checkpoint_hook(checkpoint.set)
+        session._prompt_active = True
+
+        async def held_end(event: ShellFinishedEvent, path: str) -> None:
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(session, "_read_tail_then_deliver", held_end)
+        session._end_background_work("old", "old", "", 0, None)
+        await entered.wait()
+        next(iter(session._end_tasks)).add_done_callback(lambda _: finished.set())
+        await session.cancel()
+        session._prompt_active = False
+
+        async def drain() -> None:
+            async for _ in session.late_events():
+                pass
+
+        reader = asyncio.create_task(drain())
+        release.set()
+        await asyncio.wait_for(finished.wait(), 2)
+        await asyncio.sleep(0)
+        assert not checkpoint.is_set()
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+
+@pytest.mark.asyncio
+async def test_replacement_session_has_independent_checkpoint_lifetime(tmp_path: Path) -> None:
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    async with _started(tmp_path / "old") as old, _started(tmp_path / "new") as new:
+        old_signal = asyncio.Event()
+        new_signal = asyncio.Event()
+        old.session._set_idle_checkpoint_hook(old_signal.set)
+        provider = OpencodeAcpProvider(tmp_path)
+        provider._session = old.session
+        provider._client.session = old.session
+        await provider._close_session()
+        provider._session = new.session
+        provider._client.session = new.session
+        new.session._set_idle_checkpoint_hook(new_signal.set)
+
+        async def drain(session: AcpSession) -> None:
+            async for _ in session.late_events():
+                pass
+
+        old_reader = asyncio.create_task(drain(old.session))
+        new_reader = asyncio.create_task(drain(new.session))
+        await asyncio.wait_for(new_signal.wait(), 2)
+        assert not old_signal.is_set()
+        for reader in (old_reader, new_reader):
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
 
 
 @pytest.mark.asyncio
@@ -532,6 +828,10 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         assert partial.origin == "task-notification" and partial.wake_notice
         assert session.late_turn_open is False
         assert session.background_shells_running is False
+        # An adapter can finish reporting its killed background task after
+        # session/cancel. The old drain is gone; do not wedge the next send.
+        session.on_update({"sessionId": session.session_id, **_text("stopped")})
+        assert not session.late_followups_pending
         # The fake agent logs from its own process: wait until the cancel is on disk.
         for _ in range(1000):
             if "session/cancel" in _methods(harness.calls):
@@ -540,6 +840,10 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         assert _methods(harness.calls).count("session/cancel") == 1
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(_late_result(session), timeout=0.3)
+        assert any(isinstance(event, ResultEvent) and not event.is_error
+                   for event in await _collect(harness, "next"))
+        session.on_update({"sessionId": session.session_id, **_text("new background work")})
+        assert session.late_turn_open
 
 
 async def _late_result(session: AcpSession) -> ResultEvent:
@@ -628,6 +932,38 @@ async def test_close_forgets_tracked_shells_and_pending_launch_commands(tmp_path
         assert session._shells.tracking is False
         assert session._shell_commands == {}
         assert session.background_shells_running is False
+
+
+@pytest.mark.asyncio
+async def test_close_reports_zero_running_shells_to_the_host(tmp_path: Path) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        counts: list[int] = []
+        session.shells_hook = lambda: counts.append(session.running_shells)
+        session._shells.track_unpolled("call-1", command="make dev")
+        session._shells.track_unpolled("call-2", command="sleep 60")
+        session._report_shells()
+        assert counts == [2]
+
+        await session.close()
+
+        # The closed session runs nothing the chat row may keep showing.
+        assert counts == [2, 0]
+        assert session.running_shells == 0
+
+
+@pytest.mark.asyncio
+async def test_background_cancel_reports_zero_running_shells(tmp_path: Path) -> None:
+    async with _started(tmp_path) as harness:
+        session = harness.session
+        counts: list[int] = []
+        session.shells_hook = lambda: counts.append(session.running_shells)
+        session._shells.track_unpolled("call-1", command="make dev")
+        session._report_shells()
+
+        await session.cancel()
+
+        assert counts == [1, 0]
 
 
 def test_shell_liveness_clear_stops_watching_every_shell() -> None:
@@ -920,6 +1256,149 @@ async def test_load_replay_rebuilds_missing_journal_but_not_live_queue(tmp_path:
         assert all(getattr(event, "text", None) != "from-before-the-switch" for event in events)
 
 
+def _user_chunk(text: str, message_id: str | None = None, **extra: Any) -> dict[str, Any]:
+    update: dict[str, Any] = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}
+    if message_id is not None:
+        update["messageId"] = message_id
+    update.update(extra)
+    return update
+
+
+_CAPSULE = '[CIAO_CONTEXT_BEGIN]\n[Chat ID: "chat-1"]\n[CONTEXT] /secret/ws\n[CIAO_CONTEXT_END]\n\n'
+_REPLAYED_TOOLS = [
+    {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking it over"}},
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call-1",
+        "title": "Read notes.md",
+        "kind": "read",
+        "status": "pending",
+        "rawInput": {"file_path": "notes.md"},
+    },
+    {"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed"},
+]
+
+
+@pytest.mark.asyncio
+async def test_load_replay_journals_each_replayed_prompt_in_order(tmp_path: Path) -> None:
+    """A journal rebuilt from a load replay holds the prompts the person typed, one row per
+    message, in place among the replayed events, and none of the records the CLI wrote for
+    itself (an envelope, a /model echo) nor the context capsule. A hidden continuation is
+    journaled as the live path journals it."""
+    from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
+
+    replay = [
+        _user_chunk(_CAPSULE + "first question", "m1"),
+        *_REPLAYED_TOOLS,
+        _text("first answer"),
+        _user_chunk("<task-notification><task-id>t1</task-id><status>completed</status></task-notification>"),
+        _text(" noted"),
+        # One message sent as two blocks is one prompt, its blocks joined by a newline.
+        _user_chunk("second", "m3"),
+        _user_chunk("question", "m3"),
+        _text("second answer"),
+        _user_chunk(RELOAD_CONTINUE_PROMPT, "m4"),
+        _text("continued"),
+        _user_chunk("/model opus", "m5"),
+        _text("Set model to opus"),
+        # Claude's slash command: the capsule went as a resource, which the adapter saved as a
+        # link block and a <context ref> block; the load replays all three.
+        _user_chunk("/review", "m6"),
+        _user_chunk("ciaobot://context", "m6"),
+        _user_chunk('\n<context ref="ciaobot://context">\n' + _CAPSULE + "\n</context>", "m6"),
+        _text("third answer"),
+        # A subagent's prompt is not the person's.
+        _user_chunk("child prompt", "m7", _meta={"claudeCode": {"parentToolUseId": "call-1"}}),
+        # Two messages back to back stay two prompts.
+        _user_chunk("again", "m8"),
+        _user_chunk("and again", "m9"),
+        _text("last answer"),
+    ]
+    async with _started(
+        tmp_path,
+        resume="old-session",
+        initialize={"loadSession": True},
+        load_replay=replay,
+    ) as harness:
+        rows = SessionJournal.read(journal_path(tmp_path / "runtime", "fake", "old-session"))
+
+    flow = [(row["type"], row.get("text")) for row in rows if row["type"] in ("user", "text_delta")]
+    assert flow == [
+        ("user", "first question"),
+        ("text_delta", "first answer"),
+        ("text_delta", " noted"),
+        ("user", "second\nquestion"),
+        ("text_delta", "second answer"),
+        # Journaled as the live path journals it; the renderer hides it.
+        ("user", RELOAD_CONTINUE_PROMPT),
+        ("text_delta", "continued"),
+        ("text_delta", "Set model to opus"),
+        ("user", "/review"),
+        ("text_delta", "third answer"),
+        ("user", "again"),
+        ("user", "and again"),
+        ("text_delta", "last answer"),
+    ]
+    assert all(row == {"type": "user", "text": row["text"], "turn_origin": ""} for row in rows if row["type"] == "user")
+    assert not any("CIAO_CONTEXT" in json.dumps(row) or "/secret/ws" in json.dumps(row) for row in rows)
+    # The replayed thought and tool call are journaled as before, between the first prompt and its answer.
+    kinds = [row["type"] for row in rows]
+    first_user, first_answer = kinds.index("user"), kinds.index("text_delta")
+    between = rows[first_user + 1 : first_answer]
+    assert [row["type"] for row in between] == ["thinking", "tool_use", "tool_result"]
+    assert between[0]["text"] == "thinking it over"
+    assert between[1]["tool_use_id"] == between[2]["tool_use_id"] == "call-1"
+    assert harness.replaced is False
+
+
+@pytest.mark.asyncio
+async def test_load_replay_groups_chunks_by_message_id_and_filters_each_block(tmp_path: Path) -> None:
+    """Grouping relies on messageId (both real adapters stamp it): chunks without one are one
+    message only while nothing else came between them. A CLI block in a message is dropped on
+    its own and does not take the person's block with it."""
+    replay = [
+        _user_chunk("<system-reminder>x</system-reminder>"),
+        _user_chunk("<bash-stdout>ok</bash-stdout>"),
+        _user_chunk("typed after an envelope"),
+        _text("one"),
+        _user_chunk("again"),
+        _text("two"),
+        _user_chunk("and again"),
+        _user_chunk("with an id", "m1"),
+        _user_chunk(_CAPSULE + "slash plain capsule", "m2"),
+        _text("three"),
+    ]
+    async with _started(
+        tmp_path,
+        resume="old-session",
+        initialize={"loadSession": True},
+        load_replay=replay,
+    ):
+        rows = SessionJournal.read(journal_path(tmp_path / "runtime", "fake", "old-session"))
+    assert [(row["type"], row["text"]) for row in rows] == [
+        ("user", "typed after an envelope"),
+        ("text_delta", "one"),
+        ("user", "again"),
+        ("text_delta", "two"),
+        ("user", "and again"),
+        ("user", "with an id"),
+        ("user", "slash plain capsule"),
+        ("text_delta", "three"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_load_replay_with_no_typed_prompt_journals_only_events(tmp_path: Path) -> None:
+    async with _started(
+        tmp_path,
+        resume="old-session",
+        initialize={"loadSession": True},
+        load_replay=[_user_chunk("<bash-input>ls</bash-input>"), *_REPLAYED_TOOLS, _text("done")],
+    ):
+        rows = SessionJournal.read(journal_path(tmp_path / "runtime", "fake", "old-session"))
+    assert [row["type"] for row in rows] == ["thinking", "tool_use", "tool_result", "text_delta"]
+
+
 @pytest.mark.asyncio
 async def test_session_meta_sent_on_new_load_and_resume(tmp_path: Path) -> None:
     meta = {"claudeCode": {"options": {"disallowedTools": ["CronCreate"]}}}
@@ -1069,6 +1548,58 @@ def _bare_session(tmp_path: Path, spec: Any = None) -> AcpSession:
         journal=SessionJournal(tmp_path / "journal.jsonl"),
         broker=PermissionBroker(lambda _event: None),
     )
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_waits_for_reassigned_child_without_transcript_result(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
+    from ciao.providers.acp.normalize import UpdateNormalizer
+
+    session = _bare_session(tmp_path, replace(OPENCODE, quiet_period_s=0.02))
+    root = "ses_e0815d817ffeh7L7ocNuPWytBu"
+    session.session_id = root
+    session._normalizer = UpdateNormalizer(OPENCODE, root)
+    provider = OpencodeAcpProvider(tmp_path)
+    checkpoint = asyncio.Event()
+    session._idle_checkpoint_hook = checkpoint.set
+    seen: list[Any] = []
+
+    async def watch() -> None:
+        async for event in session.late_events():
+            seen.append(event)
+
+    watcher = asyncio.create_task(watch())
+    fixture = Path(__file__).parent / "fixtures" / "acp" / "opencode_subagent_run.jsonl"
+    lines = [json.loads(line) for line in fixture.read_text().splitlines()]
+    created = next(line for line in lines if line.get("params", {}).get("status") == "created")
+    launch = next(line for line in lines if line.get("params", {}).get("update", {}).get("status") == "completed")
+
+    def feed(frame: dict[str, Any]) -> None:
+        if frame.get("method") == "session/update":
+            session.on_update(frame["params"])
+        elif frame.get("method") == "opencode/session/child_update":
+            session.on_ext(frame["method"], frame["params"], provider.ext_update)
+
+    for frame in lines[:lines.index(created) + 1]:
+        feed(frame)
+    child_b = {**created["params"], "childSessionId": "ses_b", "title": "Other title"}
+    feed({**created, "params": child_b})
+    launch["params"]["update"]["rawOutput"]["metadata"]["sessionID"] = "ses_b"
+    feed(launch)
+    session._close_late()
+    feed({**created, "params": {**created["params"], "status": "completed"}})
+    await asyncio.sleep(0.1)
+    assert session.running_agents == 1
+    assert not checkpoint.is_set()
+    feed({**created, "params": {**child_b, "status": "completed"}})
+    await asyncio.wait_for(checkpoint.wait(), 2)
+    ends = [event for event in seen if isinstance(event, ShellFinishedEvent)]
+    assert len(ends) == 2
+    assert any(event.tool_use_id == f"child:{created['params']['childSessionId']}" for event in ends)
+    watcher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await watcher
 
 
 def _recording_hook(events: list[Any] | None = None):

@@ -120,6 +120,7 @@ async function mountPanel(
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -272,6 +273,25 @@ describe('ChatPanel queued messages', () => {
     expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['b'] })
     const labels = wrapper.findAll('.queued-chip .queued-label').map(l => l.text())
     expect(labels).toEqual(['Queued', 'Waiting'])
+    wrapper.unmount()
+  })
+
+  it('can stop and send a single selected chip without editing the draft or queue locally', async () => {
+    const { wrapper, store } = await mountPanel((s) => {
+      s.streaming['chat-1'] = true
+      queue(s, [{ id: 'a', text: 'one' }, { id: 'b', text: 'two', waiting: true }])
+    })
+    openSocket(store)
+    await wrapper.get('.chat-input').setValue('unsent draft')
+    const buttons = wrapper.findAll('button').filter(b => b.text() === 'Stop & send now')
+    expect(buttons).toHaveLength(2)
+    await buttons[1].trigger('click')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(send.mock.calls[0][0])).toEqual({
+      type: 'queue_send_now', entry_ids: ['b'], interrupt: true,
+    })
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(2)
+    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('unsent draft')
     wrapper.unmount()
   })
 

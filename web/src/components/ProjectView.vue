@@ -39,7 +39,7 @@
             />
             <!-- The project name is the title. Its workspace is named once, in
                  the sidebar's workspace scope, so it is not repeated here. -->
-            <h2 v-else class="pane-title project-title" @dblclick="startEditName">{{ project.name }}</h2>
+            <h2 v-else class="pane-title project-title" @dblclick="startEditName">{{ project.name }}<template v-if="inCodeMode(project.repo)"><CodeMark :repo="project.repo" class="project-title-code" /><span class="sr-only">, {{ projectCodeTitle(project.repo) }}</span></template></h2>
           </ItemTitleRow>
         </div>
       </template>
@@ -143,8 +143,6 @@
             </template>
           </p>
         </section>
-
-        <ProjectDecisionEntry :key="`${project.workspace}:${project.project_id}`" :workspace="project.workspace" :project-id="project.project_id" />
 
         <section v-if="showRepoSection" class="project-section project-repo" aria-labelledby="project-repo-title">
           <div class="section-head">
@@ -267,7 +265,22 @@
               <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
             </div>
           </div>
-          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" :count="2" />
+          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" variant="custom">
+            <div class="automation-list" data-sk-automation-list>
+              <div
+                v-for="n in 2"
+                :key="n"
+                class="automation-row automation-row--skeleton"
+                data-sk-automation-row
+              >
+                <span class="automation-row-main">
+                  <span class="automation-title"><span class="sk-line" style="width: 46%"></span></span>
+                  <span class="automation-row-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></span>
+                </span>
+                <span class="automation-next"><span class="sk-line sk-line--sub" style="width: 64px"></span></span>
+              </div>
+            </div>
+          </SkeletonLoader>
           <p v-else-if="schedulesState === 'error'" class="empty-row" role="alert">
             Could not load automations.
             <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
@@ -287,7 +300,14 @@
             >{{ archiveOpen ? 'Hide archived chats' : 'Show archived chats' }}</button>
           </div>
           <div v-if="archiveOpen" :id="`${uid}-archives`" :aria-busy="archiveLoading">
-            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" :count="3" />
+            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" variant="custom">
+              <div class="chat-list" data-sk-archive-list>
+                <div v-for="n in 3" :key="n" class="chat-row archived" data-sk-archive-row>
+                  <span class="chat-row-main"><span class="sk-line" style="width: 44%"></span></span>
+                  <span class="chat-row-time"><span class="sk-line sk-line--sub" style="width: 62px"></span></span>
+                </div>
+              </div>
+            </SkeletonLoader>
             <p v-else-if="archiveError" class="empty-row" role="alert">
               {{ archiveError }}
               <button type="button" class="btn-small" @click="loadArchives">Retry</button>
@@ -398,7 +418,6 @@
 </template>
 
 <script setup lang="ts">
-import ProjectDecisionEntry from './ProjectDecisionEntry.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick, useId } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
@@ -412,6 +431,7 @@ import { api } from '../lib/api'
 import { useModalFocus } from '../composables/useModalFocus'
 import { formatRelative } from '../lib/relativeTime'
 import { chatActivityTimestamp } from '../lib/homeLanes'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { colorForWorkspace } from '../lib/workspaceColors'
 import PaneHeader from './PaneHeader.vue'
 import TitleRail from './TitleRail.vue'
@@ -420,7 +440,8 @@ import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeProjectRailArrival, useProjectRail } from '../composables/useProjectRail'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import RepoPickerDialog from './RepoPickerDialog.vue'
-import { branchLabel, findRepoInstructions } from '../lib/repo'
+import { branchLabel, findRepoInstructions, inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import AppIcon from './AppIcon.vue'
 import type { ChatInfo, ChatArchivePage, Schedule } from '../lib/types'
@@ -513,7 +534,10 @@ function chatActivity(chat: ChatInfo): string {
 function chatStatusPhrase(chat: ChatInfo): string {
   if (store.chatNeedsInput(chat.chat_id)) return 'waiting for you'
   if (store.chatIsWorking(chat.chat_id)) return 'agent is working'
+  // After unread, as on Home: a fresh reply files a chat under Unread there too.
   if (store.chatUnread(chat.chat_id) > 0) return 'new reply'
+  const shells = store.chatRunningShells(chat.chat_id)
+  if (shells > 0) return runningShellsLabel(shells)
   return 'no new activity'
 }
 
@@ -1104,7 +1128,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 .closure-error {
   margin: 0;
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--text-sm);
 }
 
@@ -1121,6 +1145,10 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .project-title {
   margin: 0;
   cursor: text;
+}
+.project-title-code {
+  margin-left: 6px;
+  vertical-align: middle;
 }
 
 .title-input {
@@ -1174,7 +1202,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .project-actions-menu .danger {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 /* Sections, not cards: a 16px heading with its one action on the right, then
@@ -1268,7 +1296,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 
 .status { font-size: var(--text-xs); color: var(--fg2); }
 .status.saved { color: var(--success); }
-.status.error { color: var(--error); }
+.status.error { color: var(--error-text); }
 
 .context-display {
   margin: 0;
@@ -1312,7 +1340,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .repo-dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
 .repo-clean { color: var(--fg3); }
 .repo-missing { margin: var(--space-1) 0 0; color: var(--warning); font-size: var(--text-sm); }
-.repo-error { margin: var(--space-2) 0 0; color: var(--error); font-size: var(--text-sm); }
+.repo-error { margin: var(--space-2) 0 0; color: var(--error-text); font-size: var(--text-sm); }
 
 .chat-list,
 .automation-list {
@@ -1545,7 +1573,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .rail-browse-error {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 .project-rail .link-btn {

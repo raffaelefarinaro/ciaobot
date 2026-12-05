@@ -14,14 +14,15 @@ the prose files confined to that workspace and runs this off the event loop.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from ciao import note_receipts
+from ciao import note_paths
 from ciao.entity_types import EntityType, EntityTypeRegistry, load_entity_types
 from ciao.frontmatter import yaml_scalar
-from ciao.memory_proposals import portable_name_problem, safe_note_stem
+from ciao.file_kernel import portable_name_problem, safe_note_stem
 from ciao.vault_index import is_reserved_bookkeeping
 
 MAX_NOTE_FILE_BYTES = 256 * 1024
@@ -172,7 +173,7 @@ def _folder_parts(raw: str) -> list[str]:
     return parts
 
 
-def _check_title(title: str) -> str:
+def note_stem(title: str) -> str:
     if (
         not title.strip()
         or _CONTROL_RE.search(title)
@@ -194,14 +195,14 @@ def _check_title(title: str) -> str:
 def plan_destination(notes_root: Path, folder: str, title: str) -> tuple[Path, str]:
     """Where the note goes and its vault-relative path; creates nothing."""
     parts = _folder_parts(folder)
-    stem = _check_title(title)
+    stem = note_stem(title)
     try:
-        root = note_receipts.canonical_vault(notes_root)
+        root = note_paths.canonical_vault(notes_root)
         current = root
         for part in parts:
-            # Private on purpose: the vault's real spelling of a name decides the
-            # path, the same walk resolve_note_path does for an existing note.
-            current = note_receipts._on_disk_name(current, part)
+            # The vault's real spelling of a name decides the path, the same
+            # walk resolve_note_path does for an existing note.
+            current = note_paths.on_disk_name(current, part)
             if current.is_symlink():
                 raise NoteCreateError("note_path_invalid", f"{part!r} is a symlink.")
             if current.exists() and not current.is_dir():
@@ -230,6 +231,7 @@ def create_note(
     body: str,
     path: str,
     today: date,
+    before_write: Callable[[], None] | None = None,
 ) -> CreatedNote:
     """Write one new note and return where it landed."""
     entry = resolve_type(load_entity_types(registry_root), note_type)
@@ -243,6 +245,8 @@ def create_note(
     target, rel = plan_destination(notes_root, folder, title)
     stamp = today.isoformat()
     text = render_note(entry.id, title.strip(), description, clean_tags, body, today=stamp)
+    if before_write is not None:
+        before_write()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8", newline="") as handle:

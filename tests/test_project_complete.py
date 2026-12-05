@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.memory_queue_intake import registered_queue
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.memory_pass import MemoryPassCoordinator
@@ -204,15 +205,12 @@ def test_configured_workspaces_drive_general_projects_and_discovery(tmp_path: Pa
         / "general"
         / "general.md"
     ).exists()
-    assert (
-        tmp_path
-        / "vaults"
-        / "client"
-        / "projects"
-        / "active"
-        / "general"
-        / "general.md"
-    ).exists()
+    # An adopted vault (a registered location that is not the standard one) is
+    # the owner's own notes folder: the General folder is created but no note is
+    # written into it.
+    client_general = tmp_path / "vaults" / "client" / "projects" / "active" / "general"
+    assert client_general.is_dir()
+    assert not (client_general / "general.md").exists()
 
     client_project = next(
         p for p in pcm.list_projects(workspace="client") if p.vault_folder == "acme"
@@ -749,7 +747,7 @@ def test_general_seed_never_overwrites_a_note_materialized_at_write_seam(
 ) -> None:
     config = _make_custom_workspace_config(tmp_path)
     pcm = _make_manager(tmp_path, config)
-    folder = pcm._vault_active_root("client") / "general"
+    folder = pcm._vault_active_root("home") / "general"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "general.md"
     target.unlink(missing_ok=True)
@@ -768,7 +766,7 @@ def test_general_seed_never_overwrites_a_note_materialized_at_write_seam(
         return original_rename(src_fd, source, dst_fd, destination, expected_fd=expected_fd)
 
     monkeypatch.setattr(project_chats_module, "_publish_exclusive_at", sync_wins)
-    pcm._ensure_general_vault_folder("client")
+    pcm._ensure_general_vault_folder("home")
 
     assert target.read_text(encoding="utf-8") == "sync-owned"
 
@@ -1156,23 +1154,33 @@ def test_restore_refuses_when_active_folder_exists(tmp_path: Path) -> None:
         pcm.restore_project("work", "dup")
 
 
-def test_complete_project_closure_pass_uses_last_active_chat(tmp_path: Path) -> None:
+def test_vault_backed_project_closure_captures_once_without_a_pass(tmp_path: Path) -> None:
     _make_work_project_folder(tmp_path, "2026-q2-foo")
     pcm = _make_manager(tmp_path)
+    pcm._config.persist_workspace_registry()
     pcm.list_projects()
     proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
     older = pcm.create_chat(proj.project_id, title="older", model="sonnet")
     newer = pcm.create_chat(proj.project_id, title="newer", model="opus")
     older.last_activity_at = "2026-10-01T10:00:00+00:00"
     newer.last_activity_at = "2026-10-02T10:00:00+00:00"
-    seen: list[object] = []
-    pcm.enqueue_project_closure = lambda **kw: seen.append(kw["source"]) or "pass"  # type: ignore[method-assign]
-    pcm._archive_and_remove_chat = lambda cid: pcm._chats.pop(cid)  # type: ignore[method-assign]
+    def remove_chat(cid: str) -> None:
+        pcm._chats.pop(cid)
 
-    result = pcm.complete_project(proj.project_id)
+    pcm._archive_and_remove_chat = remove_chat  # type: ignore[method-assign]
 
-    assert result["memory_pass"] == "pass"
-    assert seen == [newer]
+    result = pcm.complete_project(proj.project_id, note="Verify the closeout checklist.")
+
+    assert result["vault_moved"] is True
+    assert result["memory_pass"] is None
+    assert not pcm._chats
+    workspace = pcm._config.workspace("work")
+    assert workspace is not None
+    with registered_queue(pcm._config, workspace) as queue:
+        [capture], _ = queue.review_page()
+    assert capture.evidence == "Verify the closeout checklist."
+    assert capture.route is not None
+    assert capture.route.model == "opus"
 
 
 # ── folder moves repoint the references into and out of the project ───────
@@ -1255,7 +1263,7 @@ def test_complete_move_failure_leaves_backlinks_and_project(tmp_path: Path) -> N
 
     with (
         patch.object(pcm, "enqueue_project_closure", return_value=None),
-        patch("ciao.vault_review.shutil.move", side_effect=OSError("disk full")),
+        patch("ciao.project_folder_move.shutil.move", side_effect=OSError("disk full")),
         pytest.raises(ValueError),
     ):
         pcm.complete_project(proj.project_id)

@@ -192,116 +192,11 @@ def test_registry_reissues_when_workspace_or_project_changes() -> None:
     assert registry.status()["active_sessions"] == 1
 
 
-def test_live_authorization_requires_registered_access_and_full_principal() -> None:
-    registry = AgentSessionRegistry(ttl_seconds=60)
-    token, principal = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access = asyncio.run(registry.verify_token(token))
-    assert access is not None
-    assert registry.live_authorization(None, principal) is None
-    assert registry.live_authorization(access.model_copy(update={"scopes": []}), principal) is None
-    assert registry.live_authorization(access, replace(principal, workspace="work")) is None
-    assert registry.live_authorization(access.model_copy(update={"token": "other"}), principal) is None
-    assert registry.live_authorization(access, principal) is not None
-
-
-def test_live_authorization_tracks_exact_session() -> None:
-    registry = AgentSessionRegistry(ttl_seconds=60)
-    token, principal = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access = asyncio.run(registry.verify_token(token))
-    assert access is not None
-    handle = registry.live_authorization(access, principal)
-    assert handle is not None and handle.is_active()
-    assert token not in repr(handle)
-    assert token not in repr(registry._by_token[token])
-    assert registry.revoke(token)
-    replacement, _ = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    assert replacement != token
-    assert handle.is_active() is False
-
-
-def test_live_authorization_expires_at_registry_boundary(monkeypatch) -> None:
-    registry = AgentSessionRegistry(ttl_seconds=60)
-    token, principal = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access = asyncio.run(registry.verify_token(token))
-    assert access is not None
-    handle = registry.live_authorization(access, principal)
-    assert handle is not None and handle.is_active()
-    monkeypatch.setattr("ciao.mcp_server.time.time", lambda: access.expires_at)
-    assert handle.is_active() is False
-
-
-def test_revoking_expired_replaced_token_preserves_current_key_owner(monkeypatch) -> None:
-    now = [100]
-    monkeypatch.setattr("ciao.mcp_server.time.time", lambda: now[0])
-    registry = AgentSessionRegistry(ttl_seconds=60)
-    token_a, principal_a = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access_a = asyncio.run(registry.verify_token(token_a))
-    assert access_a is not None
-    handle_a = registry.live_authorization(access_a, principal_a)
-    assert handle_a is not None
-
-    now[0] = 160
-    token_b, principal_b = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access_b = asyncio.run(registry.verify_token(token_b))
-    assert access_b is not None
-    handle_b = registry.live_authorization(access_b, principal_b)
-    assert handle_b is not None and handle_b.is_active()
-
-    assert asyncio.run(registry.verify_token(token_a)) is None
-    assert not handle_a.is_active()
-
-    token_c, _ = registry.issue(
-        chat_id="chat-1", project_id="project-2", workspace="work", provider="claude"
-    )
-    assert token_c not in {token_a, token_b}
-    assert not handle_b.is_active()
-    assert registry.status()["active_sessions"] == 1
-
-
-async def test_live_authorization_polling_is_cancelable_and_thread_safe() -> None:
-    registry = AgentSessionRegistry(ttl_seconds=60)
-    token, principal = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access = await registry.verify_token(token)
-    assert access is not None
-    handle = registry.live_authorization(access, principal)
-    assert handle is not None
-    watcher = asyncio.create_task(handle.wait_invalid())
-    await asyncio.to_thread(registry.revoke, token)
-    await asyncio.wait_for(watcher, timeout=1)
-    assert not handle.is_active()
-
-    token, principal = registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude"
-    )
-    access = await registry.verify_token(token)
-    assert access is not None
-    handle = registry.live_authorization(access, principal)
-    assert handle is not None
-    watcher = asyncio.create_task(handle.wait_invalid())
-    watcher.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await watcher
-
-
 def test_hot_loop_operations_dispatch_on_cli_only(tmp_path: Path) -> None:
     """S5 removed the hot-loop group from the MCP catalog but the dispatcher
     must still run them as `ciao memory …` / `ciao vault …` / `ciao file …`."""
 
-    hot_loop = {"memory_status", "memory_update", "vault_search", "vault_review", "file_surface"}
+    hot_loop = {"memory_status", "memory_update", "vault_search", "file_surface"}
     service, _ = _service(tmp_path)
     # Each is a dispatcher operation the CLI routes to.
     assert hot_loop <= set(service.operation_table)
@@ -1001,6 +896,12 @@ class _ChatCreatePcm:
     def list_projects(self, workspace: str | None = None):
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
 
+    def active_stream_chat_ids(self):
+        return ["chat-1"]
+
+    def background_stream_active(self, chat_id):
+        return False
+
     def get_chat(self, chat_id: str):
         if chat_id == "chat-1":
             return SimpleNamespace(
@@ -1022,11 +923,13 @@ class _ChatCreatePcm:
             to_dict=lambda local=True: {"chat_id": "chat-new", "project_id": project_id},
         )
 
-    def queue_message(self, chat_id: str, text: str) -> bool:
+    def queue_message(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> bool:
+        assert _evidence_excluded
         self.queued.append((chat_id, text))
         return False
 
-    def start_stream(self, chat_id: str, text: str) -> None:
+    def start_stream(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> None:
+        assert _evidence_excluded
         self.started.append((chat_id, text))
 
 
@@ -1085,6 +988,116 @@ def _chat_create_principal(**overrides) -> McpPrincipal:
     )
     defaults.update(overrides)
     return McpPrincipal(**defaults)
+
+
+def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    result = plane.schedule_draft(_chat_create_principal(), title="Launch",
+                                  project_id="project-2")["data"]
+    record = schedules._store.get_draft(result["draft_id"])
+    assert result["href"] == f"/automations/drafts/{result['draft_id']}"
+    assert record["source_project_id"] == "project-1"
+    assert record["fields"] == {"title": "Launch", "project_id": "project-2"}
+    assert schedules.list_entries() == []
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), project_id="project-work")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), command="rm")
+    chat.archived = True
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    chat.archived = False
+    chat.project_id = "project-2"
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="Moved")
+
+
+def test_schedule_draft_operation_is_mcp_only() -> None:
+    operation = next(op for op in mcp_server.OPERATIONS if op.name == "schedule_draft")
+    assert operation.cli_exposed is False
+
+
+def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    entry = schedules._store.create(prompt="Old prompt", frequency="manual", workspace="personal",
+                                    daily_time_utc="", model="", chat_id=0)
+    foreign = schedules._store.create(prompt="Other workspace", frequency="manual", workspace="work",
+                                      daily_time_utc="", model="", chat_id=0)
+    before = schedules.snapshot()
+
+    proposed = plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                                    prompt="New prompt")["data"]
+    saved = schedules._store.get_draft(proposed["draft_id"])
+    assert proposed["href"] == f"/automations/drafts/{proposed['draft_id']}"
+    assert saved["fields"] == {"prompt": "New prompt"}
+    assert saved["edit_target"] == {"schedule_id": entry.schedule_id, "revision": before[0][1]}
+    assert schedules.snapshot() == before
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=foreign.schedule_id, prompt="New prompt")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                             prompt="New prompt", frequency="daily")
+
+
+@pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
+def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="plan" if change == "plan" else "auto", user_turn_count=1,
+                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""},
+                           user_turn_unattended={"0": change == "unattended"}, helper={})
+    pcm.get_chat = lambda chat_id: None if change == "missing" else chat
+    if change == "idle":
+        pcm.active_stream_chat_ids = lambda: []
+    if change == "background":
+        pcm.background_stream_active = lambda _: True
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    assert schedules.list_entries() == []
+    assert not (tmp_path / "schedules.json").exists()
+
+
+def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    fields = {"title": "t" * 256, "description": "d" * 2000,
+              "prompt": "p" * 16384, "model": "m" * 128}
+    result = plane.schedule_draft(_chat_create_principal(), **fields)["data"]
+    assert schedules._store.get_draft(result["draft_id"])["fields"] == fields
+
+
+@pytest.mark.parametrize("fields", [
+    {"title": "x" * 257}, {"description": "x" * 2001}, {"prompt": "x" * 16385},
+    {"model": "x" * 129}, {"title": "bad\nline"}, {"prompt": "\ud800"},
+    {"frequency": "someday"}, {"daily_time": "25:00"}, {"timezone": "not-a-zone"},
+    {"days_of_week": ["noday"]}, {"day_of_month": 32}, {"interval_minutes": 0},
+    {"run_at_date": "not-a-date"}, {"workspace": "work"},
+])
+def test_schedule_draft_rejects_invalid_fields(tmp_path: Path, fields: dict) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, _ = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), **fields)
+    assert not (tmp_path / "schedules.json").exists()
 
 
 def test_chat_create_defaults_to_callers_current_project() -> None:
@@ -1979,8 +1992,7 @@ def test_auto_approved_policy_matches_tool_annotations() -> None:
     """The agent CLI ask/allow split must track the annotations on the operations.
 
     Every ``_READ``/``_WRITE`` operation is allow-class, every ``_DESTRUCTIVE``
-    one is ask-class. The argv split is enforced in ``ciao/behavioral_eval.py``
-    and ``tests/test_agent_surface.py``; this keeps the operation table itself
+    one is ask-class. The argv split is enforced in ``tests/test_agent_surface.py``; this keeps the operation table itself
     intact as the shared source.
     """
     declared = [(op.name, op.annotations) for op in mcp_server.OPERATIONS]

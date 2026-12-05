@@ -240,7 +240,7 @@ async def test_archive_refusal_after_the_transcript_await_mutates_nothing(
     def gated_read(_ctx, _chat):
         reading.set()
         release.wait(5)
-        return 0, None
+        return None
 
     monkeypatch.setattr(pcm, "_read_archive_inputs", gated_read)
     archiving = asyncio.create_task(pcm.archive_chat(chat.chat_id))
@@ -264,6 +264,92 @@ async def test_archive_refusal_after_the_transcript_await_mutates_nothing(
         pcm._streaming._pre_entry.pop(chat.chat_id, None)
         with suppress(asyncio.CancelledError, Exception):
             await asyncio.wait_for(archiving, 5)
+
+
+async def test_archive_refusal_preserves_real_live_transcript(tmp_path: Path, monkeypatch) -> None:
+    from ciao.models import AgentRequest, ChatContext
+
+    pcm = _make_manager(tmp_path)
+    _, chat = _chat(pcm)
+    ctx = ChatContext.for_web(chat.chat_id)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="keep this", model="sonnet", mode="bypass", resume_session=None, images=[]),
+        ctx=ctx, response_text="kept", effective_model="sonnet", session_id="session",
+        usage={}, quota={}, input_kind="text", provider=chat.provider,
+    )
+    current = pcm._transcripts.current_path(ctx, chat.provider)
+    assert current.exists()
+    reading, release = threading.Event(), threading.Event()
+    real_read = pcm._read_archive_inputs
+
+    def gated_read(ctx, chat):
+        outcome = real_read(ctx, chat)
+        reading.set()
+        release.wait(5)
+        return outcome
+
+    monkeypatch.setattr(pcm, "_read_archive_inputs", gated_read)
+    archiving = asyncio.create_task(pcm.archive_chat(chat.chat_id))
+    try:
+        while not reading.is_set():
+            await asyncio.sleep(0.01)
+        pcm._streaming._pre_entry[chat.chat_id] = (ChatStream(prompt_text="late"), asyncio.Event())
+        release.set()
+        with pytest.raises(ChatTeardownConflict):
+            await asyncio.wait_for(archiving, 5)
+        assert not chat.archived
+        assert current.exists(), "refused archive consumed the live transcript"
+    finally:
+        release.set()
+        pcm._streaming._pre_entry.pop(chat.chat_id, None)
+        with suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(archiving, 5)
+
+
+@pytest.mark.parametrize("case", ["save_failure", "committed_failure", "late_send", "cleanup_failure", "success"])
+async def test_archive_consumes_live_transcript_only_after_commit(
+    tmp_path: Path, monkeypatch, case: str,
+) -> None:
+    from ciao.models import AgentRequest, ChatContext
+
+    pcm = _make_manager(tmp_path)
+    _, chat = _chat(pcm)
+    ctx = ChatContext.for_web(chat.chat_id)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="keep this", model="sonnet", mode="bypass", resume_session=None, images=[]),
+        ctx=ctx, response_text="kept", effective_model="sonnet", session_id="session",
+        usage={}, quota={}, input_kind="text", provider=chat.provider,
+    )
+    current = pcm._transcripts.current_path(ctx, chat.provider)
+    if case == "save_failure":
+        def fail_save():
+            raise OSError("save failed")
+        monkeypatch.setattr(pcm, "_save", fail_save)
+    elif case == "committed_failure":
+        save = pcm._save
+        def fail_after_save():
+            save()
+            raise OSError("save failed")
+        monkeypatch.setattr(pcm, "_save", fail_after_save)
+    elif case == "late_send":
+        async def new_turn(*_args):
+            pcm.start_stream(chat.chat_id, "late send")
+        monkeypatch.setattr(pcm, "_disconnect_provider", new_turn)
+    elif case == "cleanup_failure":
+        def fail_cleanup(*_args):
+            raise OSError("cleanup failed")
+        monkeypatch.setattr(pcm._transcripts, "delete_current", fail_cleanup)
+
+    if case in {"save_failure", "committed_failure"}:
+        with pytest.raises(OSError, match="save failed"):
+            await pcm.archive_chat(chat.chat_id)
+        assert chat.archived is (case == "committed_failure")
+    else:
+        assert await pcm.archive_chat(chat.chat_id) is not None
+        assert chat.archived
+    assert current.exists() is (case != "success")
+    if case == "late_send":
+        await pcm.stop_chat(chat.chat_id)
 
 
 def _request(method: str, path: str, params: dict[str, str], pcm) -> Request:

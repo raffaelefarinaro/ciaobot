@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>What's Built In · Ciaobot</title>
-  <meta name="description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="What&#x27;s Built In · Ciaobot">
-  <meta property="og:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta property="og:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="What&#x27;s Built In · Ciaobot">
-  <meta name="twitter:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="twitter:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -41,7 +41,7 @@
   <main class="narrow">
     <section>
       <h1>What's built in, and how to add more</h1>
-      <p class="lead">Ciaobot includes skills that teach it how to do things, a few slash commands, and a command-line tool it uses to run the app. You can add your own subagents and skills too.</p>
+      <p class="lead">Ciaobot includes skills that teach it how to do things and a command-line tool it uses to run the app. You can add your own subagents, skills and slash commands too.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#cli">The ciao tool</a></li>
         <li><a href="#subagents">Subagents</a></li>
@@ -56,7 +56,7 @@
       <p>Ciaobot includes a command-line tool, <code>ciao</code>, that the AI uses to act on the app itself: search memory, create a project, archive a chat, schedule a task. That's why <strong>anything you can click, you can also ask for</strong>. You never need to type it yourself.</p>
     </section>
 
-    <p class="note">Every skill and command below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
+    <p class="note">Every skill below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
 
     <section id="subagents">
       <h2>Subagents <span class="tag">Add your own</span></h2>
@@ -64,20 +64,16 @@
     </section>
 
     <section id="skills">
-      <h2>Skills <span class="tag">6 included</span></h2>
+      <h2>Skills <span class="tag">4 included</span></h2>
       <p>A skill is a short instruction file that teaches the assistant how to do one kind of task well. Only its one-line description is always visible; the full instructions load when a task calls for them. Ask for the task in chat, or invoke a skill by name with <code>/name</code> where your provider supports skill commands. Skills follow the open <a href="https://agentskills.io">Agent Skills</a> format, so they work in both Claude Code and opencode.</p>
-      <figure>
-        <a href="assets/img/skills.webp"><img src="assets/img/skills.webp" alt="Settings, Skills tab listing the stock skills that ship with Ciaobot, with Ask Ciao to write one and New skill buttons" loading="lazy" width="1600" height="1000"></a>
-        <figcaption>Settings → Skills. Your own skills appear alongside the ones that ship with Ciaobot.</figcaption>
-      </figure>
+      <p>In Settings → Skills, your own skills appear alongside the ones that ship with Ciaobot.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Skill</th><th>What it does</th></tr></thead>
           <tbody>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/SKILL.md"><code>ciao-capabilities</code></a></td><td>Answers feature questions, gives tours and routes Ciaobot-specific troubleshooting.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-cli/SKILL.md"><code>ciao-cli</code></a></td><td>How to use the <code>ciao</code> tool to change the app's state.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-memory/SKILL.md"><code>ciao-memory</code></a></td><td>Careful vault writes, memory proposals and sequential curation.</td></tr>
+            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/SKILL.md"><code>ciao-capabilities</code></a></td><td>Answers feature questions and gives guidance on troubleshooting and working with memory.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/html-artifact/SKILL.md"><code>html-artifact</code></a></td><td>Builds interactive pages (dashboards, charts, comparisons) shown beside the chat.</td></tr>
+            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/import-conversations/SKILL.md"><code>import-conversations</code></a></td><td>Files durable facts from your past Claude Code, OpenCode and Codex conversations into memory, a bounded batch at a time, with a checklist.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/convert-documents-to-markdown/SKILL.md"><code>convert-documents-to-markdown</code></a></td><td>Uses bundled <a href="https://github.com/firecrawl/anydoc">AnyDoc</a> to convert Word, PowerPoint, Excel, PDF and more to Markdown.</td></tr>
           </tbody>
         </table>
@@ -86,22 +82,8 @@
     </section>
 
     <section id="commands">
-      <h2>Slash commands <span class="tag">2 included</span></h2>
-      <p>Type <code>/</code> in the message box to pick one.</p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Command</th><th>What it does</th></tr></thead>
-          <tbody>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/commands/remember.md"><code>/remember</code></a></td><td>Saves a fact as a memory suggestion for you to confirm.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/commands/interrogation.md"><code>/interrogation</code></a></td><td>Interviews you about a vague project or person and turns the answers into a useful note.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>Type a command in a chat to run it. Your own commands work the same way: a name, a short description and the prompt they send. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>.</p>
-      <figure>
-        <a href="assets/img/commands.webp"><img src="assets/img/commands.webp" alt="Settings, Commands tab: built-in interrogation and remember commands plus two custom commands" loading="lazy" width="1600" height="1000"></a>
-        <figcaption>Settings → Commands, with workspace commands alongside the built-ins.</figcaption>
-      </figure>
+      <h2>Slash commands <span class="tag">Add your own</span></h2>
+      <p>Ciaobot ships no slash commands of its own. Type <code>/</code> in the message box to pick one of yours or one your provider offers. A command is a name, a short description and the prompt it sends. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>. Create one in Settings → Commands.</p>
     </section>
 
     <section id="extend">

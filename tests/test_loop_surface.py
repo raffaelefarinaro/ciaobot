@@ -15,15 +15,20 @@ from types import SimpleNamespace
 import pytest
 
 from ciao import agent_cli
+from ciao.agent_surface import AgentDispatcher
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ResultEvent
 from ciao.schedules import (
     LOOP_MAX_GLOBAL,
     LOOP_MAX_PER_CHAT,
     ScheduleManager,
     ScheduleStore,
     loop_until_minutes,
+    new_dispatch_id,
     parse_loop_span,
 )
+from tests.test_chat_stop_force_close import _RealPathProviderService, _make_manager
 
 WORK = "work"
 CHAT = "chat-work"
@@ -33,6 +38,9 @@ NOON_UTC = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 def _chat(**overrides: object) -> SimpleNamespace:
     fields: dict[str, object] = dict(
         chat_id=CHAT,
+        project_id="project-work",
+        provider="claude",
+        archived=False,
         mode="auto",
         user_turn_count=1,
         user_turn_origin={"0": ""},
@@ -55,6 +63,9 @@ class _Pcm:
 
     def get_project(self, project_id: str) -> SimpleNamespace | None:
         return self.projects.get(project_id)
+
+    def get_active_stream(self, chat_id: str) -> None:
+        return None
 
     def list_projects(self, workspace: str | None = None) -> list[SimpleNamespace]:
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
@@ -81,6 +92,91 @@ def _start(plane: CiaoControlPlane, principal: AgentPrincipal | None = None, **o
     values: dict[str, object] = dict(every="5m", until="90m", prompt="check the build", max_runs=None)
     values.update(overrides)
     return plane.loop_start(principal or _principal(), **values)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_managed_loop_start_and_stop_require_active_execution(tmp_path: Path, unattended: bool) -> None:
+    plane, store = _plane(tmp_path)
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    dispatcher = AgentDispatcher(service)
+    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp")
+    token, _ = service.registry.issue(**scope)
+    assert service.registry.mark_discovered(token)
+    args = {"every": "5m", "prompt": "check the build", "max_runs": 3}
+
+    async def call(op: str, arguments: dict) -> dict:
+        return (await dispatcher.dispatch(token, op, arguments, surface="mcp"))[1]
+
+    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
+    assert service.registry.begin_execution(token, unattended=unattended)
+    plane.pcm.chats[CHAT].mode = "plan"
+    assert (await call("loop_start", args))["error"]["code"] == "plan_mode_read_only"
+    plane.pcm.chats[CHAT].mode = "auto"
+    assert (await call("loop_start", {**args, "every": "0m"}))["error"]["code"] == "invalid_every"
+    assert (await call("loop_start", {**args, "until": "30m"}))["error"]["code"] == "loop_invalid"
+    assert not store.list_entries()
+
+    created = await call("loop_start", args)
+    assert created["ok"] is True
+    entry = store.get(created["data"]["id"])
+    assert entry is not None
+    assert (entry.owner_chat_id, entry.workspace, entry.interval_minutes, entry.max_runs) == (CHAT, WORK, 5, 3)
+    assert entry.prompt == "check the build"
+    created_at = datetime.fromisoformat(entry.created_at.replace("Z", "+00:00"))
+    expires_at = datetime.fromisoformat(entry.expires_at.replace("Z", "+00:00"))
+    assert expires_at - created_at == timedelta(minutes=20)
+    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["data"]["stopped"] is True
+    assert store.get(entry.schedule_id) is None
+    service.registry.end_execution(token)
+    assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
+    assert (await call("loop_stop", {"loop_id": entry.schedule_id}))["error"]["code"] == "execution_unverified"
+
+
+@pytest.mark.asyncio
+async def test_managed_loop_start_rejects_missing_source_chat(tmp_path: Path) -> None:
+    plane, store = _plane(tmp_path, chats={})
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    _, result = await AgentDispatcher(service).dispatch(
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+    )
+    assert result["ok"] is False
+    assert result["error"]["code"] == "chat_not_found"
+    assert not store.list_entries()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["moved", "foreign", "missing_project", "archived"])
+async def test_managed_loop_start_rejects_stale_source_scope(tmp_path: Path, state: str) -> None:
+    plane, store = _plane(tmp_path)
+    if state in {"moved", "foreign"}:
+        plane.pcm.chats[CHAT].project_id = "other"
+        plane.pcm.projects["other"] = SimpleNamespace(
+            project_id="other", workspace="elsewhere" if state == "foreign" else WORK
+        )
+    elif state == "missing_project":
+        plane.pcm.projects.clear()
+    else:
+        plane.pcm.chats[CHAT].archived = True
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
+    service.bind(plane)
+    token, _ = service.registry.issue(
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+    )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    _, result = await AgentDispatcher(service).dispatch(
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+    )
+    assert result["ok"] is False
+    assert not store.list_entries()
 
 
 # ---- the chat comes from the token, and both bounds are stored ------------
@@ -217,27 +313,10 @@ def test_a_plan_chat_cannot_start_a_loop(tmp_path: Path) -> None:
     assert store.list_entries() == []
 
 
-@pytest.mark.parametrize("origin", ["", "retry"])
-def test_a_typed_turn_may_start_a_loop(tmp_path: Path, origin: str) -> None:
+@pytest.mark.parametrize("origin", ["", "retry", "schedule", "loop", "webhook", "background_run"])
+def test_turn_origin_does_not_change_loop_permissions(tmp_path: Path, origin: str) -> None:
     plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
     assert _start(plane)["ok"] is True
-
-
-@pytest.mark.parametrize("origin", ["schedule", "loop", "webhook", "background_run"])
-def test_a_non_person_origin_cannot_start_a_loop(tmp_path: Path, origin: str) -> None:
-    plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        _start(plane)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
-
-
-def test_an_unattended_turn_cannot_start_a_loop(tmp_path: Path) -> None:
-    plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_unattended={"0": True})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        _start(plane)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
 
 
 # ---- list and stop see only this chat's loops -------------------------------
@@ -286,6 +365,118 @@ def test_loop_stop_refuses_another_chats_loop(tmp_path: Path) -> None:
     assert store.get(theirs.schedule_id) is not None
 
 
+@pytest.mark.parametrize("case", ["omitted", "explicit", "superseded", "replaced", "moved", "reowned"])
+async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    config = pcm._config
+    project = pcm.create_project("Loop project", workspace=WORK)
+    chat = pcm.create_chat(project.project_id, provider="claude", mode="auto")
+    store = ScheduleStore(tmp_path)
+    pcm.schedule_store = store
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id):
+        return await pcm.dispatch_schedule(
+            entry, entry.prompt, model, mode, provider, target_chat_id=target_chat_id,
+        )
+
+    schedules = ScheduleManager(
+        store, dispatch_to_web=dispatch, prepare_chat=pcm.prepare_schedule_chat,
+        chat_busy=pcm.chat_stream_active, owner_alive=lambda _: True,
+    )
+    service = pcm._mcp_service = CiaoMcpService(config)
+    service.bind(CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=schedules))
+    dispatcher = AgentDispatcher(service)
+    now = datetime.now(UTC)
+    current = store.create_owned_loop(
+        owner_chat_id=chat.chat_id, workspace=WORK, prompt="Current loop",
+        interval_minutes=5, max_runs=1 if case in {"omitted", "explicit"} else 2,
+        now=now - timedelta(minutes=5),
+    )
+    foreign = store.create_owned_loop(
+        owner_chat_id="another-chat", workspace=WORK, prompt="Another chat's loop",
+        interval_minutes=5, max_runs=2, now=now,
+    )
+    observed = {}
+
+    async def execute(request):
+        attachment = request.managed_mcp
+        assert request.unattended and attachment is not None
+        registry = service.registry
+        token = attachment.bearer
+        assert registry.mark_discovered(token)
+        assert registry.begin_execution(token, unattended=True)
+
+        async def call(name, args, bearer=token):
+            return (await dispatcher.dispatch(bearer, name, args, surface="mcp"))[1]
+
+        try:
+            observed["foreign"] = await call("loop_stop", {"loop_id": foreign.schedule_id})
+            observed["blank"] = await call("loop_stop", {"loop_id": ""})
+            observed["other_write"] = await call("loop_start", {
+                "every": "5m", "prompt": "another loop", "max_runs": 1,
+            })
+            wrong, _ = registry.issue(
+                chat_id=chat.chat_id, project_id=project.project_id, workspace=WORK,
+                provider="opencode", audience="mcp",
+            )
+            assert registry.mark_discovered(wrong)
+            assert registry.begin_execution(wrong, unattended=True)
+            observed["wrong_grant"] = await call("loop_stop", {}, wrong)
+            registry.revoke(wrong)
+            chat.mode = "plan"
+            observed["plan"] = await call("loop_stop", {})
+            chat.mode = "auto"
+
+            delete = store.delete
+
+            def race(schedule_id, **kwargs):
+                if case == "superseded":
+                    store.update_fields(schedule_id, {"last_dispatch_id": new_dispatch_id()})
+                elif case in {"replaced", "moved", "reowned"}:
+                    rows = store.take_user_items(lambda row: row["schedule_id"] == schedule_id)
+                    assert len(rows) == 1
+                    if case == "moved":
+                        rows[0]["workspace"] = "another-workspace"
+                    if case == "reowned":
+                        rows[0].update(owner_chat_id="another-chat", web_chat_id="another-chat")
+                    assert store.put_back_user_items(rows) == 1
+                return delete(schedule_id, **kwargs)
+
+            monkeypatch.setattr(store, "delete", race)
+            args = {"loop_id": current.schedule_id} if case == "explicit" else {}
+            observed["stop"] = await call("loop_stop", args)
+            registry.stop_execution(token)
+            observed["after_stop"] = await call("loop_stop", {})
+        finally:
+            registry.revoke(token)
+        yield ResultEvent(type="result", result="Done")
+
+    pcm._providers[chat.chat_id] = _RealPathProviderService(chat, execute, asyncio.Event())
+    await schedules.tick(now)
+    await asyncio.wait_for(asyncio.gather(*schedules._run_tasks), timeout=5)
+
+    assert observed["stop"]["ok"] is (case in {"omitted", "explicit"}), observed
+    if observed["stop"]["ok"]:
+        assert observed["stop"]["data"] == {"stopped": True, "id": current.schedule_id}
+        assert store.get(current.schedule_id) is None
+    else:
+        assert store.get(current.schedule_id) is not None
+        assert observed["stop"]["error"]["code"] == {
+            "superseded": "loop_not_found",
+            "replaced": "schedule_conflict",
+            "moved": "workspace_forbidden",
+            "reowned": "loop_not_found",
+        }[case]
+    assert observed["foreign"]["error"]["code"] == "loop_not_found"
+    assert observed["blank"]["error"]["code"] == "loop_not_found"
+    assert observed["other_write"]["ok"] is True
+    assert observed["wrong_grant"]["error"]["code"] == "execution_unverified"
+    assert observed["plan"]["error"]["code"] == "plan_mode_read_only"
+    assert observed["after_stop"]["error"]["code"] == "execution_unverified"
+
+
 def test_schedule_verbs_cannot_reach_another_chats_loop(tmp_path: Path) -> None:
     plane, store = _plane(tmp_path, {CHAT: _chat(), "chat-other": _chat(chat_id="chat-other")})
     theirs = store.create_owned_loop(
@@ -302,17 +493,16 @@ def test_schedule_verbs_cannot_reach_another_chats_loop(tmp_path: Path) -> None:
     assert stored is not None and stored.title != "mine now"
 
 
-# ---- schedule_create: no unattended interval, and no loop fields via update --
+# ---- schedule_create: intervals and no loop fields via update ---------------
 
 
-def test_an_unattended_turn_cannot_create_an_interval_schedule(tmp_path: Path) -> None:
+def test_an_unattended_turn_can_create_an_interval_schedule(tmp_path: Path) -> None:
     plane, store = _plane(tmp_path, {CHAT: _chat(user_turn_unattended={"0": True})})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_create(
-            _principal(), prompt="poll", frequency="interval", interval_minutes=5, project_id="project-work"
-        )
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.list_entries() == []
+    result = plane.schedule_create(
+        _principal(), prompt="poll", frequency="interval", interval_minutes=5, project_id="project-work"
+    )
+    assert result["ok"]
+    assert [entry.interval_minutes for entry in store.list_entries()] == [5]
 
 
 def test_a_typed_turn_still_creates_an_interval_schedule(tmp_path: Path) -> None:
@@ -424,25 +614,19 @@ def test_schedules_list_hides_another_chats_loop(tmp_path: Path) -> None:
     assert [row["schedule_id"] for row in plane.schedules_list(_principal())["data"]] == [mine]
 
 
-def test_schedule_update_to_interval_from_an_unattended_turn_is_refused(tmp_path: Path) -> None:
+def test_unattended_turn_can_update_schedule_prompt_and_cadence(tmp_path: Path) -> None:
     chats = {CHAT: _chat()}
     plane, store = _plane(tmp_path, chats)
     daily = plane.schedule_create(
         _principal(), prompt="daily", frequency="daily", daily_time="09:00", project_id="project-work"
     )["data"]["schedule_id"]
     chats[CHAT] = _chat(user_turn_unattended={"0": True})
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_update(_principal(), daily, frequency="interval", interval_minutes=5)
-    assert excinfo.value.code == "unattended_forbidden"
-    assert store.get(daily).frequency == "daily"
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.schedule_update(_principal(), daily, prompt="changed by a run")
-    assert excinfo.value.code == "unattended_forbidden"
-    # Metadata stays open to an unattended run.
-    assert plane.schedule_update(_principal(), daily, title="renamed")["ok"] is True
-    chats[CHAT] = _chat()
-    assert plane.schedule_update(_principal(), daily, frequency="interval", interval_minutes=5)["ok"] is True
+    result = plane.schedule_update(
+        _principal(), daily, frequency="interval", interval_minutes=5, prompt="changed by a run",
+    )
+    assert result["ok"]
     assert store.get(daily).frequency == "interval"
+    assert store.get(daily).prompt == "changed by a run"
 
 
 def test_a_repeat_start_with_the_same_prompt_and_cadence_is_refused(tmp_path: Path) -> None:

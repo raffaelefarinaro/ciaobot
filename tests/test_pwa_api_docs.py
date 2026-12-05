@@ -8,7 +8,9 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
-    "/api/workspaces/{name}/shared-brains/{brain}/guide-mapping": "Operator-only Settings mapping; never an agent recipe.",
+    "/api/memory/managed-queue": "signed browser session stages and reviews proposals as the user; no agent verb",
+    "/api/memory/proposal-decision": "Attended Queue reject/undo with an ephemeral receipt; agents do not receive the browser's undo receipt",
+    "/api/memory/unsure": "Memory · Unsure row actions; the agent edits Workspace/Unsure.md itself, so it has no verb here",
     "/api/chats/search": "browser-only bounded read of saved chat text; workspace scoped and never agent initiated",
     "/api/tasks/{task_id}/order": "drag/menu reorder; signed session only, no agent verb, acts as the user",
     "/api/onboarding": "browser-only resumable lifecycle progress; signed session, no settings/readiness writes",
@@ -25,9 +27,6 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     ),
     "/api/welcome/dismiss": (
         "Home welcome card's close control; deletes .runtime/welcome-pending for every device"
-    ),
-    "/api/proposals/legacy-learning-dismiss": (
-        "Memory Review's exact queued legacy-row removal; signed-session browser action with the queue revision"
     ),
     "/api/host/terminal": (
         "browser Open/Run in Terminal button; host-only (session + loopback peer + "
@@ -55,15 +54,14 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
         "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
     ),
+    "/api/chats/{chat_id}/actions/{action_id}/answer": (
+        "Needs-you input submission; signed browser session and matching Origin, no agent verb"
+    ),
     "/api/auth/settings": "browser Settings auth form; enable/disable or change PWA password",
     "/api/setup/finish": "browser first-run setup handoff; writes local config and requests restart",
     "/api/setup/mkdir": "browser first-run setup folder picker; creates a local folder (bootstrap + localhost only)",
     "/api/workspace-move": "browser Settings move of the install workspace (loopback only); agents run `ciao workspace-move`",
     "/api/workspace-move/plan": "browser Settings dry run for the workspace move (loopback only); agents run `ciao workspace-move`",
-    "/api/care/cycle": (
-        "Settings > Workspace care cycle card; POST is host-only (session + host_browser_request), needs the "
-        "digest from the dry run and an explicit confirm_quiesced; agents never activate the cycle"
-    ),
     "/api/desktop-drop": "native app bridge; consumes a short-lived Finder-drop grant created outside HTTP",
     "/api/chats/{chat_id}/images": "browser image upload",
     "/api/chats/{chat_id}/attachments": "browser chat attachment upload",
@@ -71,6 +69,7 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/chats/{chat_id}/prompt": "agents trigger prompts via ciao create-chat, not curl",
     "/api/chats/{chat_id}/compact": "browser Compact button beside the context meter; agents do not compact their own session",
     "/api/schedules": "agents create/edit schedules via the schedule_* MCP tools, not curl",
+    "/api/schedule-drafts/{draft_id}/create": "only a signed-in browser operator may commit a proposal",
     "/api/schedules/{schedule_id}": "agents edit schedules via the schedule_* MCP tools, not curl",
     "/api/status": "internal status PATCH",
     "/api/settings/keyboard": "user-owned keyboard preferences are managed through Settings",
@@ -85,14 +84,9 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/workspace-open": "browser file-viewer Open-in-default-app button; hidden and refused unless the PWA runs on the engine's own machine",
     "/api/workspaces": "browser workspaces list config",
     "/api/workspaces/{name}": "browser workspaces management endpoint",
-    "/api/workspaces/{name}/shared-brains/{brain}/sharing": (
-        "browser-only explicit Settings consent for one shared brain; signed session, "
-        "names the exact link identity and lifetime, no agent surface or publishing"
-    ),
     "/api/settings/providers/{provider}/{action}": "browser-only handoff to provider CLI login, verification, or logout",
     "/api/admin/skills/add": "deprecated GitHub skill add; returns 410, replaced by /api/skills/import",
     "/api/skills/import": "browser skills import; uploads validated zip",
-    "/api/import/preview": "browser Memory import selection; reads the chosen conversations on the engine host to state what would be processed",
 }
 
 
@@ -128,6 +122,17 @@ def test_pwa_api_documents_all_explicit_app_routes() -> None:
     ]
 
     assert missing == []
+
+
+def test_managed_mcp_route_inventory_describes_denied_aliases() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
+    docs = (repo / "PWA_API.md").read_text(encoding="utf-8")
+    for path in ("/agent/mcp", "/agent/mcp/", "/agent/mcp/{path:path}"):
+        assert f'Route("{path}", ManagedMcpEndpoint())' in source
+        assert path in docs
+    assert "Other methods at the exact path are 405" in docs
+    assert "are 404, not aliases" in docs
 
 
 def test_state_changing_routes_have_agent_recipe_or_allowlist() -> None:

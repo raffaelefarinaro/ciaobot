@@ -1,8 +1,11 @@
 <template>
   <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
-  <div v-if="!workspacesLoaded" class="card"><SkeletonLoader label="Loading workspace" :count="3" /></div>
-  <div v-else-if="workspacesError" class="card"><p class="hint hint--warn">{{ workspacesError }}</p></div>
-  <template v-else-if="form">
+  <SettingsWorkspaceOverviewSkeleton v-if="!workspacesLoaded" />
+  <div v-if="workspacesLoaded && workspacesError" class="card">
+    <p class="hint hint--warn" role="alert">{{ workspacesError }}</p>
+    <button type="button" class="btn-small" data-testid="retry-overview-workspaces" @click="fetchWorkspacesList()">Retry workspaces</button>
+  </div>
+  <template v-if="workspacesLoaded && form">
     <div class="card">
       <div class="settings-card-header">
         <div class="overview-title">
@@ -37,22 +40,17 @@
       </div>
     </div>
 
-    <SettingsClaudeTrim />
-
     <SettingsWorkspaceModels />
 
     <div v-if="workspacesResult" class="action-result action-result--error" role="alert">{{ workspacesResult }}</div>
 
-    <SettingsMemoryHandover />
     <SettingsSharedBrains />
-    <SettingsCareCycle />
-    <SettingsUpdateTasks />
 
     <div v-if="workspaceArchivable(form.name)" class="card">
       <div class="settings-card-header">
         <p class="section-title">Archive this workspace</p>
         <p class="hint">
-          Archiving removes it from the sidebar; nothing is deleted and you can restore it from Archived workspaces further down this page.
+          Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspaces.
         </p>
       </div>
       <div class="action-row settings-actions">
@@ -66,19 +64,15 @@
       </div>
     </div>
   </template>
-  <div v-else class="card"><p class="hint">This workspace is not in the registry.</p></div>
+  <div v-else-if="workspacesLoaded && !workspacesError" class="card"><p class="hint">This workspace is not in the registry.</p></div>
 </template>
 
 <script setup lang="ts">
 import { inject } from 'vue'
-import SkeletonLoader from '../SkeletonLoader.vue'
+import SettingsWorkspaceOverviewSkeleton from './SettingsWorkspaceOverviewSkeleton.vue'
 import WorkspaceTile from '../WorkspaceTile.vue'
-import SettingsClaudeTrim from './SettingsClaudeTrim.vue'
 import SettingsWorkspaceModels from './SettingsWorkspaceModels.vue'
-import SettingsMemoryHandover from './SettingsMemoryHandover.vue'
 import SettingsSharedBrains from './SettingsSharedBrains.vue'
-import SettingsCareCycle from './SettingsCareCycle.vue'
-import SettingsUpdateTasks from './SettingsUpdateTasks.vue'
 import WorkspaceColorPicker from './WorkspaceColorPicker.vue'
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 
@@ -99,6 +93,7 @@ const {
   activeWorkspaceForm: form,
   workspaceArchivable,
   archiveWorkspace,
+  fetchWorkspacesList,
 } = admin
 </script>
 
@@ -114,5 +109,5 @@ const {
 .overview-title .section-title { margin: 0; }
 .overview-body .set-subrow,
 .overview-body .set-subrow-hint { padding-left: 0; }
-.action-result--error { color: var(--error); }
+.action-result--error { color: var(--error-text); }
 </style>

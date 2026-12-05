@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boot, COMPOSER, isolate, openChatDetails } from '../support/app'
+import { boot, COMPOSER, isolate, openChatDetails, TOUCH_FLOOR } from '../support/app'
 
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'Chat details drawer' : 'Chat details window', () => {
@@ -38,8 +38,8 @@ for (const mobile of [false, true]) {
       await expect(close.locator('svg path')).toHaveAttribute('d', 'm6 6 12 12M18 6 6 18')
       const size = await close.boundingBox()
       if (mobile) {
-        expect(size!.width).toBeGreaterThanOrEqual(44)
-        expect(size!.height).toBeGreaterThanOrEqual(44)
+        expect(size!.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(size!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       }
       await page.locator('html').evaluate(el => el.classList.remove('theme-light'))
       await page.screenshot({ path: testInfo.outputPath('dark.png'), animations: 'disabled' })
@@ -70,3 +70,19 @@ for (const mobile of [false, true]) {
     })
   })
 }
+
+test('the Context meter and Compact read an ACP turn\'s usage', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await isolate(page, `work-details-acp-usage-${testInfo.workerIndex}`)
+  await boot(page, '/chat/alpha-chat-2', COMPOSER)
+  // The fixture chat starts empty; its default transcript ends on a reply with ACP usage.
+  await page.request.post('/__fixture__/transcript', { data: {} })
+  await page.reload()
+  await expect(page.locator('.startup-overlay')).toHaveCount(0)
+  const surface = page.locator('#chat-work-rail')
+  const meter = surface.getByRole('meter', { name: 'Context window used' })
+  await expect(meter).toContainText('39% used')
+  await expect(meter).toHaveAttribute('title', '78.4k of 200k tokens')
+  await expect(surface.getByRole('button', { name: 'Compact' })).toBeEnabled()
+  await surface.locator('section.agent-context').screenshot({ path: testInfo.outputPath('context.png') })
+})

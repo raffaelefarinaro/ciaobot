@@ -1,4 +1,4 @@
-"""Tests for GET /api/system-prompt: the text Ciaobot appends to every provider prompt."""
+"""Tests for GET /api/system-prompt: the core used by managed chats."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, WorkspaceConfig
-from ciao.core_prompt import system_prompt_payload
+from ciao.core_prompt import managed_mcp_core
 from ciao.web.app import create_app
 from ciao.web.auth import SESSION_COOKIE
 
@@ -31,8 +31,7 @@ def test_system_prompt_returns_appended_text(tmp_path: Path) -> None:
     client.cookies.set(SESSION_COOKIE, app.state.serializer.dumps({"user": "owner"}))
     resp = client.get("/api/system-prompt")
     assert resp.status_code == 200
-    payload = system_prompt_payload("")
-    assert payload
+    text = managed_mcp_core()
     body = resp.json()
-    assert body["text"] == payload["append"]
-    assert body["chars"] == len(payload["append"])
+    assert body["text"] == text
+    assert body["chars"] == len(text)

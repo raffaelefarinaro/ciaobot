@@ -54,10 +54,11 @@ function chat(id: string): ChatInfo {
 
 const mounted: VueWrapper[] = []
 
-function mountTwoPanes() {
+function mountTwoPanes(onStore?: (store: ReturnType<typeof useProjectStore>) => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
+  onStore?.(store)
   store.projects = [project]
   store.chats = [chat('chat-1'), chat('chat-2')]
   store.activeChatId = 'chat-1'
@@ -69,6 +70,9 @@ function mountTwoPanes() {
     return Promise.resolve([]) as never
   })
   const stubs = {
+    ComposerSurface: false as const,
+    ComposerAttachmentChip: false as const,
+    ComposerImageChip: false as const,
     PaneHeader: PaneHeaderStub, RouterLink: ChildStub,
     ChatCommentPopover: ChatCommentPopoverStub, CommentComposePopover: ChildStub,
   }
@@ -95,6 +99,24 @@ describe('two ChatPanels on screen', () => {
   afterEach(() => {
     for (const w of mounted.splice(0)) w.unmount()
     vi.restoreAllMocks()
+  })
+
+  it('registers each mounted composer and unregisters it on unmount', () => {
+    const cleanups: Array<ReturnType<typeof vi.fn>> = []
+    const seen: string[] = []
+    const { a, b } = mountTwoPanes(store => {
+      vi.spyOn(store, 'registerMountedChat').mockImplementation(id => {
+        seen.push(id)
+        const cleanup = vi.fn()
+        cleanups.push(cleanup)
+        return cleanup
+      })
+    })
+    expect(seen).toEqual(['chat-1', 'chat-2'])
+    a.unmount()
+    b.unmount()
+    mounted.length = 0
+    expect(cleanups.every(cleanup => cleanup.mock.calls.length === 1)).toBe(true)
   })
 
   it('each pane shows its own staged attachments', async () => {
@@ -152,9 +174,9 @@ describe('two ChatPanels on screen', () => {
     await flushPromises()
 
     const png = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
-    const input = a.find('.image-btn input').element as HTMLInputElement
+    const input = a.find('.composer-attach-input').element as HTMLInputElement
     Object.defineProperty(input, 'files', { value: [png], configurable: true })
-    await a.find('.image-btn input').trigger('change')
+    await a.find('.composer-attach-input').trigger('change')
     await a.find('textarea.chat-input').setValue('hi')
 
     expect(upload).toHaveBeenCalled()

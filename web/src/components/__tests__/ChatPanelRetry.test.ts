@@ -10,6 +10,8 @@ import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
+import PermissionModeMenu from '../PermissionModeMenu.vue'
+import type { BridgeMode } from '../../lib/permissionModes'
 
 // The handover confirmation is a promise, not a dialog: the test answers it.
 const askConfirm = vi.hoisted(() => vi.fn())
@@ -72,7 +74,7 @@ const MODELS_RESPONSE = {
   models: ['haiku', 'sonnet', 'opus', 'fable'],
   default: 'sonnet',
   providers: [
-    { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude', capabilities: {} },
+    { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
     { id: 'opencode', label: 'OpenCode', short_label: 'OpenCode', capabilities: {} },
     { id: 'codex', label: 'OpenAI (via Codex)', short_label: 'Codex', capabilities: {} },
   ],
@@ -139,6 +141,10 @@ interface MountOptions {
   chat?: Partial<ChatInfo>
   chatId?: string
   pinia?: ReturnType<typeof createPinia>
+  /** A model catalog other than MODELS_RESPONSE. */
+  models?: unknown
+  /** Mount into the document, for focus assertions. */
+  attach?: boolean
 }
 
 async function mountPanel(options: MountOptions = {}): Promise<{
@@ -163,7 +169,7 @@ async function mountPanel(options: MountOptions = {}): Promise<{
   vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
 
   vi.spyOn(api, 'get').mockImplementation((path: string) => {
-    if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE) as never
+    if (path === '/api/models') return Promise.resolve(options.models ?? MODELS_RESPONSE) as never
     if (path.startsWith('/api/commands')) return Promise.resolve({ commands: [], skills: [] }) as never
     return Promise.resolve([]) as never
   })
@@ -171,9 +177,11 @@ async function mountPanel(options: MountOptions = {}): Promise<{
   const sendMessage = vi.spyOn(store, 'sendMessage')
   const wrapper = shallowMount(ChatPanel, {
       props: { chatId },
+    ...(options.attach ? { attachTo: document.body } : {}),
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ModelSelectorStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -756,23 +764,243 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
-  it('keeps Fix this error beside the retry state while a retry is pending', async () => {
-    const { wrapper, store } = await mountPanel()
-    store.messages['chat-1'] = [
+  describe('one card for a failed turn with a pending retry', () => {
+    const failed = (content: string) => [
       { role: 'user', content: 'Tidy my memory', timestamp: '2026-10-11T18:01:00Z' },
-      { role: 'assistant', content: 'Error: strange failure 42', timestamp: '2026-10-11T18:01:01Z', is_error: true },
+      { role: 'assistant', content, timestamp: '2026-10-11T18:01:01Z', is_error: true },
     ]
-    store.chats[0].retry = {
-      status: 'pending',
-      next_at: '2026-10-11T23:00:00Z',
-      last_error: 'strange failure 42',
-      attempts: 1,
-      interval_seconds: 30,
+    const pending = (last_error: string) => ({
+      status: 'pending' as const, next_at: '2026-10-11T23:00:00Z', last_error, attempts: 1, interval_seconds: 3600,
+    })
+
+    it('draws only the retry card when it carries the same message, with the failure time', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed('Error: Provider quota limit reached.') as never
+      store.chats[0].retry = { ...pending('Provider quota limit reached.'), kind: 'quota' }
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      const card = wrapper.get('.injected-card--error')
+      expect(card.text()).toContain('Provider quota limit reached.')
+      expect(card.find('.retry-state-title').exists()).toBe(true)
+      expect(card.get('time').attributes('datetime')).toBe('2026-10-11T18:01:01Z')
+      expect(card.findAll('.retry-state-actions .btn-small').map(b => b.text())).toEqual(['Run scheduled prompt', 'Stop trying'])
+      expect(wrapper.find('.error-actions').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('keeps Fix this error as a quiet action on the retry card for an unknown error', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      expect(wrapper.findAll('.fix-btn')).toHaveLength(0)
+      const fix = wrapper.get('.retry-state-fix')
+      expect(fix.text()).toBe('Fix this error')
+      const labels = wrapper.findAll('.retry-state-actions button').map(b => b.text())
+      expect(labels).toEqual(['Run scheduled prompt', 'Stop trying', 'Fix this error'])
+      const fixError = vi.spyOn(store, 'fixError').mockResolvedValue(undefined as never)
+      await fix.trigger('click')
+      expect(fixError).toHaveBeenCalledWith({ errorText: 'Error: strange failure 42', context: 'Tidy my memory' })
+      wrapper.unmount()
+    })
+
+    it('offers no Fix action when the error has its own fix', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed('Error: you have reached your weekly usage limit') as never
+      store.chats[0].retry = pending('you have reached your weekly usage limit')
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      expect(wrapper.find('.retry-state-fix').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('brings the error card back when the retry is stopped or exhausted', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      store.chats[0].retry = undefined
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      expect(wrapper.find('.retry-state-title').exists()).toBe(false)
+      expect(wrapper.get('.injected-card--error').text()).toContain('Fix this error')
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.find('.retry-state-title').exists()).toBe(true)
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      store.chats[0].retry = { ...pending('strange failure 42'), status: 'exhausted' as never }
+      await flushPromises()
+      expect(wrapper.find('.retry-state-title').exists()).toBe(false)
+      expect(wrapper.get('.injected-card--error').text()).toContain('Fix this error')
+      wrapper.unmount()
+    })
+
+    const longError = `Error: ${'The provider could not finish the request because of a very long reason. '.repeat(6)}The end.`
+    it.each([
+      ['a multi-line usage limit', 'Error: you have reached your weekly usage limit\nupgrade for higher limits\n\nresets Friday', 'you have reached your weekly usage limit upgrade for higher limits resets Friday'],
+      ['an annotated sign-in error', 'Not logged in · Please run /login', 'Not logged in · Please run /login (provider: claude, action: sign in again)'],
+      ['an error over 280 characters', longError, `${longError.replace(/\s+/g, ' ').slice(7, 280 - 3)}...`],
+      ['a Markdown error', 'Error: **Rate limit** hit: see [the docs](https://example.com/limits) and `retry` later', 'Rate limit hit: see the docs and retry later'],
+    ])('treats %s as the retry\'s failure when the stored reason is the engine excerpt', async (_name, content, reason) => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed(content) as never
+      store.chats[0].retry = { ...pending(reason), mode: 'continue_recovery' }
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      expect(wrapper.find('.retry-state-title').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['literal', 'Error: strange failure 42', 'something else entirely'],
+      ['continue_recovery', 'Error: strange failure 42', 'something else entirely'],
+      ['literal', longError, 'The provider could not finish the request because of a different long reason...'],
+    ])('keeps an unrelated error on its own card (%s)', async (mode, content, reason) => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed(content) as never
+      store.chats[0].retry = { ...pending(reason), mode: mode as never }
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(2)
+      wrapper.unmount()
+    })
+
+    it('keeps the retry-failed marker on the retry card', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = [
+        { role: 'user', content: 'Tidy my memory', timestamp: '2026-10-11T18:01:00Z' },
+        { role: 'user', content: 'Tidy my memory', timestamp: '2026-10-11T19:01:00Z', origin: 'retry' },
+        { role: 'assistant', content: 'Error: strange failure 42', timestamp: '2026-10-11T19:01:01Z', is_error: true },
+      ] as never
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card--error')).toHaveLength(1)
+      expect(wrapper.get('.injected-card--error .injected-card-facts').text()).toContain('Retry failed')
+      wrapper.unmount()
+    })
+
+    it('shows the plain error card while the retry runs and the retry card again when it stops running', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.find('.retry-state-title').exists()).toBe(true)
+      store.streaming['chat-1'] = true
+      await flushPromises()
+      // While the retry runs the panel draws what it drew before this change:
+      // no retry card, and the failed row as the live turn leaves it.
+      expect(wrapper.find('.retry-state-title').exists()).toBe(false)
+      const whileRunning = wrapper.findAll('.injected-card').length
+      store.chats[0].retry = undefined
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(whileRunning)
+      store.chats[0].retry = pending('strange failure 42')
+      store.streaming['chat-1'] = false
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card')).toHaveLength(1)
+      expect(wrapper.find('.retry-state-title').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    const stopRetryBy = (store: ReturnType<typeof useProjectStore>) => {
+      askConfirm.mockResolvedValue(true)
+      return vi.spyOn(store, 'stopChatRetry').mockImplementation(async (id: string) => {
+        const chat = store.chats.find(c => c.chat_id === id)!
+        chat.retry = undefined
+        return chat
+      })
     }
-    await flushPromises()
-    expect(wrapper.find('.retry-state-title').exists()).toBe(true)
-    expect(wrapper.findAll('.fix-btn').map(b => b.text())).toEqual(['Fix this error'])
-    wrapper.unmount()
+    const stopButton = (wrapper: VueWrapper) => wrapper.findAll('.retry-state-actions button')[1]
+
+    it('moves focus to the returning error card when the retry is stopped', async () => {
+      const { wrapper, store } = await mountPanel({ attach: true })
+      stopRetryBy(store)
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = { ...pending('strange failure 42'), schedule_id: 's1' }
+      await flushPromises()
+      await stopButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(document.activeElement?.textContent).toBe('Fix this error')
+      expect(document.activeElement?.closest('.injected-card--error')).not.toBeNull()
+      wrapper.unmount()
+    })
+
+    it('focuses the returning card\'s toggle when it has no enabled action', async () => {
+      const { wrapper, store } = await mountPanel({ attach: true })
+      stopRetryBy(store)
+      store.messages['chat-1'] = failed('Error: you have reached your weekly usage limit') as never
+      store.chats[0].retry = { ...pending('you have reached your weekly usage limit'), schedule_id: 's1' }
+      await flushPromises()
+      await stopButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(document.activeElement?.classList.contains('injected-card-toggle')).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('keeps focus in the pane where Stop trying was pressed when two panes are open', async () => {
+      const first = await mountPanel({ attach: true })
+      const { store, pinia } = first
+      stopRetryBy(store)
+      store.chats.push(makeChat('chat-2', { retry: { ...pending('strange failure 42'), schedule_id: 's2' } }))
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.messages['chat-2'] = failed('Error: strange failure 42') as never
+      // The first pane shows the same row index as a plain error with its own Fix button.
+      const second = await mountPanel({ attach: true, pinia, chatId: 'chat-2' })
+      await flushPromises()
+      expect(document.querySelectorAll('.retry-state')).toHaveLength(1)
+      expect(first.wrapper.find('.fix-btn').exists()).toBe(true)
+      await stopButton(second.wrapper).trigger('click')
+      await flushPromises()
+      const active = document.activeElement as HTMLElement
+      expect(second.wrapper.element.contains(active)).toBe(true)
+      expect(first.wrapper.element.contains(active)).toBe(false)
+      expect(active.textContent).toBe('Fix this error')
+      first.wrapper.unmount()
+      second.wrapper.unmount()
+    })
+
+    it('does not move focus when the retry clears without a confirmed stop', async () => {
+      const { wrapper, store } = await mountPanel({ attach: true })
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = { ...pending('strange failure 42'), schedule_id: 's1' }
+      await flushPromises()
+      const runNow = wrapper.findAll('.retry-state-actions button')[0].element as HTMLElement
+      runNow.focus()
+      store.chats[0].retry = undefined
+      await flushPromises()
+      expect(document.activeElement).not.toBe(wrapper.get('.fix-btn').element)
+      expect(wrapper.element.contains(document.activeElement)).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('does not move focus when the retry fires', async () => {
+      const { wrapper, store } = await mountPanel({ attach: true })
+      store.messages['chat-1'] = failed('Error: strange failure 42') as never
+      store.chats[0].retry = { ...pending('strange failure 42'), schedule_id: 's1' }
+      await flushPromises()
+      const stop = stopButton(wrapper).element as HTMLElement
+      stop.focus()
+      expect(document.activeElement).toBe(stop)
+      store.streaming['chat-1'] = true
+      await flushPromises()
+      expect(document.activeElement?.closest('.injected-card--error')).toBeNull()
+      wrapper.unmount()
+    })
+
+    it('leaves an older failed row alone once the chat moved on', async () => {
+      const { wrapper, store } = await mountPanel()
+      store.messages['chat-1'] = [
+        ...failed('Error: strange failure 42'),
+        { role: 'user', content: 'Try again', timestamp: '2026-10-11T18:05:00Z' },
+        { role: 'assistant', content: 'Done.', timestamp: '2026-10-11T18:05:30Z' },
+      ] as never
+      store.chats[0].retry = pending('strange failure 42')
+      await flushPromises()
+      expect(wrapper.findAll('.injected-card--error')).toHaveLength(2)
+      expect(wrapper.get('.injected-card--error').text()).toContain('strange failure 42')
+      wrapper.unmount()
+    })
   })
 
   it.each([
@@ -1072,6 +1300,19 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it('shows a held Queue draft as waiting for an explicit retry', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.chats[0].retry = {
+      status: 'pending', next_at: '', last_error: 'Temporary failure',
+      attempts: 0, interval_seconds: 30, schedule_id: 'held-retry', manual_only: true,
+    }
+    await flushPromises()
+    expect(wrapper.get('.retry-state-title').text()).toBe('Waiting for you to retry this draft')
+    expect(wrapper.findAll('.retry-state-actions button').map(button => button.text())).toContain('Retry now')
+    expect(wrapper.get('.retry-state').text()).not.toContain('Next try')
+    wrapper.unmount()
+  })
+
   it('keeps the quota date after the chat hint and preserves manual hourly wording', async () => {
     const sockets: Array<{ url: string; emit(event: Record<string, unknown>): void }> = []
     class FakeRetryWebSocket {
@@ -1191,6 +1432,23 @@ describe('ChatPanel recovery model picker', () => {
 
   async function pickModel(wrapper: VueWrapper, model: string, section = 'anthropic') {
     picker(wrapper).vm.$emit('select', model, section)
+    await flushPromises()
+  }
+
+  // The menu button itself (Reka's menu, keys, labels) is covered by
+  // PermissionModeMenu.test.ts; here it is the shallow stub, and a pick is the
+  // event the real one emits. A disabled button does not open, so it emits nothing.
+  const MODE_BY_NAME: Record<string, BridgeMode> = { Manual: 'normal', Auto: 'auto', Bypass: 'bypass', Plan: 'plan' }
+
+  function permissionMenu(wrapper: VueWrapper) {
+    return wrapper.findComponent(PermissionModeMenu)
+  }
+
+  async function choosePermissionMode(wrapper: VueWrapper, name: string) {
+    const menu = permissionMenu(wrapper)
+    expect(menu.exists()).toBe(true)
+    if (menu.props('disabled')) return
+    menu.vm.$emit('select', MODE_BY_NAME[name])
     await flushPromises()
   }
 
@@ -1664,6 +1922,44 @@ describe('ChatPanel recovery model picker', () => {
     wrapper.unmount()
   })
 
+  describe("Claude Code's own pick", () => {
+    // Claude Code lists `default` and describes it as Opus 4.5, which is also
+    // the `opus` row: the list shows that row once.
+    const PICK_MODELS = {
+      ...MODELS_RESPONSE,
+      provider_models: { ...MODELS_RESPONSE.provider_models, claude: ['default', 'opus', 'sonnet'] },
+      provider_catalog_evidence: { claude: { status: 'observed', source: null, reason: null, models: [
+        { id: 'default', label: 'Default (recommended)', description: 'Opus 4.5' },
+        { id: 'opus', label: 'Opus 4.5' },
+        { id: 'sonnet', label: 'Sonnet 4.5' },
+      ] } },
+    }
+    type Section = { key: string; models: string[]; modelLabels?: Record<string, string> }
+
+    it('a chat on the pick shows and highlights its concrete row, and picking that row changes nothing', async () => {
+      const { wrapper, store } = await mountPanel({ chat: { provider: 'claude', model: 'default' }, models: PICK_MODELS })
+      const updateChat = vi.spyOn(store, 'updateChat')
+      expect(wrapper.get('.model-picker-wrap.composer-model .composer-chip').text()).toBe('Claude Code · Opus 4.5')
+      await openComposerPicker(wrapper)
+      const claude = (picker(wrapper).vm.$attrs.sections as Section[]).find(section => section.key === 'anthropic')!
+      expect(claude.models).toEqual(['opus', 'sonnet'])
+      expect(picker(wrapper).vm.$attrs['active-models']).toEqual(['opus'])
+      picker(wrapper).vm.$emit('select', 'opus', 'anthropic')
+      await flushPromises()
+      expect(updateChat).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('a chat pinned to another model can go back to the pick from its last row', async () => {
+      const { wrapper } = await mountPanel({ chat: { provider: 'claude', model: 'sonnet' }, models: PICK_MODELS })
+      await openComposerPicker(wrapper)
+      const claude = (picker(wrapper).vm.$attrs.sections as Section[]).find(section => section.key === 'anthropic')!
+      expect(claude.models).toEqual(['opus', 'sonnet', 'default'])
+      expect(claude.modelLabels?.default).toBe("Use Claude Code's pick (Opus 4.5)")
+      wrapper.unmount()
+    })
+  })
+
   it('shows confirmed permission modes and exact engine mappings', async () => {
     const { wrapper, store, sendMessage } = await mountPanel()
     const updateChat = vi.spyOn(store, 'updateChat').mockImplementation(async (_chatId, updates) => {
@@ -1671,18 +1967,12 @@ describe('ChatPanel recovery model picker', () => {
     })
     const handover = vi.spyOn(store, 'handoverChat')
     await openComposerPicker(wrapper)
-    for (const [name, description] of [
-      ['Manual', 'ask for every action'],
-      ['Auto', 'allow safe work, ask on risky'],
-      ['Bypass', 'allow everything'],
-      ['Plan', 'read and propose only, change nothing'],
-    ]) {
-      expect(wrapper.text()).toContain(name)
-      expect(wrapper.text()).toContain(description)
-    }
-    expect(wrapper.findAll('.permission-mode[aria-pressed="true"]').map(button => button.text())).toHaveLength(1)
+    const menu = permissionMenu(wrapper)
+    expect(menu.props('modes')).toEqual(['normal', 'auto', 'bypass', 'plan'])
+    expect(menu.props('modelValue')).toBe('normal')
+    expect(menu.props('disabled')).toBe(false)
     for (const [name, value] of [['Auto', 'auto'], ['Bypass', 'bypass'], ['Plan', 'plan'], ['Manual', 'normal']]) {
-      await wrapper.findAll('.permission-mode').find(button => button.text().includes(name))!.trigger('click')
+      await choosePermissionMode(wrapper, name)
       await flushPromises()
       expect(updateChat).toHaveBeenLastCalledWith('chat-1', { mode: value })
     }
@@ -1700,12 +1990,12 @@ describe('ChatPanel recovery model picker', () => {
     store.pendingImages = ['staged.png']
     await wrapper.get('.chat-input').setValue('keep this draft')
     await openComposerPicker(wrapper)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
     expect(wrapper.text()).toContain('Saving permission mode… Sending from this composer is paused.')
-    expect(wrapper.findAll('.permission-mode[aria-pressed="true"]').map(button => button.text()).join()).toContain('Manual')
-    expect(wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(permissionMenu(wrapper).props('modelValue')).toBe('normal')
+    expect(permissionMenu(wrapper).props('disabled')).toBe(true)
     expect(wrapper.findAll('.thinking-chip').filter(button => ['Auto', 'Low', 'Medium', 'High'].includes(button.text())).every(button => button.attributes('disabled') !== undefined)).toBe(true)
     rejectWrite(new Error('connection lost'))
     await flushPromises()
@@ -1726,7 +2016,7 @@ describe('ChatPanel recovery model picker', () => {
     const { wrapper } = await mountPanel({ chat: { mode: 'future-mode' } })
     await openComposerPicker(wrapper)
     expect(wrapper.text()).toContain('Current mode is unknown.')
-    expect(wrapper.findAll('.permission-mode[aria-pressed="true"]')).toHaveLength(0)
+    expect(permissionMenu(wrapper).props('modelValue')).toBe('future-mode')
     wrapper.unmount()
   })
 
@@ -1735,7 +2025,7 @@ describe('ChatPanel recovery model picker', () => {
     let resolveWrite!: (chat: ChatInfo) => void
     vi.spyOn(api, 'patch').mockReturnValue(new Promise(resolve => { resolveWrite = resolve }) as never)
     await openComposerPicker(wrapper)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     const textarea = wrapper.get<HTMLTextAreaElement>('.chat-input')
     await textarea.setValue('preserved draft')
@@ -1768,23 +2058,6 @@ describe('ChatPanel recovery model picker', () => {
     wrapper.unmount()
   })
 
-  it('mcp shortcut remains available while a mode write is pending', async () => {
-    const { wrapper, store, sendMessage } = await mountPanel()
-    let resolveWrite!: (chat: ChatInfo) => void
-    vi.spyOn(api, 'patch').mockReturnValue(new Promise(resolve => { resolveWrite = resolve }) as never)
-    await openComposerPicker(wrapper)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
-    await flushPromises()
-    const textarea = wrapper.get<HTMLTextAreaElement>('.chat-input')
-    await textarea.setValue('/mcp')
-    await wrapper.get('.send-btn').trigger('click')
-    expect((wrapper.vm as unknown as { detailsTarget: string }).detailsTarget).toBe('mcp')
-    expect(sendMessage).not.toHaveBeenCalled()
-    resolveWrite({ ...store.chats[0], mode: 'auto' })
-    await flushPromises()
-    wrapper.unmount()
-  })
-
   it('recovery remains usable while a mode write is pending', async () => {
     const { wrapper, store } = await mountPanel()
     failWithUnsupportedModel(store)
@@ -1792,7 +2065,7 @@ describe('ChatPanel recovery model picker', () => {
     let resolveModeWrite!: (chat: ChatInfo) => void
     const patch = vi.spyOn(api, 'patch').mockReturnValue(new Promise(resolve => { resolveModeWrite = resolve }) as never)
     await openComposerPicker(wrapper)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
     const continueRecovery = vi.spyOn(store, 'continueRecovery').mockResolvedValue(undefined as never)
@@ -1825,31 +2098,31 @@ describe('ChatPanel recovery model picker', () => {
     })
     await openComposerPicker(wrapper)
     await openComposerPicker(secondPanel.wrapper)
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(patch).toHaveBeenCalledTimes(1)
     expect(patch).toHaveBeenCalledWith('/api/chats/chat-1', { mode: 'auto' })
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
-    expect(wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') !== undefined)).toBe(true)
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    expect(secondPanel.wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') !== undefined)).toBe(true)
-    await secondPanel.wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    expect(permissionMenu(wrapper).props('disabled')).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).props('disabled')).toBe(true)
+    await choosePermissionMode(secondPanel.wrapper, 'Auto')
     await flushPromises()
     expect(patch).toHaveBeenCalledTimes(1)
     await wrapper.setProps({ chatId: 'chat-2' })
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(patch).toHaveBeenCalledWith('/api/chats/chat-2', { mode: 'auto' })
     expect(store.chats.find(chat => chat.chat_id === 'chat-2')?.mode).toBe('auto')
     await wrapper.setProps({ chatId: 'chat-1' })
-    expect(wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(permissionMenu(wrapper).props('disabled')).toBe(true)
     resolveChatA({ ...makeChat('chat-1'), mode: 'auto' })
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBeUndefined()
     expect(store.chats.find(chat => chat.chat_id === 'chat-1')?.mode).toBe('auto')
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    expect(secondPanel.wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') === undefined)).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).props('disabled')).toBe(false)
     expect(picker(wrapper).exists()).toBe(true)
     expect(wrapper.get('.model-picker-wrap.composer-model .composer-chip').attributes('aria-expanded')).toBe('true')
     secondPanel.wrapper.unmount()
@@ -1863,20 +2136,20 @@ describe('ChatPanel recovery model picker', () => {
     const patch = vi.spyOn(api, 'patch').mockReturnValue(new Promise(resolve => { resolveModeWrite = resolve }) as never)
     await openComposerPicker(wrapper)
     await openComposerPicker(secondPanel.wrapper)
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
     wrapper.unmount()
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    expect(secondPanel.wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).props('disabled')).toBe(true)
     resolveModeWrite({ ...store.chats[0], mode: 'auto' })
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBeUndefined()
     expect(store.chats[0].mode).toBe('auto')
     expect(patch).toHaveBeenCalledTimes(1)
-    expect(secondPanel.wrapper.findAll('.permission-mode')).toHaveLength(4)
-    expect(secondPanel.wrapper.findAll('.permission-mode').every(button => button.attributes('disabled') === undefined)).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).exists()).toBe(true)
+    expect(permissionMenu(secondPanel.wrapper).props('disabled')).toBe(false)
     secondPanel.wrapper.unmount()
   })
 
@@ -1898,7 +2171,7 @@ describe('ChatPanel recovery model picker', () => {
     await wrapper.findAll('.thinking-chip').find(button => button.text() === 'High')!.trigger('click')
     await flushPromises()
     expect(patch).toHaveBeenCalledWith('/api/chats/chat-1', { thinking_level: 'high' })
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
     expect(patch).toHaveBeenCalledTimes(1)
@@ -1955,7 +2228,7 @@ describe('ChatPanel recovery model picker', () => {
     await wrapper.get('.model-picker-wrap.composer-model .composer-chip').trigger('click')
     await wrapper.setProps({ chatId: 'chat-2' })
     await wrapper.setProps({ chatId: 'chat-1' })
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(store.pendingChatModeWrites['chat-1']).toBe(1)
     expect(patch).not.toHaveBeenCalled()
@@ -2001,7 +2274,12 @@ describe('ChatPanel recovery model picker', () => {
     const updateChat = vi.spyOn(store, 'updateChat').mockResolvedValue(undefined as never)
     await openComposerPicker(wrapper)
     expect(wrapper.text()).toContain('Changes apply to subsequent turns, not the reply already running. Already queued or external turns may start before a change is saved.')
-    await wrapper.findAll('.permission-mode').find(button => button.text().includes('Auto'))!.trigger('click')
+    // The visible note is one line; the full rule is the control's description.
+    const note = wrapper.get('.permission-modes__note')
+    expect(note.get('[aria-hidden="true"]').text()).toBe('Applies to your next message, not a reply already running.')
+    const describedBy = permissionMenu(wrapper).props('describedBy') as string
+    expect(wrapper.get(`#${describedBy}`).text()).toBe('Changes apply to subsequent turns, not the reply already running. Already queued or external turns may start before a change is saved.')
+    await choosePermissionMode(wrapper, 'Auto')
     await flushPromises()
     expect(updateChat).toHaveBeenCalledTimes(1)
     expect(sendMessage).not.toHaveBeenCalled()

@@ -129,6 +129,19 @@ const ACTION = {
 } as const
 
 describe('ChatPanel needs-you card', () => {
+  it('renders input requests arriving through the action store and preserves the draft on dismiss', async () => {
+    const { wrapper: panel, store } = await mountPanel()
+    await panel.get('.chat-input').setValue('Keep this draft')
+    store.chatActions = { [CHAT_ID]: [{ ...ACTION, kind: 'request_input', params: {}, revision: 'rev', input: {
+      question: 'Which route?', fields: [{ id: 'note', label: 'Note', kind: 'text', required: false }],
+    } } as never] }
+    await flushPromises()
+    expect(panel.text()).toContain('Which route?')
+    apiPost.mockResolvedValueOnce({ actions: [] })
+    await panel.get('.needs-you-card').findAll('button').find(b => b.text() === 'Dismiss')!.trigger('click')
+    await flushPromises()
+    expect((panel.get('.chat-input').element as HTMLTextAreaElement).value).toBe('Keep this draft')
+  })
   it('shows the chat\'s needs-you card above the queue and the composer', async () => {
     const { wrapper: panel, store } = await mountPanel()
     store.chatActions = { [CHAT_ID]: [ACTION as never] }

@@ -49,6 +49,37 @@ carried by the session.
   `/share-target` do not pass through it. Malformed or excessively nested JSON
   is refused as 400 before handler dispatch; application errors are not
   translated as parse failures.
+- `POST /agent/mcp` is a managed-agent Streamable HTTP endpoint on the engine's
+  existing listener, not a browser API or external MCP endpoint. Before reading
+  a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
+  headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
+  or exactly `http://127.0.0.1:<pwa_port>`, and one live MCP-audience bearer
+  with the `ciaobot` scope. Duplicate authority, authorization or length headers
+  are refused. Loopback alone is not authority: a proxy can connect from loopback,
+  and a browser or DNS-rebound page can also be local. A browser session cookie
+  and a CLI-audience grant confer no MCP access. Declared and streamed bodies
+  are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
+  before SDK dispatch. Discovery and calls recheck the live grant.
+  Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
+  unstopped stream and the same persisted workspace lifetime captured when
+  that attachment was issued. Workspace registry ownership is held through
+  the synchronous admission. Managed `chat_archive` only queues the caller's
+  own chat on a person-typed turn outside plan mode. The deferred request
+  must still match the workspace lifetime and the same successfully completed
+  turn with no Stop, newer send, queued messages, or outstanding background
+  work. The engine checks again under registry ownership at the metadata
+  commit, before disconnecting the provider or consuming the live transcript.
+  Schedule, loop, and webhook writes require a current active execution grant
+  and the same workspace and permission mode checks regardless of how the turn
+  started. A loop wake can omit the loop ID to stop its current dispatch.
+  Unattended `memory_update` is available during the initial
+  canonical workspace-scoped system Care dispatch: the live bearer, execution,
+  admitted turn, persisted workspace lifetime and stop generation must still
+  match that dispatch. Registry ownership is held through the synchronous edit.
+  Follow-ups and other unattended runs do not inherit it.
+  The SDK uses stateless JSON responses in the app lifespan; unsupported methods at the exact
+  endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
+  There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
 - `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,
   accepts no repository or command input, and reads only the registered chat
   checkout. Git runs with isolated metadata and configuration; the endpoint
@@ -87,22 +118,6 @@ carried by the session.
   same-origin `Origin`: browsing folders and moving the install are for the
   computer running Ciaobot. The peer check narrows a session route here; it
   grants nothing. A remote browser gets the CLI command instead.
-- Switching a workspace's care state to the weekly cycle (`POST /api/care/cycle`)
-  needs the session *and* `host_browser_request` (loopback peer, local `Host`,
-  exact same-origin `Origin`/`Referer`), like the workspace move: activation is
-  for the computer running Ciaobot during a deployment window. It is deliberately
-  not in `_LOOPBACK_ONLY_API`. `GET /api/care/cycle` is session-only and reports
-  `on_host: false` with no report to a remote browser; a remote `POST` answers
-  403 and the CLI command (`ciao curation-cycle-migrate`) is the alternative. The
-  session and host check are not the only guard: the body must carry the digest
-  of a fresh dry run and a literal `confirm_quiesced: true`, and a live lease or a
-  stale digest refuses. The POST is browser-only as well: it needs the session,
-  `host_browser_request`, and an `Origin` or `Referer` header (a browser sends one
-  on a same-origin POST). A plain request with the session cookie and no such
-  header, as a shell `curl` sends, gets 403 `browser_request_required` and writes
-  nothing (`care_cycle_browser_request`; `host_browser_request` itself is
-  unchanged). This stops a command-line caller without the browser's headers; it
-  does not stop a process that holds the session cookie and sends browser headers.
 - Opening a terminal on the engine's machine (`GET`/`POST /api/host/terminal`)
   needs the session *and* the same host-browser rule (`host_browser_request`:
   loopback peer, local `Host`, same-origin `Origin`/`Referer`). It is
@@ -122,6 +137,11 @@ carried by the session.
   An SSH local forward counts as the host; that caller can already read `.env`.
   Any password change re-keys the session signer, so every other device is
   signed out and must sign in with the new password.
+- The `create_note` action on `POST /api/memory/managed-queue` requires
+  both the signed session and `host_browser_request`. Queue reads and review
+  decisions still use the normal session boundary. Its GET response reports
+  `note_creation_on_host` so the PWA can hide creation and recovery controls
+  for remote callers.
 - The browser terminal's grant (`ciao_terminal`) is revoked by the auth
   actions, and it is revoked by the *bearer*, never by the session. A
   `POST /api/auth/logout` revokes the grant that request presents and
@@ -190,8 +210,7 @@ carried by the session.
   retarget during the report build withholds it rather than hand workspace A's
   failures to workspace B. A user schedule's `{{ERROR_LOG}}` becomes an
   omission notice, and a clean user run never clears the engine error log.
-  The trusted exceptions are the operator debug report (`GET /api/debug/issues`), startup
-  triage, and packaged `scope=system` routines: they may read engine-wide
+  The trusted exceptions are startup triage and packaged `scope=system` routines: they may read engine-wide
   evidence and clear the consumed error log after a clean run. An
   agent-created schedule is always `scope=user`; the control plane exposes no
   field that creates a system one.
@@ -222,28 +241,11 @@ carried by the session.
   (scheme, host and effective port);
   `GET /api/workspace-move` is session-only and reports `local: false` for a
   non-host browser;
-  `/api/workspace-open`, and starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), check the loopback peer only. Each refuses a non-host
+  `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
   peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
   `command` to run on the host.
 - **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `usage_stats` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
-- **Memory handover widens what unattended text can reach.** At `memory_handover: all`
-  (operator-only, `PATCH /api/workspaces/{name}`), the nightly run may accept a
-  queued `[memory]`/`[profile]` fact into the always-loaded `AGENTS.md` regions, and
-  that queued text can originate in untrusted sources (imported chats, fetched
-  pages). The exposure is bounded, not removed: the write goes through the
-  event-shape and duplicate guards, at most five facts per curation run (counted
-  from the sidecar's `via: agent` accepts since the live lease began, and only
-  while a lease is live), only for a row the run predicted accept and that is not
-  `decide: you`, and every accept leaves an undo receipt in History. The acting
-  commands read the setting only from the installed engine's registry (found
-  through the service definition, ignoring `--workspace`, `CIAO_WORKSPACE` and
-  `CIAO_RUNTIME_ROOT`) and refuse unless that registry maps the workspace to the
-  vault being written. A run that can already execute shell could end and retake
-  its lease to reset the cap, as it could edit the registry; the file-tool deny
-  patterns and the operator's Undo are the remaining controls.
-- **Per-kind acceptance (`memory_approval`, #3242) moves acceptance only.** A kind set to `auto` lets the run accept that kind even when the legacy `memory_handover` is `off` or `dismiss`; a kind set to `approve` refuses that kind's accepts even at `all`. The engine reads it at the same seams as the handover (before the guide write, under the guide lock and before the queue settlement), and it is operator-only in the same way (`PATCH /api/workspaces/{name}`; no agent verb, CLI or environment variable). Dismissal does not move.
-- **Shared-brain automatic sharing is a session-gated per-link consent, not a repository grant.** Every linked brain starts at `review`; only an authenticated, same-origin `POST /api/workspaces/{name}/shared-brains/{brain}/sharing` from Settings can record `automatic` for that one Git link, and the body must name the opaque lifetime, the current generation and the repository identity the page showed. The route holds the cross-process checkout claim plus the authoritative interprocess registry claim; the registry owner is a compare-and-swap against the exact persisted bytes, so a stale tab, a relink, a newer grant/revocation or a stale whole-registry snapshot is `brain_changed`/`policy_locked` instead of an overwrite. Ordinary folder links have no sharing policy and return `unsupported_brain_kind`. Writer coverage for this field is the Settings policy route, drift invalidation from the update loop and Settings read (both under the checkout and registry claims), archive restore (rotating Git lifetimes under the archive's claims), and relink/remove through the whole-list Settings save; config load applies the durable revocation journal. The stored consent is stamped with a monotonic generation and bound to the link's `lifetime_id` and identity: removing and relinking the folder, editing the registry identity, restoring an archived workspace, observing a changed origin or revoking the choice each invalidates it. A healthy journal preserves grants across restart. Every authorization-relevant origin read (Settings status, the update loop, the policy health probe, and the manual share draft/publish destination checks) goes through the shared fenced observation path under checkout and registry ownership; direct `_brain_state_owned` reads outside that path were removed. The fence names the checkout path and exact grant tuples and settles only after the configured origin and the effective fetch and push identities each prove the linked identity and a healthy probe, or after a committed demotion; any unparseable or divergent effective alias durably retires the affected consent before the operation may proceed. The same observation supplies the destination fingerprint for both proposal and publish. `remote.origin.pushurl` remains visible to this observation so divergence is checked; all other hostile redirect/config keys stay refused before any origin read. If the journal or registry write fails, the state surfaces `sharing_invalidation_failed` and keeps `sharing_grant_pending` whenever the persisted row still carries the grant, so the user can still revoke it; the fence and journal remain for startup recovery. While recovery is pending, repeated reads re-derive that pending bit from the authoritative registry under its claim and fail closed to `true` if the registry cannot be read, rather than reading the already-demoted in-memory row; the pending state and revoke path are keyed by the exact workspace and link lifetime, never name/path alone. If the process dies, startup recovery demotes those exact surviving grants and clears the fence before the server admits work. Missing, malformed or fail-closed journals are initialized only after every surviving automatic grant is durably demoted. A fence plus journal plus registry write failure is surfaced as unavailable/unconfirmed; no code path claims durable success when nothing was written. Drift invalidation re-checks the live origin, retires every Git link at the same drifted path across workspaces, and refuses to revoke a newer generation of the same link from a delayed observation. It writes the exact revoked lifetime/generation to `sharing-revocations.json` before the registry; if the registry write fails, the grant is already review in memory, the journal survives restart, and Settings shows `sharing_grant_pending` with `Turn off automatic sharing` still available. If the registry claim is already held, the route records a journal-only revocation rather than leaving the grant active. The journal is compacted against the persisted registry and bounded; an unreadable/malformed journal or an over-bound journal fails closed by demoting every stored automatic grant rather than treating the journal as empty. Filesystem workers invoked while claims are held use `run_while_claimed`, so cancellation cannot release the checkout or registry claim until the worker exits; tests cover that seam. Publication remains disabled until a later slice; the future publisher must re-read the generation, live brain state and current repository membership/visibility, and hold this same fencing across the mutation and receipt.
 
 A second device installs its own engine and reads `GET /api/addresses` to find
 this one. There is nothing to unpair and no session to bridge.
@@ -261,8 +263,9 @@ What disappears: the Seatbelt (macOS) and bwrap (Linux) sandbox, Claude `sandbox
 What each CLI still enforces:
 
 - Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards with unattended auto-deny. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
-- OpenCode: the session ruleset from `_MODE_PERMISSIONS` (plan asks except read/glob/grep; normal asks everything; auto allows all but shell; bypass allows all) and the user's own `opencode.json` `permission` config.
 - Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, `unattended_forbidden`, workspace confinement of its verbs), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
+
+The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and the size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session.
 
 `POST /api/chats/search` is a signed-session, same-origin, no-store read. Its body scopes a literal query to one registered workspace. The engine filters internal helper chats and system projects before scanning, then reads only registered active-chat transcripts and located archives through no-follow regular-file descriptors. Each request examines at most 100 chats, reads at most 8 MiB total and 512 KiB per transcript, and returns bounded plain-text excerpts; it stores no index or excerpts.
 

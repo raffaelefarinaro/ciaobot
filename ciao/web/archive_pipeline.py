@@ -2,9 +2,8 @@
 
 ``ProjectChatManager`` keeps the chat/project registry, archive write API, and
 coordination of provider/chat lifecycle. ``ArchivePipeline`` owns what happens
-after an archive is written: queueing the memory pass for the archived chat,
-indexing the archive for search, and publishing the chat's postprocess record
-(the memory pass's own step). The manager-facing methods remain thin
+after an archive is written: capturing human evidence for the Memory Queue
+and indexing the archive for search. The manager-facing methods remain thin
 delegating seams, and calls back into patched manager methods go through the
 explicit host protocol below.
 """
@@ -15,16 +14,11 @@ import asyncio
 import logging
 import shutil
 from collections.abc import Callable, Coroutine
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from ciao.archive_capture import append_capture, build_record
 from ciao.config import CiaoConfig
 from ciao.schedules import is_system_schedule_id
-from ciao.task_attempts import TaskAttempt, TaskAttemptError, TaskAttemptStore
-from ciao.task_decisions import read_decisions_strict
-from ciao.transcripts import transcript_has_human_turn
 from ciao.web.chat_broker import EventsHub
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -43,10 +37,6 @@ class ArchivePipelineHost(Protocol):
     @property
     def events(self) -> EventsHub: ...
 
-    def _workspace_vault_root(self, workspace: str) -> Path: ...
-
-    def attempt_store(self, workspace: str) -> TaskAttemptStore: ...
-
     def _spawn_detached(
         self, coro: Coroutine[object, object, object], name: str
     ) -> asyncio.Task[object]: ...
@@ -59,18 +49,9 @@ class ArchivePipelineHost(Protocol):
         self, chat_id: str, outcome: ArchiveOutcome, operation: Callable[[], None]
     ) -> Coroutine[object, object, None]: ...
 
-    def enqueue_memory_pass(
-        self,
-        source: ChatInfo,
-        project: ProjectInfo | None,
-        archive_path: Path,
-        doc_path: str,
-        focus: dict[str, str] | None = None,
-    ) -> str | None: ...
-
 
 class ArchivePipeline:
-    """Queue the memory pass and index the archive once a chat is archived."""
+    """Capture Queue evidence and index newly archived chats."""
 
     def __init__(self, host: ArchivePipelineHost) -> None:
         self._host = host
@@ -128,67 +109,12 @@ class ArchivePipeline:
             source_model=chat.model,
         )
 
-    @staticmethod
-    def _project_doc_path(chat: ChatInfo, project: ProjectInfo | None) -> str:
-        """The canonical project doc the memory pass folds into, or ""."""
-        if is_system_schedule_id(chat.schedule_id):
-            return ""
-        if project is None or project.is_auto:
-            return ""
-        return project.vault_doc_path
-
-    def _capture_archive(
-        self,
-        chat_id: str,
-        outcome: ArchiveOutcome,
-        workspace: str,
-        vault_root: Path,
-        focus: dict[str, str] | None,
-    ) -> None:
-        """Write one capture record for an archive that enqueues a pass (#3239-c2).
-
-        Best-effort, like the enqueue after it: a capture that cannot be built or
-        written is logged and the archive carries on.
-        """
-        try:
-            from ciao.web.chat_service import _COMPLETION_ID_RE
-
-            completion_id = str((focus or {}).get("completion_id") or "")
-            kind = "archive"
-            if (focus or {}).get("focus") == "approved_task" and _COMPLETION_ID_RE.fullmatch(
-                completion_id
-            ):
-                kind = "completion"
-            else:
-                completion_id = ""
-            attempts: tuple[TaskAttempt, ...] | None
-            try:
-                attempts = self._host.attempt_store(workspace).attempts_for_chat(chat_id)
-            except TaskAttemptError:
-                attempts = None
-            append_capture(
-                vault_root,
-                build_record(
-                    workspace=workspace,
-                    chat_id=chat_id,
-                    kind=kind,
-                    completion_id=completion_id,
-                    turn_count=outcome.turn_count,
-                    attempts=attempts,
-                    decisions=read_decisions_strict(vault_root),
-                    now=datetime.now(UTC),
-                ),
-            )
-        except Exception:  # noqa: BLE001 — the archive already succeeded
-            logger.exception("Failed to write the archive capture for %s", chat_id)
-
     async def run_archive_postprocess(
         self,
         chat_id: str,
         outcome: ArchiveOutcome,
         chat_meta: ChatInfo | None,
         project_meta: ProjectInfo | None,
-        focus: dict[str, str] | None = None,
     ) -> None:
         config = self._host._config
         from ciao.web import memory_pass
@@ -205,57 +131,19 @@ class ArchivePipeline:
                 except ValueError:
                     chat.archive_path = str(outcome.path)
             workspace = project_meta.workspace if project_meta else ""
-            vault_root = (
-                self._host._workspace_vault_root(workspace) if workspace else None
-            )
-            # This archive's memory work happens in a chat of the app's own. An
-            # empty archive or an unresolved vault does not queue a pass with
-            # nothing to read, and archiving a pass never queues another.
+            queue_workspace = config.workspace(workspace)
             if (
-                memory_pass.MEMORY_PASS_CHATS
+                queue_workspace is not None and queue_workspace._lifetime_persisted
+                and chat.archived and outcome.turn_count > 0
                 and not memory_pass.is_memory_pass_chat(chat, project_meta)
-                and outcome.path is not None
-                and outcome.turn_count > 0
-                and vault_root is not None
+                and not is_system_schedule_id(chat.schedule_id)
             ):
-                # A system-schedule chat (Workspace care) is the memory
-                # machinery itself: a pass over it only re-files what the run
-                # already filed. A transcript whose every turn was fired by an
-                # automation holds nothing the pass may record (memory_pass
-                # tells it so). Neither pass is paid for. Unknown (unparseable)
-                # does not skip, and neither does a focused pass the owner
-                # asked for.
-                if not focus and is_system_schedule_id(chat.schedule_id):
-                    logger.info(
-                        "Skipping the memory pass for %s: system schedule %s",
-                        chat_id,
-                        chat.schedule_id,
-                    )
-                elif not focus and not transcript_has_human_turn(outcome.path):
-                    logger.info(
-                        "Skipping the memory pass for %s: every user turn in the "
-                        "archive is unattended",
-                        chat_id,
-                    )
-                else:
-                    # The capture reads and fsyncs under the vault, which may be a
-                    # stalled mount; it runs off the loop, and the enqueue waits
-                    # for it so the pass never runs ahead of its record.
-                    await asyncio.to_thread(
-                        self._capture_archive, chat_id, outcome, workspace, vault_root, focus
-                    )
-                    try:
-                        self._host.enqueue_memory_pass(
-                            chat,
-                            project_meta,
-                            outcome.path,
-                            self._project_doc_path(chat, project_meta),
-                            focus,
-                        )
-                    except Exception:  # noqa: BLE001 — the archive already succeeded
-                        logger.exception(
-                            "Failed to enqueue a memory pass for %s", chat_id
-                        )
+                from ciao.memory_queue_intake import capture_chat_archive
+
+                await asyncio.to_thread(
+                    capture_chat_archive, config, queue_workspace, chat_id, outcome.queue_evidence,
+                    provider=chat.provider, model=chat.model,
+                )
 
         # Index the newly archived file in the FTS5 database. The control
         # plane now runs its own index passes in bounded workers, so this

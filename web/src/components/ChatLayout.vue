@@ -60,7 +60,7 @@
                nothing (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Skeleton of the home screen this will become (lane header
                    with the status row inside it, housekeeping tile, chat
@@ -92,7 +92,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
@@ -118,6 +118,7 @@
             ref="schedulePanelRef"
             :show-new="showNewSchedule"
             @created="showNewSchedule = false"
+            @new="showNewSchedule = true"
             :class="{ 'chat-rise': scheduleRising }"
             :style="pullStyle"
             @close="showNewSchedule = false"
@@ -134,7 +135,7 @@
             @open-sidebar="sidebarCollapsed = false"
           />
           <MemoryMapView
-            v-else-if="viewMode === 'memory' || viewMode === 'proposals'"
+            v-else-if="viewMode === 'memory'"
             @open-sidebar="sidebarCollapsed = false"
           />
           <UsageView v-else-if="viewMode === 'stats'" @open-sidebar="sidebarCollapsed = false" />
@@ -184,7 +185,7 @@
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Same skeleton as the split-view copy above; only one is ever
                    mounted, so the two must stay identical. -->
@@ -214,7 +215,7 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
@@ -284,6 +285,7 @@
 </template>
 
 <script setup lang="ts">
+import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
@@ -291,6 +293,7 @@ import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
+import { isDesktopClient } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
@@ -465,10 +468,11 @@ const isDraggingSidebar = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
-  if (isMobile.value) return {}
+  // The collapsed rail owns its width in ProjectSidebar's CSS.
+  if (isMobile.value || sidebarCollapsed.value) return {}
   return {
-    width: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
-    minWidth: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
+    width: `${sidebarWidth.value}px`,
+    minWidth: `${sidebarWidth.value}px`,
     transition: isDraggingSidebar.value ? 'none' : undefined
   }
 })
@@ -513,6 +517,8 @@ function stopSidebarDrag() {
 }
 
 function startSplitDrag(e: MouseEvent) {
+  const splitContainer = chatMainEl.value
+  if (!splitContainer) return
   e.preventDefault()
   isDraggingSplit.value = true
   dragStartX = e.clientX
@@ -520,15 +526,9 @@ function startSplitDrag(e: MouseEvent) {
   // The ratio is a share of the pane: the chat column takes that share and
   // the slot beside it takes the rest, whether a pinned file or the terminal
   // is in it.
-  const splitContainer = chatMainEl.value
-  if (splitContainer) {
-    const rect = splitContainer.getBoundingClientRect()
-    dragContainerWidth = rect.width
-    dragContainerLeft = rect.left
-  } else {
-    dragContainerWidth = window.innerWidth - (sidebarCollapsed.value ? 40 : sidebarWidth.value)
-    dragContainerLeft = sidebarCollapsed.value ? 40 : sidebarWidth.value
-  }
+  const rect = splitContainer.getBoundingClientRect()
+  dragContainerWidth = rect.width
+  dragContainerLeft = rect.left
   
   window.addEventListener('mousemove', handleSplitDrag)
   window.addEventListener('mouseup', stopSplitDrag)
@@ -662,14 +662,13 @@ const chatRoutePending = computed(() => {
   if (!id || store.activeChat) return false
   return chatLookupPendingId.value === id
 })
-const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'proposals' | 'stats'>(() => {
+const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'>(() => {
   const path = route.path
   if (path.startsWith('/settings')) return 'settings'
-  if (path.startsWith('/schedules')) return 'schedules'
+  if (isAutomationsPath(path)) return 'schedules'
   if (path.startsWith('/tasks')) return 'tasks'
   if (path.startsWith('/stats')) return 'stats'
   if (path.startsWith('/memory')) return 'memory'
-  if (path.startsWith('/proposals')) return 'proposals'
   if (projectIdParam.value) return 'project'
   return 'chat'
 })
@@ -696,7 +695,7 @@ const viewShortcutsActive = computed(() =>
 // themselves. `1`–`9` keep switching workspaces from all of them: they are gated
 // on `viewShortcutsActive`, which the board does not exclude.
 const shortcutsActive = computed(() =>
-  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'proposals' && viewMode.value !== 'stats',
+  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
 )
 const sidebarCollapsed = ref(false)
 // On a phone the drawer slides out on close the way it slides in on open: for the
@@ -757,10 +756,11 @@ const pageDocumentTitle = computed(() => {
       const schedule = taskStore.schedules.find(s => s.schedule_id === scheduleId)
       if (schedule?.title) return schedule.title
     }
+    if (route.path === '/automations/loops') return 'loops'
+    if (route.path === '/automations/webhooks') return 'webhooks'
     return 'automations'
   }
   if (viewMode.value === 'memory') return 'memory'
-  if (viewMode.value === 'proposals') return 'proposals'
   if (viewMode.value === 'tasks') return 'tasks'
   if (viewMode.value === 'stats') return 'usage'
   if (projectIdParam.value) {
@@ -792,6 +792,17 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 // Option+N and every visible New action use the same project picker.
 async function handleNewChatShortcut() {
   await chooseNewChat()
+}
+
+async function handleWidgetNewChat(request: Event) {
+  if (!isDesktopClient() || !store.bootstrapped) return
+  request.preventDefault()
+  if (pendingNewChat.value) return
+  const requested: unknown = request instanceof CustomEvent ? request.detail?.workspace : undefined
+  const workspace = store.workspaces.some(item => item.name === requested)
+    ? String(requested) : store.activeWorkspace
+  const project = await openNewChatPicker({ workspace })
+  if (project) await store.newChatInProject(project)
 }
 const activePinKey = computed(() => {
   // The pinned pane belongs to the route on screen, never to whatever chat is
@@ -1066,7 +1077,7 @@ onMounted(async () => {
 })
 
 watch(() => route.path, (p) => {
-  if (!p.startsWith('/schedules')) showNewSchedule.value = false
+  if (!isAutomationsPath(p)) showNewSchedule.value = false
 })
 
 // React to route changes (e.g. clicking a chat link from ProjectView).
@@ -1278,7 +1289,7 @@ onBeforeUnmount(() => {
 // rail moves between automations sideways instead.
 const scheduleRising = ref(false)
 let scheduleRiseTimer: ReturnType<typeof setTimeout> | null = null
-watch(() => (route.path.startsWith('/schedules') ? (route.params.scheduleId as string) || '' : null), (id, was) => {
+watch(() => (isAutomationsPath(route.path) ? (route.params.scheduleId as string) || '' : null), (id, was) => {
   if (!id || was !== '') return
   if (prefersReducedMotion()) return
   scheduleRising.value = true
@@ -1313,7 +1324,11 @@ const {
   invalidate: invalidatePull,
 } = usePullToClose(
   target => {
-    if (target === 'schedule') void router.push('/schedules')
+    // Back to the page that lists it: a loop closes to Loops.
+    if (target === 'schedule') {
+      const open = taskStore.schedules.find(s => s.schedule_id === route.params.scheduleId)
+      void router.push(automationsPagePath(automationsPageFor(route.path, open)))
+    }
     else if (target === 'project') void router.push('/')
     // The open task closes through its own save; a refused one stays open.
     else if (target === 'task') void taskBoardRef.value?.closeDetailPage?.()
@@ -1471,7 +1486,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
       memoryMapStore.selectNode(null)
       return
     }
-    if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'proposals' || viewMode.value === 'stats') {
+    if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'stats') {
       e.preventDefault()
       void router.push('/')
       return
@@ -1802,6 +1817,7 @@ onMounted(() => {
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
 })
 
 onBeforeUnmount(() => {
@@ -1815,6 +1831,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('touchcancel', onTouchEnd)
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
+  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)

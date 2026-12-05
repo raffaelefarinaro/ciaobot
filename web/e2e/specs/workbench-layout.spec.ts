@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, COMPOSER, horizontalOverflow, isolate, quiesce, seedInbox } from '../support/app'
+import { boot, COMPOSER, horizontalOverflow, isolate, quiesce, seedInbox, TOUCH_FLOOR } from '../support/app'
 
 /**
  * #2274: the Chat details rail is docked from a ResizeObserver on
@@ -254,7 +254,7 @@ test.describe('sidebar shell navigation', () => {
       })
       await page.setViewportSize({ width: viewport.width, height: 320 })
       await expectMenuWithinViewport(page)
-      expect(await page.locator('.sidebar-context').evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44)
+      expect(await page.locator('.sidebar-context').evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(await page.locator('.sidebar-header').evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
       await page.keyboard.press('End')
       await expect(items.last()).toBeFocused()
@@ -281,6 +281,10 @@ test.describe('sidebar shell navigation', () => {
   }
 
   test('Home intake and the supported new-chat chord remain available from Settings', async ({ page }) => {
+    await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+      chat_id: 'home-new-chat', project_id: 'alpha-general', title: 'New Chat',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+    } }))
     await boot(page, '/settings/general', '.settings-nav-list')
     await page.locator('.nav-links a[href="/"]').click()
     await expect(page.locator('.home-intake-form')).toBeVisible()
@@ -290,6 +294,7 @@ test.describe('sidebar shell navigation', () => {
     const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
     await page.locator('.home-intake').getByRole('button', { name: 'New chat', exact: true }).click()
     await created
+    await expect(page).toHaveURL(/\/chat\/home-new-chat$/)
     await expect(page.locator(COMPOSER)).toBeVisible()
     await page.keyboard.press('Alt+n')
     await expect(page.getByRole('dialog', { name: 'New chat' })).toBeVisible()
@@ -309,8 +314,8 @@ test.describe('sidebar shell navigation', () => {
       for (const selector of ['.nav-links a', '.workspace-scope-trigger']) {
         for (const control of await page.locator(selector).all()) {
           const box = (await control.boundingBox())!
-          expect(box.height).toBeGreaterThanOrEqual(44)
-          expect(box.width).toBeGreaterThanOrEqual(44)
+          expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+          expect(box.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
         }
       }
       await page.locator('.workspace-scope-trigger').focus()
@@ -318,8 +323,8 @@ test.describe('sidebar shell navigation', () => {
       await expectMenuWithinViewport(page)
       for (const control of await page.locator('.workspace-scope-menu [role="menuitem"]').all()) {
         const box = (await control.boundingBox())!
-        expect(box.height).toBeGreaterThanOrEqual(44)
-        expect(box.width).toBeGreaterThanOrEqual(44)
+        expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(box.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       }
       const last = page.locator('.workspace-scope-menu [role="menuitem"]').last()
       await page.keyboard.press('End')
@@ -340,13 +345,15 @@ test.describe('sidebar shell navigation', () => {
 
 test.describe('workbench layout', () => {
   test.beforeEach(async ({ page }, testInfo) => {
-    // A slice per test, not per worker: opting in to update tasks writes a
-    // session flag the fixture keeps, so a test that mutates must not share a
+    // A slice per test, not per worker: opting in to housekeeping rows writes a
+    // session value the fixture keeps, so a test that mutates must not share a
     // slice with one that asserts the mutation is absent.
     await isolate(page, `workbench-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
   test('the review rail sits beside the command surface', async ({ page }) => {
+    // One automation that failed gives the rail the one row it can show here.
+    await seedInbox(page, { schedules: { 'alpha-daily-brief': { last_status: 'error' } } })
     await boot(page)
     const surface = await page.locator('.home-intake-form').boundingBox()
     const rail = await page.locator('.home-rail').boundingBox()
@@ -355,11 +362,13 @@ test.describe('workbench layout', () => {
     expect(rail!.x).toBeGreaterThan(surface!.x + surface!.width)
 
     // Rows, not a card grid: each row spans the rail's width. Up-to-date
-    // queues drop out. The fixture's one automation (`alpha-daily-brief`,
-    // `last_status: 'ok'`) is healthy, and an active automation is not news,
-    // so only proposals remain.
+    // queues drop out. The fixture's one automation (`alpha-daily-brief`) is
+    // healthy by default, and an active automation is not news, so the test
+    // fails it above and that failure is the one queue row, under the
+    // Workspace care line the rail always carries.
     const rows = page.locator('.home-review-item')
-    await expect(rows).toHaveCount(1)
+    await expect(rows).toHaveCount(2)
+    await expect(rows.first()).toContainText('Workspace care')
     // The window insets its rows 16px and a 1px border per side.
     const list = await page.locator('.home-review-list').boundingBox()
     expect(list!.width).toBeGreaterThan(rail!.width - 40)
@@ -368,9 +377,9 @@ test.describe('workbench layout', () => {
       expect(box!.width).toBeGreaterThan(list!.width - 2)
     }
 
-    // Today sits under the queues: six rows, averages on the first two.
+    // Today sits under the queues: five rows, averages on the first two.
     const today = page.locator('.home-rail .home-today .rail-kv')
-    await expect(today).toHaveCount(6)
+    await expect(today).toHaveCount(5)
     await expect(today.first()).toContainText('14')
     await expect(today.first()).toContainText('avg 10')
   })
@@ -463,7 +472,7 @@ test.describe('workbench layout', () => {
     // and the two summing wherever both applied. `.home-main` owns the gap now,
     // and this measures it in a real layout engine rather than trusting the
     // stylesheet — jsdom gives every rect 0x0.
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
 
     const measure = (selector: string) => page.evaluate((sel) => {
@@ -489,7 +498,8 @@ test.describe('workbench layout', () => {
     expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
     expect(main.names.indexOf('needs-you')).toBeLessThan(main.names.indexOf('home-intake'))
-    expect(rail.names).toEqual(['home-review-summary'])
+    // At a glance is the shared docked window (DockedWindow.vue).
+    expect(rail.names).toEqual(['docked-window'])
     // Every boundary is the one token, not just the two ends being equal, which
     // a leftover section margin in the middle would still pass.
     for (const column of [main, rail]) {
@@ -508,7 +518,7 @@ test.describe('workbench layout', () => {
     // setup card — a root with no width of its own — collapsed to fit its text.
     // Neither is a gap, so the gap assertions above stayed green throughout; only
     // the edges say otherwise, and only a real layout engine has them.
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
 
     // Hiding a row is how the recovery chip comes to be at all.
@@ -533,8 +543,8 @@ test.describe('workbench layout', () => {
     expect(report.setup, 'the setup card is as wide as the column').toEqual({ offset: 0, width: report.column })
   })
 
-  test('a Home with no update work has no phantom gap for it', async ({ page }) => {
-    // The group renders nothing at all when it has no open rows, so the gap the
+  test('a Home with no housekeeping rows has no phantom gap for them', async ({ page }) => {
+    // The list renders nothing at all when it has no rows, so the gap the
     // layout reserves must not survive it: a doubled gap above the recent list
     // is the exact artefact a margin-only reset leaves behind.
     await boot(page, '/', '.home-intake')
@@ -559,7 +569,7 @@ test.describe('workbench layout', () => {
   })
 
   test('"Needs you" sits above the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
     await expect(page.locator('.home-rail .needs-you')).toHaveCount(0)
@@ -586,14 +596,14 @@ test.describe('workbench layout', () => {
     }))
     expect(report.length).toBeGreaterThan(0)
     for (const row of report) {
-      for (const h of row.heights) expect(h).toBeGreaterThanOrEqual(44)
+      for (const h of row.heights) expect(h).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       for (const g of row.gaps) expect(g).toBeGreaterThanOrEqual(8)
     }
     expect(new Set(report.map(r => r.lead)).size).toBe(1)
   })
 
   test('"Needs you" stays above the composer when the pane narrows past 940px', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     await page.setViewportSize({ width: 900, height: 900 })
     await expect(page.locator('.home-main .needs-you')).toBeVisible()
@@ -603,7 +613,7 @@ test.describe('workbench layout', () => {
   })
 
   test('Home is top-aligned and the composer is stable once the first load has settled', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
     const form = page.locator('.home-intake-form')
     const settled = (await form.boundingBox())!
@@ -662,7 +672,7 @@ test.describe('home section gaps on a phone', () => {
   })
 
   test('one gap between every section, at both widths', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
+    await page.request.post('/__fixture__/needs-you')
     await boot(page, '/', '.needs-you')
 
     const report = await page.evaluate(() => {
@@ -809,8 +819,17 @@ test.describe('expanded-sidebar page chrome', () => {
       }
       await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
       await quiesce(page)
-      expect((await header.boundingBox())!.height).toBe(61)
-      await expect(header.locator('.page-tag')).toHaveCSS('position', 'static')
+      if (view.name === 'Home') {
+        expect((await header.boundingBox())!.height).toBe(0)
+        await expect(header.getByRole('heading', { level: 2, name: 'Home', exact: true })).toHaveCount(1)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'absolute')
+        await expect(header.locator('.page-tag')).toHaveCSS('clip', 'rect(0px, 0px, 0px, 0px)')
+        await expect(header.locator('.page-tag')).toHaveCSS('width', '1px')
+        await expect(header.locator('.page-tag')).toHaveCSS('height', '1px')
+      } else {
+        expect((await header.boundingBox())!.height).toBe(61)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'static')
+      }
       await page.getByRole('button', { name: 'Open sidebar', exact: true }).first().click()
       await quiesce(page)
       expect((await header.boundingBox())!.height).toBe(geometry.height)
@@ -918,7 +937,7 @@ test.describe('compact page toolbar on a coarse pointer', () => {
     await quiesce(page)
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
     const button = (await page.locator('.pane-header .task-new').boundingBox())!
-    expect(button.width).toBeGreaterThanOrEqual(44)
-    expect(button.height).toBeGreaterThanOrEqual(44)
+    expect(button.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(button.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   })
 })

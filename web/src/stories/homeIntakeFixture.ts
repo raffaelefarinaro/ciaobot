@@ -25,10 +25,10 @@ function commandsRoute(workspace: string): FixtureRoute {
   }
 }
 
-function modelsRoute(variant: ModelsVariant): FixtureRoute {
+function modelsRoute(variant: ModelsVariant, workspace = intakeWorkspace): FixtureRoute {
   return {
     method: 'GET',
-    path: `/api/models?workspace=${intakeWorkspace}`,
+    path: `/api/models?workspace=${workspace}`,
     respond: (): Response | Promise<never> => {
       if (variant === 'loading') return held()
       if (variant === 'failed') return json({ error: 'Synthetic models unavailable' }, 503)
@@ -48,12 +48,14 @@ function createChatRoute(): FixtureRoute {
   return { method: 'POST', path: `/api/projects/${intakeProjectId}/chats`, respond: () => held() }
 }
 
-/** Exact declared reads: the slash-command loader per workspace, and the model list for the active one. */
+/** Exact declared reads: the slash-command loader per workspace, and the model list per workspace
+ * (Home reads the active workspace's catalog on mount and after every switch, for its chip). */
 export function intakeRoutes(options: { models?: ModelsVariant, starting?: boolean } = {}): FixtureRoute[] {
   return [
     commandsRoute(intakeWorkspace),
     commandsRoute(intakeEmptyWorkspace),
     modelsRoute(options.models ?? 'loaded'),
+    modelsRoute('loaded', intakeEmptyWorkspace),
     ...(options.starting ? [createChatRoute()] : []),
   ]
 }
@@ -184,11 +186,11 @@ export async function openModelPicker(canvas: Canvas): Promise<void> {
   await userEvent.click(await canvas.findByRole('button', { name: /Model for the new chat/ }))
 }
 
-/** A typed draft, then the attachment list's remove control, used by every attachments state. */
+/** Stage a file, then remove it through the shared attachment chip. */
 export async function expectAttachmentRoundTrip(canvas: Canvas, container: HTMLElement): Promise<void> {
   stageSyntheticFile(container, 'storybook-alpha-notes.txt')
-  const list = await canvas.findByRole('list', { name: 'Attachments' })
-  expect(list.textContent).toContain('storybook-alpha-notes.txt')
-  await userEvent.click(canvas.getByRole('button', { name: 'Remove storybook-alpha-notes.txt' }))
-  await waitFor(() => expect(canvas.queryByRole('list', { name: 'Attachments' })).toBeNull())
+  const remove = await canvas.findByRole('button', { name: 'Remove storybook-alpha-notes.txt' })
+  expect(canvas.getByRole('group', { name: 'Attachments' }).textContent).toContain('storybook-alpha-notes.txt')
+  await userEvent.click(remove)
+  await waitFor(() => expect(canvas.queryByRole('group', { name: 'Attachments' })).toBeNull())
 }

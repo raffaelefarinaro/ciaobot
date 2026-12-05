@@ -31,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from itsdangerous import URLSafeTimedSerializer
 
-from ciao.config import CiaoConfig
+from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -88,6 +88,49 @@ def _finish_socket_probe(ws, manager, probe):
         if tasks:
             await asyncio.wait_for(asyncio.gather(*tasks), 5)
     ws.portal.call(finish)
+
+
+@pytest.mark.parametrize("draft", [False, True])
+def test_managed_socket_queues_during_native_settlement(admission_case, monkeypatch, draft):
+    manager, chat, _ = admission_case
+    chat.session_id = "background-session"
+    if draft:
+        name = manager._projects[chat.project_id].workspace
+        workspace = manager._config.workspaces.setdefault(name, WorkspaceConfig(name, "vault"))
+        chat.memory_draft = (workspace.lifetime_id, "capture")
+    expected_draft = chat.memory_draft
+    service = SimpleNamespace(
+        native_followups_unsettled=True, background_work_outstanding=False, can_drain=False,
+    )
+    manager._providers[chat.chat_id] = service
+    probe = _socket_probe(manager, chat, monkeypatch)
+    client = signed_in(TestClient(_storage_app(manager)))
+    with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        frame = {"type": "message", "text": "wait for native", "send_id": "queued-send"}
+        ws.send_json(frame)
+        accepted = _bounded_frame(ws)
+        assert accepted["type"] == "queued" and accepted["waiting"] is True
+        assert accepted["send_id"] == "queued-send"
+        assert not probe.calls and chat.user_turn_count == 0
+        assert chat.memory_draft == expected_draft
+
+        ws.send_json(frame)
+        assert _bounded_frame(ws)["duplicate"] is True
+        assert [entry["id"] for entry in chat.pending_queue] == [accepted["id"]]
+
+        async def settle():
+            service.native_followups_unsettled = False
+            manager._native_followups_settled(chat.chat_id)
+            await asyncio.wait_for(probe.entered.wait(), 2)
+
+        ws.portal.call(settle)
+        assert manager.get_active_stream(chat.chat_id).include_memory_draft is draft
+        assert chat.memory_draft == expected_draft
+        frames = _frames_until(ws, lambda frames: frames[-1]["type"] == "user_echo")
+        assert frames[-1]["entry_id"] == accepted["id"]
+        assert frames[-1]["send_id"] == "queued-send"
+        assert probe.calls == ["wait for native"]
+        _finish_socket_probe(ws, manager, probe)
 
 
 def test_storage_failure_reports_error_without_active_turn(admission_case, storage_fault, monkeypatch):
@@ -188,6 +231,7 @@ def _app(started: list[tuple[str, str]]) -> Starlette:
         get_active_stream=lambda _cid: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -347,6 +391,10 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
         calls.append(("send_queued_now", chat_id, entry_ids))
         return True
 
+    async def stop_and_send_queued(chat_id: str, entry_id: str) -> bool:
+        calls.append(("stop_and_send_queued", chat_id, entry_id))
+        return True
+
     def queue_message(chat_id, text, images=None, entry_id=None, **kwargs) -> bool:
         calls.append(("queue_message", text, entry_id, kwargs))
         return True
@@ -359,6 +407,7 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
         has_pending_send=lambda _cid, _sid: False,
         queue_message=queue_message,
         send_queued_now=send_queued_now,
+        stop_and_send_queued=stop_and_send_queued,
         start_stream=lambda *_a, **_k: None,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -400,6 +449,14 @@ def test_queue_send_now_frame() -> None:
     assert calls == [("send_queued_now", "chat-1", ["e1"])]
 
 
+def test_queue_send_now_interrupt_frame_targets_one_entry() -> None:
+    calls: list = []
+    client = signed_in(TestClient(_steer_app(calls, None)))
+    with client.websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "queue_send_now", "entry_ids": ["e2"], "interrupt": True})
+    assert calls == [("stop_and_send_queued", "chat-1", "e2")]
+
+
 def test_queue_send_now_frame_rejects_malformed_input() -> None:
     calls: list = []
     client = signed_in(TestClient(_steer_app(calls, None)))
@@ -407,6 +464,8 @@ def test_queue_send_now_frame_rejects_malformed_input() -> None:
         '{"type":"queue_send_now","entry_ids":"e1"}',
         '{"type":"queue_send_now","entry_ids":[1,{"a":1}]}',
         '{"type":"queue_send_now","entry_ids":[]}',
+        '{"type":"queue_send_now","entry_ids":["e1","e2"],"interrupt":true}',
+        '{"type":"queue_send_now","entry_ids":["e1"],"interrupt":"true"}',
         '{"type":"queue_send_now","entry_ids":["' + "x" * 300 + '"]}',
         '{"type":"queue_send_now","entry_ids":' + str(["e"] * 500).replace("'", '"') + '}',
         '{"type":"queue_send_now"}',
@@ -474,6 +533,7 @@ def _duplicate_app(started: list[dict]) -> Starlette:
         get_active_stream=lambda _cid: None,
         find_turn_by_send_id=find_turn_by_send_id,
         has_pending_send=lambda _cid, _sid: False,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
@@ -942,6 +1002,7 @@ def _origin_app(calls: list, stream: ChatStream | None = None) -> Starlette:
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
         queue_message=queue_message,
+        queue_background_followup=lambda *_a, **_k: None,
         start_stream=start_stream,
     )
     app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])

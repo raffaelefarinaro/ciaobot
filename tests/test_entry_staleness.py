@@ -119,7 +119,7 @@ def test_the_boundary_date_counts_and_one_day_short_does_not() -> None:
 
     An entry aged exactly the threshold is due: a note is due every 30 days, and
     on the 30th it is due. A detector that used `>` would keep a fact alive for
-    one extra night for no reason a reader could see.
+    one extra day for no reason a reader could see.
     """
     horizon = 30
     exact = f"- Landlord is Mr Silva [verified: {TODAY - datetime.timedelta(days=horizon)}]"
@@ -379,7 +379,7 @@ def test_an_unstamped_bullet_in_a_fresh_note_is_current() -> None:
 
     Nearly every bullet in a vault written before `[verified:]` stamps existed
     has no stamp, so selecting them unconditionally made every note read as
-    "never checked" and filled a nightly plan with one-day-old entries in any
+    "never checked" and filled a care plan with one-day-old entries in any
     vault that had been re-stamped. The note *is* the claim at that width: a note
     re-stamped yesterday has been re-read, and its unstamped bullets are as
     current as the file is.
@@ -612,59 +612,3 @@ def test_find_stale_entries_is_a_pure_seam_over_caller_supplied_texts() -> None:
 
 # --- the entry finding is the same claim everywhere ------------------------
 
-
-def test_a_curation_plan_offers_exactly_the_detector_s_findings(tmp_path: Path) -> None:
-    """Selection and detection agree, by construction rather than by care.
-
-    This is the acceptance criterion the whole refactor exists for: before it,
-    `curation_run._due_entries` aged entries its own way and nothing compared the
-    two. A test that walks the real worklist is what keeps them one function.
-    """
-    from ciao import curation_run as cr
-    from ciao.entity_types import EntityType, EntityTypeRegistry
-    from ciao.vault_index import scan_vault
-
-    people = tmp_path / "People"
-    people.mkdir(parents=True)
-    (people / "Alice.md").write_text(
-        _note(
-            textwrap.dedent(
-                """\
-                - Lives in Porto [verified: 2026-09-28]
-                - Landlord is Mr Silva
-                - 2024-03-14: signed the lease with Mr Silva
-                """
-            )
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "Workspace").mkdir(exist_ok=True)
-    registry = EntityTypeRegistry(
-        [EntityType(id="person", label="Person", folder="People")]
-    )
-    scanned, note = cr._stale_findings(
-        vault_root=tmp_path,
-        registry=registry,
-        path_prefix=None,
-        today=TODAY,
-    )
-    assert note == ""
-    items, _why = cr._stale_entry_items(
-        vault_root=tmp_path, workspace="work", scanned=scanned, today=TODAY
-    )
-    planned = {item.keys[0] for item in items}
-
-    entries = scan_vault(tmp_path, registry=registry)
-    detected = ma.find_stale_entries(
-        entries, vault_root=tmp_path, workspace="work", today=TODAY, registry=registry
-    )
-    expected = {
-        cr.item_key(cr.PASS_STALE_ENTRY, row["identity"])
-        for row in detected["stale_entries"]
-    }
-    assert planned == expected
-    assert len(planned) == 1  # the fresh bullet and the signed lease are not work
-    # And the reason says what kind of staleness it is, rather than a number
-    # about a date the fact never had.
-    assert "nobody has recorded a [verified:] check" in items[0].reason
-    assert "entry identity" in items[0].reason

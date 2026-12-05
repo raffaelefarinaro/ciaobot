@@ -258,8 +258,9 @@ describe('SettingsEngineLogin in the Mac app with no CLI service', () => {
     }))
     const view = await mountPanel()
 
-    expect(stateText(view)).toContain('Managed by Ciaobot for Mac')
-    expect(view.text()).toContain('Ciaobot for Mac starts the engine at login from its menu bar: Settings → Start at Login.')
+    expect(view.text()).toContain('Use the Ciaobot menu bar: Settings → Start at Login.')
+    expect(view.text()).not.toContain('This host')
+    expect(view.text()).not.toContain('next sign-in')
     expect(view.text()).not.toContain('ciao service start')
     expect(view.text()).not.toContain('Not installed for this user')
     expect(view.find('code.login-command-text').exists()).toBe(false)

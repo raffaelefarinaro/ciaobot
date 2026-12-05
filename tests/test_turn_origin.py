@@ -128,11 +128,13 @@ def test_chat_stream_origin_survives_drain_and_is_dropped_on_edit() -> None:
     assert stream.drain_one()["origin"] == "cli_task_wake"
 
     entry_id = stream.enqueue("b")
-    assert stream.drain_one() == {"id": entry_id, "text": "b", "images": []}
+    assert stream.drain_one() == {"id": entry_id, "text": "b", "images": [], "evidence_excluded": False}
 
     stream.enqueue("c", entry_id="q-c", origin="background_run")
-    assert stream.edit_pending("q-c", "edited")
-    assert "origin" not in stream.drain_one()
+    assert stream.edit_pending("q-c", "c")
+    edited = stream.drain_one()
+    assert "origin" not in edited
+    assert edited["evidence_excluded"] is True
 
 
 def test_adopt_waiting_carries_origin() -> None:

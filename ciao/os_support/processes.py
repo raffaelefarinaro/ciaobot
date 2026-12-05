@@ -195,6 +195,7 @@ def bounded_output(
     cwd: str | os.PathLike[str] | None = None,
     env: dict[str, str] | None = None,
     report_limit: bool = False,
+    stdin: int | None = None,
 ) -> tuple[int, bytes] | tuple[int, bytes, bool] | None:
     """Collect bounded stdout; tree cleanup is best effort, not a sandbox.
 
@@ -212,7 +213,7 @@ def bounded_output(
     cleanup_failed = False
     try:
         process = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, stdin=stdin if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, bufsize=0, cwd=cwd, env=env,
             **tree_spawn_options(),
         )

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, COMPOSER, isolate, quiesce } from '../support/app'
+import { boot, COMPOSER, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 
 /**
  * #2313: the queued-message chip above the composer carried hard-coded 10–12px
@@ -62,8 +62,8 @@ async function measure(page: Page): Promise<Measurement> {
 function expectControlTargets(m: Measurement) {
   expect(m.controls.length, 'the queued chip has edit controls to measure').toBeGreaterThan(0)
   for (const c of m.controls) {
-    expect(c.width, `${c.cls} width`).toBeGreaterThanOrEqual(44)
-    expect(c.height, `${c.cls} height`).toBeGreaterThanOrEqual(44)
+    expect(c.width, `${c.cls} width`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(c.height, `${c.cls} height`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     expect(c.glyph, `${c.cls} glyph`).toBeGreaterThanOrEqual(18)
   }
 }
@@ -112,6 +112,11 @@ test('a parked queued message is set in the composer type scale', async ({ page 
 
 test('a queued message keeps readable controls on a phone', async ({ page }, testInfo) => {
   await isolate(page, `queued-type-live-${testInfo.workerIndex}`)
+  const sentFrames: unknown[] = []
+  page.on('websocket', socket => {
+    if (!socket.url().endsWith(`/ws/chat/${CHAT_ID}`)) return
+    socket.on('framesent', ({ payload }) => sentFrames.push(JSON.parse(String(payload))))
+  })
   await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
   await page.evaluate(async (chatId) => {
     await fetch('/__fixture__/chat-frame', {
@@ -128,7 +133,7 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
   await expect(page.locator('.queued-chip')).toBeVisible()
 
   const m = await measure(page)
-  // While a turn runs the chip has a status label and no send button.
+  // A live chip offers the interrupting action instead of ordinary Send now.
   expect(m.waitingLabel).toBeCloseTo(11 * m.fontScale, 1)
   expect(m.sendNow).toBeNull()
   expectControlTargets(m)
@@ -136,4 +141,16 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
 
   await expectFollowsScale(page, m)
   await page.screenshot({ path: testInfo.outputPath('queued-live-scaled.png') })
+
+  const chip = page.locator('.queued-chip')
+  const entryId = await chip.getAttribute('data-queue-id')
+  expect(entryId).toBeTruthy()
+  const interrupt = chip.getByRole('button', { name: 'Stop & send now', exact: true })
+  const box = (await interrupt.boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+  expect(box.x + box.width).toBeLessThanOrEqual(430)
+  await interrupt.tap()
+  await expect.poll(() => sentFrames).toContainEqual({
+    type: 'queue_send_now', entry_ids: [entryId], interrupt: true,
+  })
 })

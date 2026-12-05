@@ -2,7 +2,7 @@
 
 The name is the identity key: the registry entry, the agent root directory on
 a re-rooted install, and the ``workspace`` field in projects, schedules,
-webhooks and import batches. There is no display label, so
+and webhooks. There is no display label, so
 renaming rewrites the key itself rather than adding a second string.
 
 Order matters. Everything refused is refused before anything is written. The
@@ -72,15 +72,13 @@ def rename_workspace(
     projects: Any,
     schedules: Any,
     webhooks: Any,
-    imports: Any,
     owner: Any = None,
     updated: Any = None,
 ) -> dict[str, str]:
     """Rename workspace ``old`` to ``new`` and return ``{"from": old, "to": new}``.
 
     ``projects`` is the project/chat manager, ``schedules`` its schedule
-    store, ``webhooks`` the webhook trigger store, ``imports`` the import
-    batch store. ``projects`` may be
+    store, ``webhooks`` the webhook trigger store. ``projects`` may be
     ``None`` when the caller has no chat registry; every other store is
     required. The caller holds the workspace archive lock: the registry is
     mutated here, on the event loop.
@@ -91,12 +89,12 @@ def rename_workspace(
         links = [*getattr(config.workspace(old), "shared_brains", []), *getattr(updated, "shared_brains", [])]
         with checkout_claims_nowait((link.path for link in links), config), workspace_registry_claim(config) as claim:
             return rename_workspace(config, old=old, new=new, projects=projects, schedules=schedules,
-                                    webhooks=webhooks, imports=imports, owner=claim, updated=updated)
+                                    webhooks=webhooks, owner=claim, updated=updated)
     ensure_registry_current(config)
-    return _rename_owned(config, old, new, projects, schedules, webhooks, imports, owner, updated)
+    return _rename_owned(config, old, new, projects, schedules, webhooks, owner, updated)
 
 
-def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any, webhooks: Any, imports: Any, owner: Any, updated: Any) -> dict[str, str]:
+def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any, webhooks: Any, owner: Any, updated: Any) -> dict[str, str]:
     if not WORKSPACE_NAME_RE.match(new):
         raise ValueError(
             "workspace name must use letters, numbers, dashes, or underscores"
@@ -126,45 +124,51 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
             )
 
     move: tuple[Path, Path] | None = None
-    if config._rerooted():
-        source = Path(config.agent_root(old))
-        if source != Path(config.workspace_root):
-            dest = Path(config.workspace_root) / new
-            if dest.exists() or dest.is_symlink():
-                raise ValueError(
-                    f"cannot rename '{old}': '{dest}' is already in the way"
-                )
-            if source.is_symlink():
-                raise ValueError(
-                    f"cannot rename '{old}': '{source}' is a symlink; "
-                    "move its target by hand"
-                )
-            if source.exists():
-                try:
-                    same_device = (
-                        os.stat(source).st_dev == os.stat(source.parent).st_dev
-                    )
-                except OSError as exc:
-                    raise ValueError(
-                        f"cannot rename '{old}': cannot inspect '{source}' ({exc})"
-                    ) from exc
-                if not same_device:
-                    raise ValueError(
-                        f"'{old}' lives on another filesystem than the install; "
-                        "a move there cannot be atomic, so rename it by hand"
-                    )
-                move = (source, dest)
-
-    search_prefix: str | None = None
-    if config._rerooted():
-        from ciao.fts_search import vault_key_prefix  # noqa: PLC0415
-
-        search_prefix = vault_key_prefix(
-            Path(config.workspace_vault_root(old)), Path(config.workspace_root)
+    source = Path(config.agent_root(old))
+    dest = Path(config.workspace_root) / new
+    if dest.exists() or dest.is_symlink():
+        raise ValueError(
+            f"cannot rename '{old}': '{dest}' is already in the way"
         )
+    if source.is_symlink():
+        raise ValueError(
+            f"cannot rename '{old}': '{source}' is a symlink; "
+            "move its target by hand"
+        )
+    if source.exists():
+        try:
+            same_device = (
+                os.stat(source).st_dev == os.stat(source.parent).st_dev
+            )
+        except OSError as exc:
+            raise ValueError(
+                f"cannot rename '{old}': cannot inspect '{source}' ({exc})"
+            ) from exc
+        if not same_device:
+            raise ValueError(
+                f"'{old}' lives on another filesystem than the install; "
+                "a move there cannot be atomic, so rename it by hand"
+            )
+        move = (source, dest)
+
+    from ciao.file_kernel import QueueLockError
+    from ciao.fts_search import ConnectedWorkspaceChanged, vault_key_prefix
+    from ciao.memory_queue_external_care import confirm_rename_destination_cleanup, revoke_removed_links
+
+    search_prefix: str | None = vault_key_prefix(
+        Path(config.workspace_vault_root(old)), Path(config.workspace_root)
+    )
 
     if updated is None:
         updated = preview_renamed_config(existing, old=old, new=new)
+
+    # Old receipts at this destination can survive a failed post-commit scrub.
+    # They are dormant while the source name owns the registry. Leave the
+    # source's active evidence untouched until the entire rename succeeds.
+    try:
+        confirm_rename_destination_cleanup(config, owner, existing, updated)
+    except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError) as exc:
+        raise WorkspaceRenameBusy("Could not clear old linked Queue evidence at the rename destination.") from exc
 
     snapshot = _take_snapshot(
         config, projects, schedules
@@ -246,13 +250,13 @@ def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any
             schedules.rename_workspace(old, new)
             snapshot["schedule_written"] = _read_bytes_if_present(snapshot.get("schedule_path"))
             snapshot["system_state_written"] = _read_bytes_if_present(snapshot.get("system_state_path"))
-        for store in (webhooks, imports):
-            undo: list[tuple[bytes, bytes]] = []
-            snapshot["store_undo"].append((store, undo))
-            store.rename_workspace(old, new, undo=undo)
+        undo: list[tuple[bytes, bytes]] = []
+        snapshot["store_undo"].append((webhooks, undo))
+        webhooks.rename_workspace(old, new, undo=undo)
     except Exception:
         _roll_back(config, projects, snapshot, move, owner)
         raise
+    revoke_removed_links(config, owner, existing, updated)
     if search_prefix is not None:
         # Derived state, pruned only once every reference write succeeded: a
         # pruning failure must not unwind a completed rename, and is logged
@@ -359,7 +363,7 @@ def _restore_file(path: Path | None, snapshot: bytes | None) -> None:
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
-        # Secret-bearing stores (webhooks, imports) are owner-only; a
+        # The secret-bearing webhook store is owner-only; a
         # rollback must not widen them to the default umask mode.
         mode = 0o600
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".rename-")

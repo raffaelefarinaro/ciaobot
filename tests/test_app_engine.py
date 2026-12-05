@@ -826,6 +826,7 @@ def _recording_config(tmp_path: Path) -> SimpleNamespace:
         pwa_port=8443,
         bootstrap_mode=False,
         _workspace_registry_changed=False,
+        _workspace_registry_bytes=None,
         import_legacy_workspaces_env=lambda: None,
     )
 
@@ -1031,47 +1032,35 @@ def test_the_port_advice_in_app_mode_does_not_mention_pwa_port(
     assert "PWA_PORT" in port_in_use_message(8443, tmp_path)
 
 
-def _settings_with_host(tmp_path: Path, host: str) -> "object":
-    from ciao.app_settings import AppSettingsStore
-
-    path = tmp_path / "app_settings.json"
-    path.write_text(json.dumps({"pwa_host": host}), encoding="utf-8")
-    return AppSettingsStore(path)
-
-
 @pytest.mark.parametrize(
     ("bootstrap", "app_engine", "expected"),
     [
         pytest.param(True, True, "127.0.0.1", id="app-bootstrap-is-loopback"),
-        pytest.param(False, True, "0.0.0.0", id="configured-app-uses-the-configured-host"),
+        pytest.param(False, True, "0.0.0.0", id="configured-app-listens-on-every-interface"),
         pytest.param(True, False, "0.0.0.0", id="not-the-app-engine-is-untouched"),
     ],
 )
 def test_app_engine_bootstrap_binds_loopback(
-    bootstrap: bool, app_engine: bool, expected: str, tmp_path: Path
+    bootstrap: bool, app_engine: bool, expected: str
 ) -> None:
     from ciao import main as ciao_main
 
-    config = SimpleNamespace(pwa_host="", bootstrap_mode=bootstrap)
-    store = _settings_with_host(tmp_path, "0.0.0.0")
-    store.apply_to_config(config)  # type: ignore[attr-defined]
-    assert config.pwa_host == "0.0.0.0"
+    config = SimpleNamespace(pwa_host="0.0.0.0", bootstrap_mode=bootstrap)
 
     ciao_main._pin_app_engine_bootstrap_host(config, app_engine=app_engine)
 
     assert config.pwa_host == expected
 
 
-def test_the_server_applies_the_bootstrap_pin_after_the_settings_overlay() -> None:
-    """The pin has to run in `_run_server_locked`, after `apply_to_config`
-    (which would otherwise set the stored host), and the app-engine path has
-    to hand the flag down."""
+def test_the_server_applies_the_bootstrap_pin() -> None:
+    """The pin has to run in `_run_server_locked` before the bind, and the
+    app-engine path has to hand the flag down."""
     import inspect
 
     from ciao import main as ciao_main
 
     source = inspect.getsource(ciao_main._run_server_locked)
-    assert source.index("app_settings.apply_to_config(config)") < source.index(
+    assert source.index(
         "_pin_app_engine_bootstrap_host(config, app_engine=app_engine)"
-    )
+    ) < source.index("_bind_or_fail(")
     assert "app_engine=True," in inspect.getsource(ciao_main._async_main)

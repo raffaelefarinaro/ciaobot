@@ -35,12 +35,15 @@
           class="chat-title-shimmer"
           aria-hidden="true"
         />
-        <span
-          v-else
-          class="title-rail-title"
-          :class="{ 'pane-title chat-title': entry.id === currentId }"
-          :title="entry.title"
-        >{{ entry.title }}</span>
+        <span v-else class="title-rail-line">
+          <span
+            class="title-rail-title"
+            :class="{ 'pane-title chat-title': entry.id === currentId }"
+            :title="entry.title"
+          >{{ entry.title }}</span>
+          <!-- Decorative: the repository is in the item's accessible name. -->
+          <CodeMark :repo="entry.repo" />
+        </span>
         <span class="title-rail-project">{{ entry.subtitle }}</span>
       </button>
     </div>
@@ -73,6 +76,7 @@ import {
   type RailItem,
 } from '../lib/titleRail'
 import { prefersReducedMotion } from '../lib/motion'
+import CodeMark from './CodeMark.vue'
 
 /**
  * The swipeable title rail of an open item's header: a chat, or an automation.
@@ -165,6 +169,8 @@ function trackPosition(): void {
   emit('lean', Math.max(-1, Math.min(1, position.value - neighbours.value.index)))
 }
 let gestureSeen = false
+// Captured at wheel input, before a resize-induced scroll can distort geometry.
+let wheelFraction: number | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 
 function itemEls(): HTMLElement[] {
@@ -191,6 +197,7 @@ function centre(): void {
   const cur = itemEls()[neighbours.value.index]
   if (timer) { clearTimeout(timer); timer = null }
   gestureSeen = false
+  wheelFraction = null
   moving.value = false
   if (el && cur) el.scrollLeft = centredLeft(cur, el)
   position.value = neighbours.value.index
@@ -213,6 +220,7 @@ function slide(direction: -1 | 1): boolean {
     return true
   }
   gestureSeen = false
+  wheelFraction = null
   el.scrollTo({ left: centredLeft(to, el), behavior: 'smooth' })
   sliding = setTimeout(() => { sliding = null; emit('select', target) }, RAIL_SLIDE_MS)
   return true
@@ -225,10 +233,11 @@ function settle(): void {
   moving.value = false
   if (sliding || !gestureSeen || !strip.value) return
   gestureSeen = false
-  const i = settledIndex(
-    strip.value.scrollLeft + strip.value.clientWidth / 2,
-    itemEls().map(e => e.offsetLeft + e.offsetWidth / 2),
-  )
+  const fraction = wheelFraction
+  wheelFraction = null
+  const i = fraction === null
+    ? settledIndex(strip.value.scrollLeft + strip.value.clientWidth / 2, itemEls().map(e => e.offsetLeft + e.offsetWidth / 2))
+    : neighbours.value.index + (fraction <= -0.5 ? -1 : fraction > 0.5 ? 1 : 0)
   const boundedIndex = Math.max(neighbours.value.index - 1, Math.min(neighbours.value.index + 1, i))
   const target = props.items[boundedIndex]
   if (target && target.id !== props.currentId) { emit('select', target.id); return }
@@ -251,7 +260,27 @@ function onWheel(e: WheelEvent): void {
   if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || !strip.value || sliding || props.busy || drag) return
   e.preventDefault()
   gestureSeen = true
-  strip.value.scrollLeft = boundedLeft(strip.value.scrollLeft + e.deltaX)
+  const el = strip.value
+  const items = itemEls()
+  const index = neighbours.value.index
+  const current = items[index]
+  if (current && wheelFraction !== null && el.clientWidth) {
+    // Scroll events may describe an old offset in new geometry; accumulate
+    // input from the last wheel position instead of rebasing on scrollLeft.
+    wheelFraction = Math.max(items[index - 1] ? -1 : 0, Math.min(items[index + 1] ? 1 : 0, wheelFraction + e.deltaX / el.clientWidth))
+    const from = centredLeft(current, el)
+    const next = items[index + Math.sign(wheelFraction)]
+    el.scrollLeft = next ? from + (centredLeft(next, el) - from) * Math.abs(wheelFraction) : from
+  } else {
+    el.scrollLeft = boundedLeft(el.scrollLeft + e.deltaX)
+    if (current) {
+      const from = centredLeft(current, el)
+      const direction = Math.sign(el.scrollLeft - from)
+      const next = items[index + direction]
+      const distance = next ? Math.abs(centredLeft(next, el) - from) : 0
+      wheelFraction = distance ? Math.max(-1, Math.min(1, (el.scrollLeft - from) / distance)) : 0
+    }
+  }
   onScroll()
 }
 
@@ -285,6 +314,12 @@ function onPointerMove(e: PointerEvent): void {
   if (!drag.axis) {
     if (Math.hypot(dx, dy) < PULL_LOCK_PX) return
     drag.axis = Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 'y' : 'none') : 'x'
+    if (drag.axis === 'x' && gestureSeen) {
+      // The pointer now owns the rail; a paused drag must not settle the wheel.
+      gestureSeen = false
+      wheelFraction = null
+      if (timer) { clearTimeout(timer); timer = null }
+    }
     if (drag.axis === 'x' || drag.axis === 'y') root.value?.setPointerCapture(drag.id)
   }
   if (drag.axis === 'y') {
@@ -317,6 +352,7 @@ function onPointerCancel(e: PointerEvent): void {
   const d = drag
   drag = null
   gestureSeen = false
+  wheelFraction = null
   if (timer) { clearTimeout(timer); timer = null }
   moving.value = false
   if (d.axis === 'y') emit('pullEnd', 0, 0)
@@ -327,6 +363,7 @@ function restoreCurrentTitle(): void {
   if (!strip.value) return
   if (timer) { clearTimeout(timer); timer = null }
   gestureSeen = false
+  wheelFraction = null
   moving.value = false
   const cur = itemEls()[neighbours.value.index]
   strip.value.scrollTo({ left: cur ? centredLeft(cur, strip.value) : 0, behavior: 'smooth' })
@@ -341,7 +378,22 @@ onMounted(() => {
   if (header && typeof ResizeObserver === 'function') {
     headerObserver = new ResizeObserver(() => {
       measureTrack()
-      centre()
+      const wasGesturing = gestureSeen
+      // Padding is reactive; read item geometry only after Vue renders it.
+      void nextTick(() => {
+        if (!strip.value || (wasGesturing && !gestureSeen)) return
+        if (!gestureSeen || wheelFraction === null) { centre(); return }
+        const el = strip.value
+        const items = itemEls()
+        const index = neighbours.value.index
+        const fraction = wheelFraction
+        const current = items[index]
+        const next = items[index + Math.sign(fraction)]
+        if (current && next) {
+          const from = centredLeft(current, el)
+          el.scrollLeft = from + (centredLeft(next, el) - from) * Math.abs(fraction)
+        }
+      })
     })
     headerObserver.observe(header)
     if (root.value) headerObserver.observe(root.value)
@@ -376,7 +428,8 @@ onBeforeUnmount(() => {
   padding: 0 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 0; background: none; color: var(--fg);
   font: inherit; text-align: center; cursor: default; }
 .title-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-xs); }
-.title-rail-title { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-lg); font-weight: 600; line-height: 1.25; }
+.title-rail-line { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; min-width: 0; }
+.title-rail-title { flex: 0 1 auto; min-width: 0; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-lg); font-weight: 600; line-height: 1.25; }
 /* The shared header shimmer sizes itself with `flex-basis: 10rem` for a row; the rail's
    items are columns, where that basis is a height. Keep it a 10rem by 12px bar on the
    title line. */

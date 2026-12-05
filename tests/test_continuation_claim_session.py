@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
@@ -16,9 +17,11 @@ from typing import Any
 import pytest
 
 from ciao.models import AssistantTextDelta, ShellFinishedEvent, WakeNoticeEvent
-from ciao.providers.acp.session import AcpSession, TurnText
-from ciao.providers.acp.shell_liveness import ShellLiveness, TrackedShell
+from ciao.providers.acp.agents import OPENCODE
+from ciao.providers.acp.session import AcpSession
+from ciao.providers.acp.shell_liveness import TrackedShell
 from ciao.web import project_chats
+from tests.acp_helpers import offline_session
 
 NATIVE = "The background command finished and printed `done-marker`."
 
@@ -38,26 +41,7 @@ class _Journal:
 
 
 def _session(journal: _Journal | None = None) -> AcpSession:
-    session = AcpSession.__new__(AcpSession)
-    session._journal = journal or _Journal()
-    session._late_queue = asyncio.Queue()
-    session._late_text = TurnText()
-    session._late_open = False
-    session._late_substantive = False
-    session._late_speaking = False
-    session._quiet_task = None
-    session.spec = SimpleNamespace(quiet_period_s=60.0)
-    session.continuation_hook = None
-    session._shells = ShellLiveness()
-    session._shell_commands = {}
-    session._shell_task = None
-    session._prompt_active = False
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.session_id = "ses_test"
-    session._current_model = lambda: ""  # type: ignore[method-assign]
-    session._normalizer = SimpleNamespace(usage={})
+    session = offline_session(replace(OPENCODE, quiet_period_s=60.0), "ses_test", journal=journal or _Journal())
     session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
     return session
 

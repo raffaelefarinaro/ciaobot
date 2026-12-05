@@ -78,9 +78,15 @@ const DISABLE = 'Disable at sign-in'
 // The first read never settles, so the owner stays on its pending line.
 export const Checking: Story = {
   ...loginStory([neverSettles]),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     expect(await canvas.findByText(/Checking this host/)).toBeTruthy()
     expect(canvas.queryByRole('alert')).toBeNull()
+    // The pending state is the card's own key/value row, not a sentence.
+    expect(canvas.getByRole('status', { name: 'Checking this host' })).toBeTruthy()
+    const row = canvasElement.querySelector('[data-sk-login-row]')!
+    expect([...row.children].map(child => child.classList[0])).toEqual(['login-key', 'login-value', 'login-end'])
+    expect(row.querySelector('.sk-login-state .sk-login-dot')).not.toBeNull()
+    expect(row.querySelector('.sk-login-detail .sk-line')).not.toBeNull()
   },
 }
 
@@ -223,6 +229,7 @@ export const Narrow: Story = {
 // The desktop flag is read when the owner mounts, so it is set for this story
 // alone and cleared when its play function ends.
 const macApp = loginStory([() => json(status({
+  platform: 'macos',
   installed: false,
   enabled: null,
   can_change: false,
@@ -237,8 +244,8 @@ export const MacAppNoCliService: Story = {
   },
   play: async ({ canvas }) => {
     try {
-      expect(await canvas.findByText('Managed by Ciaobot for Mac')).toBeTruthy()
-      expect(canvas.getByText('Ciaobot for Mac starts the engine at login from its menu bar: Settings → Start at Login.')).toBeTruthy()
+      expect(await canvas.findByText('Settings → Start at Login')).toBeTruthy()
+      expect(canvas.queryByText('This host')).toBeNull()
       expect(canvas.queryByText('storybook-alpha service setup')).toBeNull()
       expect(canvas.queryByRole('button', { name: 'Copy' })).toBeNull()
     } finally {

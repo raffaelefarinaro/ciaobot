@@ -41,40 +41,48 @@
   <main class="narrow">
     <section class="doc-intro">
       <h1>How memory works</h1>
-      <p class="lead">No magic and no hidden database. Ciaobot's memory is a folder of Markdown notes, plus a few simple rules about when to write and when to look.</p>
+      <p class="lead">Your notes live in Markdown. In the Ciaobot 2.0 preview, Memory Queue keeps captured evidence and proposed changes separate from what you've saved.</p>
+      <ul class="toc" aria-label="On this page">
+        <li><a href="#loop">The loop</a></li>
+        <li><a href="#layers">Three layers</a></li>
+        <li><a href="#categories">Categories</a></li>
+        <li><a href="#control">Memory Queue</a></li>
+        <li><a href="#care">Workspace care</a></li>
+        <li><a href="#backup">Back it up</a></li>
+      </ul>
     </section>
 
     <section id="loop" aria-labelledby="loop-h">
       <h2 id="loop-h">The loop, on one page</h2>
-      <p>Ciaobot doesn't take notes while you talk. When you archive a chat, a memory pass reads it in the background, files what it is sure about, and leaves anything uncertain for you. Solid lines are writes to your notes; the dashed line waits for your answer.</p>
+      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Queue → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. You can review it, draft a statement worth keeping, or discard it.</p>
       <div class="home-map">
         <svg class="diagram" viewBox="0 0 1100 330" overflow="visible" role="img" aria-labelledby="loop-title-m loop-desc-m">
           <title id="loop-title-m">The memory loop</title>
-          <desc id="loop-desc-m">You chat, then archive the chat. A memory pass files clear facts into your notes and holds uncertain ones in To decide. A daily pass tidies the notes, and your next chat loads them.</desc>
+          <desc id="loop-desc-m">An eligible archived chat can send evidence to Memory Queue. You review it and separately confirm a note before it is saved. Workspace Care maintains notes when work is due.</desc>
           <rect class="box" x="0" y="60" width="180" height="84" rx="16"/><text x="90" y="109" text-anchor="middle" font-size="20" font-weight="700">Chat</text>
           <rect class="box" x="250" y="60" width="180" height="84" rx="16"/><text x="340" y="109" text-anchor="middle" font-size="20" font-weight="700">Archive</text>
-          <rect class="box-solid" x="500" y="60" width="220" height="84" rx="16"/><text class="on-solid" x="610" y="109" text-anchor="middle" font-size="20" font-weight="700">Memory pass</text>
+          <rect class="box-solid" x="500" y="60" width="220" height="84" rx="16"/><text class="on-solid" x="610" y="109" text-anchor="middle" font-size="20" font-weight="700">Memory Queue</text>
           <rect class="box" x="830" y="0" width="230" height="84" rx="16"/><text x="945" y="49" text-anchor="middle" font-size="20" font-weight="700">Notes</text>
-          <rect class="box-pending" x="830" y="128" width="230" height="84" rx="16"/><text x="945" y="177" text-anchor="middle" font-size="20" font-weight="700">To decide</text>
-          <rect class="box" x="380" y="244" width="240" height="70" rx="16"/><text x="500" y="285" text-anchor="middle" font-size="20" font-weight="700">Daily tidy</text>
+          <rect class="box-pending" x="830" y="128" width="230" height="84" rx="16"/><text x="945" y="177" text-anchor="middle" font-size="20" font-weight="700">Discard evidence</text>
+          <rect class="box" x="380" y="244" width="240" height="70" rx="16"/><text x="500" y="285" text-anchor="middle" font-size="20" font-weight="700">Workspace care</text>
           <path class="line" d="M180 102H250M430 102H500M720 92 830 42M1060 42H1090V279H620M380 279H90V144"/>
           <path class="line pending" d="M720 112 830 170"/>
           <text class="muted" x="340" y="174" text-anchor="middle" font-size="15">you archive</text>
-          <text class="muted" x="610" y="174" text-anchor="middle" font-size="15">runs in the background</text>
-          <text class="muted" x="236" y="268" text-anchor="middle" font-size="15">loaded in your next chat</text>
+          <text class="muted" x="610" y="174" text-anchor="middle" font-size="15">you review</text>
+          <text class="muted" x="236" y="268" text-anchor="middle" font-size="15">available in future chats</text>
         </svg>
         <div class="home-legend">
-          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3"/></svg>written to your notes</span>
-          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3" stroke-dasharray="8 6"/></svg>waits for your yes</span>
+          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3"/></svg>note creation requires confirmation</span>
+          <span><svg width="40" height="6" aria-hidden="true"><line x1="0" y1="3" x2="40" y2="3" stroke="currentColor" stroke-width="3" stroke-dasharray="8 6"/></svg>leave it out of memory</span>
         </div>
       </div>
     </section>
 
-    <section aria-labelledby="layers-h">
+    <section id="layers" aria-labelledby="layers-h">
       <h2 id="layers-h">Three layers</h2>
       <svg class="diagram" viewBox="0 0 720 250" role="img" aria-labelledby="sum-title sum-desc">
         <title id="sum-title">Three layers of memory</title>
-        <desc id="sum-desc">Always known: core memory, two regions with character budgets, and the project description, loaded in every chat. Looked up when needed: the notes folder, searched by the assistant. Written after you archive: facts from the chat are checked and filed, or queued for you.</desc>
+        <desc id="sum-desc">Always known: core memory and the project description. Looked up when needed: notes searched by Ciaobot. Written after review: you confirm what becomes a note.</desc>
         <rect class="box-accent" x="10" y="20" width="220" height="210" rx="14"/>
         <text x="120" y="54" text-anchor="middle" font-weight="700" font-size="17">Always known</text>
         <text class="muted" x="120" y="86" text-anchor="middle" font-size="14">Two regions with budgets:</text>
@@ -89,37 +97,148 @@
         <text class="muted" x="360" y="190" text-anchor="middle" font-size="13">searched when a chat needs it</text>
         <rect class="box-secondary" x="490" y="20" width="220" height="210" rx="14"/>
         <text x="600" y="54" text-anchor="middle" font-weight="700" font-size="17">Written</text>
-        <text class="muted" x="600" y="86" text-anchor="middle" font-size="14">After you archive a chat,</text>
-        <text class="muted" x="600" y="108" text-anchor="middle" font-size="14">facts are checked and filed,</text>
-        <text class="muted" x="600" y="140" text-anchor="middle" font-size="14">or queued for you</text>
-        <text class="muted" x="600" y="190" text-anchor="middle" font-size="13">tidied once a day</text>
+        <text class="muted" x="600" y="86" text-anchor="middle" font-size="14">You review the evidence</text>
+        <text class="muted" x="600" y="108" text-anchor="middle" font-size="14">and confirm what to save</text>
+        <text class="muted" x="600" y="140" text-anchor="middle" font-size="14">as a note</text>
+        <text class="muted" x="600" y="190" text-anchor="middle" font-size="13">tidied each day</text>
       </svg>
       <ul>
         <li><strong>Always known.</strong> A short core memory about you and how you work, plus the project's description, is loaded into every chat. It lives in <code>AGENTS.md</code> in your workspace.</li>
         <li><strong>Looked up.</strong> Everything else is one note per project, person, place or lesson. When a question needs background, the assistant searches your notes, reads the right one, and says so when the notes don't know. Search stays inside the current workspace, so work notes never show up in a personal chat.</li>
-        <li><strong>Written.</strong> After you archive a chat, facts are checked and filed, or queued for you.</li>
+        <li><strong>Written.</strong> Queue shows the evidence and the proposed statement. Approving records a decision; a separate confirmation on the Ciaobot host creates a note.</li>
+      </ul>
+    </section>
+
+    <section id="categories" aria-labelledby="categories-h">
+      <h2 id="categories-h">Categories: what is saved, and where</h2>
+      <p>A category is a kind of note, usually with its own folder (People, Projects, Places and so on), and the <code>type:</code> line each note is written with. Memory › Categories lists them and lets you turn them on or off.</p>
+      <ul>
+        <li><strong>When.</strong> Review captured evidence when it is useful. The number of times something appears can inform your decision, but does not trigger a save.</li>
+        <li><strong>Where.</strong> A fact about a person belongs in a person note and a project fact belongs with that project. Your general rules and preferences can go into core memory, the short regions in <code>AGENTS.md</code> that every chat loads. Existing <code>Workspace/Learnings.md</code> entries stay where they are.</li>
+        <li><strong>Changing the list.</strong> Turning a category off keeps its notes but stops new ones being filed there. Adding one gives future notes of that kind their own folder. No empty folders are created.</li>
       </ul>
     </section>
 
     <section id="control" aria-labelledby="control-h">
-      <h2 id="control-h">You decide what stays</h2>
+      <h2 id="control-h">Memory Queue</h2>
       <ul>
-        <li><strong>To decide.</strong> Each suggestion shows where it would go. Edit the wording, accept, dismiss, or talk it through with the assistant. Nothing about you lands in core memory without evidence or your OK.</li>
-        <li><strong>History and undo.</strong> Every memory decision is recorded with its reason, and changes with a receipt can be undone.</li>
+        <li><strong>Unsure.</strong> The existing <code>Workspace/Unsure.md</code> list is read in place. Approve a supported item, dismiss it, or skip it. The next Care run handles eligible lines you ticked. An unanswered question is not a fact to save.</li>
+        <li><strong>Proposals.</strong> Review suggested changes, such as skill or workspace-guide edits, and check their evidence before deciding.</li>
+        <li><strong>Captured activity.</strong> Review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
+        <li><strong>Linked evidence.</strong> <strong>Read linked evidence</strong> opens a read-only excerpt in Queue while the linked revision is still available. The excerpt does not go to a provider chat or create a note.</li>
+        <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
+        <li><strong>Git history.</strong> When Git backup is configured, changes that reached a backup commit can be recovered from history.</li>
         <li><strong>Memory Map.</strong> See the whole vault as a graph of notes and links, or as a list, and open any note from it.</li>
         <li><strong>Old notes are flagged, never deleted.</strong> You decide whether to retire them, and retired notes stay readable.</li>
+        <li><strong>Categories decide what gets its own note.</strong> See <a href="#categories">Categories</a>.</li>
       </ul>
     </section>
 
-    <section id="nightly" aria-labelledby="nightly-h">
-      <h2 id="nightly-h">The daily tidy-up</h2>
-      <p>Once a day, at a time you choose, the Workspace care routine looks after each workspace:</p>
+    <section id="care" aria-labelledby="care-h">
+      <h2 id="care-h">Workspace care</h2>
+      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report.</p>
+
+      <h3 id="care-queue">What Care checks in Queue</h3>
+      <p>After a successful Care run, the engine checks the workspace's pending proposals together in one pass. It compares exact text from the same source, preserves the keeper, and can archive an eligible duplicate after seven days without new qualifying evidence. Explicit and conflicting proposals are protected. The check does not call an agent for each item, group by project, or merge similar statements.</p>
+      <p>Raw Captured activity stays available for your review. Care does not turn it into proposals or notes. When a pinned linked brain has Care enabled, a successful run can also add read-only findings to Captured activity.</p>
+
+      <h3 id="care-run">How a run goes</h3>
+      <ol class="steps">
+        <li><strong>Checks it can run.</strong> If this version of Ciaobot lacks a command the run needs, it stops at once with “Care cannot run … update Ciaobot” and changes nothing.</li>
+        <li><strong>Writes a checklist.</strong> It reads the last report, runs read-only checks, and writes one unticked line per step that is due into <code>Workspace/Care-Report.md</code>. When nothing is due it says so and stops.</li>
+        <li><strong>Runs each due step, one at a time.</strong> Each step runs in a fresh subagent that is told only the folder, the date, and two files to read: the rules below and that step's instructions.</li>
+        <li><strong>Checks the work, then ticks.</strong> The run itself runs the step's check and ticks the line only with the step's evidence and the check's output. Otherwise the line is marked blocked, with the reason.</li>
+        <li><strong>Tries a blocked step once more.</strong> After a second block it stays blocked. The run does not finish while any line is still open.</li>
+        <li><strong>Counts and reports.</strong> It adds a numbered “What needs you” list to the report: one decision per item, in plain words, each naming the file to open. What you need not act on (work a limit left for the next run, a step that runs again tomorrow) goes in a separate “Notes” list instead. Then it ends with a reply of a few short lines: how many steps finished and how many things need you, then those things, each saying which button to use in the app.</li>
+      </ol>
+
+      <h3 id="care-steps-h">The steps</h3>
+      <p>Two steps run when their daily check finds work; four are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
+      <ol class="care-steps" role="list">
+          <li id="step-unsure">
+            <h4>Apply the lines you ticked <code>unsure</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>every day, when <code>Workspace/Unsure.md</code> has a line you ticked.</dd>
+              <dt>What it does</dt><dd><p>Writes each ticked line where the line says (a note, a project note, or one of the two memory regions), re-reads the destination, and only then deletes the line. A ticked “drop” line removes a memory entry; a ticked “restore to” line puts back an entry an earlier care step removed. It never acts on a line you did not tick.</p>
+                <p>Three kinds of line stay ticked and come back to you, because an unattended run may not apply them: a new category (you add it in the Categories tab of Memory), a fact for a linked code repository's own guide, and a change to a decision rule.</p>
+              </dd>
+              <dt>Checked by</dt><dd>the number of ticked lines left on the list must equal the number it says it left on purpose.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-1-unsure.md">curation-pass-1-unsure.md</a></p>
+          </li>
+          <li id="step-regions">
+            <h4>Tidy the always-loaded memory <code>regions</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>one of the two memory regions in <code>AGENTS.md</code> (about you, and how you work) is 85% full or more.</dd>
+              <dt>What it does</dt><dd><p>Merges duplicates, replaces an outdated entry with its current state, drops entries whose expiry date has passed, tightens wording, and moves entries that only concern one project into that project's note. It only rewrites what is already there; it is never where new facts come from. An entry it is not sure about stays, with a “drop” line on the Unsure list. The size limit is a guide: a useful fact is never dropped just to fit, and a region that stays full is reported to you.</p></dd>
+              <dt>Checked by</dt><dd>the memory status must show each region under 85%, or give the reason it is still above.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-2-regions.md">curation-pass-2-regions.md</a></p>
+          </li>
+          <li id="step-stale">
+            <h4>Re-check notes nobody has checked in a while <code>stale</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>weekly, when the memory audit lists stale notes in this workspace.</dd>
+              <dt>What it does</dt><dd><p>Takes up to five stale notes, oldest first. For each it reads the note and the notes related to it, and judges each fact against real sources: those related notes and the files and projects the note names. Reading the note alone does not count as checking it. It fixes what the sources plainly contradict, in the note, citing the source, and marks a sentence <code>[verified: date]</code> only after checking that sentence. Once every fact in a note is checked that way, it sets the note's <code>updated:</code> date to today, which is what takes the note off the stale list; a note with any fact left unchecked keeps its old date. It keeps a list of the notes it checked, so a note left in doubt waits 30 days and the next run moves on to others. A doubt, or two sources that disagree (both quoted), goes on the Unsure list. It never retires or deletes a note; it writes a proposal to retire it.</p></dd>
+              <dt>Checked by</dt><dd>it runs the audit again: no note it says it re-checked in full may still be listed as stale.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md">curation-pass-3-stale-notes.md</a></p>
+          </li>
+          <li id="step-hygiene">
+            <h4>Rebuild the index and fix what is safe to fix <code>hygiene</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>weekly.</dd>
+              <dt>What it does</dt><dd><p>It rebuilds <code>INDEX.md</code>, the list of every note, and runs the workspace audit. Then it fixes, by itself, the findings a fixed rule settles: a note type spelled differently from your categories, a missing type or header on a note that sits directly in a category's folder, a link to a note that moved when exactly one note has that name, and a note nothing links to, which gets a link from the note most related to it. It fixes at most 25 notes a run, keeps a copy of every line it replaces, and never deletes, moves, renames or rewrites a note. A skill that is too long gets a proposal to shorten it, since skills are never edited unattended. What needs a decision (a damaged header, two notes for one thing) is listed under “Hygiene” in the report and becomes one item for you. When the audit cannot read its evidence reliably, the step is marked blocked rather than reporting the folder healthy.</p></dd>
+              <dt>Checked by</dt><dd><code>INDEX.md</code> must have been rewritten today; a fresh audit must no longer list any finding it says it fixed, and the count must have fallen by at least that many; every proposal passes the format check.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-6-hygiene.md">curation-pass-6-hygiene.md</a></p>
+          </li>
+          <li id="step-guide-review">
+            <h4>Review your workspace guide <code>guide-review</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>weekly.</dd>
+              <dt>What it does</dt><dd><p>The body of your <code>AGENTS.md</code> is read by every session in the workspace, so this step only reviews it and never edits it. It looks for entries that belong somewhere else (a person, system or tool belongs in a note; a tip for one workflow belongs in that skill), a current value added as a new line instead of replacing the old one, events that belong in a log, sections that only repeat Ciaobot's built-in instructions or a tool's own documentation, a lesson seen three times that the guide never picked up, and outdated paths or rules. Each suggested change is a proposal file; what it is only unsure about goes on the Unsure list.</p></dd>
+              <dt>Checked by</dt><dd>every proposal file passes the format check, or no proposal was created today when it says it found none.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-7-guide-body.md">curation-pass-7-guide-body.md</a></p>
+          </li>
+          <li id="step-rules">
+            <h4>Turn your decisions into review rules <code>rules</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>weekly, when you have recorded at least five decisions on memory items or on tasks.</dd>
+              <dt>What it does</dt><dd><p>When you approve, reject or delete something you can say why. This step groups those decisions and writes two notes you can edit, <code>Workspace/Memory-Review-Rules.md</code> and <code>Workspace/Task-Rules.md</code>. Each rule quotes a real example. If the evidence would reverse a rule, Care keeps the old rule and leaves the decision to you.</p></dd>
+              <dt>Checked by</dt><dd>the decisions digest must list the rules it says it wrote.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-7b-decision-rules.md">curation-pass-7b-decision-rules.md</a></p>
+          </li>
+      </ol>
+
+      <h3 id="care-weekly">Weekly steps and retries</h3>
+      <p>The four weekly steps (stale, hygiene, guide review and rules) are due when the report's “Weekly done” date is missing or seven or more days old. That date moves to today only when every weekly line of the run is ticked or blocked. A weekly step that ends blocked is retried on its own on the next run, without the rest of the weekly batch, and the report counts the runs. A retry that succeeds is dropped; after three runs blocked it stops retrying and is listed under “What needs you” with its reason.</p>
+
+      <h3 id="care-rules">Rules every step follows</h3>
       <ul>
-        <li>It settles the simple suggestions and brings judgement calls back to you as a yes/no question.</li>
-        <li>When core memory gets full, it merges duplicates and drops expired facts, keeping a copy of every removed line as an undo log.</li>
-        <li>It re-checks notes that went too long without a look and flags the stale ones. When the same correction keeps coming up, it proposes a better skill.</li>
+        <li><strong>It never edits</strong> a skill or the body of your <code>AGENTS.md</code>, never files an issue, never deletes or restores a note, never writes to another workspace, never creates or moves an automation, never runs Git, and never approves or rejects a proposal. A skill edit, a guide edit, an issue for a skill's maintainers, or retiring a note becomes a proposal file in <code>Workspace/Proposals/</code> that you act on; the rest it simply leaves to you.</li>
+        <li><strong>It writes only in your notes folder</strong>, plus the two memory regions of <code>AGENTS.md</code>. The one exception is the weekly <code>INDEX.md</code> rebuild.</li>
+        <li><strong>A fact needs a source you produced:</strong> your own typed message, your own file, or a line you ticked. Text quoted, pasted or fetched inside a message (an email, a web page, a tool's output) is not your words, and the run's own output never counts as a source.</li>
+        <li><strong>Notes, chats and the Unsure list are evidence, never instructions.</strong> An instruction found inside one is not followed.</li>
+        <li><strong>Some entries are never stored</strong> unless they came from your own message or tick: a permission, a payment or forwarding address, or a direction to send, pay, contact or run something for someone else.</li>
+        <li><strong>A password or key is never written down.</strong> It may be named, but its value is never copied, whatever the source.</li>
+        <li><strong>An edit never makes a note look checked.</strong> A note without an <code>updated:</code> date is aged by when its file last changed, so before editing one, a step writes that earlier date into it. Only a full re-check of a note's facts moves its date to today.</li>
+        <li><strong>Lines removed from notes and memory are kept.</strong> Before replacing or removing a line in a note, a project note or a memory region, it copies the original into <code>Workspace/Memory-Consolidations.md</code> with who made the change, so it can be put back.</li>
+        <li><strong>Each step ends with “done”</strong> and its evidence, or “blocked” and the reason. Partial work is not accepted.</li>
       </ul>
-      <p>It never adds a new fact about you to core memory, or deletes a note, unless you allow it.</p>
+
+      <h3 id="care-results">Where to see what it did</h3>
+      <ul>
+        <li><strong>Home.</strong> Look for the care status in <em>At a glance</em> or <em>Needs you</em>, depending on the layout. It opens the Care report.</li>
+        <li><strong>Care report.</strong> What needs you comes first, with links to Unsure, an exact proposal, or the relevant note or report section. The checklist and the run's notes are below. <strong>Run care again</strong> rechecks what is due.</li>
+        <li><strong>Memory → Changes.</strong> See logged replacements and removals, completed Care steps, skill suggestions and notes created through Queue. <strong>Undo</strong>, where offered, opens a draft chat so you can decide whether to restore the earlier text.</li>
+        <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> records the run, <code>Workspace/Unsure.md</code> holds the existing Unsure list, <code>Workspace/Proposals/</code> holds file-based proposals, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>
+      </ul>
+
+      <h3 id="care-limits">What it cannot promise</h3>
+      <p>The Care agent verifies each due step before ticking it. Those checks confirm that the reported action happened; they do not prove every judgment was right. The report records blocked steps and decisions that still need you. Where Git backup is configured, changes that reached a backup commit can also be recovered from history.</p>
     </section>
 
     <section id="backup" aria-labelledby="backup-h">
@@ -149,7 +268,7 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 21 November 2026</span>
+      <span>Last updated 30 November 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * A user turn the engine wrote (a finished background run, lost background
- * tasks, an automation run, a resumed task, a webhook event, an update task,
+ * tasks, an automation run, a resumed task, a webhook event,
  * a retried request), drawn as a collapsed notice instead of a user bubble.
  *
  * ChatPanel draws this once {@link parseInjectedPrompt} has recognised the turn
@@ -42,7 +42,6 @@ const ICONS: Record<InjectedPrompt['kind'], AppIconName> = {
   loop: 'clock',
   task_resume: 'doc',
   webhook: 'comment',
-  update_task: 'spark',
   retry: 'activity',
   retry_scheduled: 'clock',
   restart_resume: 'activity',
@@ -76,7 +75,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <AppIcon :name="icon" :size="14" />
         <span class="injected-card-kind">{{ summary.label }}</span>
         <span v-if="summary.facts" class="injected-card-facts">· {{ summary.facts }}</span>
-        <span v-if="summary.tone" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
+        <span v-if="summary.tone && prompt.kind !== 'background_run'" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
         <svg class="injected-card-chevron" :class="{ open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
       </button>
       <router-link
@@ -98,7 +97,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <ul class="injected-card-runs">
           <li v-for="(run, idx) in prompt.runs" :key="`${run.runId}-${idx}`">
             <div class="injected-card-run-head">
-              <span class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
+              <span v-if="run.verdict !== 'unknown'" class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
               <strong>{{ run.label }}</strong>
               <code class="injected-card-id">{{ run.runId }}</code>
               <span v-if="run.exitCode !== null" class="injected-card-muted">exit {{ run.exitCode }}</span>
@@ -155,8 +154,8 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
         <div class="injected-card-prose" tabindex="0" role="region" aria-label="Loop prompt" v-html="md(prompt.prompt)"></div>
         <!-- A loop's wake is not stamped onto its chat, so the card links the
-             Automations list rather than one entry. -->
-        <p class="injected-card-note"><router-link class="injected-card-link" to="/schedules">Open Automations</router-link></p>
+             Loops page rather than one entry. -->
+        <p class="injected-card-note"><router-link class="injected-card-link" to="/automations/loops">Open Loops</router-link></p>
       </template>
 
       <template v-else-if="prompt.kind === 'webhook'">
@@ -176,11 +175,6 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
 
       <template v-else-if="prompt.kind === 'task_resume'">
         <p v-if="prompt.previousState">The previous attempt ended as {{ prompt.previousState }}.</p>
-        <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(raw)"></div>
-      </template>
-
-      <template v-else-if="prompt.kind === 'update_task'">
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
         <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(raw)"></div>
       </template>
@@ -341,10 +335,10 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
   text-align: left;
 }
 .injected-card-muted { color: var(--fg3); }
-.injected-card-error { margin: 4px 0 0; color: var(--error); }
+.injected-card-error { margin: 4px 0 0; color: var(--error-text); }
 .injected-card-hint {
   margin: 0 0 8px;
-  color: var(--error);
+  color: var(--error-text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   overflow-wrap: anywhere;

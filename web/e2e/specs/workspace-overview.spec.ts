@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { activeWorkspaceButton, boot, fixtureWrites, horizontalOverflow, isolate } from '../support/app'
+import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Why this is a browser test: the Overview page lives under a container-query
@@ -8,6 +8,7 @@ import { activeWorkspaceButton, boot, fixtureWrites, horizontalOverflow, isolate
  * can say whether the cards fit at phone width and the keys reach the control.
  */
 const OVERVIEW = '/settings/workspace'
+const WORKSPACES = '/settings/workspaces'
 const READY = '.settings-main .section-title'
 
 test.describe('workspace overview', () => {
@@ -16,16 +17,17 @@ test.describe('workspace overview', () => {
   })
 
   test('names the workspace, lists its cards and follows the switcher', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.setViewportSize({ width: 1440, height: 900 })
     await boot(page, OVERVIEW, READY)
 
     await expect(page.locator('.page-tag')).toContainText('Overview')
     const rail = page.locator('.settings-toc-item')
     await expect(rail.first()).toBeVisible()
     const labels = await rail.allTextContents()
-    for (const title of ['Workspace', 'Memory handover', 'Shared brains', 'Update task history', 'All workspaces']) {
+    for (const title of ['Workspace', 'Shared brains']) {
       expect(labels).toContain(title)
     }
+    expect(labels).not.toContain('All workspaces')
     expect(labels).not.toContain('Google account')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
@@ -40,8 +42,7 @@ test.describe('workspace overview', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await boot(page, OVERVIEW, READY)
     await expect(page.locator('.page-tag')).toContainText('Overview')
-    // Workspaces is not a rail item any more.
-    await expect(page.locator('.settings-nav, nav').getByRole('link', { name: 'Workspaces', exact: true })).toHaveCount(0)
+    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'Workspaces', exact: true })).toBeVisible()
 
     await activeWorkspaceButton(page).click()
     const items = page.locator('#workspace-scope-menu [role="menuitem"]')
@@ -64,90 +65,49 @@ test.describe('workspace overview', () => {
 
   test('Rename in All workspaces focuses the name field', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
-    await boot(page, OVERVIEW, READY)
+    await boot(page, WORKSPACES, '.workspace-row')
     await page.getByRole('button', { name: /^Actions for workspace /i }).nth(1).click()
     await page.getByRole('menuitem', { name: /^Rename workspace /i }).click()
     await expect(page).toHaveURL(/\/settings\/workspace#workspace-name$/)
     await expect(page.locator('#workspace-name-input')).toBeFocused()
   })
 
-  test('the memory handover radiogroup takes arrow keys', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 })
-    // The fixture keeps the saved handover per session (the workspace PATCH and
-    // /api/proposals/handover both read it), so no page.route stands in for
-    // the engine here: a route handler still fetching when the test ends fails
-    // the test after it passed (#2851).
-    await boot(page, OVERVIEW, READY)
-
-    const group = page.getByRole('radiogroup', { name: 'Memory handover' })
-    const card = page.locator('.card').filter({ has: group })
-    const refresh = card.getByRole('button', { name: 'Refresh', exact: true })
-    await group.scrollIntoViewIfNeeded()
-    const off = group.getByRole('radio', { name: 'Off' })
-    const dismiss = group.getByRole('radio', { name: 'Dismiss', exact: true })
-    // A save is settled once the group takes arrows again and the card has
-    // re-read the saved value (Refresh is disabled while that read runs).
-    const settled = async () => {
-      await expect(group.locator('[aria-disabled="true"]')).toHaveCount(0)
-      await expect(refresh).toBeEnabled()
-    }
-
-    await off.focus()
-    await expect(off).toHaveAttribute('aria-checked', 'true')
-    await page.keyboard.press('ArrowRight')
-    // Focus moves at once; the save is still in flight, and the group ignores
-    // arrows until it settles (no second write mid-save).
-    await expect(dismiss).toBeFocused()
-    await expect(dismiss).toHaveAttribute('aria-checked', 'true')
-    await settled()
-    await page.keyboard.press('ArrowLeft')
-    await expect(off).toBeFocused()
-    await expect(off).toHaveAttribute('aria-checked', 'true')
-    // Both arrows saved, and nothing is still in flight when the test ends.
-    await settled()
-    const saves = (await fixtureWrites(page)).filter(w => w.method === 'PATCH' && w.path.startsWith('/api/workspaces/'))
-    expect(saves).toHaveLength(2)
-  })
-
-  test('the per-kind acceptance rows sit under the handover and take arrow keys', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 })
-    await boot(page, OVERVIEW, READY)
-
-    // Both kinds are labelled radiogroups under the handover card. They start
-    // inherited: "Ask me" is checked and no reset link is offered.
-    const profile = page.getByRole('radiogroup', { name: 'Profile', exact: true })
-    await expect(page.getByRole('radiogroup', { name: 'Memory', exact: true })).toBeVisible()
-    await profile.scrollIntoViewIfNeeded()
-    const askMe = profile.getByRole('radio', { name: 'Ask me', exact: true })
-    await expect(askMe).toHaveAttribute('aria-checked', 'true')
-    await expect(page.getByRole('button', { name: 'Reset to inherited' })).toHaveCount(0)
-
-    // Arrow keys reach "Let Workspace care add it" through the confirm dialog;
-    // once allowed, the row shows the choice as set for this kind.
-    await askMe.focus()
-    await page.keyboard.press('ArrowRight')
-    await page.getByRole('button', { name: 'Allow', exact: true }).click()
-    await expect(profile.getByRole('radio', { name: 'Let Workspace care add it', exact: true })).toHaveAttribute('aria-checked', 'true')
-    await expect(page.getByText('Set for this kind.')).toBeVisible()
-
-    // Reset returns the kind to the inherited choice.
-    await page.getByRole('button', { name: 'Reset to inherited' }).click()
-    await expect(askMe).toHaveAttribute('aria-checked', 'true')
-    await expect(page.getByRole('button', { name: 'Reset to inherited' })).toHaveCount(0)
-  })
-
-  test('the All workspaces card ends the page and Settings \u2191 returns to the top', async ({ page }) => {
+  test('Settings on a workspace opens its Overview at the top', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 700 })
-    await boot(page, OVERVIEW, READY)
+    await boot(page, WORKSPACES, '.workspace-row')
     const link = page.getByRole('button', { name: /^Settings for workspace / }).first()
     await link.scrollIntoViewIfNeeded()
     const body = page.locator('.pane-body')
-    expect(await body.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
     const label = (await link.getAttribute('aria-label')) ?? ''
     const name = label.replace('Settings for workspace ', '')
     await link.click()
     await expect(page.locator('.page-tag')).toContainText(new RegExp(name, 'i'))
     await expect.poll(() => body.evaluate(el => el.scrollTop)).toBe(0)
+  })
+
+  test('the old new-workspace link opens the registry form', async ({ page }) => {
+    await boot(page, '/settings/workspace#new-workspace', '.workspace-card--new')
+    await expect(page).toHaveURL(/\/settings\/workspaces#new-workspace$/)
+    await expect(page.locator('.workspace-card--new input')).toBeFocused()
+  })
+
+  test('workspace navigation keeps keyboard focus visible at 200% equivalent reflow', async ({ page }, testInfo) => {
+    // A 1280px window at 200% page zoom has a 640px CSS viewport.
+    await page.setViewportSize({ width: 640, height: 450 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await boot(page, WORKSPACES, '.workspace-row')
+    await page.getByRole('button', { name: 'Open sidebar' }).click()
+    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workspaces', exact: true })
+    await expect.poll(async () => (await registry.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0)
+    await registry.focus()
+    await page.keyboard.press('Tab')
+    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Overview', exact: true })
+    await expect(overview).toBeFocused()
+    expect(await overview.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none')
+    expect((await overview.boundingBox())!.x).toBeGreaterThanOrEqual(0)
+    await page.screenshot({ path: testInfo.outputPath('workspace-focus-200-equivalent.png') })
+    const { overflow } = await horizontalOverflow(page)
+    expect(overflow).toBeLessThanOrEqual(0)
   })
 
   for (const [width, height] of [[390, 844], [640, 450]] as const) {
@@ -176,7 +136,7 @@ test.describe('workspace switcher entries on a phone', () => {
     expect(count).toBeGreaterThanOrEqual(5)
     for (let i = 0; i < count; i++) {
       const box = await items.nth(i).boundingBox()
-      expect(box?.height ?? 0, `menu item ${i}`).toBeGreaterThanOrEqual(44)
+      expect(box?.height ?? 0, `menu item ${i}`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
   })
 

@@ -1,4 +1,6 @@
 import AppKit
+import CiaobotWidgetData
+import Combine
 
 @MainActor
 protocol MainWindowPresenting: AnyObject {
@@ -154,6 +156,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let dockBadge: DockBadgeApplying?
     private let systemSettings: SystemSettingsOpening?
     private var menuBar: MenuBarControlling?
+    private var widgetFeed: WidgetFeed?
+    /// Prunes saved hosts that point at the bundled engine once its ports are known.
+    private var enginePruneSubscription: AnyCancellable?
     private var windowCloseObserver: NSObjectProtocol?
     #if DEBUG
     private var testWindowReporter: TestWindowReporter?
@@ -190,7 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         addressedTestLaunch = false
         #endif
-        let engineParts = Self.makeEngineParts()
+        let hostStore = UserDefaultsHostListStore(defaults: launchDefaults, lastServer: lastServerStore)
+        let engineParts = Self.makeEngineParts(hosts: hostStore)
         self.init(
             session: session,
             presenter: presenter,
@@ -216,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             supervisor: engineParts.supervisor,
             takeover: engineParts.takeover,
             lastServer: lastServerStore,
-            hostStore: UserDefaultsHostListStore(defaults: launchDefaults, lastServer: lastServerStore),
+            hostStore: hostStore,
             updateQuit: updateQuit
         )
     }
@@ -305,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (the supervisor then reports the fixed unavailable copy). A DEBUG test
     /// launch can point the home and the engine resources somewhere isolated.
     private static func makeEngineParts(
+        hosts: HostListStoring,
         mainWindow: @escaping @MainActor () -> NSWindow? = { MainWindowPresenter.mainWindow(in: NSApp.windows) }
     ) -> (supervisor: EngineSupervisor, takeover: EngineTakeover?) {
         let resourceDirectory: URL?
@@ -353,7 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trash: FileManagerTrashing(),
             home: engineHome,
             labelOverride: labelOverride,
-            windowVisible: takeoverWindowVisible(mainWindow)
+            windowVisible: takeoverWindowVisible(mainWindow),
+            hosts: hosts
         )
         return (supervisor, takeover)
     }
@@ -482,24 +490,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the bridge from reporting "available" for an updater that has
             // not started.
             appSettings.bind(notifications: notifications, systemSettings: systemSettings, updates: updater)
-            // One feed pair per saved host. The active host's entry uses the
-            // session's own store; every other host uses its snapshot-verified
-            // saved sign-in, and a remote host without one is never contacted.
-            // The fleet and the Servers rows read the same saved list.
+            // The tray lists only the connected server's chats: one feed pair
+            // bound to the session, so a server switch moves the chats, badge
+            // and working state with it. The Servers rows read the saved list.
             let savedHosts = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore())
-            let fleet = HostFleetModel(
-                hosts: savedHosts,
-                status: session,
-                signIn: .live
+            let localEngineAvailable = ConnectionView.canRunLocalEngine(
+                hostIsArm64: EngineSupervisor.hostIsArm64,
+                hasEngine: supervisor?.hasEngine == true
             )
+            let ownPorts: () -> Set<Int> = { [weak supervisor] in supervisor?.ownPorts ?? [] }
+            // A saved host on one of the engine's own ports is the engine
+            // itself. Installs that finished their takeover before the
+            // takeover cleanup existed still have one, so each time the engine
+            // is running they lose it. Idempotent, and no other host is touched.
+            if localEngineAvailable, let supervisor {
+                enginePruneSubscription = supervisor.$state.sink { state in
+                    guard case .running = state else { return }
+                    // `$state` sends before the value is stored; read the ports on the next turn.
+                    DispatchQueue.main.async { savedHosts.removeLoopbackHosts(ports: ownPorts()) }
+                }
+            }
+            let widgetFeed = WidgetFeed()
+            self.widgetFeed = widgetFeed
+            // One feed pair bound to the connected server feeds both the tray and the widget.
+            let chatList = ChatListModel(
+                context: session,
+                transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
+            )
+            let activity = ChatActivityModel(context: session)
+            widgetFeed?.start(list: chatList, activity: activity, session: session)
             controller = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
-                fleet: fleet,
+                chatList: chatList,
                 dockBadge: dockBadge,
                 openChat: { session.openChat(chatID: $0) },
                 notifications: notifications,
+                activity: activity,
                 loginItem: loginItem,
                 dockIcon: dockIcon,
                 systemSettings: systemSettings,
@@ -508,11 +536,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 engineSupervisor: supervisor,
                 localEngineMode: mode == .local,
                 hosts: savedHosts,
-                localEngineAvailable: ConnectionView.canRunLocalEngine(
-                    hostIsArm64: EngineSupervisor.hostIsArm64,
-                    hasEngine: supervisor?.hasEngine == true
-                ),
-                serverSwitch: ConnectionMenuActions.switchServer(present: present)
+                localEngineAvailable: localEngineAvailable,
+                ownPorts: ownPorts,
+                serverSwitch: ConnectionMenuActions.switchServer(present: present),
+                widgetFeed: widgetFeed
             )
         }
         controller.start()
@@ -528,6 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(windowCloseObserver)
             self.windowCloseObserver = nil
         }
+        widgetFeed?.stop()
+        widgetFeed = nil
         menuBar?.stop()
         menuBar = nil
     }
@@ -536,6 +565,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the way back in, matching the app's client-only lifecycle.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func openWidgetURL(_ url: URL) {
+        guard let link = WidgetLink(url: url) else { return }
+        presenter.present()
+        switch link {
+        case .chat(let id, let key):
+            if widgetFeed?.accepts(key, origin: session.currentOrigin, chatID: id) == true {
+                session.openChat(chatID: id)
+            }
+        case .newChat(let key):
+            if widgetFeed?.accepts(key, origin: session.currentOrigin) == true {
+                session.openNewChat(workspace: widgetFeed?.displayedWorkspace)
+            }
+        case .open:
+            break
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

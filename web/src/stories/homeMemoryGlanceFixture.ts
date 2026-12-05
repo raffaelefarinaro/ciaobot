@@ -1,0 +1,46 @@
+import type { UnsureList } from '../lib/unsureList'
+import { changesFeed, emptyChangesFeed } from '../lib/changesFeedFixture'
+import type { FixtureRoute } from './fixtureBoundary'
+import { held, json } from './homeWindowsFixture'
+
+/** The rendered Home memory-glance fixture states: waiting, clear, held loading, HTTP failure and partial reads. */
+export type GlanceState = 'waiting' | 'clear' | 'loading' | 'failed' | 'partial'
+
+/** Synthetic workspaces only: no real workspace names, paths or tokens. */
+export const glanceWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
+
+function respondUnsure(state: GlanceState, workspace: string): Response | Promise<never> {
+  if (state === 'loading') return held()
+  if (state === 'failed') return json({ error: 'Synthetic Unsure list unavailable' }, 503)
+  const waiting = state === 'waiting' && workspace === glanceWorkspaces[0] ? 2 : 0
+  const list: UnsureList = { workspace, path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting, ticked: 0 } }
+  return json(list)
+}
+
+function respondChanges(state: GlanceState, workspace: string): Response | Promise<never> {
+  if (state === 'loading') return held()
+  if (state === 'failed') return json({ error: 'Synthetic changes unavailable' }, 503)
+  if (state === 'partial') return json({ ...emptyChangesFeed, workspace, undo_log: 'unreadable' })
+  const clear = state === 'clear' || workspace === glanceWorkspaces[1]
+  return json(clear ? { ...emptyChangesFeed, workspace } : { ...changesFeed, workspace })
+}
+
+/**
+ * Exact declared reads: the Unsure list and Changes feed for each
+ * synthetic workspace. The second workspace is empty, so the switcher shows a
+ * real zero state without inventing a response.
+ */
+export function glanceRoutes(state: GlanceState): FixtureRoute[] {
+  return glanceWorkspaces.flatMap(workspace => [
+    {
+      method: 'GET' as const,
+      path: `/api/memory/unsure?workspace=${workspace}`,
+      respond: () => respondUnsure(state, workspace),
+    },
+    {
+      method: 'GET' as const,
+      path: `/api/memory/changes?workspace=${workspace}`,
+      respond: () => respondChanges(state, workspace),
+    },
+  ])
+}

@@ -5,8 +5,10 @@
       'pane-header--no-center': !hasCenter,
       'pane-header--tag-title': !hasTitle && !!pageTag,
       'pane-header--compact-page': !hasTitle && !!pageTag,
+      'pane-header--compact-desktop': compactDesktop,
       'pane-header--page-actions': !!$slots.actions,
       'pane-header--overflow': phoneOverflow,
+      'pane-header--native': showServerChip,
     }"
   >
     <!-- Phones only (the sidebar is a drawer there, so its back / forward
@@ -33,6 +35,8 @@
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
+      <!-- The iOS app's server, as a tile only where a title needs the row. -->
+      <NativeServerChip v-if="showServerChip && hasTitle" compact />
     </div>
     <div v-if="hasTitle" class="header-title">
       <slot name="title" />
@@ -46,6 +50,10 @@
            header used to give them, and a plain <span> where a title already
            names the page. -->
       <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ pageTag }}</component>
+      <!-- The iOS app has no bar of its own: the server chip takes the middle
+           of the header. On a phone a titled view needs that row, so there the
+           compact tile in the lead stands in for it. -->
+      <NativeServerChip v-if="showServerChip" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
     </div>
     <div class="header-trail">
       <div v-if="$slots.actions" class="header-actions">
@@ -62,11 +70,17 @@
 <script setup lang="ts">
 import { computed, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
+import NativeServerChip from './NativeServerChip.vue'
+import { isIosClient } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
 const props = withDefaults(defineProps<{
   /** Short marker for the current view: 'home', 'settings', 'automations', … */
   pageTag?: string
+  /** Keep the accessible page heading without desktop header chrome. */
+  compactDesktop?: boolean
+  /** A side panel beside a pane that already shows the iOS app's server chip. */
+  noServerChip?: boolean
   /** Phones only: Back and the bell move into the view's own overflow menu, so
    *  this header hides them. Other views keep both. */
   phoneOverflow?: boolean
@@ -81,7 +95,8 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const hasCenter = computed(() => !!props.pageTag)
+const showServerChip = isIosClient() && !props.noServerChip
+const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 
 <style scoped>
@@ -178,7 +193,8 @@ const hasCenter = computed(() => !!props.pageTag)
 /* The expanded desktop sidebar already names these pages. Keep their h2 in
    the accessibility tree, but spend header space only on real actions. */
 @media (min-width: 769px) {
-  :global(.chat-layout.sidebar-open .pane-header--compact-page) {
+  :global(.chat-layout.sidebar-open .pane-header--compact-page),
+  .pane-header--compact-desktop {
     height: 0;
     min-height: 0;
     padding: 0;
@@ -187,7 +203,8 @@ const hasCenter = computed(() => !!props.pageTag)
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: 0;
   }
-  :global(.chat-layout.sidebar-open .pane-header--compact-page .page-tag) {
+  :global(.chat-layout.sidebar-open .pane-header--compact-page .page-tag),
+  .pane-header--compact-desktop .page-tag {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -207,6 +224,19 @@ const hasCenter = computed(() => !!props.pageTag)
     grid-column: 2;
     grid-row: 1;
   }
+  /* The iOS app (iPad) keeps the row: the server chip is how it switches
+     servers, and a collapsed header would leave it under the status bar. */
+  :global(.chat-layout.sidebar-open .pane-header--compact-page.pane-header--native),
+  .pane-header--compact-desktop.pane-header--native {
+    height: calc(61px + var(--safe-top));
+    padding: calc(var(--space-2) + var(--safe-top)) var(--page-inset) var(--space-2);
+    border-bottom: 1px solid var(--border);
+    grid-template-columns: minmax(0, 1fr) auto 1fr;
+    grid-template-rows: auto;
+  }
+}
+@media (max-width: 768px) {
+  .header-native-chip--titled { display: none; }
 }
 
 /* Kept in the document, not on the screen. The page now names itself next to

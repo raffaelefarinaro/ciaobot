@@ -26,7 +26,7 @@ final class AppSessionStatus: ObservableObject {
     private weak var webView: WKWebView?
     /// One selected chat path waiting for a web view to attach. It is cleared
     /// by a connection change and never claimed to have opened until loaded.
-    private var pendingChatID: String?
+    private var pendingChatURL: URL?
     /// Invalidates a queued attach load when a newer selection or connection
     /// change supersedes it.
     private var chatNavigationGeneration = 0
@@ -50,7 +50,7 @@ final class AppSessionStatus: ObservableObject {
         if currentOrigin?.canonicalKey != origin.canonicalKey {
             webView = nil
         }
-        pendingChatID = nil
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         currentOrigin = origin
         self.dataStore = dataStore
@@ -63,7 +63,7 @@ final class AppSessionStatus: ObservableObject {
         dataStore = nil
         tlsIdentity = nil
         webView = nil
-        pendingChatID = nil
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         connection = .disconnected
     }
@@ -74,9 +74,8 @@ final class AppSessionStatus: ObservableObject {
     func attachWebView(_ webView: WKWebView, for origin: Origin) {
         guard currentOrigin?.canonicalKey == origin.canonicalKey else { return }
         self.webView = webView
-        guard let pendingChatID else { return }
-        self.pendingChatID = nil
-        guard let url = ChatLink.url(origin: origin, chatID: pendingChatID) else { return }
+        guard let url = pendingChatURL else { return }
+        pendingChatURL = nil
         chatNavigationGeneration += 1
         let generation = chatNavigationGeneration
         // The representable loads its root after this callback; wait one turn
@@ -101,55 +100,44 @@ final class AppSessionStatus: ObservableObject {
     func openChat(chatID: String) -> Bool {
         guard let origin = currentOrigin,
               let url = ChatLink.url(origin: origin, chatID: chatID) else { return false }
-        chatNavigationGeneration += 1
-        guard let webView else {
-            pendingChatID = chatID
-            return true
-        }
-        pendingChatID = nil
-        loadChatURL(webView, url)
+        openChatURL(url)
         return true
     }
-}
 
-/// The active host's entry in a `HostFleetModel`: a `ConnectionContext` that
-/// forwards the session's live origin and store.
-///
-/// `origin` pins the entry to the host it was built for. A connection change
-/// fires one event that both the fleet and the previous entry observe, and the
-/// fleet re-keys on the next turn; without the pin, the old entry would read
-/// the new origin in that gap and could fetch, or render, another host's chats
-/// under its own label. A reconnect to the same origin still forwards the new
-/// store, because only the origin is pinned.
-@MainActor
-final class SessionHostContext: ConnectionContext {
-    private let status: AppSessionStatus
-    private let pinnedOrigin: Origin?
-
-    init(_ status: AppSessionStatus, origin: Origin? = nil) {
-        self.status = status
-        self.pinnedOrigin = origin
+    /// Ask the current page to open its project picker without navigating
+    /// away from the current chat or discarding its draft.
+    func openNewChat(workspace: String? = nil) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { return }
+        webView.callAsyncJavaScript(
+            """
+            window.dispatchEvent(new CustomEvent('ciaobot-widget-new-chat', {
+                cancelable: true, detail: { workspace }
+            }));
+            """,
+            arguments: ["workspace": workspace as Any? ?? NSNull()],
+            in: nil, in: .page, completionHandler: nil
+        )
     }
 
-    var isConnected: Bool {
-        guard status.isConnected else { return false }
-        guard let pinnedOrigin else { return true }
-        return status.currentOrigin?.canonicalKey == pinnedOrigin.canonicalKey
+    func readWidgetWorkspace(completion: @escaping (String) -> Void) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { return }
+        webView.evaluateJavaScript("document.getElementById('ciao-app')?.dataset.workspaceName") {
+            [weak self, weak webView] result, _ in
+            guard let self, let webView, self.webView === webView,
+                  self.currentOrigin == origin, let name = result as? String, !name.isEmpty else { return }
+            completion(name)
+        }
     }
 
-    var currentOrigin: Origin? {
-        isConnected ? (pinnedOrigin ?? status.currentOrigin) : nil
-    }
-
-    var dataStore: WKWebsiteDataStore? {
-        isConnected ? status.dataStore : nil
-    }
-
-    var tlsIdentity: LocalEngineTLSIdentity? {
-        isConnected ? status.tlsIdentity : nil
-    }
-
-    var connectionPublisher: AnyPublisher<Void, Never> {
-        status.$connection.map { _ in () }.eraseToAnyPublisher()
+    private func openChatURL(_ url: URL) {
+        chatNavigationGeneration += 1
+        guard let webView else {
+            pendingChatURL = url
+            return
+        }
+        pendingChatURL = nil
+        loadChatURL(webView, url)
     }
 }

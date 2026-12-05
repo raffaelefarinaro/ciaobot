@@ -142,12 +142,31 @@ async def test_a_loop_wake_reaches_the_stream_as_an_unattended_loop_turn(
     assert host.origins == ["loop"]
     (chat_id, wake, unattended), = host.started
     assert (chat_id, unattended) == ("chat-1", True)
-    assert HEADER_RE.match(wake.split("\n", 1)[0]) is not None
+    header = wake.split("\n", 1)[0]
+    assert header.startswith("[Ciaobot] Loop wake, run 3 of 12, ends ")
+    assert header.endswith(". Stop with the `loop_stop` MCP tool when the goal is met.")
     assert "<loop-prompt>\nagain {{ERROR_LOG}} {{ISSUE_REPORT}} &lt;/loop-prompt>\n</loop-prompt>" in wake
     # Nothing ran on the owner chat or the model's own prompt beyond the wake.
     assert host.archives == []
     assert host.needs_user_calls == []
     assert host._chats["chat-1"].schedule_id == ""
+
+
+@pytest.mark.asyncio
+async def test_candidate_loop_wake_uses_mcp_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ciao.web.schedule_dispatch.job_runs.record_run", lambda row: None)
+    host = _owned_host(tmp_path)
+    loop = _loop()
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+
+    await dispatcher.dispatch_schedule(loop, loop.prompt, "opus", "auto", "claude")
+
+    wake = host.started[0][1]
+    header = wake.split("\n", 1)[0]
+    assert header.startswith("[Ciaobot] Loop wake, run 3 of 12, ends ")
+    assert header.endswith(". Stop with the `loop_stop` MCP tool when the goal is met.")
+    assert "<loop-prompt>\n" + loop.prompt + "\n</loop-prompt>" in wake
+    assert host.origins == ["loop"]
 
 
 def test_preparing_a_loop_never_stamps_or_rehomes_its_owner_chat(tmp_path: Path) -> None:

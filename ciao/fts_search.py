@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Directory-based type inference (similar to vault_index.py). `.vault-trash`
-# holds notes `ciao.vault_review` has trashed: still on disk so a restore is
+# holds notes older versions of Vault Review trashed: still on disk so a restore is
 # possible, but no longer part of the vault, so never searchable.
 # `.archived-workspaces` is the same kind of exclusion for whole workspaces
 # (see `ciao.workspace_archive`).
@@ -394,9 +394,7 @@ class ConnectedRegistration:
         config = CiaoConfig(pwa_auth_token="", workspace_root=base,
                             state_path=self.registry.parent / "state.json", media_root=self.registry.parent,
                             vault_root=vault_base or base / "memory-vault", workspaces={workspace: replace(row)})
-        sources = [config.workspace_vault_root(workspace)]
-        if config._rerooted():
-            sources.append(config.agent_vault_root(workspace))
+        sources = [config.workspace_vault_root(workspace), config.agent_vault_root(workspace)]
         if not any((root == source or (allow_subfolders and root.is_relative_to(source)))
                    and source.resolve() == source for source in sources):
             raise ConnectedWorkspaceChanged("Source is no longer registered for this workspace")
@@ -1552,7 +1550,7 @@ def expand_note(
 #
 # Every vault_search result set is appended here so the memory audit can tell
 # which notes recall actually uses. A note that is both stale and never
-# retrieved is the strongest demotion candidate the nightly curator sees.
+# retrieved is the strongest demotion candidate the care run sees.
 # Strictly best-effort and signal-only: nothing reads this to delete anything.
 
 SEARCH_HITS_NAME = "vault_search_hits.jsonl"

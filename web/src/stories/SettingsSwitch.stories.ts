@@ -14,7 +14,7 @@ const meta = {
       const checked = ref(args.checked)
       return { args, checked }
     },
-    template: '<SettingsSwitch v-bind="args" aria-label="Resume after restart" :checked="checked" @toggle="checked = !checked" />',
+    template: '<SettingsSwitch v-bind="args" aria-label="Check for updates" :checked="checked" @toggle="checked = !checked" />',
   }),
 } satisfies Meta<typeof SettingsSwitch>
 export default meta

@@ -68,6 +68,27 @@ describe('useRunInTerminal', () => {
     expect(busy.value).toBe(false)
   })
 
+  it('uses a fresh session in the explicit workspace instead of the active project', async () => {
+    projects.activeProject = { project_id: 'unrelated' }
+    const foreign = { session_id: 'foreign', exited: false }
+    terminal.sessions = [foreign]
+    terminal.activeSession = foreign
+    const { run } = useRunInTerminal(500)
+    expect(await run('claude', { workspace: 'work', isCurrent: () => true })).toBe('typed')
+    expect(terminal.open).toHaveBeenCalledWith({ workspace: 'work' })
+    expect(terminal.createSession).toHaveBeenCalledTimes(1)
+    expect(terminal.activeSession?.session_id).not.toBe('foreign')
+  })
+
+  it('does not type or copy when the request goes stale while opening', async () => {
+    let current = true
+    terminal.open.mockImplementation(async () => { current = false })
+    const { run } = useRunInTerminal(500)
+    expect(await run('claude', { workspace: 'work', isCurrent: () => current })).toBe('stale')
+    expect(terminal.sendInput).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
   it('omits Enter when asked', async () => {
     const { run } = useRunInTerminal(500)
     await run('claude mcp remove notion', { enter: false })
@@ -325,6 +346,20 @@ describe('useRunInTerminal follow-up input', () => {
     expect(await result).toBe('typed')
   })
 
+  it('does not send the follow-up after the card becomes stale', async () => {
+    let current = true
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('claude', { workspace: 'work', followUp: '/mcp', isCurrent: () => current })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(typed()).toEqual(['claude\r'])
+    emitOutput()
+    current = false
+    await vi.advanceTimersByTimeAsync(700)
+    expect(typed()).toEqual(['claude\r'])
+    expect(await result).toBe('typed')
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
   it('never types /mcp when the session is switched away', async () => {
     const { run } = useRunInTerminal(500, 50)
     const result = run('claude', { followUp: '/mcp' })
@@ -344,4 +379,3 @@ describe('useRunInTerminal follow-up input', () => {
     expect(writeClipboard).toHaveBeenCalledWith('claude')
   })
 })
-

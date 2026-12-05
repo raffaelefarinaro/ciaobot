@@ -6,8 +6,18 @@
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
     <PaneHeader :page-tag="pageTag" @open-sidebar="emit('open-sidebar')" />
     <div ref="bodyEl" class="pane-body" @scroll.passive="onBodyScroll">
-      <div class="page-grid settings-grid">
+      <div class="page-grid">
       <div ref="mainEl" class="page-main settings-main">
+
+      <div v-for="(draft, index) in workspaceAdmin.removedWorkspaceDrafts.value" :key="`${draft.name}-${index}`" class="card" data-testid="removed-workspace-draft">
+        <p class="section-title">Unsaved changes for {{ draft.name }}</p>
+        <p class="hint" role="alert">This workspace is no longer in the registry. These changes were not applied to the current workspace. Copy them before leaving Settings; they are kept only while Settings stays open.</p>
+        <label class="settings-field">
+          <span class="ws-label">Saved draft for {{ draft.name }}</span>
+          <textarea class="routine-input" rows="6" readonly :value="draft.content" />
+        </label>
+        <button type="button" class="btn-small" @click="workspaceAdmin.removedWorkspaceDrafts.value.splice(index, 1)">Dismiss draft</button>
+      </div>
 
       <!-- HOME TAB -->
       <template v-if="currentTab === 'home'">
@@ -45,11 +55,14 @@
             </div>
             <!-- Nothing to do: the status sits in the corner as a badge. -->
             <span v-else-if="upToDate" class="badge badge--success">Up to date<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
+            <!-- The first check's answer takes the badge's own corner. -->
+            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" label="Checking package status" variant="custom">
+              <span class="sk-pill" style="width: 92px"></span>
+            </SkeletonLoader>
           </div>
           <!-- Inside Ciaobot for Mac the card leads with the app's own updater. -->
           <SettingsMacUpdates v-if="desktopClient" />
-          <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking package status" :count="2" />
-          <div v-else-if="packageStatus">
+          <div v-if="packageStatus">
             <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
               Update check failed: {{ packageStatus.error }}
             </div>
@@ -77,7 +90,7 @@
                 </p>
               </template>
               <div class="action-row settings-actions">
-                <button class="btn-primary" @click="doPackageUpdate" :disabled="packageUpdating">
+                <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating">
                   {{ packageUpdating ? 'Updating&hellip;' : 'Update &amp; Restart' }}
                 </button>
                 <button class="btn-small" @click="showUpdatePanel = false" :disabled="packageUpdating">
@@ -107,22 +120,17 @@
         <!-- Installing is optional and the guidance is permanent in a browser: the
              Home setup reminder can be closed for good, so Settings keeps the
              steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient" :expand-steps="route.hash === '#install-app'" />
+        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
 
         <!-- Notifications. -->
         <SettingsNotifications />
 
         <SettingsKeyboardShortcuts />
-        <SettingsRestartResume
-          :routines="routines"
-          :routines-saving="routinesSaving"
-          :save-routines="saveRoutines"
-        />
 
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin />
+        <SettingsEngineLogin :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Open source. The Ciaobot mark on the right appears only while the
              GitHub-star ask is still live (housekeeping detects it via the
@@ -210,7 +218,7 @@
               </p>
             </div>
           </div>
-          <SkeletonLoader v-if="!authSettings" label="Loading access settings" :count="2" />
+          <SettingsListSkeleton v-if="!authSettings" label="Loading access settings" variant="fields" :count="2" />
           <template v-else>
             <div class="settings-form-panel">
               <label v-if="!authSettings.on_host" class="settings-field">
@@ -258,14 +266,6 @@
         <!-- Other devices — where to open Ciaobot from a phone or another
              computer. The one place to set the trusted HTTPS address. -->
         <SettingsDevices />
-
-        <!-- Network access: server settings that used to live in the workspace .env. -->
-        <SettingsServer
-          section="network"
-          :routines="routines"
-          :routines-saving="routinesSaving"
-          :save-routines="saveRoutines"
-        />
       </template>
 
       <!-- ADVANCED TAB -->
@@ -316,7 +316,7 @@
               </div>
             </div>
             <div class="action-row action-row--spaced action-row--compact">
-              <button class="btn-primary" @click="fixDeployErrorInChat">
+              <button class="btn-primary btn-small" @click="fixDeployErrorInChat">
                 Fix in Chat
               </button>
             </div>
@@ -330,13 +330,14 @@
              so it emits the setup chat's id for this view to open. -->
         <SettingsMemoryBackup @open-chat="openBackupSetupChat" />
 
-        <!-- Ciaobot folder -->
-        <div v-if="routines && routines.workspace_context" class="card">
+        <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
+             onboarding Location link use. -->
+        <div v-if="routines && routines.workspace_context" id="settings-ciaobot-folder" class="card">
           <div class="settings-card-header">
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
               The folder Ciaobot runs from: routines, skills, scripts, runtime state and the <code>.env</code> file.
-              Chat workspaces (the sidebar switcher) are managed in Settings, Overview, under All workspaces.
+              Chat workspaces (the sidebar switcher) are managed in Settings, Workspaces.
             </p>
           </div>
           <code class="workspace-root-path">{{ routines.workspace_context.workspace_root }}</code>
@@ -378,7 +379,7 @@
               {{ workspaceHealth?.status || (agentAssetsLoaded ? 'unknown' : 'loading') }}
             </span>
           </div>
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Scanning workspace health" :count="3" />
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" variant="health" :count="3" />
           <p v-else-if="agentAssetsError" class="hint hint--warn">{{ agentAssetsError }}</p>
           <div v-else-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
             <div
@@ -400,7 +401,7 @@
             <div v-if="workspaceHealth.status !== 'ok'" class="action-row action-row--spaced">
               <button
                 id="workspace-health-fix"
-                class="btn-primary"
+                class="btn-primary btn-small"
                 :disabled="healthFixPending"
                 @click="fixWorkspaceHealth"
               >{{ healthFixPending ? 'Fixing…' : 'Fix issues' }}</button>
@@ -411,53 +412,27 @@
 
         <!-- Developer switches: server settings that used to live in the workspace .env. -->
         <SettingsServer
-          section="developer"
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
         />
-
-        <!-- Debug (dev mode only) -->
-        <div v-if="localStatus?.dev_mode" class="card">
-          <div class="settings-card-header settings-card-header--split">
-            <div>
-              <p class="section-title">Debug</p>
-              <p class="hint">Runtime issue log: server errors and failed background jobs. Send it to a chat so the agent can self-fix.</p>
-            </div>
-            <div class="settings-card-header-actions">
-              <button class="btn-primary btn-small" @click="fixIssuesInChat" :disabled="debugPending">
-                {{ debugPending ? 'Collecting issues...' : 'Fix issues in chat' }}
-              </button>
-              <button class="btn-small" @click="refreshDebugIssues" :disabled="debugPending">Refresh</button>
-            </div>
-          </div>
-          <div v-if="debugSummary" class="action-result">{{ debugSummary }}</div>
-        </div>
       </template>
 
       <!-- PROVIDERS TAB: chat providers. The old models tab was renamed;
            /settings/models redirects here (router.ts). -->
       <template v-if="currentTab === 'providers'">
         <!-- Chat providers -->
-        <div v-if="!providerKeysLoaded" class="card" role="status" aria-live="polite" aria-label="Loading providers">
-          <div class="mm-loading-heading"><span class="history-loading-spinner" aria-hidden="true"></span><span>Loading providers…</span></div>
-          <div class="mm-skeleton-block" aria-hidden="true">
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 100%; height: 72px; margin-bottom: 12px;"></span>
-            <span class="mm-shimmer-line" style="width: 88%; height: 56px;"></span>
-          </div>
-        </div>
+        <SettingsProvidersSkeleton v-if="!providerKeysLoaded" />
         <template v-else-if="providerKeysError">
           <div class="card"><p class="hint hint--warn">{{ providerKeysError }}</p><button type="button" class="set-link" @click="fetchProviderKeys">Retry</button></div>
         </template>
         <template v-else-if="providerKeys">
-          <div id="chat-providers" class="card">
+          <div id="chat-providers" ref="chatProvidersCard" class="card" role="region" aria-labelledby="chat-providers-title" tabindex="-1">
             <div class="settings-card-header">
               <div>
-                <p class="section-title">Chat providers</p>
+                <p id="chat-providers-title" class="section-title">Chat providers</p>
                 <p class="hint">
-                  Each provider CLI manages its own login and credentials. OpenCode configuration does not verify upstream credentials.
+                  Each provider CLI manages its own login and credentials.
                   The defaults below apply to new chats; any chat can override them from the picker.
                   Session insights is the model that reads chats into memory and names them. On Automatic it
                   is the chat's own model: a closed project uses its last-active chat, and a task resolution or
@@ -474,8 +449,18 @@
 
             <p v-if="workspaceModelsError" class="hint hint--warn" role="alert">{{ workspaceModelsError }}</p>
             <button v-if="workspaceModelsError" type="button" class="set-link" @click="fetchWorkspaceModels()">Retry model options</button>
+            <p v-if="providerKeys.connections" id="provider-verify-note" class="hint hint--compact provider-verify-note">
+              Disable a CLI to skip its status and model checks across all workspaces. Its login is kept.
+              Verify re-reads an enabled CLI's status and models without testing upstream credentials.
+            </p>
             <div v-if="providerKeys.connections" class="provider-connections set-list">
-              <div v-for="(conn, connKey) in providerKeys.connections" :key="connKey" class="credential-row set-row">
+              <CollapsibleRoot
+                v-for="(conn, connKey) in providerKeys.connections"
+                :key="connKey"
+                as="div"
+                class="credential-row set-row"
+                :unmount-on-hide="false"
+              >
                 <div class="set-row-head provider-row-head">
                   <div class="routine-info set-row-main">
                     <span class="routine-name set-row-title">{{ conn.label || connKey }}</span>
@@ -485,23 +470,30 @@
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth' && conn.account">{{ conn.account }}</span>
                       <span v-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
                     </p>
-                    <ProviderInstallBlock :conn-key="String(connKey)" :conn="conn" />
-                    <p
-                      v-if="!isMissingInstall(conn.state) && conn.path_command"
-                      class="set-row-sub"
-                    >
-                      Your terminal cannot find this CLI yet — put it on your PATH with
-                      <code>{{ conn.path_command }}</code>
-                    </p>
                   </div>
                   <div class="set-row-actions provider-connection-actions">
                     <ProviderStateBadge :conn-key="String(connKey)" :state="conn.state" />
                     <button
                       type="button"
-                      class="set-link"
+                      class="set-link set-link--quiet provider-action"
+                      :aria-label="`${conn.state === 'disabled' ? 'Enable' : 'Disable'} ${conn.label || connKey}`"
+                      :disabled="!!providerConnectionPending"
+                      @click="providerConnectionAction(String(connKey), conn.state === 'disabled' ? 'enable' : 'disable')"
+                    >{{ conn.state === 'disabled' ? 'Enable' : 'Disable' }}</button>
+                    <button
+                      v-if="conn.state !== 'disabled'"
+                      type="button"
+                      class="set-link set-link--quiet provider-action"
+                      aria-describedby="provider-verify-note"
                       :disabled="providerConnectionPending === connKey"
                       @click="providerConnectionAction(String(connKey), 'verify')"
                     >Verify</button>
+                    <!-- Not for a missing CLI: its payload command is the install line, not a sign-in. -->
+                    <CollapsibleTrigger
+                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state)"
+                      class="set-link set-link--quiet provider-action provider-disclosure"
+                      :aria-label="`${conn.ok ? 'Reconnect' : 'Connect'} ${conn.label || connKey}`"
+                    >{{ conn.ok ? 'Reconnect' : 'Connect' }}</CollapsibleTrigger>
                     <DropdownMenuRoot
                       v-if="conn.ok"
                       :open="settingsMenu === `provider:${connKey}`"
@@ -511,10 +503,16 @@
                       <DropdownMenuTrigger as-child>
                         <button
                           type="button"
-                          class="set-menu-btn"
+                          class="set-menu-btn provider-overflow"
                           :aria-label="`More actions for ${conn.label || connKey}`"
                           :disabled="providerConnectionPending === connKey"
-                        >&middot;&middot;&middot;</button>
+                        >
+                          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                            <circle cx="3" cy="8" r="1.25" />
+                            <circle cx="8" cy="8" r="1.25" />
+                            <circle cx="13" cy="8" r="1.25" />
+                          </svg>
+                        </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent as-child align="end" :side-offset="4" :collision-padding="8">
                         <div class="settings-menu" @keydown.esc="closeSettingsMenuOnEscape">
@@ -526,12 +524,16 @@
                     </DropdownMenuRoot>
                   </div>
                 </div>
+                <template v-if="conn.state !== 'disabled'">
+                <ProviderInstallBlock :conn-key="String(connKey)" :conn="conn" />
+                <p v-if="!isMissingInstall(conn.state) && conn.path_command" class="set-row-sub">
+                  Your terminal cannot find this CLI yet — put it on your PATH with
+                  <code>{{ conn.path_command }}</code>
+                </p>
                 <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
-                <!-- Not for a missing CLI: its payload command is the install line, not a sign-in. -->
-                <details v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)" class="provider-sign-in">
-                  <summary>{{ conn.ok ? `Reconnect ${conn.label || connKey}` : `Connect ${conn.label || connKey}` }}</summary>
+                <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
                   <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
-                </details>
+                </CollapsibleContent>
                 <!-- Full width, after the head: inside .set-row-main it shares a line with Connected / Verify and clips at phone width. -->
                 <div v-if="conn.release_check?.state === 'below_tested'" class="set-row-sub provider-release-check">
                   <p class="provider-release-note">Older than {{ conn.release_check.tested }}, the version this Ciaobot release was tested with. Update with:</p>
@@ -695,7 +697,8 @@
                       </div>
                     </template>
                 </details>
-              </div>
+                </template>
+              </CollapsibleRoot>
               <ProviderInventory v-if="!providerKeys.connections.opencode" :workspace="projectStore.activeWorkspace" />
             </div>
             <ProviderInventory v-else :workspace="projectStore.activeWorkspace" />
@@ -714,11 +717,19 @@
           <p class="hint hint--warn" role="alert">{{ routinesError }}</p>
           <button type="button" class="set-link" @click="fetchRoutines">Retry model settings</button>
         </div>
+        <div v-if="workspaceAdmin.workspacesError.value" class="card">
+          <p class="hint hint--warn" role="alert">{{ workspaceAdmin.workspacesError.value }}</p>
+          <button type="button" class="btn-small" data-testid="retry-provider-workspaces" @click="retryWorkspaceList">Retry workspaces</button>
+        </div>
+        <SettingsClaudeTrim />
       </template>
 
-      <!-- WORKSPACE OVERVIEW TAB (the active workspace's cards, then every workspace; /settings/workspace) -->
+      <!-- The active workspace and the workspace registry are separate pages. -->
       <template v-if="currentTab === 'workspace'">
         <SettingsWorkspaceOverview />
+      </template>
+      <template v-if="currentTab === 'workspaces'">
+        <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
       </template>
 
@@ -769,7 +780,7 @@
               </div>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary" @click="uploadSkillZip" :disabled="addingSkill || !skillZipFile">
+              <button class="btn-primary btn-small" @click="uploadSkillZip" :disabled="addingSkill || !skillZipFile">
                 {{ addingSkill ? 'Uploading…' : 'Upload zip' }}
               </button>
             </div>
@@ -781,11 +792,11 @@
             <div v-if="addSkillResult" class="action-result" :class="{ '--error': addSkillError }" role="alert">{{ addSkillResult }}</div>
           </div>
 
-          <SkeletonLoader v-if="!skillsLoaded" label="Loading skills" :count="4" />
+          <SettingsListSkeleton v-if="!skillsLoaded" label="Loading skills" variant="skills" :count="4" />
           <template v-else-if="skillsError">
             <p class="hint hint--warn">{{ skillsError }}</p>
           </template>
-          <template v-else-if="skillsInventory">
+          <template v-else>
             <!-- Custom Skills Section -->
             <div class="skill-section">
               <p class="subsection-title subsection-title--spaced">Custom skills</p>
@@ -890,7 +901,7 @@
               </label>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary" @click="addSubagent" :disabled="addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
+              <button class="btn-primary btn-small" @click="addSubagent" :disabled="addingSubagent || !newSubagentName.trim() || !newSubagentDescription.trim() || !newSubagentPrompt.trim()">
                 {{ addingSubagent ? 'Creating...' : 'Create subagent' }}
               </button>
             </div>
@@ -898,9 +909,9 @@
           </div>
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Loading subagents" :count="3" />
-          <template v-else-if="agentAssetsError">
-            <p class="hint hint--warn">{{ agentAssetsError }}</p>
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading subagents" variant="assets" :count="3" />
+          <template v-else-if="agentAssetListError('subagents')">
+            <p class="hint hint--warn">{{ agentAssetListError('subagents') }}</p>
           </template>
           <template v-else>
             <p v-if="!subagentAssets.length" class="set-empty">
@@ -958,7 +969,7 @@
                         <textarea class="routine-textarea" v-model="editSubagentContent" :disabled="savingSubagent === agent.name" rows="10"></textarea>
                       </label>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary" @click.stop="saveSubagent(agent)" :disabled="savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
+                        <button class="btn-primary btn-small" @click.stop="saveSubagent(agent)" :disabled="savingSubagent === agent.name || !editSubagentDescription.trim() || !editSubagentContent.trim()">
                           {{ savingSubagent === agent.name ? 'Saving...' : 'Save subagent' }}
                         </button>
                         <button class="btn-small" @click.stop="cancelEditSubagent" :disabled="savingSubagent === agent.name">Cancel</button>
@@ -979,7 +990,7 @@
             <div>
               <p class="section-title">Commands</p>
               <p class="hint">
-                These are the slash commands of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>commands/</code> folder and shared with Claude Code and opencode. Type <code>/name</code> in a chat to run one, for example <code>/interrogation</code>.
+                These are the slash commands of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>commands/</code> folder and shared with Claude Code and opencode. Type <code>/name</code> in a chat to run one.
               </p>
               <p class="hint">Commands installed directly in a provider can also work in its chats, even if they are not shown here. <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#commands" target="_blank" rel="noopener noreferrer">How commands work</a></p>
             </div>
@@ -1007,7 +1018,7 @@
               </label>
             </div>
             <div class="action-row settings-actions">
-              <button class="btn-primary" @click="addCommand" :disabled="addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
+              <button class="btn-primary btn-small" @click="addCommand" :disabled="addingCommand || !newCommandName.trim() || !newCommandDescription.trim() || !newCommandPrompt.trim()">
                 {{ addingCommand ? 'Creating...' : 'Create command' }}
               </button>
             </div>
@@ -1016,9 +1027,9 @@
 
           <div v-if="assetLifecycleResult" class="action-result" :class="{ '--error': assetLifecycleError }">{{ assetLifecycleResult }}</div>
 
-          <SkeletonLoader v-if="!agentAssetsLoaded" label="Loading commands" :count="3" />
-          <template v-else-if="agentAssetsError">
-            <p class="hint hint--warn">{{ agentAssetsError }}</p>
+          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Loading commands" variant="assets" :count="3" />
+          <template v-else-if="agentAssetListError('commands')">
+            <p class="hint hint--warn">{{ agentAssetListError('commands') }}</p>
           </template>
           <template v-else>
             <p v-if="!commandAssets.length" class="set-empty">
@@ -1090,7 +1101,7 @@
                         </label>
                       </div>
                       <div class="action-row settings-actions">
-                        <button class="btn-primary" @click.stop="saveCommand(command)" :disabled="savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
+                        <button class="btn-primary btn-small" @click.stop="saveCommand(command)" :disabled="savingCommand === command.name || !editCommandDescription.trim() || !editCommandContent.trim()">
                           {{ savingCommand === command.name ? 'Saving...' : 'Save command' }}
                         </button>
                         <button class="btn-small" @click.stop="cancelEditCommand" :disabled="savingCommand === command.name">Cancel</button>
@@ -1108,64 +1119,156 @@
       <template v-if="currentTab === 'mcp'">
         <div class="card">
           <p class="hint">Each agent manages its own MCP servers and sign-ins.</p>
-          <template v-for="(conn, id) in providerKeys?.connections" :key="id">
-            <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+          <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" variant="mcp" :count="3" />
+          <template v-else>
+            <template v-for="(conn, id) in providerKeys?.connections" :key="id">
+              <ProviderMcpButton v-if="conn.mcp_command" :connection="conn" />
+            </template>
+            <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">Ask Ciao to add one</button>
           </template>
-          <button class="set-link set-link--quiet" type="button" @click="createAssetViaChat('mcp')">Ask Ciao to add one</button>
         </div>
       </template>
       </div>
 
-      <!-- On this page: built from the rendered sections of the current tab,
-           so it follows whatever the tab actually shows (conditional sections
-           included) instead of a second hand-kept list. -->
-      <aside v-if="tocItems.length > 1 || assetRail || providersStatusRail" class="page-rail settings-rail" aria-label="About this page">
-        <section v-if="tocItems.length > 1" class="rail-section">
-          <h2 id="settings-toc-title" class="rail-title">On this page</h2>
-          <nav class="settings-toc" aria-label="Sections on this page">
+      <!-- The rail repeats no task controls: actual section navigation, facts
+           already known by this tab, and links to the owning provider page. -->
+      <aside class="page-rail settings-rail" aria-label="About this page">
+        <DockedWindow v-if="tocItems.length > 1" id="settings-toc-title" title="On this page" class="settings-toc-window">
+          <nav class="settings-toc docked-list docked-list--end" aria-label="Sections on this page">
             <button
               v-for="item in tocItems"
               :key="item.id"
               type="button"
-              class="settings-toc-item"
-              :class="{ active: item.id === activeTocId }"
+              class="settings-toc-item docked-row"
               :aria-current="item.id === activeTocId ? 'location' : undefined"
               @click="scrollToSection(item.id)"
-            >{{ item.label }}</button>
+            ><span class="docked-row-title">{{ item.label }}</span></button>
           </nav>
-        </section>
-        <!-- Providers: a glance at whether each CLI is working. -->
-        <section
-          v-if="providersStatusRail"
-          class="rail-section settings-rail-status"
-          aria-labelledby="settings-rail-status-title"
-        >
-          <h2 id="settings-rail-status-title" class="rail-title">Status</h2>
-          <div class="rail-kvs">
-            <div v-for="(conn, connKey) in providerKeys?.connections" :key="`rail-${connKey}`" class="rail-kv">
-              <span>{{ conn.label || connKey }}</span>
-              <strong :class="{ 'rail-attention': conn.state === 'failed' || conn.state === 'adapter_missing' }">{{ providerStateView(String(connKey), conn.state).label }}</strong>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'home'" id="settings-install-title" title="This install">
+          <SkeletonLoader v-if="packageLoading && !packageStatus" label="Checking this install" variant="custom" aria-hidden="true">
+            <dl class="docked-facts">
+              <div v-for="row in 2" :key="row" class="docked-fact">
+                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
+                <dd><span class="sk-line" style="width: 72px"></span></dd>
+              </div>
+            </dl>
+          </SkeletonLoader>
+          <dl v-else-if="packageStatus" class="docked-facts">
+            <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus.current_version || 'Not reported' }}</dd></div>
+            <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
+          </dl>
+          <p v-else class="docked-window-empty">Package status unavailable.</p>
+          <p class="docked-window-note">Settings on this page apply to the whole install unless a row names a device.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'appearance'" id="settings-appearance-title" title="Current appearance">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Theme</dt><dd>{{ appearanceThemeLabel }}</dd></div>
+            <div class="docked-fact"><dt>Font size</dt><dd>{{ fontScalePercent }}%</dd></div>
+            <div class="docked-fact"><dt>Contrast</dt><dd>{{ appearanceContrastLabel }}</dd></div>
+            <div class="docked-fact"><dt>Body font</dt><dd>{{ appearanceBodyFontLabel }}</dd></div>
+          </dl>
+          <p class="docked-window-note">Changes apply immediately across chats, Memory and Settings. Browser zoom remains available.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'access'" id="settings-access-title" title="Access">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Password</dt><dd>Always required</dd></div>
+            <div class="docked-fact"><dt>This browser</dt><dd>{{ authSettings?.on_host === true ? 'On this host' : authSettings?.on_host === false ? 'Another device' : 'Not reported' }}</dd></div>
+          </dl>
+          <p class="docked-window-note">Only a secure origin can install the app or receive push notifications.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'providers'" id="settings-rail-status-title" title="Provider status" class="settings-rail-status">
+          <SkeletonLoader v-if="!providerKeysLoaded" label="Checking provider status" variant="custom" aria-hidden="true">
+            <dl class="docked-facts">
+              <div v-for="row in 2" :key="row" class="docked-fact">
+                <dt><span class="sk-line sk-line--sub" style="width: 76px"></span></dt>
+                <dd><span class="sk-line" style="width: 58px"></span></dd>
+              </div>
+            </dl>
+          </SkeletonLoader>
+          <p v-else-if="providerKeysError" class="docked-window-empty">{{ providerKeysError }}</p>
+          <dl v-else-if="providerKeys?.connections && Object.keys(providerKeys.connections).length" class="docked-facts">
+            <div v-for="(conn, connKey) in providerKeys.connections" :key="connKey" class="docked-fact">
+              <dt>{{ conn.label || connKey }}</dt>
+              <dd :class="{ 'docked-attention': conn.state === 'failed' || conn.state === 'adapter_missing' }">{{ providerStateView(String(connKey), conn.state).label }}</dd>
             </div>
+          </dl>
+          <p v-else class="docked-window-empty">{{ providerKeys?.connections ? 'No provider status reported.' : 'Provider status unavailable.' }}</p>
+          <p v-if="providerKeysLoaded && providerKeys && !providerKeysError" class="docked-window-note">Verify re-reads CLI status and models. It does not test upstream credentials.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'advanced'" id="settings-system-status-title" title="System status">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Program</dt><dd>{{ advancedProgramLabel }}</dd></div>
+            <div class="docked-fact"><dt>Host update</dt><dd>{{ advancedHostUpdateLabel }}</dd></div>
+            <div class="docked-fact"><dt>Workspace health</dt><dd :class="{ 'docked-attention': advancedHealthAttention }">{{ advancedHealthLabel }}</dd></div>
+          </dl>
+          <p class="docked-window-note">Program updates and memory backup remain separate operations.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'workspaces'" id="settings-workspace-registry-title" title="Workspace registry">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Active</dt><dd>{{ workspaceActiveCount }}</dd></div>
+            <div class="docked-fact"><dt>Archived</dt><dd>{{ workspaceArchivedCount }}</dd></div>
+            <div class="docked-fact"><dt>Current</dt><dd>{{ currentWorkspaceLabel }}</dd></div>
+          </dl>
+          <p class="docked-window-note">List order sets the sidebar order and the default 1–9 workspace shortcuts.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'workspace'" id="settings-workspace-tools-title" title="Workspace tools">
+          <div class="docked-list docked-list--end">
+            <RouterLink class="docked-row" to="/settings/skills"><span class="docked-row-title">Skills</span><span class="docked-row-detail">Repeatable guidance</span></RouterLink>
+            <RouterLink class="docked-row" to="/settings/subagents"><span class="docked-row-title">Subagents</span><span class="docked-row-detail">Delegation specialists</span></RouterLink>
+            <RouterLink class="docked-row" to="/settings/commands"><span class="docked-row-title">Commands</span><span class="docked-row-detail">Saved slash prompts</span></RouterLink>
+            <RouterLink class="docked-row" to="/settings/mcp"><span class="docked-row-title">MCP servers</span><span class="docked-row-detail">Managed in each agent CLI</span></RouterLink>
           </div>
-        </section>
-        <!-- Skills, subagents, commands: how many exist and where they live. -->
-        <section v-if="assetRail" class="rail-section settings-rail-assets" aria-labelledby="settings-rail-assets-title">
-          <h2 id="settings-rail-assets-title" class="rail-title">{{ assetRail.title }}</h2>
-          <div class="rail-kvs">
-            <div class="rail-kv"><span>Custom</span><strong>{{ assetRail.custom }}</strong></div>
-            <div class="rail-kv"><span>Built in</span><strong>{{ assetRail.builtin }}</strong></div>
-            <div v-if="assetRail.global" class="rail-kv"><span>Global</span><strong>{{ assetRail.global }}</strong></div>
-            <div v-if="assetRail.installed" class="rail-kv"><span>Installed</span><strong>{{ assetRail.installed }}</strong></div>
-            <div v-if="assetRail.other" class="rail-kv"><span>Other</span><strong>{{ assetRail.other }}</strong></div>
+          <p class="docked-window-note">Manage the tools available in {{ currentWorkspaceLabel }}.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="assetRailTitle" id="settings-rail-assets-title" :title="assetRailTitle" class="settings-rail-assets">
+          <SkeletonLoader v-if="assetRailLoading" :label="`Loading ${assetRailTitle.toLowerCase()}`" variant="custom" aria-hidden="true">
+            <dl class="docked-facts">
+              <div v-for="row in 2" :key="row" class="docked-fact">
+                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
+                <dd><span class="sk-line" style="width: 22px"></span></dd>
+              </div>
+            </dl>
+          </SkeletonLoader>
+          <dl v-else-if="assetRail" class="docked-facts">
+            <div class="docked-fact"><dt>Custom</dt><dd>{{ assetRail.custom }}</dd></div>
+            <div class="docked-fact"><dt>Built in</dt><dd>{{ assetRail.builtin }}</dd></div>
+            <div v-if="assetRail.global" class="docked-fact"><dt>Global</dt><dd>{{ assetRail.global }}</dd></div>
+            <div v-if="assetRail.installed" class="docked-fact"><dt>Installed</dt><dd>{{ assetRail.installed }}</dd></div>
+            <div v-if="assetRail.other" class="docked-fact"><dt>Other</dt><dd>{{ assetRail.other }}</dd></div>
+          </dl>
+          <p v-else class="docked-window-empty">Could not read {{ assetRailTitle.toLowerCase() }}.</p>
+          <div class="docked-list docked-list--end">
+            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+              <span class="docked-row-title">Review provider status</span>
+              <span class="docked-row-detail">CLI-provided assets and sign-in</span>
+            </RouterLink>
           </div>
-          <p class="rail-note">
-            Saved in <code>{{ assetRail.folder }}</code>.
-            <template v-if="currentTab === 'skills'">
-              Skills you install directly in a CLI stay available too; see
-              <RouterLink to="/settings/providers#chat-providers">Providers</RouterLink>.
-            </template>
-          </p>
-        </section>
+          <p v-if="assetRail" class="docked-window-note">Custom assets are saved in <code>{{ assetRail.folder }}</code> for {{ assetWorkspaceLabel }}. Provider-installed assets remain separate.</p>
+        </DockedWindow>
+
+        <DockedWindow v-if="currentTab === 'mcp'" id="settings-mcp-rail-title" title="Managed by each CLI">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Inventory</dt><dd>Read in the CLI</dd></div>
+            <div class="docked-fact"><dt>Running chats</dt><dd>Unchanged</dd></div>
+            <div class="docked-fact"><dt>New chats</dt><dd>Use saved changes</dd></div>
+          </dl>
+          <div class="docked-list docked-list--end">
+            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
+              <span class="docked-row-title">Review provider status</span>
+              <span class="docked-row-detail">Connection and CLI inventory</span>
+            </RouterLink>
+          </div>
+          <p class="docked-window-note">Ciaobot opens the provider’s own MCP command. It does not infer server health or credentials.</p>
+        </DockedWindow>
       </aside>
       </div>
     </div>
@@ -1174,14 +1277,17 @@
 
 <script setup lang="ts">
 import CiaoMark from './CiaoMark.vue'
+import DockedWindow from './DockedWindow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
+import SettingsListSkeleton from './settings/SettingsListSkeleton.vue'
+import SettingsProvidersSkeleton from './settings/SettingsProvidersSkeleton.vue'
 import UpdateProgressView from './UpdateProgressView.vue'
 import SettingsAllWorkspaces from './settings/SettingsAllWorkspaces.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1198,14 +1304,13 @@ import type {
   CommandAsset,
   CommandsResponse,
   CreatedAgentAssetResponse,
-  DebugIssueReport,
   DeployResult,
   LocalStatus,
   ModelsResponse,
   ProviderConfigSettings,
   ProviderConnection,
   RoutineSettings,
-  SkillInventory,
+  SkillInventoryItem,
   SlashCommand,
   SubagentAsset,
   WorkspaceHealthResponse,
@@ -1225,6 +1330,9 @@ import { useTaskStore } from '../stores/tasks'
 import { invalidateProviderReads, providerGeneration, providerMutation, providerMutationIsCurrent, providerRead, providerReadIsCurrent, subscribeProviderRefresh, waitForProviderMutation } from '../lib/providerOperations'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import {
+  CollapsibleContent,
+  CollapsibleRoot,
+  CollapsibleTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRoot,
@@ -1255,15 +1363,14 @@ import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
-import SettingsRestartResume from './settings/SettingsRestartResume.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
+import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { modelDisplayName } from '../lib/modelLabels'
 import { settingsTabLabel } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
@@ -1275,6 +1382,7 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
 const desktopClient = isDesktopClient()
+const iosClient = isIosClient()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()
@@ -1436,6 +1544,9 @@ const activeTheme = ref<Theme>('system')
 const { fontScale, adjust: adjustFontScale, reset: resetFontScale } = useFontScale()
 const appearance = useAppearanceSettings()
 const fontScalePercent = computed(() => Math.round((fontScale.value / DEFAULT_FONT_SCALE) * 100))
+const appearanceThemeLabel = computed(() => THEME_OPTIONS.find(option => option.value === activeTheme.value)?.label)
+const appearanceContrastLabel = computed(() => appearance.settings.value.text_contrast === 'soft' ? 'Soft' : 'Normal')
+const appearanceBodyFontLabel = computed(() => ({ system: 'System', serif: 'Serif', mono: 'Mono' })[appearance.settings.value.body_font])
 
 function loadAppearanceSettings() {
   activeTheme.value = appearance.settings.value.theme ?? readLocalTheme()
@@ -1510,7 +1621,7 @@ const hasDeployError = computed(() => {
   return !successOrPending.some(str => val.includes(str))
 })
 
-const skillsInventory = ref<SkillInventory | null>(null)
+const skillsInventory = ref<SkillInventoryItem[]>([])
 let skillsLoadSequence = 0
 let commandsLoadSequence = 0
 let agentAssetsLoadSequence = 0
@@ -1519,7 +1630,12 @@ const skillsError = ref('')
 const commands = ref<SlashCommand[]>([])
 const commandsLoaded = ref(false)
 const commandsError = ref('')
-const agentAssets = ref<AgentAssetsResponse | null>(null)
+type AgentAssetList = 'subagents' | 'commands'
+const agentAssets = ref<{
+  subagents: SubagentAsset[] | null
+  commands: CommandAsset[] | null
+  health?: WorkspaceHealthResponse
+} | null>(null)
 const agentAssetsLoaded = ref(false)
 const agentAssetsError = ref('')
 
@@ -1531,6 +1647,7 @@ const workspaceModels = ref<ModelsResponse | null>(null)
 
 const {
   getProviderSection,
+  modelNameFor,
   providerSectionsWithDefault,
   providerDefaultModelOverride,
   providerThinkingOptions,
@@ -1617,7 +1734,7 @@ function providerDefaultModelSectionsFor(provider: AliasProviderKey): ModelSecti
   return providerSectionsWithDefault(
     provider,
     DEFAULT_MODEL_SELECTION,
-    (effective) => (effective ? `Automatic (${modelDisplayName(effective)})` : 'Automatic'),
+    (effective) => (effective ? `Automatic (${modelNameFor(provider, effective)})` : 'Automatic'),
     true, // the entry names the model Automatic resolves to
   )
 }
@@ -1702,7 +1819,6 @@ async function saveProviderInsightsModel(provider: AliasProviderKey, value: stri
 const providerKeys = ref<ProviderConfigSettings | null>(null)
 const providerKeysLoaded = ref(false)
 const providerKeysError = ref('')
-const providersStatusRail = computed(() => currentTab.value === 'providers' && !!providerKeys.value?.connections)
 const providerConnectionPending = ref('')
 const providerConnectionResult = ref('')
 let providerEpoch = 0
@@ -1752,20 +1868,41 @@ async function fetchProviderKeys(): Promise<void> {
 // view stays mounted across tabs). Scroll on the first load and on each
 // navigation to the anchor — not after every refetch, or Verify/Connect would
 // yank the page back to the top of the card.
+const chatProvidersCard = ref<HTMLElement | null>(null)
+let providerLinkFocusOrigin: HTMLElement | null = null
+let providerAnchorFocusOrigin: HTMLElement | null = null
 let providerAnchorNavigation = 0
 let providerAnchorScrolled = -1
+function rememberProviderLinkFocus(event: MouseEvent): void {
+  if (event.defaultPrevented || event.detail !== 0 || event.button !== 0
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.currentTarget instanceof HTMLElement) providerLinkFocusOrigin = event.currentTarget
+}
 function scrollToChatProvidersIfLinked(): void {
-  if (route.hash !== '#chat-providers') return
+  if (currentTab.value !== 'providers' || route.hash !== '#chat-providers') return
   const navigation = providerAnchorNavigation
   void nextTick(() => {
     if (navigation !== providerAnchorNavigation || providerAnchorScrolled === navigation) return
-    const card = document.getElementById('chat-providers')
+    const card = chatProvidersCard.value
     if (!card) return
     providerAnchorScrolled = navigation
     card.scrollIntoView?.({ block: 'start' })
+    // The link normally unmounts during this navigation. If the person
+    // focused another control while loading, leave their focus there.
+    const active = document.activeElement
+    if (providerAnchorFocusOrigin && (active === document.body || active === providerAnchorFocusOrigin)) {
+      card.focus({ preventScroll: true })
+    }
+    providerAnchorFocusOrigin = null
   })
 }
-watch(() => route.fullPath, () => { providerAnchorNavigation++; scrollToChatProvidersIfLinked() }, { flush: 'sync' })
+watch(() => route.fullPath, () => {
+  providerAnchorNavigation++
+  providerAnchorFocusOrigin = providerLinkFocusOrigin
+  providerLinkFocusOrigin = null
+  scrollToChatProvidersIfLinked()
+}, { flush: 'sync' })
+watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 
 // Home links land on these cards (#install-app on General from the setup
 // card's "How to install", #other-devices on Access & devices from "Phone
@@ -1788,11 +1925,33 @@ watch(
   { immediate: true },
 )
 
-/** Sync with the program's repository is for a developer's checkout: dev mode,
- *  or an install that is an editable deployable checkout. A packaged install
- *  (the Mac app, the installer, a plain package) only restarts. Fails closed
- *  while the host state is unknown. */
-const canSyncProgram = computed(() => localStatus.value?.dev_mode === true || localStatus.value?.restart_only === false)
+// The Ciaobot folder card, and so #settings-ciaobot-folder, mounts only after
+// the routines read returns; its anchor waits for that read instead of the tab.
+// One scroll per visit, not one per routines refresh.
+let folderAnchorScrolled = false
+watch(
+  [() => route.hash, currentTab, routines],
+  ([hash, tab]) => {
+    if (tab !== 'advanced' || hash !== '#settings-ciaobot-folder') {
+      folderAnchorScrolled = false
+      return
+    }
+    if (folderAnchorScrolled) return
+    void nextTick(() => {
+      const card = document.getElementById('settings-ciaobot-folder')
+      if (!card) return
+      folderAnchorScrolled = true
+      card.scrollIntoView?.({ block: 'start' })
+    })
+  },
+  { immediate: true },
+)
+
+/** Sync with the program's repository is for a developer's checkout: an
+ *  install that is an editable deployable checkout. A packaged install (the
+ *  Mac app, the installer, a plain package) and a Linux host only restart.
+ *  Fails closed while the host state is unknown. */
+const canSyncProgram = computed(() => localStatus.value?.restart_only === false)
 
 /** Summary line for the collapsed "What this CLI brings" disclosure. */
 function providerBringsCounts(conn: ProviderConnection): string {
@@ -1807,7 +1966,7 @@ function providerBringsCounts(conn: ProviderConnection): string {
 
 
 const providerCommandCopy = useCommandCopy()
-async function providerConnectionAction(provider: string, action: 'verify' | 'logout') {
+async function providerConnectionAction(provider: string, action: 'verify' | 'logout' | 'enable' | 'disable') {
   if (action === 'logout' && !await askConfirm(`Log out of ${provider === 'opencode' ? 'opencode' : 'Claude Code'} on this computer?`, {
     title: 'Log out',
     confirmLabel: 'Log out',
@@ -1840,11 +1999,12 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
       const result = await api.post<ProviderConnection>(`/api/settings/providers/${provider}/${action}`)
       taskStore.clearModelCatalogUncertainty(provider)
       if (!current()) return
-      if (action === 'verify' && providerKeys.value?.connections) {
+      if (action !== 'logout' && providerKeys.value?.connections) {
         providerKeys.value = { ...providerKeys.value, connections: { ...providerKeys.value.connections, [provider]: result } }
       }
       const [settingsResult, sharedResult] = await Promise.all([
         fetchWorkspaceModels(false, workspace), taskStore.fetchModels(workspace),
+        ...(provider === 'claude' && (action === 'enable' || action === 'disable') ? [fetchRoutines()] : []),
       ])
       if (!current()) return
       if (settingsResult !== 'success' || sharedResult.status !== 'success') {
@@ -1858,6 +2018,8 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
         providerConnectionResult.value = settingsResult === 'success' && sharedResult.status === 'success'
           ? 'Provider and model reads completed. Catalog availability and credential verification are unknown.'
           : 'Model reads failed or are stale. Please try again.'
+      } else if (action === 'enable' || action === 'disable') {
+        providerConnectionResult.value = `${result.label || provider} ${action === 'enable' ? 'enabled' : 'disabled'}.`
       } else {
         providerConnectionResult.value = action === 'logout' ? 'Logged out.'
           : result.ok ? 'Claude Code connection verified.' : 'Claude Code is not connected.'
@@ -1893,14 +2055,40 @@ const assetScope = computed(() => {
 // rather than implying the list covers the whole install.
 const assetWorkspaceLabel = computed(() => projectStore.activeWorkspace || 'selected')
 
+function readAssetInventory(response: unknown): Record<string, unknown> {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    throw new Error('Invalid asset inventory response.')
+  }
+  const inventory = response as Record<string, unknown>
+  if (typeof inventory.error === 'string' && inventory.error) throw new Error(inventory.error)
+  return inventory
+}
+
+function readAssetList<T>(inventory: Record<string, unknown>, field: AgentAssetList | 'skills'): T[] | null {
+  const list = inventory[field]
+  // An older or partial inventory can omit the list. A present, malformed
+  // list is invalid independently of the other lists and workspace health.
+  if (list === undefined) return []
+  if (!Array.isArray(list) || list.some((row: unknown) => (
+    row === null || typeof row !== 'object' || !('name' in row) || typeof row.name !== 'string'
+  ))) {
+    return null
+  }
+  return list as T[]
+}
+
 async function fetchSkills() {
   const sequence = ++skillsLoadSequence
   const scope = assetScope.value
   skillsLoaded.value = false
   skillsError.value = ''
   try {
-    const inventory = await api.get<SkillInventory>(`/api/admin/skills${scope}`)
-    if (sequence === skillsLoadSequence && scope === assetScope.value) skillsInventory.value = inventory
+    const inventory = await api.get<unknown>(`/api/admin/skills${scope}`)
+    if (sequence === skillsLoadSequence && scope === assetScope.value) {
+      const skills = readAssetList<SkillInventoryItem>(readAssetInventory(inventory), 'skills')
+      if (!skills) throw new Error('Invalid skills list.')
+      skillsInventory.value = skills
+    }
   } catch (e) {
     if (sequence === skillsLoadSequence && scope === assetScope.value) {
       skillsError.value = `Failed to load skills: ${errorMessage(e)}`
@@ -1936,7 +2124,14 @@ async function fetchAgentAssets() {
   agentAssetsError.value = ''
   try {
     const assets = await api.get<AgentAssetsResponse>(`/api/agent-assets${scope}`)
-    if (sequence === agentAssetsLoadSequence && scope === assetScope.value) agentAssets.value = assets
+    if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
+      const inventory = readAssetInventory(assets)
+      agentAssets.value = {
+        health: assets.health,
+        subagents: readAssetList(inventory, 'subagents'),
+        commands: readAssetList(inventory, 'commands'),
+      }
+    }
   } catch (e) {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
       agentAssetsError.value = `Failed to load workspace assets: ${errorMessage(e)}`
@@ -1965,21 +2160,25 @@ async function fixWorkspaceHealth() {
   }
 }
 
-// `skills` is optional on the wire in practice: a partial or malformed
-// response ({} from a stub or an older engine) must render the empty state,
-// not throw in render and blank the whole Settings pane.
-const stockSkills = computed(() => {
-  return skillsInventory.value?.skills?.filter(s => s.label === 'stock') || []
+const stockSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'stock'))
+const customSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'custom'))
+
+const subagentAssets = computed(() => agentAssets.value?.subagents ?? [])
+const commandAssets = computed(() => agentAssets.value?.commands ?? [])
+
+function agentAssetListError(field: AgentAssetList): string {
+  if (agentAssetsError.value) return agentAssetsError.value
+  return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
+}
+
+type AssetRail = { custom: number; builtin: number; global: number; installed: number; other: number; folder: string }
+const assetRailTitle = computed(() => {
+  if (currentTab.value === 'skills') return 'Skills'
+  if (currentTab.value === 'subagents') return 'Subagents'
+  if (currentTab.value === 'commands') return 'Commands'
+  return ''
 })
-
-const customSkills = computed(() => {
-  return skillsInventory.value?.skills?.filter(s => s.label === 'custom') || []
-})
-
-const subagentAssets = computed(() => agentAssets.value?.subagents || [])
-const commandAssets = computed(() => agentAssets.value?.commands || [])
-
-type AssetRail = { title: string; custom: number; builtin: number; global: number; installed: number; other: number; folder: string }
+const assetRailLoading = computed(() => currentTab.value === 'skills' ? !skillsLoaded.value : !agentAssetsLoaded.value)
 
 function originCounts(items: { editable?: boolean; scope?: string }[]): Pick<AssetRail, 'custom' | 'builtin' | 'global' | 'installed' | 'other'> {
   const counts = { custom: 0, builtin: 0, global: 0, installed: 0, other: 0 }
@@ -2000,19 +2199,28 @@ function originCounts(items: { editable?: boolean; scope?: string }[]): Pick<Ass
 
 // Rail content for the asset list tabs; null elsewhere or while loading.
 const assetRail = computed<AssetRail | null>(() => {
-  if (currentTab.value === 'skills' && skillsLoaded.value && !skillsError.value) {
-    return { title: 'Skills', custom: customSkills.value.length, builtin: stockSkills.value.length, global: 0, installed: 0, other: 0, folder: 'skills/' }
+  if (currentTab.value === 'skills') {
+    if (!skillsLoaded.value || skillsError.value) return null
+    return { custom: customSkills.value.length, builtin: stockSkills.value.length, global: 0, installed: 0, other: 0, folder: 'skills/' }
   }
-  if (!agentAssetsLoaded.value || agentAssetsError.value) return null
-  if (currentTab.value === 'subagents') {
-    return { title: 'Subagents', ...originCounts(subagentAssets.value), folder: 'subagents/' }
+  if (!agentAssetsLoaded.value) return null
+  if (currentTab.value === 'subagents' && !agentAssetListError('subagents')) {
+    return { ...originCounts(subagentAssets.value), folder: 'subagents/' }
   }
-  if (currentTab.value === 'commands') {
-    return { title: 'Commands', ...originCounts(commandAssets.value), folder: 'commands/' }
+  if (currentTab.value === 'commands' && !agentAssetListError('commands')) {
+    return { ...originCounts(commandAssets.value), folder: 'commands/' }
   }
   return null
 })
 const workspaceHealth = computed<WorkspaceHealthResponse | null>(() => agentAssets.value?.health || null)
+const advancedHealthAttention = computed(() => ['warn', 'error'].includes(workspaceHealth.value?.status ?? ''))
+const advancedHealthLabel = computed(() => {
+  if (!agentAssetsLoaded.value) return 'Checking…'
+  if (agentAssetsError.value || !workspaceHealth.value) return 'Unavailable'
+  if (workspaceHealth.value.status === 'ok') return 'Healthy'
+  if (workspaceHealth.value.status === 'error') return 'Issues found'
+  return workspaceHealth.value.status === 'warn' ? 'Needs attention' : 'Not reported'
+})
 const prioritizedHealthChecks = computed(() => {
   const checks = workspaceHealth.value?.checks || []
   const rank: Record<string, number> = { error: 0, warn: 1 }
@@ -2420,15 +2628,30 @@ const {
   fetchWorkspacesList,
   fetchArchivedWorkspaces,
 } = workspaceAdmin
-// The sidebar's "New workspace" links to /settings/workspace#new-workspace:
-// open the form and bring it into view instead of landing on the list.
+const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : 'Not selected')
+const workspaceActiveCount = computed(() => {
+  if (workspaceAdmin.workspacesError.value) return 'Unavailable'
+  if (!workspacesLoaded.value) return 'Checking…'
+  if (workspaceAdmin.workspaceRegistryStale.value) return 'Needs refresh'
+  return workspaceAdmin.workspaceForms.value.length
+})
+const workspaceArchivedCount = computed(() => {
+  if (workspaceAdmin.archivedLoadError.value) return 'Unavailable'
+  return workspaceAdmin.archivedLoading.value ? 'Checking…' : workspaceAdmin.archivedWorkspaces.value.length
+})
+// Keep the previously shared new-workspace address working after moving the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
   ([hash, tab, loaded]) => {
     if (hash !== '#new-workspace') return
+    if (tab === 'workspace') {
+      void router.replace({ path: '/settings/workspaces', query: route.query, hash })
+      return
+    }
+    if (tab !== 'workspaces') return
     showNewWorkspace.value = true
     // The form renders once the list has loaded, so wait for that to focus it.
-    if (tab !== 'workspace' || !loaded) return
+    if (!loaded) return
     void nextTick(() => {
       document.querySelector('.workspace-card--new')?.scrollIntoView?.({ block: 'start' })
       document.querySelector<HTMLInputElement>('.workspace-card--new input')?.focus()
@@ -2521,6 +2744,8 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
 // in-flight load is reused while this view stays mounted; workspace-scoped
 // tabs get a separate load after switching roots.
 const tabLoads = new Map<string, Promise<void>>()
+const WORKSPACE_SCOPED_TABS = ['providers', 'skills', 'subagents', 'commands', 'mcp', 'advanced']
+let advancedHostLoad: Promise<unknown[]> | undefined
 // The workspace list feeds both workspace pages. It loads once per registry
 // revision, not once per page: a second load would rebuild the forms and drop
 // the unsaved edits a user left on Overview when they open Workspaces.
@@ -2529,41 +2754,39 @@ function ensureWorkspaceList(): Promise<void> {
   workspaceListLoad ??= fetchWorkspacesList()
   return workspaceListLoad
 }
+function retryWorkspaceList(): void {
+  workspaceListLoad = null
+  void ensureWorkspaceList()
+}
 function loadSettingsTab(tab: string): Promise<void> {
-  const scoped = ['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(tab)
+  const scoped = WORKSPACE_SCOPED_TABS.includes(tab)
   const key = scoped ? `${tab}:${projectStore.activeWorkspace}` : tab
   const prior = tabLoads.get(key)
   if (prior) return prior
   let reads: Promise<unknown>[]
   switch (tab) {
     case 'home':
-      // The Updates card reads the package status; Session insights reads the
-      // routines.
-      reads = [fetchPackageStatus(), fetchRoutines()]
+      reads = [fetchPackageStatus()]
       break
     case 'appearance':
       // The card is local: loadAppearanceSettings() runs on mount.
       reads = []
       break
     case 'access':
-      // PWA password; Network access reads the routines. SettingsDevices
-      // owns its own loads.
-      reads = [fetchAuthSettings(), fetchRoutines()]
+      // PWA password. SettingsDevices owns its own loads.
+      reads = [fetchAuthSettings()]
       break
     case 'advanced':
-      // The health card waits on the agent assets, so this tab has to read
-      // them: without this it stays on its loader until another tab happens
-      // to fetch the same data.
-      reads = [fetchLocalStatus().then(() => {
-        if (localStatus.value?.dev_mode) return refreshDebugIssues()
-      }), fetchRoutines(), fetchWorkspaceMove(), fetchAgentAssets()]
+      advancedHostLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
+      reads = [advancedHostLoad, fetchAgentAssets()]
       break
     case 'providers':
-      reads = [fetchRoutines(), fetchProviderKeys().then(scrollToChatProvidersIfLinked), fetchWorkspaceModels()]
+      reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
-      // Not scoped: the list covers every workspace. Handover and Update tasks
-      // reload themselves when the active workspace changes.
+      reads = [ensureWorkspaceList()]
+      break
+    case 'workspaces':
       reads = [ensureWorkspaceList(), fetchArchivedWorkspaces()]
       break
     case 'skills':
@@ -2592,16 +2815,33 @@ watch(() => route.fullPath, () => { workspaceLinkStatus.value = '' })
 
 onMounted(() => {
   loadAppearanceSettings()
-  housekeeping.init()
   void loadSettingsTab(currentTab.value)
 })
 watch(currentTab, tab => { void loadSettingsTab(tab) })
+watch(currentTab, tab => {
+  if (tab === 'workspace') bodyEl.value?.scrollTo?.({ top: 0, behavior: 'auto' })
+})
 
 watch(() => projectStore.workspaceRegistryRevision, () => {
+  workspaceAdmin.invalidateWorkspaceDraft()
   tabLoads.delete('workspace')
+  tabLoads.delete('workspaces')
+  for (const key of tabLoads.keys()) {
+    if (key.startsWith('providers:')) tabLoads.delete(key)
+  }
   workspaceListLoad = null
-  if (currentTab.value === 'workspace') void loadSettingsTab('workspace')
-})
+  if (['workspace', 'workspaces', 'providers'].includes(currentTab.value)) {
+    void loadSettingsTab(currentTab.value)
+  }
+}, { flush: 'sync' })
+
+watch(
+  () => {
+    const form = workspaceAdmin.activeWorkspaceForm.value
+    return !!form && workspaceAdmin.workspaceDirty(form)
+  },
+  (dirty, wasDirty) => { if (wasDirty && !dirty && workspaceAdmin.workspaceRegistryStale.value) retryWorkspaceList() },
+)
 
 watch(() => projectStore.activeWorkspace, () => {
   workspaceTransition++
@@ -2621,18 +2861,17 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
+  agentAssetsLoadSequence++
+  agentAssets.value = null
+  agentAssetsLoaded.value = false
+  agentAssetsError.value = ''
   // Asset refs hold one workspace's data, so invalidate cached scope keys:
   // returning to an earlier root must never show a different root's rows.
   for (const key of tabLoads.keys()) {
     if (key.includes(':')) tabLoads.delete(key)
   }
-  if (['providers', 'skills', 'subagents', 'commands', 'mcp'].includes(currentTab.value)) {
+  if (WORKSPACE_SCOPED_TABS.includes(currentTab.value)) {
     void loadSettingsTab(currentTab.value)
-  } else if (currentTab.value === 'advanced') {
-    // The advanced tab's health card reads the same workspace-scoped agent
-    // assets, so a switch has to refresh them too. The advanced tab itself stays
-    // unscoped: its other reads do not belong to a workspace.
-    void fetchAgentAssets()
   }
 }, { flush: 'sync' })
 
@@ -2782,65 +3021,18 @@ async function fixDeployErrorInChat() {
   }
 }
 
-// ── Debug: runtime issue log → self-fix chat (dev mode only) ─────────────
-const debugPending = ref(false)
-const debugIssues = ref<DebugIssueReport | null>(null)
-const debugSummary = computed(() => {
-  const r = debugIssues.value
-  if (!r) return ''
-  if (!r.has_issues) return 'No runtime issues logged.'
-  return `${r.failed_jobs.length} failed job run(s), ${r.error_log_records} error record(s).`
-})
-
-async function refreshDebugIssues() {
-  try {
-    debugIssues.value = await api.get<DebugIssueReport>('/api/debug/issues')
-  } catch {
-    /* endpoint is 404 unless dev mode; leave null */
-  }
-}
-
-async function fixIssuesInChat() {
-  debugPending.value = true
-  try {
-    await refreshDebugIssues()
-    const report = debugIssues.value
-    if (!report?.has_issues) return
-
-    const defaultWorkspace = projectStore.workspaceOptions[0]?.name || 'personal'
-    if (projectStore.activeWorkspace !== defaultWorkspace) {
-      if ((await projectStore.switchWorkspace(defaultWorkspace)) === false) return
-    }
-    let project = projectStore.projects.find(p => p.workspace === defaultWorkspace)
-    if (!project) {
-      project = await projectStore.createProject('General')
-    }
-    const chat = await projectStore.createChat(project.project_id, 'Issue Triage')
-    if (chat) {
-      const prompt = `Here is the current runtime issue report from this Ciaobot instance (server error log tail plus failed background jobs):\n\n${report.report_text}\n\nPlease triage these issues: group them by root cause, note frequency and impact, investigate the top causes in the app and workspace, and apply low-risk fixes directly. Report anything riskier that needs my approval.`
-      projectStore.sendMessage(chat.chat_id, prompt)
-      const { router } = await import('../router')
-      router.push(`/chat/${chat.chat_id}`)
-    }
-  } catch (e) {
-    notifyFailed('Could not start the issue-triage chat', errorMessage(e))
-  } finally {
-    debugPending.value = false
-  }
-}
-
-
 // ── Workspace git sync (current branch) ──────────────────────────────────
 const localStatus = ref<LocalStatus | null>(null)
-
-// Developer mode is a setting now; the Debug card reads it from the local
-// status, so a toggle refreshes that rather than waiting for a reload.
-watch(
-  () => routines.value?.dev_mode,
-  (current, previous) => {
-    if (previous !== undefined && current !== previous) void fetchLocalStatus()
-  },
-)
+const advancedProgramLabel = computed(() => {
+  if (!localStatus.value) return 'Unavailable'
+  if (!localStatus.value.git_repo) return 'No Git checkout'
+  return localStatus.value.dirty ? 'Local changes' : 'No local changes'
+})
+const advancedHostUpdateLabel = computed(() => {
+  if (localStatus.value?.restart_only === true) return 'Restart only'
+  if (localStatus.value?.restart_only === false) return 'Deploy from source'
+  return 'Not reported'
+})
 
 async function fetchLocalStatus() {
   try {
@@ -2967,6 +3159,14 @@ function openBackupSetupChat(chatId: string) {
 
 // ── Package update ────────────────────────────────────────────────────────
 const packageStatus = ref<PackageStatus | null>(null)
+const installUpdateLabel = computed(() => {
+  const status = packageStatus.value
+  if (status?.error) return 'Check failed'
+  if (status?.mode === 'bundled_app') return 'Via Ciaobot for Mac'
+  if (status?.mode === 'installer') return 'Self-update unavailable'
+  if (status?.update_available) return 'Update available'
+  return status?.update_available === false && upToDate.value ? 'Up to date' : 'Not reported'
+})
 const packageLoading = ref(false)
 const packageUpdating = ref(false)
 const packageResult = ref('')
@@ -3103,40 +3303,22 @@ const updatesCompact = computed(() => {
   padding: var(--space-6) 0 48px;
 }
 
-/* Sections stack in the page grid's main column with generous separation;
-   the rail holds the tab's table of contents. */
+/* Give settings sections more space than the supporting rail windows. */
 .settings-main {
   display: flex;
   flex-direction: column;
   gap: 36px;
 }
 
-.settings-toc {
+.settings-rail {
   display: grid;
-  border-left: 1px solid var(--border);
+  gap: var(--space-4);
 }
 
-.settings-toc-item {
-  min-height: 32px;
-  margin-left: -1px;
-  padding: 4px 0 4px 12px;
-  border: 0;
-  border-left: 2px solid transparent;
-  background: none;
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-}
-
-.settings-toc-item:hover {
-  color: var(--fg);
-}
-
-.settings-toc-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.settings-toc-item[aria-current="location"] .docked-row-title {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .settings-guide-link {
@@ -3144,15 +3326,6 @@ const updatesCompact = computed(() => {
   align-items: center;
   min-height: var(--touch);
   font-size: var(--text-sm);
-}
-
-.settings-toc-item.active {
-  border-left-color: var(--accent);
-  color: var(--fg);
-}
-
-@media (pointer: coarse) {
-  .settings-toc-item { min-height: var(--touch); }
 }
 
 /* One button size across every settings section: the standard secondary
@@ -3183,19 +3356,8 @@ const updatesCompact = computed(() => {
   white-space: nowrap;
 }
 
-/* The rail here is navigation, not context, so it outlasts the shared
-   page grid's 940px collapse: a compact column down to a 760px pane (a
-   1280px window with the widest sidebar is 780px), then gone — a table of
-   contents under the page it indexes would only be something to scroll
-   past. */
 @container chat-pane (max-width: 940px) {
-  .settings-grid { grid-template-columns: minmax(0, 1fr) 200px; gap: var(--space-6); }
-  .settings-rail { position: sticky; }
-  .settings-toc-item { white-space: normal; }
-}
-@container chat-pane (max-width: 760px) {
-  .settings-grid { grid-template-columns: minmax(0, 1fr); }
-  .settings-rail { display: none; }
+  .settings-toc-window { display: none; }
 }
 /* Open-source card with the star ask still live: the Ciaobot mark sits on the
    right, out of the prose's flow. Without the nudge the card has no class and
@@ -3247,45 +3409,6 @@ const updatesCompact = computed(() => {
 .loading {
   color: var(--fg2);
   font-size: var(--text-base);
-}
-
-.mm-loading-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  margin-bottom: var(--space-3);
-}
-.mm-shimmer-line {
-  display: block;
-  height: 10px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
-  background-size: 200% 100%;
-  animation: title-shimmer-sweep 1.4s ease-in-out infinite;
-}
-.mm-skeleton-block { margin-top: var(--space-3); }
-.history-loading-spinner {
-  width: 9px;
-  height: 9px;
-  flex: 0 0 auto;
-  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: history-loading-spin 0.8s linear infinite;
-}
-@keyframes history-loading-spin { to { transform: rotate(360deg); } }
-@keyframes title-shimmer-sweep {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mm-shimmer-line { animation: title-shimmer-pulse 1.8s ease-in-out infinite; }
-  @keyframes title-shimmer-pulse {
-    0%, 100% { opacity: 0.6; }
-    50% { opacity: 1; }
-  }
 }
 
 .update-list {
@@ -3356,7 +3479,7 @@ a.btn-secondary {
   text-decoration: none;
 }
 .action-result--error {
-  color: var(--error);
+  color: var(--error-text);
 }
 .action-result--prewrap {
   white-space: pre-wrap;
@@ -3448,7 +3571,7 @@ a.btn-secondary {
 }
 
 .deploy-step.ok { color: var(--success); }
-.deploy-step.fail { color: var(--error); }
+.deploy-step.fail { color: var(--error-text); }
 
 .step-icon { font-size: var(--text-base); }
 
@@ -3499,7 +3622,7 @@ a.btn-secondary {
   margin-top: var(--space-3);
 }
 .workspace-move-outcome--error {
-  color: var(--error);
+  color: var(--error-text);
 }
 .workspace-root-path {
   display: block;
@@ -3522,9 +3645,26 @@ a.btn-secondary {
   display: flex;
   flex-direction: column;
 }
+.provider-connections > .credential-row {
+  padding-block: var(--space-4);
+  border-top: 0;
+  overflow-wrap: anywhere;
+}
+.provider-row-head { flex-wrap: wrap; justify-content: space-between; padding-block: 0; }
+.provider-row-head > .set-row-main { flex: 1 1 12rem; }
+/* Actions stay right-aligned in the head. On a narrow pane they drop to a line
+   of their own, status at the start and the buttons at the end, never loose. */
 .provider-connection-actions {
-  justify-content: flex-start;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
+  margin-inline-start: auto;
+}
+.provider-overflow { width: var(--touch); height: var(--touch); }
+.provider-verify-note { max-width: 70ch; color: var(--fg3); margin: 0 0 var(--space-2); }
+@container (max-width: 480px) {
+  .provider-connection-actions { flex: 1 1 100%; }
+  .provider-connection-actions > .provider-state { margin-inline-end: auto; }
 }
 .provider-release-check { display: flex; flex-direction: column; gap: var(--space-2); }
 .provider-release-note { margin: 0; }
@@ -3544,11 +3684,13 @@ a.btn-secondary {
 .provider-connection-detail {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
 }
+.provider-connection-detail:empty { display: none; }
 .provider-connection-detail > span + span::before {
   content: '·';
-  margin-right: 10px;
+  margin-right: var(--space-2);
   color: var(--fg3);
 }
 .tier-provider-section {
@@ -3947,13 +4089,6 @@ a.btn-secondary {
 /* "What this CLI brings": the per-provider MCP and skill chip lists, folded
    away by default so the providers tab stays scannable. The summary is the whole
    touch target, so it keeps the 44px minimum. */
-@media (pointer: coarse) {
-  .provider-sign-in > summary {
-    min-height: var(--touch);
-    min-width: var(--touch);
-    align-content: center;
-  }
-}
 .provider-brings > summary {
   display: inline-flex;
   align-items: center;

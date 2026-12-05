@@ -595,7 +595,7 @@ def test_claude_path_command_delegates_to_the_helper(monkeypatch) -> None:
 
 
 def test_setup_status_route_is_public_before_login(tmp_path) -> None:
-    config = _config(tmp_path)
+    config = _config(tmp_path, {"PWA_PORT": "9555"})
     (tmp_path / "memory-vault").mkdir()
     serializer = URLSafeTimedSerializer("test-secret")
     app = Starlette(
@@ -618,7 +618,9 @@ def test_setup_status_route_is_public_before_login(tmp_path) -> None:
         "checks",
         "providers",
         "provider_ready",
+        "port",
     } <= payload.keys()
+    assert payload["port"] == 9555
     assert payload["checks"][0]["id"] == "workspace"
 
 
@@ -2579,7 +2581,6 @@ def _nested_vault(ws: Path, name: str) -> Path:
 def test_setup_inspection_and_finish_select_same_nested_vault(
     tmp_path, monkeypatch
 ) -> None:
-    from ciao.config import reset_reroot_cache
 
     monkeypatch.setenv("CIAO_WORKSPACE", "")
     monkeypatch.setenv("PWA_PORT", "")
@@ -2611,7 +2612,6 @@ def test_setup_inspection_and_finish_select_same_nested_vault(
     ).splitlines()
     registry = json.loads((ws / ".runtime" / "workspaces.json").read_text(encoding="utf-8"))
     assert registry[0]["vault_root"] == "work/memory-vault"
-    reset_reroot_cache()
     config = CiaoConfig.from_env({
         "PWA_AUTH_TOKEN": "test-token",
         "CIAO_WORKSPACE": str(ws),
@@ -2663,7 +2663,6 @@ def test_setup_ambiguous_non_native_finish_returns_400_without_writes(
 def test_ambiguous_parent_can_be_retried_as_selected_nested_vault(
     tmp_path, monkeypatch
 ) -> None:
-    from ciao.config import reset_reroot_cache
 
     monkeypatch.setenv("CIAO_WORKSPACE", "")
     monkeypatch.setenv("PWA_PORT", "")
@@ -2707,7 +2706,6 @@ def test_ambiguous_parent_can_be_retried_as_selected_nested_vault(
         encoding="utf-8"
     ).splitlines()
     assert not (ws / "memory-vault").exists()
-    reset_reroot_cache()
     config = CiaoConfig.from_env({
         "PWA_AUTH_TOKEN": "test-token",
         "CIAO_WORKSPACE": str(work_vault),
@@ -2872,7 +2870,7 @@ def test_claude_cli_without_the_acp_adapter_is_not_ready(monkeypatch) -> None:
     # is named, and the npm line is the fallback. Never the circular
     # "use Install in Settings → Providers" text, which is shown inside it.
     assert row["detail"] == (
-        "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+        "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
         "Install it with the button below, or run: "
         f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
     )
@@ -2890,6 +2888,21 @@ def test_claude_adapter_on_node_too_old_says_so(monkeypatch) -> None:
 
     assert row["ok"] is False
     assert "Node 22 or newer" in row["detail"]
+
+
+def test_claude_adapter_install_in_progress_says_so_without_the_install_step(monkeypatch) -> None:
+    from ciao import adapter_install
+    from ciao.setup_status import adapter_message
+
+    monkeypatch.setattr("ciao.adapter_install.install_in_progress", lambda name: True)
+
+    row = _claude_state_row(monkeypatch, cli="/fake/claude", adapter="adapter_missing", logged_in=True)
+
+    assert row["installing"] is True
+    assert row["detail"] == adapter_message(
+        adapter_install.CLAUDE_ADAPTER, "adapter_missing", startup=False, installing=True
+    )
+    assert "button below" not in row["detail"]
 
 
 _FAKE_CODEX = """#!/bin/sh
@@ -2931,6 +2944,25 @@ def test_codex_status_probe_missing_adapter_not_installed(
     # The CLI resolves, so the line installs only the pinned adapter.
     assert row["command"] == adapter_install.install_command(adapter_install.CODEX_ADAPTER)
     assert row["command"] == host_terminal.codex_install_command()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake CLI is a POSIX shell script")
+def test_codex_adapter_install_in_progress_says_so_without_the_install_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_codex(tmp_path, monkeypatch, code=0)
+    from ciao import adapter_install
+    from ciao.setup_status import adapter_message
+
+    monkeypatch.setattr("ciao.adapter_install.detect", lambda name: "adapter_missing")
+    monkeypatch.setattr("ciao.adapter_install.install_in_progress", lambda name: True)
+    row = codex_status_probe({})
+
+    assert row["installing"] is True
+    assert row["detail"] == adapter_message(
+        adapter_install.CODEX_ADAPTER, "adapter_missing", startup=False, installing=True
+    )
+    assert "button below" not in row["detail"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake CLI is a POSIX shell script")

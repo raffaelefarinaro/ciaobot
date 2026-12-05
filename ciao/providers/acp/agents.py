@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import aclosing
-from dataclasses import replace
+from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -25,12 +23,12 @@ from acp.exceptions import RequestError
 
 from ciao import claude_sessions
 from ciao.claude_trim import claude_settings_layer
-from ciao.models import AgentRequest, AssistantTextDelta, StreamEvent, ThinkingEvent, ToolUseEvent
+from ciao.models import AgentRequest, StreamEvent
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
-from ciao.providers.acp.normalize import UpdateNormalizer, bounded_text, child_tool_id, loggable_kind
+from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.provider import AcpProvider, AgentClient
 from ciao.providers.acp.spec import AgentSpec, ModeChoice, VersionGate
-from ciao.providers.base import ActiveHandle, CleanupTimedOut
+from ciao.providers.base import CleanupTimedOut
 from ciao.opencode_cli import (
     OPENCODE_V2_REQUIRED,
     cached_opencode_version,
@@ -242,6 +240,9 @@ OPENCODE = AgentSpec(
     id="opencode",
     binary="opencode",
     args=("acp",),
+    # Headless sessions load workspace configuration on startup. Watching
+    # every ancestor for live reload can dominate session/new and session/load.
+    env={"OPENCODE_DISABLE_FILEWATCHER": "1"},
     # Child sessions arrive as ``opencode/session/child_update`` instead of folded into the parent.
     client_meta={"opencode/child-session-updates": True},
     continues_after_shell=True,
@@ -255,6 +256,10 @@ OPENCODE = AgentSpec(
     },
     model_config_id="model",
     thought_config_id="effort",
+    # The native service can initialize and discover its own MCP servers
+    # before it answers session/new or session/load. Its startup and catalog
+    # defaults are 30 seconds each; leave room for project initialization too.
+    managed_session_timeout_s=90.0,
     # The floor is the one in ciao.opencode_cli (shared with the Settings status row).
     version_gate=VersionGate(
         supported=opencode_start_supported,
@@ -263,17 +268,6 @@ OPENCODE = AgentSpec(
     ),
 )
 
-# Terminal child statuses, and whether each one failed.
-_OPENCODE_CHILD_END = {"completed": False, "failed": True, "interrupted": True}
-# The only child updates that reach the parent transcript. Everything else would rewrite the
-# chat's own state: usage_update the context and cost gauges, config_option_update the tracked
-# model, current_mode_update the mode, compaction_update the parent's compaction status.
-_CHILD_UPDATE_KINDS = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"})
-# A child's title is shown on its node.
-_CHILD_TITLE_CHARS = 200
-# Live children (opened, no terminal status yet) per turn. A child leaves the set when its
-# terminal status arrives and when the turn ends, so the cap bounds only children running at once.
-_CHILD_LIMIT = 256
 # The ceiling on one session's store cleanup (open, session/delete, close). A healthy agent
 # answers in well under a second; past this the chat's cleanup gives up rather than hold the caller.
 _DELETE_TIMEOUT_S = 10.0
@@ -281,66 +275,10 @@ _DELETE_TIMEOUT_S = 10.0
 _RESOURCE_NOT_FOUND = -32002
 
 
-def _safe_title(raw: object) -> str:
-    return bounded_text(raw, _CHILD_TITLE_CHARS)
-
-
-def _update_kind(body: Mapping[str, Any]) -> object:
-    kind = body.get("sessionUpdate")
-    return kind if kind is not None else body.get("session_update")
-
-
 class OpencodeAcpProvider(AcpProvider):
-    """``opencode acp``: a subagent's child session nests under the subagent's tool call.
-
-    The notification is ``opencode/session/child_update``, sent with no leading underscore, from
-    ``packages/cli/src/acp/child.ts`` in opencode v2.3.2 (routed by ``connection.connect_client``).
-    Its payload is ``{rootSessionId, childSessionId, parentSessionId, depth, title?, type}``, where:
-
-    - ``type: "update"`` carries ``update``, a session/update body. Only its message and thought
-      chunks and its tool calls are kept (see ``_CHILD_UPDATE_KINDS``); its tool ids are prefixed
-      ``<childSessionId>:<id>``.
-    - ``type: "status"`` carries ``status`` (``created``, ``running``, ``completed``, ``failed``,
-      ``interrupted``) and an optional ``error``.
-
-    A child that is linked to a subagent call (see ``UpdateNormalizer.link_child``) nests under
-    that call's tool_use_id, and its terminal status closes that call with a ``tool_result``
-    carrying ``subagent_status``. A child with no subagent call behind it keeps its own
-    ``child:<childSessionId>`` node (tool name ``Subagent``), and its terminal status closes that
-    node. A child whose parent is another child nests under that child's anchor.
-    """
+    """OpenCode routes native child notifications to the live session's normalizer."""
 
     spec = OPENCODE
-
-    def __init__(self, workspace_root: Path, *, config: object | None = None) -> None:
-        super().__init__(workspace_root, config=config)
-        self._children: set[str] = set()
-        self._children_root: object = None
-        self._children_limit_logged = False
-        self._dropped_kinds: set[str] = set()
-
-    async def run_streaming(
-        self,
-        request: AgentRequest,
-        register_handle: Callable[[ActiveHandle | None], None],
-    ) -> AsyncGenerator[StreamEvent, None]:
-        try:
-            async with aclosing(super().run_streaming(request, register_handle)) as events:
-                async for event in events:
-                    yield event
-        finally:
-            # A child still running when the turn ends is not counted against the next turn.
-            self._forget_children()
-
-    def _forget_children(self) -> None:
-        self._children.clear()
-        self._children_limit_logged = False
-
-    def _log_children_limit(self) -> None:
-        # Once per turn; the line names no child id and no adapter text.
-        if not self._children_limit_logged:
-            self._children_limit_logged = True
-            logger.debug("OpenCode child sessions over %d live at once are not shown", _CHILD_LIMIT)
 
     @classmethod
     async def delete_session(
@@ -400,82 +338,7 @@ class OpencodeAcpProvider(AcpProvider):
     def ext_update(
         self, normalizer: UpdateNormalizer, method: str, payload: Mapping[str, Any]
     ) -> list[StreamEvent]:
-        if method != _OPENCODE_CHILD_UPDATE:
-            return []
-        root = payload.get("rootSessionId")
-        child = payload.get("childSessionId")
-        tool_id = child_tool_id(child)
-        # A child of another session is not this chat's: its events are dropped.
-        if root != normalizer.session_id or tool_id is None:
-            return []
-        # Validated by child_tool_id, so the id is a plain string here.
-        child_id = tool_id.removeprefix("child:")
-        if root != self._children_root:
-            self._children_root = root
-            self._forget_children()
-        title = _safe_title(payload.get("title"))
-        normalizer.link_child(child_id, title)
-        # The subagent call this child runs under, or None for a child nobody launched.
-        call_id = normalizer.linked_call(child_id)
-        parent_session = payload.get("parentSessionId")
-        parent = None if parent_session == root else normalizer.session_anchor(parent_session)
-        events: list[StreamEvent] = []
-        if child_id not in self._children:
-            # The first event for a child opens its node, whether a status or an update came first.
-            if len(self._children) >= _CHILD_LIMIT:
-                self._log_children_limit()
-                return []
-            self._children.add(child_id)
-            if call_id is None:
-                events.append(ToolUseEvent(
-                    type="tool_use",
-                    tool_name="Subagent",
-                    tool_input=title,
-                    tool_use_id=tool_id,
-                    parent_tool_use_id=parent,
-                ))
-        # Everything the child says nests under its subagent call, or under its own node.
-        nest = call_id or tool_id
-        kind = payload.get("type")
-        if kind == "update":
-            body = payload.get("update")
-            if isinstance(body, Mapping):
-                body_kind = _update_kind(body)
-                if body_kind not in _CHILD_UPDATE_KINDS:
-                    self._drop_kind(body_kind)
-                    return events
-                for event in normalizer.feed(dict(body)):
-                    if isinstance(event, (AssistantTextDelta, ThinkingEvent, ToolUseEvent)):
-                        event = replace(event, parent_tool_use_id=nest)
-                    events.append(event)
-        elif kind == "status":
-            status = payload.get("status")
-            if isinstance(status, str) and status in _OPENCODE_CHILD_END:
-                # The child is over: its slot is free for the next one.
-                self._children.discard(child_id)
-                is_error = _OPENCODE_CHILD_END[status]
-                if call_id is not None:
-                    # The subagent call's own result, closing the launch acknowledgement.
-                    events.append(ToolUseEvent(
-                        type="tool_result",
-                        tool_use_id=call_id,
-                        is_error=is_error,
-                        subagent_status=status,
-                    ))
-                else:
-                    events.append(ToolUseEvent(
-                        type="tool_result",
-                        tool_use_id=tool_id,
-                        parent_tool_use_id=parent,
-                        is_error=is_error,
-                    ))
-        return events
-
-    def _drop_kind(self, kind: object) -> None:
-        label = loggable_kind(kind)
-        if label not in self._dropped_kinds:
-            self._dropped_kinds.add(label)
-            logger.debug("dropped child session update kind %s", label)
+        return normalizer.feed_child(payload) if method == _OPENCODE_CHILD_UPDATE else []
 
 
 def codex_binary() -> str | None:

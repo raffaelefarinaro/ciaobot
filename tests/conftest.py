@@ -33,6 +33,9 @@ _INHERITED_ENV_PREFIXES = ("CIAO_", "PWA_", "GWS_")
 for _key in [key for key in os.environ if key.startswith(_INHERITED_ENV_PREFIXES)]:
     del os.environ[_key]
 
+# The release tooling lives in scripts/ (not in the wheel); its tests import it by module name.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
 # Captured before any fixture runs, so the guard test can prove no test sees it.
 REAL_HOME = Path.home()
 
@@ -340,13 +343,9 @@ def attach_stub_mcp(manager):
     ``AgentSurfaceUnavailableError`` without one, so any test that dispatches a
     turn needs a service the way a running server always has one.
     """
-    manager._mcp_service = SimpleNamespace(
-        agent_url="http://127.0.0.1:8443/agent/v1/",
-        credentials_for_chat=lambda chat, project: (
-            "http://127.0.0.1:8443/agent/v1/",
-            "tok-test",
-        )
-    )
+    from ciao.mcp_server import CiaoMcpService
+
+    manager._mcp_service = CiaoMcpService(manager._config)
     return manager
 
 
@@ -395,6 +394,42 @@ class RealRunnerReached(BaseException):
     """
 
 
+class BackgroundUpdateOnRequestLoop(AssertionError):
+    """A route test let a real shared-brain git update start on a request portal."""
+
+
+@pytest.fixture(autouse=True)
+def no_brain_update_on_a_request_portal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A route test must stub `schedule_update`, not start a real git update.
+
+    `TestClient` without a context manager runs each request on its own portal
+    loop and tears that loop down the moment the response is read, cancelling
+    every task still alive, including asyncio's own pipe-connect task of a git
+    subprocess that is mid-spawn. On CPython 3.12 that leaves the cancelled
+    spawn waiting forever for pipes that never disconnect, so the portal never
+    closes and the xdist worker dies after the faulthandler timeout (CI run
+    45780398529). The engine has one long-lived loop and cancels only its own
+    update tasks (`shutdown_updates`), so only this harness is exposed.
+    Tests of `schedule_update` itself call it from the main thread.
+    """
+    import threading
+
+    from ciao import shared_brain
+
+    real = shared_brain.schedule_update
+
+    def schedule_update(*args: Any, **kwargs: Any) -> None:
+        link = args[0] if args else None
+        if getattr(link, "kind", None) == "git" and threading.current_thread() is not threading.main_thread():
+            raise BackgroundUpdateOnRequestLoop(
+                "stub shared_brain.schedule_update in a route test: a real update "
+                "would be cancelled mid-spawn when the request portal closes"
+            )
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(shared_brain, "schedule_update", schedule_update)
+
+
 @pytest.fixture(autouse=True)
 def never_the_real_launchctl(monkeypatch: pytest.MonkeyPatch) -> None:
     """A takeover test that forgets to inject its runner must fail, not drive launchd.
@@ -409,3 +444,43 @@ def never_the_real_launchctl(monkeypatch: pytest.MonkeyPatch) -> None:
         raise RealRunnerReached(f"a test reached the real subprocess runner: {args}")
 
     monkeypatch.setattr(mac_takeover, "_default_runner", lambda: refuse)
+
+
+def rebuild_search_index(install_root, workspaces, *, db_path=None):
+    """Index every workspace vault and every transcript archive into a fresh database.
+
+    A test helper for the search-audit and transcript-archive tests: each vault is
+    keyed against the install root so two roots holding a note of the same name
+    stay distinct. Returns ``{"database", "indexed", "errors", "logs"}``.
+    """
+    import sqlite3
+    from pathlib import Path
+
+    from ciao.fts_search import get_db_path, index_logs, index_vault, init_db
+
+    install_root = Path(install_root).resolve()
+    db = Path(db_path) if db_path is not None else get_db_path(install_root / ".runtime")
+    result: dict = {"database": str(db), "indexed": [], "errors": []}
+    if db.exists():
+        db.unlink()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db)
+    try:
+        init_db(conn)
+        for name in workspaces:
+            vault = install_root / name / "memory-vault"
+            if not vault.is_dir():
+                result["errors"].append({"workspace": name, "error": f"no vault at {vault}"})
+                continue
+            indexed, removed = index_vault(conn, vault, path_base=install_root)
+            result["indexed"].append({"workspace": name, "indexed": indexed, "removed": removed})
+        for logs in [install_root / name / "Logs" for name in workspaces] + [install_root / "Logs"]:
+            if not logs.is_dir():
+                continue
+            indexed, removed = index_logs(conn, logs.parent, logs_root=logs, path_base=install_root)
+            totals = result.setdefault("logs", {"indexed": 0, "removed": 0})
+            totals["indexed"] += indexed
+            totals["removed"] += removed
+    finally:
+        conn.close()
+    return result

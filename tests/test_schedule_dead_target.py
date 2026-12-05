@@ -184,13 +184,13 @@ def _stream_stub(events: list[dict]):
     """Replace `start_stream` with one that replays `events` then ends."""
 
     def _fake_start_stream(chat_id, prompt, *args, **kwargs):
-        class _Stream:
-            def subscribe(self):
-                async def _gen():
-                    for event in events:
-                        yield event
-                return _gen()
-        return _Stream()
+        from ciao.web.chat_broker import ChatStream
+
+        stream = ChatStream(prompt_text=prompt)
+        for event in events:
+            stream.publish(event)
+        stream.finish()
+        return stream
 
     return _fake_start_stream
 

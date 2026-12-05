@@ -22,14 +22,53 @@ const ATTACHED_HEADER = 'Attached files:'
 const BLOCK_RE = /(?:^|\n\n)Attached files:\n((?:- .+(?:\n|$))+)$/
 const LINE_RE = /^- (.+?): `(.+)`$/
 
-type FileRef = { ref: string; name?: string }
+type FileRef = { ref: string; name?: string; outside?: boolean; sensitive?: boolean; path?: string }
 type UploadFailure = { filename: string; error: string }
+/** A file the engine kept, but not the way it was sent (a HEIC photo it could not convert). */
+export type UploadNotice = { filename: string; message: string }
+
+const HEIF_NAME_RE = /\.(heic|heif|heics|heifs|hif)$/i
+
+/** Whether a picked, dropped or pasted file uploads as an image. Some browsers
+ *  send an iPhone photo (HEIC) with an empty type; the engine converts it to
+ *  JPEG, so it goes with the images rather than the document files. */
+export function isImageUpload(file: File): boolean {
+  return file.type.startsWith('image/') || HEIF_NAME_RE.test(file.name)
+}
 
 export type UploadProgressHandler = (loaded: number, total: number) => void
 export interface FormPostResult { status: number; body: unknown }
 export type FormPoster = (url: string, form: FormData, onProgress?: UploadProgressHandler) => Promise<FormPostResult>
-/** A file the server stored for a chat, staged in the composer before send. */
-export interface AttachedFile { ref: string; name: string }
+/** A file the server stored for a chat, staged in the composer before send.
+ *  `inPlace`: a desktop drop used where it is (nothing copied), with the
+ *  engine-validated `path` the send uses as it is (the opaque ref expires
+ *  after 10 minutes or an engine restart); `outside`: the path is outside the
+ *  chat's own folders; `sensitive`: it is in a folder that holds credentials. */
+export interface AttachedFile {
+  ref: string
+  name: string
+  inPlace?: boolean
+  path?: string
+  outside?: boolean
+  sensitive?: boolean
+}
+
+export function sensitiveAttachmentNotice(files: AttachedFile[]): { chat_id: string; title: string; body: string } | undefined {
+  const sensitive = files.filter(file => file.sensitive)
+  if (!sensitive.length) return
+  return {
+    chat_id: '',
+    title: sensitive.length === 1 ? `${sensitive[0].name} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
+    body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
+  }
+}
+
+/** An engine-validated absolute path that quotes safely, or undefined. */
+function inPlacePath(value: unknown): string | undefined {
+  return typeof value === 'string' && value.startsWith('/') && !/[\x00-\x1f\x7f\x85\u2028\u2029`]/.test(value)
+    ? value
+    : undefined
+}
 /** An attachment parsed back out of a sent message (token before expansion, path after). */
 export interface MessageAttachment { name: string; ref: string | null; path: string | null }
 
@@ -40,6 +79,31 @@ export interface AttachmentUploadResult {
   imageRefs: string[]
   /** Per-file failures the server reported alongside a successful request. */
   failures: UploadFailure[]
+  /** Files attached differently from how they were sent, to tell the user about. */
+  notices: UploadNotice[]
+}
+
+export interface ImageUploadResult {
+  /** Image refs the engine stored. */
+  refs: string[]
+  /** Photos the engine kept as plain files because it could not convert them. */
+  files: AttachedFile[]
+  notices: UploadNotice[]
+}
+
+/** Read `POST /api/chats/{id}/images`: one entry per file, with a `ref`, or a
+ *  `file_ref` and a `notice` for a HEIC photo kept as a file, or an `error`. */
+export function parseImageUploadResults(body: unknown): ImageUploadResult {
+  const entries = Array.isArray(body)
+    ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string }[])
+    : []
+  return {
+    refs: entries.filter(e => typeof e.ref === 'string' && e.ref).map(e => e.ref as string),
+    files: attachedFiles(entries.flatMap(e => (e.file_ref ? [e.file_ref] : []))),
+    notices: entries
+      .filter(e => e.file_ref && typeof e.notice === 'string')
+      .map(e => ({ filename: cleanName(e.filename), message: e.notice as string })),
+  }
 }
 
 /** POST a multipart form with upload progress (fetch cannot report it). */
@@ -78,7 +142,10 @@ function attachedFiles(entries: FileRef[] | undefined): AttachedFile[] {
 /** The labelled block a send appends; the engine expands each token in place. */
 export function composeAttachmentBlock(files: AttachedFile[]): string {
   if (!files.length) return ''
-  return [ATTACHED_HEADER, ...files.map(f => `- ${cleanName(f.name)}: ${formatAttachedFilePath(`ciao-drop:${f.ref}`)}`)].join('\n')
+  return [ATTACHED_HEADER, ...files.map(f => {
+    const target = f.inPlace && f.path ? f.path : `ciao-drop:${f.ref}`
+    return `- ${cleanName(f.name)}: ${formatAttachedFilePath(target)}`
+  })].join('\n')
 }
 
 /** Split a user message into its text and the trailing attachment block (token or expanded-path form). */
@@ -110,25 +177,50 @@ export async function uploadChatAttachments(
   const { status, body } = await post(`/api/chats/${encodeURIComponent(chatId)}/attachments?opaque=1`, form, onProgress)
   const result = (body || {}) as { file_refs?: FileRef[]; errors?: UploadFailure[]; error?: string }
   if (status < 200 || status >= 300) throw new Error(result.error || `Upload failed (HTTP ${status})`)
-  return { files: attachedFiles(result.file_refs), imageRefs: [], failures: result.errors || [] }
+  return { files: attachedFiles(result.file_refs), imageRefs: [], failures: result.errors || [], notices: [] }
 }
 
-/** Import a desktop (Finder) drop grant into a chat. */
+/** Import a desktop (Finder) drop grant into a chat. `in_place` copies
+ *  nothing: the engine references each file or folder where it is. */
 export async function importDesktopDrop(
   grantId: string,
   target: { chatId: string; projectId: string },
   fetchImpl: typeof fetch = (...args) => fetch(...args),
+  mode: 'import' | 'in_place' = 'import',
 ): Promise<AttachmentUploadResult> {
   const response = await fetchImpl('/api/desktop-drop', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     redirect: 'manual',
-    body: JSON.stringify({ grant_id: grantId, project_id: target.projectId, chat_id: target.chatId }),
+    body: JSON.stringify({
+      grant_id: grantId,
+      project_id: target.projectId,
+      chat_id: target.chatId,
+      ...(mode === 'in_place' ? { mode } : {}),
+    }),
   })
   const result = await response.json().catch(() => ({})) as {
-    file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; error?: string
+    file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
   if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
-  return { files: attachedFiles(result.file_refs), imageRefs: result.image_refs || [], failures: result.errors || [] }
+  const files = attachedFiles(result.file_refs)
+  return {
+    files: mode === 'in_place'
+      ? files.map(file => {
+        const entry = result.file_refs?.find(e => e.ref === file.ref)
+        const path = inPlacePath(entry?.path)
+        return {
+          ...file,
+          inPlace: true,
+          ...(path ? { path } : {}),
+          outside: entry?.outside !== false,
+          sensitive: entry?.sensitive === true,
+        }
+      })
+      : files,
+    imageRefs: result.image_refs || [],
+    failures: result.errors || [],
+    notices: result.notices || [],
+  }
 }

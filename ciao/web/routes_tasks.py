@@ -399,8 +399,8 @@ async def task_delegate(request: Request) -> JSONResponse:
     that is already running, never a second chat.
 
     Deliberately not ``asyncio.to_thread``: ``start_stream`` creates an asyncio
-    task and is only legal on the event loop, exactly as ``start_update_task``
-    notes. The store writes it makes are short, locked file operations.
+    task and is only legal on the event loop, as every
+    stream start here. The store writes it makes are short, locked file operations.
 
     A task already in *Done* is ``invalid_task`` — a 400. Delegation hands a task
     over as ``in_progress``/``agent``, so delegating a finished one would reopen
@@ -601,13 +601,7 @@ async def task_complete(request: Request) -> JSONResponse:
 
 
 async def task_resolution_review(request: Request) -> JSONResponse:
-    """Ask for a learning pass over one task's saved resolution (#1154).
-
-    An edit to a resolution never queues a pass; this route is the explicit ask.
-    The same text on the same completion is not extracted twice. A resolution
-    holding the closing fence token is refused with a 400, and a task with no
-    resolution to review is a 400 too.
-    """
+    """Check the saved resolution and direct the reader to the Memory Queue."""
     plane = _control_plane(request)
     if plane is None:
         return _unavailable()

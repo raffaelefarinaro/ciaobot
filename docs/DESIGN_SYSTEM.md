@@ -1,12 +1,12 @@
 # Ciaobot PWA design system
 
-Status: adopted for new work, migration in progress
+Status: historical design-system adoption record
 Written: 2026-08-11
 Scope: `web/` (the PWA). Not the Python engine.
 
-This document is the contract. When adding or changing UI in `web/`, follow it.
-When it and an existing component disagree, the component is wrong — but do not
-rewrite unrelated code to fix that; note it and move on.
+For current UI work, use [DESIGN.md](../DESIGN.md), the [frontend guide](../web/README.md)
+and production CSS and components. The measurements, migration status, examples
+and checklist below describe earlier work; they are not current requirements.
 
 Companion docs: the home lanes redesign (merged via PR #258) was the first
 surface built on this system.
@@ -146,6 +146,7 @@ Existing and wanted:
 |---|---|---|
 | `ChatSignals` | chat state marks (needs-you / working / unread / loop / quiet) | **exists, all 5 call sites** |
 | `ActivityGlyph` | the shape of live work: working pulse, subagent orbit, shell-run prompt `›_` | **exists: ChatSignals, ShellRows, Chat details rail, sidebar project rollup, composer activity cluster** |
+| `CodeMark` | the project's quiet `›_` glyph: its chats work in code mode (linked repository that exists); decorative, the project's accessible name carries the repository | **exists: sidebar project row, project page title and rail, Home chip and chat-row project line** |
 | `AppIcon` | the SVG icon set (see Rule S4) | **exists** |
 | `TabBar` | a tablist: tab styling, count pills, and the roving-tabindex keyboard contract | **exists, all 3 call sites** |
 | `TierLabel` | a priority tier heading with its hairline rule | wanted |
@@ -405,14 +406,11 @@ SettingsSwitch stories render the controlled production native button; the
 wrapper feeds toggle events back into checked. Busy shows an ellipsis and
 `aria-busy` but remains enabled unless explicitly disabled. Narrow uses a
 maximum 390px container. Keyboard-focus and reduced-motion have no dedicated
-stories. Only the vault-check and restart-resume cards use this shared switch
-so far; their persistence, parent loading fidelity and connected-screen story
-coverage are unchanged. Legacy switch styles remain for unmigrated consumers.
+stories. Notifications and Mac Updates use the shared switch. Legacy switch
+styles remain for unmigrated consumers.
 
-The Node inventory tests reject wrong owners, states and exact ID sets.
-`npm run build-storybook` additionally checks all registry-linked IDs against
-the generated index and fails on missing stories, Docs or inventory IDs.
-This is not an automated browser interaction or visual-regression runner.
+`npm run test-storybook` renders every story in headless Chromium and runs its
+`play` functions; it is not a visual-regression runner.
 
 - [ ] No hex/rgb/hsl literal; no hardcoded `font-size`, `border-radius`, or spacing
 - [ ] No container re-specifying a primitive (Rule L1.1)

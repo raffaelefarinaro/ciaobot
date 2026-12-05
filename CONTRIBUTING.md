@@ -14,6 +14,10 @@ You can browse the project without an account, but submitting an issue or pull r
 
 If you prefer `gh`, authenticate it with `gh auth login` before running `gh issue create`.
 
+Agents: when you find a defect, test failure or worthwhile enhancement, explain
+it to the user and suggest filing it. Use a short `[Agent]` title and include the
+problem, reproducible steps, relevant code locations and redacted logs.
+
 ## Ground rules
 
 - Read `docs/ARCHITECTURE.md` and `docs/DEVELOPMENT.md` before changing code.

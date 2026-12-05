@@ -1,6 +1,7 @@
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, type Component, type VNode } from 'vue'
 import { expect, waitFor } from 'storybook/test'
 import type { OnboardingStageProps, StageState } from '../lib/onboarding'
+import type { Pinia } from 'pinia'
 import type { Schedule } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
@@ -57,7 +58,7 @@ export function careRoutine(overrides: Partial<Schedule> = {}): Schedule {
   return {
     schedule_id: `system-memory-curation@${WORKSPACE}`,
     revision: 'sb-care-1',
-    daily_time_utc: '08:00',
+    daily_time_utc: '06:00',
     prompt: 'Synthetic workspace care prompt.',
     chat_id: 0,
     created_at: '2026-03-01T09:00:00+00:00',
@@ -94,7 +95,7 @@ export function workspacesBody(): unknown {
   }
 }
 
-/** The onboarding receipt the memory stage reads to decide the offer of the draft. */
+/** The onboarding receipt: in progress or completed. */
 export function receipt(status: 'in_progress' | 'completed'): unknown {
   return {
     schema: 1,
@@ -104,11 +105,6 @@ export function receipt(status: 'in_progress' | 'completed'): unknown {
   }
 }
 
-/** The handover answer: `off` unless a story overrides it. */
-export function handover(handoverValue: 'off' | 'dismiss' | 'all' = 'off', actingAvailable = true): unknown {
-  return { workspace: WORKSPACE, handover: handoverValue, acting_available: actingAvailable }
-}
-
 type StageExposed = Partial<{ save: () => Promise<boolean>, refresh: () => Promise<void> }>
 
 export type StagePanelConfig = {
@@ -116,6 +112,7 @@ export type StagePanelConfig = {
   component: Component
   props: OnboardingStageProps
   narrow?: boolean
+  seed?: (pinia: Pinia) => void
   /**
    * Exposed stage methods the host may drive for the play, e.g. `save`: it is
    * the shell's Continue seam, invoked here outside the stage rather than by a
@@ -149,7 +146,7 @@ export function stagePanel(config: StagePanelConfig): VNode {
       })
       onMounted(() => {
         try {
-          fixture.value = mountConnected(host.value!, { component: routed })
+          fixture.value = mountConnected(host.value!, { component: routed, seed: config.seed })
         } catch (cause) { error.value = String(cause) }
       })
       onBeforeUnmount(() => fixture.value?.dispose())

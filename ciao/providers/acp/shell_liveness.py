@@ -50,12 +50,18 @@ class ShellLiveness:
         return bool(self._tracked)
 
     @property
+    def count(self) -> int:
+        return len(self._tracked)
+
+    @property
     def polling(self) -> bool:
         """True while a shell with a known pid is tracked: only those need the process table."""
         return any(shell.pid for shell in self._tracked.values())
 
-    def track_unpolled(self, call_id: str, *, command: str = "", output_path: str = "") -> bool:
-        """Track a background shell the provider reports no pid for: it ends only by the provider's own settle."""
+    def track_unpolled(
+        self, call_id: str, *, command: str = "", output_path: str = ""
+    ) -> bool:
+        """Track a shell without a pid until the provider reports it ended."""
         if call_id in self._tracked:
             return True
         if call_id in self._settled or len(self._tracked) >= MAX_TRACKED:

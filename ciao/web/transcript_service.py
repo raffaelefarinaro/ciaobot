@@ -738,26 +738,12 @@ def _last_assistant_index_per_turn(entries: list[dict]) -> dict[int, int]:
     last_assistant_idx_in_turn: dict[int, int] = {}
     for i, entry in enumerate(entries):
         role = entry.get("role")
-        if role == "user":
-            ti = entry.get("turn_index")
+        ti = entry.get("turn_index")
+        if role == "user" or (role == "system" and isinstance(ti, int)):
             current_turn = ti if isinstance(ti, int) else None
         elif role == "assistant" and current_turn is not None:
             last_assistant_idx_in_turn[current_turn] = i
     return last_assistant_idx_in_turn
-
-
-def _overlay_turn_verification(entries: list[dict], verification: dict) -> None:
-    """Attach the vault answer check to the LAST assistant row per turn.
-
-    ``verification`` is ``ChatInfo.turn_verification`` keyed by turn_index (as
-    str). A turn with no recorded check leaves its rows untouched.
-    """
-    if not verification:
-        return
-    for turn, idx in _last_assistant_index_per_turn(entries).items():
-        rec = verification.get(str(turn)) or verification.get(turn)
-        if isinstance(rec, dict):
-            entries[idx]["verification"] = rec
 
 
 def _mark_preceding_answer(rows: list[dict]) -> None:
@@ -1292,6 +1278,8 @@ def _align_user_turns(
     session_user_rows: list[tuple[int, str, Any]],
     current_rows: list[dict],
     chat: Any,
+    *,
+    rebuilt_head: bool = False,
 ) -> tuple[list[dict], list[tuple[dict, int]]]:
     """Align rendered session user rows with the durable transcript's turns.
 
@@ -1335,7 +1323,7 @@ def _align_user_turns(
         for index, row in durable
         if not cli_envelopes.is_hidden_continuation(str(row.get("content") or ""))
     ]
-    if not durable or not session_user_rows:
+    if not session_user_rows:
         return result, []
     base = chat.turn_index_base
     # The durable file belongs to a provider stint: a handover leaves the
@@ -1358,6 +1346,46 @@ def _align_user_turns(
             return result, []
         if expected < len(durable):
             durable = durable[-expected:]
+    if rebuilt_head:
+        # The session starts with turns whose prompts it does not hold (an ACP journal rebuilt
+        # from a load replay), so its first prompt is not the stint's first turn. Anchor at the
+        # END: of the turns the stint counted, the session holds the last ones, except failed
+        # sends it never recorded. Matching from the start instead paired a repeated text with
+        # its first, older occurrence.
+        session_seen = {" ".join(text.split()) for _pos, text, _message in session_user_rows}
+
+        def unrecorded_failure(position: int) -> bool:
+            index, row = durable[position]
+            reply = current_rows[index + 1] if index + 1 < len(current_rows) else {}
+            return (
+                reply.get("role") == "assistant"
+                and bool(reply.get("is_error"))
+                and " ".join(str(row.get("content") or "").split()) not in session_seen
+            )
+
+        # Walk back from the newest counted turn until the session's prompts are used up. A
+        # failed send the session never recorded consumes no prompt; only the failures after
+        # the boundary count, since the replayed turns before it have no prompts to match.
+        # Positions past the durable list are counted turns the transcript has not recorded
+        # yet (the running turn); each holds one of the session's prompts.
+        head = expected if count else len(durable)
+        need = len(session_user_rows)
+        while head > 0 and need > 0:
+            head -= 1
+            if head >= len(durable) or not unrecorded_failure(head):
+                need -= 1
+        durable = durable[head:]
+        base += head
+        if count:
+            expected -= head
+        if not durable:
+            # Nothing durable to pair with (no transcript, or only the running turn): the
+            # session's prompts are the stint's last turns, in order.
+            for position, (rendered_at, _text, message) in enumerate(session_user_rows):
+                _stamp_user_turn(result[rendered_at], chat, base + position, raw_message=message)
+            return result, []
+    if not durable:
+        return result, []
     durable_texts = [
         " ".join(str(row.get("content") or "").split()) for _index, row in durable
     ]
@@ -1579,12 +1607,26 @@ def _overlay_transcript_metadata(
                 entries[index][key] = source[key]
 
 
+def _overlay_reply_metadata(
+    entries: list[dict], transcript_rows: list[dict], paired: list[tuple[dict, int]]
+) -> None:
+    """Overlay durable reply metadata by the alignment's pairing, else positionally."""
+    if not transcript_rows:
+        return
+    if paired:
+        _overlay_paired_metadata(entries, transcript_rows, paired)
+    else:
+        _overlay_transcript_metadata(entries, transcript_rows)
+
+
 def _overlay_paired_metadata(
     entries: list[dict],
     transcript_rows: list[dict],
     paired: list[tuple[dict, int]],
 ) -> None:
-    """Copy each paired durable turn's reply metadata onto its session turn.
+    """Copy each paired durable turn's reply metadata onto its session or journal turn.
+
+    Used by both history paths: the Claude session JSONL and an ACP session journal.
 
     ``paired`` is ``_align_user_turns``' text pairing: a rendered user row and
     the index of the durable user row it matched. The durable reply is the row
@@ -1618,7 +1660,7 @@ def _overlay_paired_metadata(
 
 
 def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
-    """Give archived user rows the ``turn_index`` the live transcript uses.
+    """Give archived foreground rows the ``turn_index`` the live transcript uses.
 
     Hidden continuation turns are already dropped from ``rows`` and carry no
     index. Steered indices bump ``user_turn_count`` without a user row, so they
@@ -1629,10 +1671,13 @@ def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
     base = chat.turn_index_base
     count = chat.user_turn_count
     steered = {int(key) for key in chat.user_turn_steered}
-    user_rows = [row for row in rows if row.get("role") == "user"]
+    foreground_rows = [
+        row for row in rows
+        if row.pop("_foreground_input", row.get("role") == "user")
+    ]
     if count > 0:
         idx = count - 1
-        for row in reversed(user_rows):
+        for row in reversed(foreground_rows):
             while idx in steered:
                 idx -= 1
             if idx < base:
@@ -1641,7 +1686,7 @@ def _stamp_archive_turn_indices(rows: list[dict], chat) -> None:
             idx -= 1
     else:
         idx = base
-        for row in user_rows:
+        for row in foreground_rows:
             while idx in steered:
                 idx += 1
             row["turn_index"] = idx
@@ -1675,9 +1720,6 @@ def _messages_from_archived_transcript(
             parsed_entry["sent_at"] = parsed_entry["timestamp"]
     _stamp_archive_turn_indices(parsed, chat)
     _overlay_assistant_timings(parsed, chat.user_turn_timings)
-    _overlay_turn_verification(
-        parsed, getattr(chat, "turn_verification", None) or {}
-    )
     return parsed
 
 
@@ -1781,12 +1823,29 @@ async def _assemble_chat_messages(
         acp_rows = await _acp_history_rows(pcm, config, provider, chat, session_root)
         if acp_rows:
             current = pcm._transcripts.current_messages(ChatContext.for_web(chat_id), provider)
-            _append_unrendered_error(acp_rows, current)
-            _overlay_transcript_metadata(acp_rows, current)
-            _overlay_assistant_timings(acp_rows, chat.user_turn_timings)
-            _overlay_turn_verification(
-                acp_rows, getattr(chat, "turn_verification", None) or {}
+            # A journal need not hold every prompt since `turn_index_base`: one rebuilt from a
+            # loadSession replay before the rebuild journaled prompts has the replayed turns'
+            # events but not their prompts. Number
+            # the user rows from the durable turns they pair with, as the session path does,
+            # so a row carries the engine's turn index (the live `user_echo` is deduped by it).
+            # A rebuilt start is matched against the END of the durable turns, and with no
+            # durable turn to pair, the prompts take the stint's last turn indices.
+            journal_user_rows = [
+                (position, str(row.get("content") or ""), None)
+                for position, row in enumerate(acp_rows)
+                if row.get("role") == "user"
+            ]
+            # Rows before the first prompt are replies whose prompts the journal never got.
+            rebuilt_head = bool(journal_user_rows) and any(
+                row.get("role") != "user" and not row.get("origin")
+                for row in acp_rows[: journal_user_rows[0][0]]
             )
+            acp_rows, paired = _align_user_turns(
+                acp_rows, journal_user_rows, current, chat, rebuilt_head=rebuilt_head
+            )
+            _append_unrendered_error(acp_rows, current)
+            _overlay_reply_metadata(acp_rows, current, paired)
+            _overlay_assistant_timings(acp_rows, chat.user_turn_timings)
             return [*handover_messages, *acp_rows]
     if not provider_registry.flag(provider, "session_jsonl_history"):
         current = pcm._transcripts.current_messages(
@@ -1794,9 +1853,6 @@ async def _assemble_chat_messages(
         )
         if current:
             _overlay_assistant_timings(current, chat.user_turn_timings)
-            _overlay_turn_verification(
-                current, getattr(chat, "turn_verification", None) or {}
-            )
             return [*handover_messages, *current]
         archived = _messages_from_archived_transcript(pcm, config, chat)
         if archived is not None:
@@ -2061,13 +2117,7 @@ async def _assemble_chat_messages(
     # same text pairing; the positional overlay is only for chats the alignment
     # could not pair.
     result, paired = _align_user_turns(result, session_user_rows, current, chat)
-    if current and result:
-        if paired:
-            _overlay_paired_metadata(result, current, paired)
-        else:
-            _overlay_transcript_metadata(result, current)
+    if result:
+        _overlay_reply_metadata(result, current, paired)
     _overlay_assistant_timings(result, chat.user_turn_timings)
-    _overlay_turn_verification(
-        result, getattr(chat, "turn_verification", None) or {}
-    )
     return [*handover_messages, *result]

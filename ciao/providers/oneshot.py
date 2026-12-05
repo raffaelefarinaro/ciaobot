@@ -3,9 +3,8 @@
 ``provider`` selects the runner: a provider whose descriptor names an ACP
 ``AgentSpec`` (see :mod:`ciao.providers.acp.oneshot`).
 
-Calls are intentionally bare: custom system prompt, no filesystem
-settings/skills, no tools, no MCP discovery. Titles, insights,
-and similar routines never need the agent tool surface.
+Calls use a fresh unattended session. The tool and configuration
+surface depends on the provider; a one-shot by itself is not tool-free.
 """
 
 from __future__ import annotations
@@ -53,6 +52,7 @@ async def run_oneshot(
     max_retries: int = 1,
     retry_backoff_s: float = 0.5,
     max_turns: int = 2,
+    require_selected_model: bool = False,
 ) -> str:
     """Run a single-turn model call and return the assistant's text.
 
@@ -61,13 +61,15 @@ async def run_oneshot(
     :func:`asyncio.wait_for`.
 
     ``max_turns`` is still accepted for the callers that count their attempts
-    (the behavioral eval's budget). No runner reads it now: an ACP one-shot is one
+    (a caller's own budget). No runner reads it now: an ACP one-shot is one
     prompt on one session.
 
     On a transient failure the call is retried up to ``max_retries`` times with
     exponential backoff; a non-transient failure and a timeout are raised at once.
     On failure an :class:`OneShotError` carrying the upstream ``detail`` is raised
     so callers can log the real cause instead of a generic string.
+    With ``require_selected_model``, the adapter must confirm the model
+    (or the offered model matching its tier alias) before receiving the prompt.
     """
     # Chats can run with Claude Code's fast-mode suffix ("[1m]"), but the
     # one-shot API path rejects annotated model ids ("There's an issue with
@@ -79,7 +81,7 @@ async def run_oneshot(
     descriptor = provider_registry.get(provider)
     acp_spec = descriptor.acp_spec() if descriptor is not None else None
     if acp_spec is not None and descriptor is not None:
-        # An ACP agent runs its own one-shot session; its no-tools contract is its ``oneshot_meta``.
+        # Each ACP agent supplies its own session restrictions through ``oneshot_meta``.
         provider_cls: Any = descriptor.factory()
         session_meta = provider_cls.oneshot_meta()
 
@@ -95,6 +97,7 @@ async def run_oneshot(
                 model=model,
                 env=acp_env,
                 session_meta=session_meta,
+                require_selected_model=require_selected_model,
             )
     else:
         raise ValueError(f"Unknown one-shot provider '{provider}'")

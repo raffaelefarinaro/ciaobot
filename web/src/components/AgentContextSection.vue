@@ -22,6 +22,8 @@
       aria-valuemin="0"
       aria-valuemax="100"
       aria-label="Context window used"
+      :aria-valuetext="contextTokensLabel ? `${contextPctLabel}, ${contextTokensLabel}` : undefined"
+      :title="contextTokensLabel || undefined"
     >
       <span class="agent-context-track"><span class="agent-context-fill" :style="{ width: `${Math.min(100, contextPct)}%` }"></span></span>
       <span class="agent-context-pct">{{ contextPctLabel }} used</span>
@@ -139,6 +141,9 @@ const props = defineProps<{
   contextPct: number | null
   /** A compaction is newer than the last reported usage, so the old figure no longer holds. */
   compacted?: boolean
+  /** Tokens in use and the window's size behind `contextPct`, when the provider reported them. */
+  contextUsed?: number | null
+  contextSize?: number | null
   /** A compact request is in flight. */
   compacting: boolean
   /** The chat is streaming or a compact request is in flight. */
@@ -229,7 +234,7 @@ function openContextFile(event: MouseEvent) {
   emit('open-file', path)
 }
 
-// Open or closed is remembered per browser, like Memory's "How memory works".
+// Open or closed is remembered per browser.
 const LOADED_OPEN_KEY = 'ciao.chatDetails.alwaysLoadedOpen'
 function readLoadedOpen(): boolean {
   try { return localStorage.getItem(LOADED_OPEN_KEY) === '1' } catch { return false }
@@ -280,6 +285,14 @@ const loadedTokens = computed(() => {
   return total
 })
 
+function shortTokens(tokens: number): string {
+  return tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M` : formatTokens(Math.round(tokens))
+}
+const contextTokensLabel = computed(() => {
+  if (props.contextPct == null || props.contextUsed == null || !props.contextSize) return ''
+  return `${shortTokens(props.contextUsed)} of ${shortTokens(props.contextSize)} tokens`
+})
+
 const contextPctLabel = computed(() => {
   const pct = props.contextPct
   if (pct == null) return ''
@@ -312,6 +325,9 @@ const contextPctLabel = computed(() => {
 .agent-context-pct { flex: none; min-width: 6ch; color: var(--fg2); font-variant-numeric: tabular-nums; text-align: right; }
 .agent-context-summary { list-style: none; }
 .agent-context-summary::-webkit-details-marker { display: none; }
+/* The summary is one label line, so its chevron centres on the row; the shared
+   .cd-icon starts at the top for rows whose detail line makes them two. */
+.agent-context-summary .agent-context-chevron { align-self: center; margin-top: 0; }
 .agent-context-chevron { transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
 .agent-context-loaded[open] .agent-context-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {

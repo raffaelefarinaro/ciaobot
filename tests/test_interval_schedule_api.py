@@ -150,6 +150,24 @@ def test_create_interval_needs_no_time_of_day(client: TestClient) -> None:
     assert entry["last_expected_run"] is None
 
 
+def test_patch_validates_changed_one_off_timing(client: TestClient) -> None:
+    entry = _create_interval(client)
+    url = f"/api/schedules/{entry['schedule_id']}"
+    assert client.patch(url, json={"frequency": "once", "time": "09:00"}).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2000-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2999-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 200
+    stored = client.app.state.schedule_manager._store.get(entry["schedule_id"])
+    stored.run_at_date = "2000-01-01"
+    client.app.state.schedule_manager.replace(stored)
+    assert client.patch(url, json={"title": "New title"}).status_code == 200
+
+
 def test_create_interval_validates_cadence_and_target(client: TestClient) -> None:
     for bad in (0, -1, "x"):
         resp = client.post("/api/schedules", json={
@@ -432,6 +450,24 @@ def test_converting_to_project_bound_clears_the_fallback(client: TestClient) -> 
         if e.schedule_id == schedule_id
     )
     assert stored.fallback_project_id == ""
+
+
+def test_prompt_only_update_preserves_existing_fallback_project(client: TestClient) -> None:
+    schedule_id = _create_interval(client)["schedule_id"]
+    schedules = client.app.state.schedule_manager
+    entry = schedules._store.get(schedule_id)
+    entry.fallback_project_id = "proj-2"
+    schedules._store.replace(entry)
+    _, revision = schedules.get_with_revision(schedule_id)
+
+    response = client.patch(f"/api/schedules/{schedule_id}", json={
+        "prompt": "Revised instructions", "revision": revision,
+    })
+
+    assert response.status_code == 200
+    saved = schedules._store.get(schedule_id)
+    assert saved.prompt == "Revised instructions"
+    assert saved.fallback_project_id == "proj-2"
 
 
 def test_auto_archive_is_normalised_away_on_a_fixed_chat_interval(

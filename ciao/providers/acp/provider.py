@@ -27,15 +27,23 @@ from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
 from ciao.models import (
     COMPACT_COMMAND,
     AgentRequest,
+    ManagedMcpAttachment,
+    PromptNotStartedEvent,
     ResultEvent,
     StreamEvent,
+    SystemStatusEvent,
     linked_repo_of,
     provider_reuse_key,
 )
+from ciao import adapter_install
+from ciao.adapter_install import AdapterNotReady
+from ciao.cli_envelopes import CONTEXT_URI
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
-from ciao.providers.acp.session import AcpSession, ModeNotApplied, SessionJournal, journal_file
+from ciao.providers.acp.session import (
+    AcpSession, ManagedMcpError, ModeNotApplied, PromptDispatchRefused, SessionJournal, journal_file,
+)
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
 from ciao.providers.base import (
@@ -52,10 +60,15 @@ logger = logging.getLogger(__name__)
 
 _CATALOG_TTL_S = 300.0
 _CATALOG_PROBE_TIMEOUT_S = 25.0
+_CATALOG_DISCARD_TIMEOUT_S = 3.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
+_CATALOG_REQUEST_TIMEOUT_S = 45.0
+_MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
+_MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
+_MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 # Successful probes only: a failed probe is retried on the next call.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_catalog_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_catalog_probes: dict[tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]]]]] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
 
@@ -98,9 +111,23 @@ def invalidate_acp_catalog(agent_id: str) -> None:
         _catalog_cache.pop(key, None)
 
 
-def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[str, str]]:
-    """``(value, label)`` for every value of one config option, grouped or flat, first wins."""
-    items: list[tuple[str, str]] = []
+_DESCRIPTION_MAX = 80
+
+
+def _short_description(description: object) -> str:
+    """The adapter's note on one entry, untrusted: the part before " · ", capped.
+
+    Claude Code's adapter writes a model's name there, sometimes followed by a
+    price ("Sonnet 4.5 · $3/$15 per Mtok"); the PWA reads only the name.
+    """
+    if not isinstance(description, str):
+        return ""
+    return description.split(" · ", 1)[0].strip()[:_DESCRIPTION_MAX].strip()
+
+
+def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[str, str, str]]:
+    """``(value, label, description)`` for every value of one config option, grouped or flat, first wins."""
+    items: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for option in options:
         if option.get("id") != config_id:
@@ -117,29 +144,47 @@ def _option_items(options: list[dict[str, Any]], config_id: str) -> list[tuple[s
                     continue
                 seen.add(value)
                 name = entry.get("name")
-                items.append((value, name if isinstance(name, str) and name else value))
+                description = entry.get("description")
+                items.append((
+                    value,
+                    name if isinstance(name, str) and name else value,
+                    _short_description(description),
+                ))
         break
     return items
 
 
 def _catalog_rows(spec: AgentSpec, options: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per model: ``{"model", "label", "variants"}``; variants are the thinking levels."""
+    """One row per model: ``{"model", "label", "variants"}``; variants are the thinking levels.
+
+    A row also carries the agent's ``description`` when it gives one. Claude
+    Code's ``default`` entry describes the concrete model it runs ("Opus 4.5"),
+    which is how the PWA names it instead of showing the word "Default".
+    """
     variants = (
-        [value for value, _label in _option_items(options, spec.thought_config_id)]
+        [value for value, _label, _description in _option_items(options, spec.thought_config_id)]
         if spec.thought_config_id else []
     )
-    return [
-        {"model": value, "label": label, "variants": list(variants)}
-        for value, label in _option_items(options, spec.model_config_id)
-    ]
+    rows: list[dict[str, Any]] = []
+    for value, label, description in _option_items(options, spec.model_config_id):
+        row: dict[str, Any] = {"model": value, "label": label, "variants": list(variants)}
+        if description:
+            row["description"] = description
+        rows.append(row)
+    return rows
 
 
 @dataclass(slots=True)
 class AcpHandle(ActiveHandle):
-    session: AcpSession
+    session: AcpSession | None
+    attachment: ManagedMcpAttachment | None = None
 
     async def stop(self) -> None:
-        await self.session.cancel()
+        attachment = self.attachment
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.stop_execution(attachment.bearer)
+        if self.session is not None:
+            await self.session.cancel()
 
 
 # acp.Client is a Protocol whose optional methods have no body; the SDK runs without them.
@@ -211,7 +256,6 @@ def _runtime_dir(config: object | None) -> Path:
 
 ExtHook = Callable[[UpdateNormalizer, str, Mapping[str, Any]], list[StreamEvent]]
 
-_CAPSULE_URI = "ciaobot://context"
 
 
 def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
@@ -219,7 +263,7 @@ def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
     if embedded:
         return {
             "type": "resource",
-            "resource": {"uri": _CAPSULE_URI, "mimeType": "text/plain", "text": capsule},
+            "resource": {"uri": CONTEXT_URI, "mimeType": "text/plain", "text": capsule},
         }
     return {"type": "text", "text": capsule}
 
@@ -245,8 +289,11 @@ class AcpProvider(BaseProvider):
         self._connection: AcpConnection | None = None
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
-        self._key: tuple[str, str, str] | None = None
+        self._key: tuple[bool, str, str, str] | None = None
+        self._managed_attachment: ManagedMcpAttachment | None = None
         self._last_activity: float | None = None
+        # Watches the agent process: when it exits, the running-shell count (now 0) is reported.
+        self._exit_watch: asyncio.Task[None] | None = None
 
     # -- extension hooks (neutral, empty by default) ---------------------------
 
@@ -286,11 +333,43 @@ class AcpProvider(BaseProvider):
         request: AgentRequest,
         register_handle: Callable[[ActiveHandle | None], None],
     ) -> AsyncGenerator[StreamEvent, None]:
-        key = (provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
+        attachment = request.managed_mcp
+        key = (attachment is not None, provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
+        registry = attachment.registry if attachment is not None else None
+        managed_started = False
+        managed_completed = False
+        notified = False
+        phase = "grant"
+        discovery_outcome: str | None = None
+        started_at = time.monotonic()
+
+        def set_phase(value: str) -> None:
+            nonlocal phase
+            phase = value
+
+        handle = AcpHandle(None, attachment)
+        if attachment is not None:
+            register_handle(handle)
         try:
+            if attachment is not None:
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    yield refusal
+                    return
+                if registry is None or not registry.clear_discovery(attachment.bearer):
+                    raise ManagedMcpError("Managed MCP grant is unavailable.")
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
+            if attachment is not None:
+                self._managed_attachment = attachment
             if self._connection is None:
+                phase = "connection_start"
+                if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
+                    adapter_install.install_in_progress, self.spec.binary
+                ):
+                    # The start below waits for the install; the chat says why it is quiet.
+                    yield SystemStatusEvent(
+                        type="system", status=f"Setting up {self.spec.id.capitalize()}, one moment."
+                    )
                 try:
                     await self._start(request, key)
                 except AgentVersionError as exc:
@@ -299,21 +378,50 @@ class AcpProvider(BaseProvider):
                     return
                 except AgentStartError as exc:
                     # The adapter's error text and stderr stay in the log (stderr keyword-redacted);
-                    # the PWA gets a fixed sentence built from the agent id only.
-                    logger.warning(
-                        "%s agent did not start: %s\n%s",
-                        self.spec.id, redact_text(str(exc)), redact_text(exc.stderr_tail),
-                    )
-                    yield ResultEvent(
-                        type="result", is_error=True, result=f"{self.spec.id} agent did not start."
-                    )
+                    # the PWA gets a fixed sentence built from the agent id only, plus the adapter
+                    # installer's own sentence (written to be shown) when the adapter is not ready.
+                    if attachment is not None:
+                        logger.warning(
+                            "%s managed MCP agent did not start phase=connection_start elapsed_ms=%d connection_alive=false.",
+                            self.spec.id, int((time.monotonic() - started_at) * 1000),
+                        )
+                    else:
+                        logger.warning(
+                            "%s agent did not start: %s\n%s",
+                            self.spec.id, redact_text(str(exc)), redact_text(exc.stderr_tail),
+                        )
+                    result = f"{self.spec.id} agent did not start."
+                    if isinstance(exc.__cause__, AdapterNotReady):
+                        result = f"{self.spec.id} agent did not start: {exc.__cause__}"
+                    yield ResultEvent(type="result", is_error=True, result=result)
                     return
             connection = self._connection
             assert connection is not None
-            session, replaced = await self._session_for(connection, request)
+            phase = "session_open"
+            if attachment is None:
+                session, replaced = await self._session_for(connection, request)
+            else:
+                # Enter session setup on this task. A spawned waiter would
+                # leave a gap before setup detaches the checked old session.
+                timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
+                async with asyncio.timeout(timeout):
+                    session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
+            if attachment is not None:
+                phase = "discovery"
+                assert registry is not None
+                deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
+                while not registry.is_discovered(attachment.bearer):
+                    if not connection.alive:
+                        discovery_outcome = "disconnected"
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    if asyncio.get_running_loop().time() >= deadline:
+                        discovery_outcome = "timeout"
+                        raise ManagedMcpError("Managed MCP discovery failed.")
+                    await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
                 prepend_stable_context(request)
             try:
+                phase = "config"
                 applied = await session.apply(
                     mode=request.mode, model=request.model, thinking=request.thinking_level
                 )
@@ -330,43 +438,143 @@ class AcpProvider(BaseProvider):
                 return
             for event in applied:
                 yield self._seen(event)
-            blocks = self._blocks(connection, request)
-            register_handle(AcpHandle(session))
+            phase = "prepare_prompt"
+            if attachment is not None:
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    # The grant is revoked in finally. Keep the native session
+                    # alive so its already-started work can finish and drain.
+                    self._managed_attachment = None
+                    yield refusal
+                    return
             try:
+                blocks = self._blocks(connection, request)
+            except FileNotFoundError:
+                if request.prompt_entry_check is None or not request.images:
+                    raise
+                self._managed_attachment = None
+                yield PromptNotStartedEvent(type="prompt_not_started", reason="missing_image")
+                return
+
+            def dispatch_prompt(write: Callable[[], None]) -> None:
+                nonlocal phase, managed_started
+                phase = "begin_execution"
+                assert attachment is not None and registry is not None
+                if (refusal := self._managed_entry_refusal(request)) is not None:
+                    self._managed_attachment = None  # Keep the native session alive for the late drain.
+                    raise PromptDispatchRefused(refusal)
+                if not registry.begin_execution(
+                    attachment.bearer, unattended=request.unattended
+                ):
+                    raise ManagedMcpError("Managed MCP execution could not start.")
+                managed_started = True
+                try:
+                    phase = "prompt"
+                    write()
+                except BaseException:
+                    # A write error need not prove the peer received no bytes.
+                    # Close the grant immediately and keep the normal error path.
+                    registry.end_execution(attachment.bearer)
+                    registry.revoke(attachment.bearer)
+                    managed_started = False
+                    raise
+
+            handle.session = session
+            if attachment is None:
+                register_handle(handle)
+            try:
+                phase = "prompt"
                 async with aclosing(session.prompt(
                     blocks,
-                    display=request.display_prompt or request.prompt,
+                    display=request.visible_prompt,
                     unattended=request.unattended,
+                    dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
+                            if attachment.on_turn_end is not None:
+                                attachment.on_turn_end(not event.is_error and not event.stopped)
+                                notified = True
+                            registry.end_execution(attachment.bearer)
+                            registry.revoke(attachment.bearer)
+                            managed_started = False
+                            managed_completed = True
                         yield self._seen(event)
             finally:
-                register_handle(None)
-        except Exception:
+                handle.session = None
+        except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
-            logger.exception("%s turn failed", self.spec.id)
+            if attachment is not None:
+                logger.warning(
+                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    self.spec.id, phase,
+                    discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    int((time.monotonic() - started_at) * 1000),
+                    str(self._connection is not None and self._connection.alive).lower(),
+                )
+                await self.disconnect()
+            else:
+                logger.exception("%s turn failed", self.spec.id)
             yield ResultEvent(
                 type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
             )
+        finally:
+            register_handle(None)
+            if attachment is not None and registry is not None:
+                if not notified and attachment.on_turn_end is not None:
+                    attachment.on_turn_end(False)
+                if managed_started:
+                    registry.end_execution(attachment.bearer)
+                registry.revoke(attachment.bearer)
+                if self._managed_attachment is attachment:
+                    if managed_completed:
+                        self._managed_attachment = None
+                    else:
+                        await self.disconnect()
+
+    def _managed_entry_refusal(self, request: AgentRequest) -> StreamEvent | None:
+        if request.prompt_entry_check is not None:
+            if (refusal := request.prompt_entry_check()) is not None:
+                return refusal
+        if not (self.background_work_outstanding or (
+            self.idle_checkpoint_hook is not None and self.native_followups_unsettled
+        )):
+            return None
+        if request.prompt_entry_check is not None:
+            return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
+        return ResultEvent(
+            type="result", is_error=True,
+            result="Managed MCP cannot start another turn while background work is outstanding.",
+        )
 
     def _seen(self, event: StreamEvent) -> StreamEvent:
         self._last_activity = time.monotonic()
         return event
 
-    async def _start(self, request: AgentRequest, key: tuple[str, str, str]) -> None:
+    async def _start(self, request: AgentRequest, key: tuple[bool, str, str, str]) -> None:
         self._client.connection = None
         self._connection = await AcpConnection.open(
             self.spec,
             cwd=self.workspace_root,
             env=type(self).process_env(request),
             client=self._client,
+            **({"guarded_prompts": True} if request.managed_mcp is not None else {}),
         )
         self._client.connection = self._connection
         self._key = key
+        self._exit_watch = asyncio.create_task(self._report_exit(self._connection))
+
+    async def _report_exit(self, connection: AcpConnection) -> None:
+        """Clear native round tracking and publish zero counts when the connection exits."""
+        await connection.wait_exited()
+        if self._connection is connection:
+            if self._session is not None:
+                self._session.on_agent_exit()
+            self._shells_changed()
 
     async def _session_for(
-        self, connection: AcpConnection, request: AgentRequest
+        self, connection: AcpConnection, request: AgentRequest,
+        phase_changed: Callable[[str], None] | None = None,
     ) -> tuple[AcpSession, bool]:
         resume = request.resume_session
         meta = self.session_meta(request)
@@ -378,7 +586,10 @@ class AcpProvider(BaseProvider):
                 return session, False
             if session.late_turn_open:
                 return session, False
-            logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
+            if request.managed_mcp is not None:
+                logger.info("Reloading %s managed MCP session: options changed", self.spec.id)
+            else:
+                logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
         broker = PermissionBroker(lambda _event: None)
         self._client.broker = broker
@@ -393,6 +604,8 @@ class AcpProvider(BaseProvider):
                 journal_dir=_runtime_dir(self.config),
                 broker=broker,
                 session_meta=meta,
+                managed_mcp=request.managed_mcp,
+                phase_changed=phase_changed,
             )
         except BaseException:
             # The old session is already closed; unwire the broker so the client does
@@ -401,9 +614,17 @@ class AcpProvider(BaseProvider):
             self._client.broker = None
             raise
         opened.continuation_hook = self._continuation_notice
+        opened.shells_hook = self._shells_changed
         self._session = opened
         self._broker = broker
         self._client.session = opened
+        if request.managed_mcp is not None and self.idle_checkpoint_hook is not None:
+            def settled() -> None:
+                hook = self.idle_checkpoint_hook
+                if self._session is opened and connection.alive and hook is not None:
+                    hook()
+
+            opened._set_idle_checkpoint_hook(settled)
         return opened, replaced
 
     def agent_accepts_images(self) -> bool | None:
@@ -472,6 +693,26 @@ class AcpProvider(BaseProvider):
         hook = self.continuation_hook
         return hook(ended) if hook is not None else None
 
+    def _shells_changed(self) -> None:
+        hook = self.shells_hook
+        if hook is not None:
+            hook()
+
+    @property
+    def running_shells(self) -> int:
+        # A dead agent process runs no shells we can still see end: count none rather than a stale set.
+        session = self._session
+        if session is None or not self.is_connected:
+            return 0
+        return session.running_shells
+
+    @property
+    def running_agents(self) -> int:
+        session = self._session
+        if session is None or not self.is_connected:
+            return 0
+        return session.running_agents
+
     async def abort_session(self, session_id: str) -> ResultEvent | None:
         """Cancel the live session's turn, late turns included (Stop on a background chat)."""
         session = self._session
@@ -483,6 +724,11 @@ class AcpProvider(BaseProvider):
     def background_work_outstanding(self) -> bool:
         session = self._session
         return session is not None and (session.late_turn_open or session.background_shells_running)
+
+    @property
+    def native_followups_unsettled(self) -> bool:
+        session = self._session
+        return session is not None and self.is_connected and session.late_followups_pending
 
     @property
     def seconds_since_activity(self) -> float:
@@ -528,6 +774,13 @@ class AcpProvider(BaseProvider):
                 await session.close()
 
     async def disconnect(self) -> None:
+        attachment, self._managed_attachment = self._managed_attachment, None
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.end_execution(attachment.bearer)
+            attachment.registry.revoke(attachment.bearer)
+        watch, self._exit_watch = self._exit_watch, None
+        if watch is not None:
+            watch.cancel()
         connection, self._connection = self._connection, None
         self._key = None
         self._client.connection = None
@@ -595,22 +848,39 @@ class AcpProvider(BaseProvider):
         """Models the agent offers in ``workspace_root``; ``[]`` when the probe fails.
 
         Runs on the catalog route only, never on status polls. Successful results are
-        cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the cache.
+        cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the
+        cache. Concurrent reads for the same agent and workspace share an active probe.
         """
         key = (cls.spec.id, str(workspace_root))
-        if not await wait_for_catalog_logouts(cls.spec.id):
-            logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
-            return []
-        lock = _catalog_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            epoch = acp_catalog_epoch(cls.spec.id)
-            cached = _catalog_cache.get(key)
-            if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
-                return [dict(row) for row in cached[1]]
+        try:
+            async with asyncio.timeout(_CATALOG_REQUEST_TIMEOUT_S):
+                while await wait_for_catalog_logouts(cls.spec.id):
+                    epoch = acp_catalog_epoch(cls.spec.id)
+                    active = _catalog_probes.get(key)
+                    if active is None:
+                        cached = _catalog_cache.get(key)
+                        if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
+                            return [dict(row) for row in cached[1]]
+                        task = asyncio.create_task(cls._refresh_catalog(key, epoch))
+                        _catalog_probes[key] = (epoch, task)
+                        probe_epoch = epoch
+                    else:
+                        probe_epoch, task = active
+                    rows = await asyncio.shield(task)
+                    if epoch == probe_epoch:
+                        return [dict(row) for row in rows] if epoch == acp_catalog_epoch(cls.spec.id) else []
+                    # A request from a newer epoch waits for the old probe's cleanup, then
+                    # checks the logout gate again before opening another provider session.
+                logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
+        except TimeoutError:
+            logger.warning("%s model catalog request timed out.", cls.spec.id)
+        return []
+
+    @classmethod
+    async def _refresh_catalog(cls, key: tuple[str, str], epoch: int) -> list[dict[str, Any]]:
+        try:
             try:
-                rows = await asyncio.wait_for(
-                    cls._probe_catalog(Path(workspace_root)), timeout=_CATALOG_PROBE_TIMEOUT_S
-                )
+                rows = await cls._probe_catalog(Path(key[1]))
             except TimeoutError:
                 # One adapter that answers initialize and then stalls must not hold /api/models.
                 logger.warning(
@@ -624,31 +894,39 @@ class AcpProvider(BaseProvider):
             if epoch != acp_catalog_epoch(cls.spec.id):
                 return []
             _catalog_cache[key] = (time.monotonic(), rows)
-            return [dict(row) for row in rows]
+            return rows
+        finally:
+            _catalog_probes.pop(key, None)
 
     @classmethod
     async def _probe_catalog(cls, workspace_root: Path) -> list[dict[str, Any]]:
-        connection = await AcpConnection.open(
-            cls.spec, cwd=workspace_root, env=cls.spawn_env(), client=AgentClient()  # type: ignore[abstract]
-        )
+        connection: AcpConnection | None = None
         try:
-            # No prompt is sent, so the session's journal file is never written; the
-            # journal directory only has to be a path.
-            session, _replaced = await AcpSession.open(
-                connection,
-                cls.spec,
-                cwd=workspace_root,
-                resume=None,
-                additional_dirs=[],
-                journal_dir=workspace_root,
-                broker=PermissionBroker(lambda _event: None),
-                session_meta={},
-            )
+            async with asyncio.timeout(_CATALOG_PROBE_TIMEOUT_S):
+                connection = await AcpConnection.open(
+                    cls.spec, cwd=workspace_root, env=cls.spawn_env(), client=AgentClient()  # type: ignore[abstract]
+                )
+                # No prompt is sent, so the session's journal file is never written.
+                session, _replaced = await AcpSession.open(
+                    connection,
+                    cls.spec,
+                    cwd=workspace_root,
+                    resume=None,
+                    additional_dirs=[],
+                    journal_dir=workspace_root,
+                    broker=PermissionBroker(lambda _event: None),
+                    session_meta={},
+                )
             try:
                 return _catalog_rows(cls.spec, session.config_options)
             finally:
                 # The probe session is removed from the user's CLI history; a failure
                 # to remove it must not discard the catalog already read.
-                await session.discard()
+                try:
+                    async with asyncio.timeout(_CATALOG_DISCARD_TIMEOUT_S):
+                        await session.discard()
+                except TimeoutError:
+                    logger.warning("%s model catalog session did not close in time.", cls.spec.id)
         finally:
-            await connection.close()
+            if connection is not None:
+                await connection.close()

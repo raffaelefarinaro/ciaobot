@@ -95,7 +95,9 @@ async def test_startup_persists_normalized_registry_only_after_lock(
 
     config.import_legacy_workspaces_env = import_legacy
 
-    async def run_server_locked(_config, *, supervised: bool = False, startup_id=None, engine_pid=None) -> int:
+    async def run_server_locked(
+        _config, *, supervised: bool = False, startup_id=None, engine_pid=None,
+    ) -> int:
         assert startup_id == "test-startup-id"
         assert engine_pid == os.getpid()
         events.append("run")

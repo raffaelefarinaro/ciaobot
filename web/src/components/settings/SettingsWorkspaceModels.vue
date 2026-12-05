@@ -9,7 +9,7 @@
     </div>
     <div class="models-body">
       <div class="set-subrow">
-        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">Default provider</span>
+        <span :id="`workspace-provider-${form.name}`" class="ws-label set-subrow-label">Default harness</span>
         <div
           class="set-seg set-subrow-control"
           role="radiogroup"
@@ -26,7 +26,7 @@
             :tabindex="provider === option.value ? 0 : -1"
             :disabled="saving"
             @click="chooseProvider(option.value)"
-          >{{ option.label }}</button>
+          >{{ option.short_label || option.label }}</button>
         </div>
       </div>
 
@@ -114,12 +114,13 @@
       <p class="hint hint--compact models-hint">
         Switching the provider shows that provider's overrides; each provider keeps its own.
       </p>
-      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to every card above it.</p>
+      <p v-if="workspaceDirty(form)" class="hint hint--compact">Save changes applies to the workspace draft, including edits made in Providers.</p>
+      <p v-if="workspaceRegistryStale" class="hint hint--warn" role="alert">The workspace registry changed. Save is unavailable until the latest settings load. Discard any unsaved changes to refresh.</p>
       <div v-if="workspaceDirty(form)" class="workspace-edit-actions">
         <button
           type="button"
           class="btn-primary btn-small workspace-save"
-          :disabled="workspacesSaving === form.name || archivingWorkspace === form.name"
+          :disabled="workspaceRegistryStale || workspacesSaving === form.name || archivingWorkspace === form.name"
           @click="saveWorkspace(form.name)"
         >{{ workspacesSaving === form.name ? 'Saving...' : 'Save changes' }}</button>
         <button
@@ -138,7 +139,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ModelSelector from '../ModelSelector.vue'
 import { api } from '../../lib/api'
-import { modelDisplayName } from '../../lib/modelLabels'
+import { providerShortLabel } from '../../lib/modelSections'
 import { setOverride } from '../../lib/workspaceOverrides'
 import { BYPASS_NOTE, permissionDocsFor } from '../../lib/permissionDocs'
 import { DEFAULT_MODE_SELECTION, PROVIDER_MODE_OPTIONS, useProviderChoices } from '../../composables/useProviderChoices'
@@ -157,6 +158,7 @@ const {
   activeWorkspaceForm: form,
   workspaceProviderOptions,
   workspacesSaving,
+  workspaceRegistryStale,
   archivingWorkspace,
   workspaceDirty,
   saveWorkspace,
@@ -229,25 +231,25 @@ function sections(insights: boolean) {
   if (!routines.value) {
     const options = reportedModels.value
     return [
-      { key: 'default', label: 'Default', models: [WS_DEFAULT], modelLabels: { [WS_DEFAULT]: 'Engine default (unknown)' } },
-      { key: provider.value, label: provider.value, models: options, modelLabels: choices.modelLabelsFor(options), modelBadges: choices.modelBadgesFor(options) },
+      { key: 'default', label: '', models: [WS_DEFAULT], modelLabels: { [WS_DEFAULT]: 'Engine default (unknown)' } },
+      { key: provider.value, label: providerShortLabel(models.value, provider.value), models: options, modelLabels: choices.modelLabelsFor(options, provider.value), modelBadges: choices.modelBadgesFor(options) },
     ]
   }
   const result = choices.providerSectionsWithDefault(
     provider.value,
     WS_DEFAULT,
     (effective) => insights
-      ? `Engine default (${engineInsights.value ? modelDisplayName(engineInsights.value) : 'same as chat model'})`
-      : `Engine default (${effective ? modelDisplayName(effective) : 'automatic'})`,
+      ? `Engine default (${engineInsights.value ? choices.modelNameFor(provider.value, engineInsights.value) : 'same as chat model'})`
+      : `Engine default (${effective ? choices.modelNameFor(provider.value, effective) : 'automatic'})`,
     !insights,
   )
-  result[1] = {
+  result[1] = choices.withoutAgentDefault({
     ...result[1],
     models: reportedModels.value,
-    modelLabels: choices.modelLabelsFor(reportedModels.value),
+    modelLabels: choices.modelLabelsFor(reportedModels.value, provider.value),
     modelBadges: choices.modelBadgesFor(reportedModels.value),
     disabled: !providerAvailable.value,
-  }
+  }, provider.value, WS_DEFAULT)
   return result
 }
 const modelSections = computed(() => sections(false))

@@ -2278,9 +2278,10 @@ describe('TaskBoardView', () => {
       const sheet = wrapper.get('.task-sheet')
       // The task's own project, not a guess: `project_id: 'p1'` on the card.
       expect(sheet.get('.task-preview-facts').text()).toContain('Website')
-      // The model and provider are the operator's own defaults, said as such
-      // rather than shown as a value the board cannot promise.
-      expect(sheet.get('.task-preview-facts').text()).toContain('workspace default')
+      // The provider and model are the workspace default, named as the
+      // provider (its model joins once the catalog has loaded), never "default".
+      expect(sheet.get('.task-delegate-model').text()).toMatch(/^(claude|Claude Code)\b/)
+      expect(sheet.get('.task-preview-facts').text()).not.toMatch(/\bdefault\b/i)
       // And the one fact a board cannot imply.
       expect(sheet.text()).toContain('Attended')
       // The description that goes into the chat, read by id because a row carries
@@ -2311,6 +2312,37 @@ describe('TaskBoardView', () => {
     expect(labels).toContain('Stop')
     expect(labels).toContain('Detach')
     expect(labels).not.toContain('Delegate')
+    wrapper.unmount()
+  })
+
+  it('closes the sheet and lands on the delegated chat once the turn is running', async () => {
+    apiPost.mockResolvedValue(delegateAnswer())
+    const open = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
+
+    await openPreview(wrapper, 'Draft the runbook')
+    expect(open).not.toHaveBeenCalled()
+    await wrapper.get('.task-sheet .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith('chat-9')
+    expect(wrapper.find('#task-delegate-title').exists()).toBe(false)
+    expect(wrapper.find('.task-detail-sheet').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('stays on the sheet, and opens no chat, when the delegation is refused', async () => {
+    apiPost.mockRejectedValue(new Error('conflict'))
+    const open = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
+
+    await openPreview(wrapper, 'Draft the runbook')
+    await wrapper.get('.task-sheet .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(open).not.toHaveBeenCalled()
+    expect(wrapper.find('#task-delegate-title').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -2349,7 +2381,7 @@ describe('TaskBoardView', () => {
     expect(sonnet).toBeTruthy()
     sonnet!.click()
     await flushPromises()
-    expect(wrapper.get('.task-delegate-model').text()).toContain('sonnet')
+    expect(wrapper.get('.task-delegate-model').text()).toContain('Sonnet')
     await wrapper.get('.task-sheet .btn-primary').trigger('click')
     await flushPromises()
 
@@ -3081,7 +3113,7 @@ describe('TaskBoardView', () => {
   it('the editor\'s Open chat goes to the chat, not to a preview under the editor', async () => {
     const wrapper = await mountWithBody([liveTask({ attempt_state: 'needs_you' })])
     const switchChat = vi.fn()
-    useProjectStore().switchChat = switchChat
+    useProjectStore().openChatFromDeepLink = switchChat
     await card(wrapper, 'Wire the store').get('.task-open').trigger('click')
     await flushPromises()
     await nextTick()

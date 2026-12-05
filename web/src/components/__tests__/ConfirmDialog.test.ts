@@ -2,9 +2,10 @@
 
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../../lib/confirm'
+import { resetNativeHapticForTest } from '../../lib/pwaPlatform'
 
 type ConfirmOptions = Parameters<typeof askConfirm>[1]
 
@@ -77,9 +78,22 @@ describe('ConfirmDialog', () => {
     await settle()
 
     expect(find<HTMLElement>('.confirm-action--danger')).not.toBeNull()
+    expect(document.activeElement).toBe(find('.confirm-action--cancel'))
     expect(document.querySelector('.confirm-action--primary')).toBeNull()
 
     await find<HTMLButtonElement>('.confirm-action--danger').click()
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it('focuses the confirmation when explicitly requested for archiving', async () => {
+    const answer = openDialog('Archive this chat?', {
+      title: 'Archive chat',
+      confirmLabel: 'Archive',
+      initialFocus: 'confirm',
+    })
+    await settle()
+    expect(document.activeElement).toBe(find('.confirm-action--primary'))
+    find<HTMLButtonElement>('.confirm-action--primary').click()
     await expect(answer).resolves.toBe(true)
   })
 
@@ -97,15 +111,6 @@ describe('ConfirmDialog', () => {
     cancel.focus()
     press(cancel, 'Tab', { shiftKey: true })
     expect(document.activeElement).toBe(confirm)
-  })
-
-  it('confirms on Enter without activating the cancel action', async () => {
-    const answer = openDialog()
-    await settle()
-    const cancel = find<HTMLButtonElement>('.confirm-action--cancel')
-
-    press(cancel, 'Enter')
-    await expect(answer).resolves.toBe(true)
   })
 
   it('cancels on Escape and returns focus to the opening control', async () => {
@@ -207,13 +212,13 @@ describe('ConfirmDialog', () => {
       await answer
     })
 
-    it('still confirms on Enter elsewhere and copies the typed reason out', async () => {
+    it('copies the typed reason when the confirm action is activated', async () => {
       const answer = openReason()
       await settle()
       const field = find<HTMLTextAreaElement>('.decision-reason textarea')
       field.value = 'wrong person'
       field.dispatchEvent(new Event('input', { bubbles: true }))
-      press(find('.confirm-action--cancel'), 'Enter')
+      find<HTMLButtonElement>('.confirm-action--danger').click()
       await expect(answer).resolves.toEqual({ confirmed: true, reason: 'wrong person' })
     })
 
@@ -226,5 +231,41 @@ describe('ConfirmDialog', () => {
       press(field, 'Escape')
       await expect(answer).resolves.toEqual({ confirmed: false, reason: '' })
     })
+  })
+})
+
+describe('ConfirmDialog iOS haptics', () => {
+  afterEach(() => {
+    pendingConfirm.value?.resolve(false)
+    wrapper?.unmount()
+    wrapper = null
+    resetNativeHapticForTest()
+    delete (globalThis as { ciaobotNative?: unknown }).ciaobotNative
+  })
+
+  it('plays success on confirm, warning on a destructive confirm, and nothing on cancel', async () => {
+    const haptic = vi.fn()
+    ;(globalThis as { ciaobotNative?: unknown }).ciaobotNative = { platform: 'ios', haptic }
+
+    const cancelled = openDialog('Archive this?')
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--cancel').click()
+    await expect(cancelled).resolves.toBe(false)
+    expect(haptic).not.toHaveBeenCalled()
+    wrapper?.unmount()
+
+    const accepted = openDialog('Archive this?')
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--primary').click()
+    await expect(accepted).resolves.toBe(true)
+    expect(haptic.mock.calls).toEqual([['success']])
+    wrapper?.unmount()
+
+    resetNativeHapticForTest()
+    const destroyed = openDialog('Delete this?', { destructive: true })
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--danger').click()
+    await expect(destroyed).resolves.toBe(true)
+    expect(haptic.mock.calls).toEqual([['success'], ['warning']])
   })
 })

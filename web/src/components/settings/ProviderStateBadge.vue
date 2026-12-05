@@ -17,8 +17,11 @@ const view = computed(() => providerStateView(props.connKey, props.state))
 .provider-state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   flex: none;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
   color: var(--fg2);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -31,7 +34,7 @@ const view = computed(() => providerStateView(props.connKey, props.state))
   background: currentColor;
 }
 .provider-state--ok::before { background: var(--success); }
-.provider-state--error { color: var(--error); }
+.provider-state--error { color: var(--error-text); }
 /* Not installed is a choice, not a fault: a hollow mark and muted text, never the error colour. */
 .provider-state--neutral::before {
   background: transparent;

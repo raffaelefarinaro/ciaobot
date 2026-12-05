@@ -1,8 +1,12 @@
 <template>
   <section class="ov-section" aria-labelledby="wh-section-title">
-    <div class="ov-head">
-      <h2 id="wh-section-title">Webhook triggers</h2>
-      <span class="ov-hint">other tools can post an event here</span>
+    <!-- The Automations pages' heading: the page's name over one line, and the
+         one primary action at the right (as Your routines' New routine). -->
+    <div class="ov-head ov-head--stacked ov-head--action">
+      <div class="ov-head-text">
+        <h2 id="wh-section-title">Webhooks</h2>
+        <p class="ov-intro">Other tools can post an event straight into this workspace.</p>
+      </div>
       <!-- `showFormArea`, not merely "no error": a toggle that opened nothing while
            the first read is still in flight, or beside a refusal, is a control
            that lies about what it does. Retry is the whole answer in those two
@@ -11,7 +15,8 @@
         v-if="showFormArea"
         ref="newTriggerBtn"
         type="button"
-        class="btn-small ov-run-all"
+        class="wh-new"
+        :class="showForm ? 'btn-small' : 'btn-primary'"
         :aria-expanded="showForm"
         @click="toggleForm"
       >{{ showForm ? 'Cancel' : 'New trigger' }}</button>
@@ -19,8 +24,31 @@
 
     <!-- First load: a pending question, not an empty answer. It replaces the
          list rather than sitting above it, because there is no list yet and an
-         empty one beside "Loading…" would be two answers to one question. -->
-    <SkeletonLoader v-if="store.loading && !store.loaded" label="Loading webhook triggers" variant="cards" :count="2" />
+         empty one beside "Loading…" would be two answers to one question. The
+         rows keep .ov-item's 56px height and the state badge plus the two
+         controls the loaded row carries. -->
+    <SkeletonLoader v-if="store.loading && !store.loaded" label="Loading webhook triggers" variant="custom">
+      <div class="wh-skeleton-list">
+        <div
+          v-for="n in 2"
+          :key="n"
+          class="ov-item wh-skeleton-row"
+          data-sk-webhook-row
+        >
+          <span class="ov-main">
+            <span class="sk-line" style="width: 32%"></span>
+            <span class="sk-line sk-line--sub" style="width: 62%"></span>
+          </span>
+          <span class="wh-row-side">
+            <span class="sk-pill"></span>
+            <span class="wh-row-actions">
+              <span class="sk-btn"></span>
+              <span class="sk-btn"></span>
+            </span>
+          </span>
+        </div>
+      </div>
+    </SkeletonLoader>
 
     <!-- First load failed. An empty list would claim the workspace has none.
          The two error states are siblings rather than one branch, because only
@@ -849,6 +877,10 @@ const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
   font-size: var(--text-sm);
 }
 .wh-error p { margin: 0; flex: 1; }
+.wh-new { flex: none; min-height: 36px; }
+@media (pointer: coarse) {
+  .wh-new { min-height: var(--touch); }
+}
 .wh-stale { color: var(--fg3); }
 /* The row wraps rather than squeezing its name.
  *
@@ -870,6 +902,11 @@ const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
   flex-wrap: wrap;
   row-gap: var(--space-2);
 }
+/* First load draws the same row box, without the loaded row's hover/action
+   semantics. */
+.wh-skeleton-row { flex-wrap: wrap; row-gap: var(--space-2); }
+.wh-skeleton-row > .ov-main { flex: 1 1 16rem; }
+.wh-skeleton-row:first-child { border-top: 1px solid var(--border); }
 .wh-row > .ov-main { flex: 1 1 16rem; }
 /* Keep both nested groups within the pane: even the longer disclosure labels
    must wrap controls rather than push Rotate or the overflow menu off screen. */
@@ -1076,7 +1113,7 @@ const secretCopyLabel = computed(() => copyLabel('secret', 'Copy secret'))
   cursor: pointer;
 }
 .wh-menu-item:hover { background: var(--bg3); }
-.wh-menu-item.danger { color: var(--error); }
+.wh-menu-item.danger { color: var(--error-text); }
 
 /* The create form is two columns only where two fit; below that it is one, so
    no field is squeezed into a narrow strip. Keyed on the pane, not the window:

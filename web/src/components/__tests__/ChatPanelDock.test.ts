@@ -146,6 +146,7 @@ async function mountPanel(
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -214,7 +215,7 @@ describe('ChatPanel automation origin', () => {
     expect(row.get('.cd-primary').text()).toBe('schedule-1')
     expect(row.get('.cd-detail').text()).toBe('Automation')
     expect(origin.findAll('button')).toHaveLength(0)
-    expect(rail.findAll('.cd-heading').map(h => h.text())).toEqual(['Origin', 'Open', 'MCP', 'Files'])
+    expect(rail.findAll('.cd-heading').map(h => h.text())).toEqual(['Origin', 'Open', 'Files'])
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
@@ -453,7 +454,8 @@ describe('ChatPanel model summary', () => {
     })
 
     const summary = wrapper.get('.model-picker-summary')
-    expect(summary.text()).toContain('anthropic/claude-sonnet-4-6')
+    // The readable name, never the raw id.
+    expect(summary.text()).toContain('Claude Sonnet-4-6')
     expect(summary.text()).not.toContain('think:auto')
     wrapper.unmount()
   })

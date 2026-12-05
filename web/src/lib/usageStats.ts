@@ -3,14 +3,13 @@
 import { api } from './api'
 import { modelDisplayName } from './modelLabels'
 
-export const STATS_RANGES = [7, 30, 90, 365] as const
-export type StatsRange = (typeof STATS_RANGES)[number]
+import type { StatsRange } from './usageRanges'
+export type { StatsRange } from './usageRanges'
 
 export interface UsageCounts {
   chats_opened: number | null
   messages_sent: number | null
   chats_archived: number | null
-  memories_saved: number | null
   tasks_completed: number | null
   projects_worked_on: number | null
   automation_runs: number | null
@@ -21,20 +20,17 @@ export interface UsageToday {
   chats_opened: number | null
   messages_sent: number | null
   chats_archived: number | null
-  memories_saved: number | null
   projects_worked_on: number | null
   tasks_completed: number | null
   avg_chats_opened_30d: number | null
   avg_messages_sent_30d: number | null
   avg_chats_archived_30d: number | null
-  avg_memories_saved_30d: number | null
   avg_projects_worked_on_30d: number | null
   avg_tasks_completed_30d: number | null
 }
 
 export interface UsageDay { date: string; count: number | null }
 export interface UsageProject { project_id: string; name: string; messages: number | null }
-export interface UsagePipeline { proposed: number | null; accepted: number | null; notes_updated: number | null }
 export interface UsageModel { model: string; turns: number | null }
 
 export interface UsageStats {
@@ -45,14 +41,13 @@ export interface UsageStats {
   previous: UsageCounts
   daily_messages: UsageDay[]
   projects: UsageProject[]
-  memory_pipeline: UsagePipeline
   hours: Array<number | null> // always length 24
   models: UsageModel[]
+  managed_note_count: number | null
 }
 
-const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'memories_saved', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
-const TODAY_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'memories_saved', 'projects_worked_on', 'tasks_completed', 'avg_chats_opened_30d', 'avg_messages_sent_30d', 'avg_chats_archived_30d', 'avg_memories_saved_30d', 'avg_projects_worked_on_30d', 'avg_tasks_completed_30d'] as const
-const PIPELINE_KEYS = ['proposed', 'accepted', 'notes_updated'] as const
+const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
+const TODAY_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'projects_worked_on', 'tasks_completed', 'avg_chats_opened_30d', 'avg_messages_sent_30d', 'avg_chats_archived_30d', 'avg_projects_worked_on_30d', 'avg_tasks_completed_30d'] as const
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export const DASH = '—'
@@ -71,18 +66,18 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
   const hours = list(o.hours).slice(0, 24).map(num)
   while (hours.length < 24) hours.push(null)
   return {
-    range_days: num(o.range_days) ?? range,
+    range_days: num(o.range_days) ?? (typeof range === 'number' ? range : 1),
     generated_at: str(o.generated_at),
     today: pick(o.today, TODAY_KEYS),
     totals: pick(o.totals, COUNT_KEYS),
     previous: pick(o.previous, COUNT_KEYS),
+    managed_note_count: num(obj(o.managed_notes).user),
     daily_messages: list(o.daily_messages).map(obj)
       .filter(d => typeof d.date === 'string' && DATE_RE.test(d.date))
       .map(d => ({ date: d.date as string, count: num(d.count) })),
     projects: list(o.projects).map(obj)
       .filter(p => str(p.project_id) || str(p.name))
       .map(p => ({ project_id: str(p.project_id), name: str(p.name) || str(p.project_id), messages: num(p.messages) })),
-    memory_pipeline: pick(o.memory_pipeline, PIPELINE_KEYS),
     hours,
     models: list(o.models).map(obj).filter(m => str(m.model))
       .map(m => ({ model: str(m.model), turns: num(m.turns) })),
@@ -118,8 +113,6 @@ export function formatDelta(current: number | null, previous: number | null): st
   return pct > 0 ? `+${pct}%` : `${pct === 0 ? 0 : pct}%` // never "-0%"
 }
 
-export function periodLabel(rangeDays: number): string { return rangeDays === 365 ? 'previous year' : `previous ${rangeDays} days` }
-export function rangeLabel(range: StatsRange): string { return range === 365 ? 'Year' : `${range} days` }
 
 export type HeatLevel = 0 | 1 | 2 | 3 | 4
 export interface HeatCell { date: string | null; count: number | null; level: HeatLevel }
@@ -196,5 +189,3 @@ export function modelShares(models: UsageModel[]): ModelShare[] {
     percent: total > 0 ? Math.round((Math.max(0, m.turns ?? 0) / total) * 100) : 0,
   }))
 }
-
-export function periodText(rangeDays: number): string { return rangeDays === 365 ? 'year' : `${rangeDays} days` }

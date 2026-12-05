@@ -90,6 +90,8 @@ test('the panes keep their floors when the divider is dragged', async ({ page })
   const tile = page.locator('.chat-split-side--chat')
   await expect(tile).toBeVisible()
 
+  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
+  await expect.poll(async () => (await page.locator('.sidebar.collapsed').boundingBox())?.width).toBe(48)
   const divider = page.locator('.chat-split-resizer')
   const chatColumn = page.locator('.chat-main > .chat-body')
   await dragDivider(page, divider, 1400)

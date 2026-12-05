@@ -1,6 +1,6 @@
 """The record of provider CLI versions a release was tested with.
 
-``ciao/stock/provider-versions.json`` ships in the wheel. ``ciao.release``
+``ciao/stock/provider-versions.json`` ships in the wheel. ``scripts/release.py``
 writes it on ``--apply``; this module owns the schema, the strict parser and
 the loader, plus the offline runtime comparison of the installed CLIs against
 the record (``release_check``, ``current_checks``). Nothing here touches the
@@ -296,21 +296,21 @@ def _probe_version(binary: str) -> str:
     return lines[0] if lines else ""
 
 
-def current_checks() -> dict[str, dict[str, str]]:
+def current_checks(disabled: tuple[str, ...] = ()) -> dict[str, dict[str, str]]:
     """``release_check`` for each installed provider; absent providers have no row."""
     from ciao import setup_status
     from ciao.opencode_cli import resolve_opencode_binary
 
     checks: dict[str, dict[str, str]] = {}
     try:
-        opencode_binary = resolve_opencode_binary()
+        opencode_binary = None if "opencode" in disabled else resolve_opencode_binary()
     except OSError:
         opencode_binary = None
     if opencode_binary:
         checks["opencode"] = release_check(
             "opencode", _probe_version(opencode_binary), binary=opencode_binary
         )
-    claude_path = setup_status.claude_cli_path()
+    claude_path = None if "claude" in disabled else setup_status.claude_cli_path()
     if claude_path:
         checks["claude"] = release_check(
             "claude", _probe_version(claude_path), binary=claude_path
@@ -319,8 +319,10 @@ def current_checks() -> dict[str, dict[str, str]]:
 
 
 class CachedChecks:
-    def __init__(self, ttl: float, clock: Callable[[], float]) -> None:
+    def __init__(self, ttl: float, clock: Callable[[], float], config: object = None) -> None:
         self._ttl = ttl
+        self._config = config
+        self._disabled: tuple[str, ...] = ()
         self._clock = clock
         self._lock = threading.Lock()
         self._value: dict[str, dict[str, str]] | None = None
@@ -329,8 +331,10 @@ class CachedChecks:
     def __call__(self) -> dict[str, dict[str, str]]:
         with self._lock:
             now = self._clock()
-            if self._value is None or now >= self._expires:
-                self._value = current_checks()
+            disabled = getattr(self._config, "disabled_providers", ())
+            if self._value is None or now >= self._expires or disabled != self._disabled:
+                self._value = current_checks(disabled)
+                self._disabled = disabled
                 self._expires = now + self._ttl
             return self._value
 
@@ -340,6 +344,6 @@ class CachedChecks:
 
 
 def make_cached_checks(
-    *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic
+    *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic, config: object = None
 ) -> CachedChecks:
-    return CachedChecks(ttl, clock)
+    return CachedChecks(ttl, clock, config)

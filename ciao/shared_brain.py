@@ -2,47 +2,41 @@
 
 The user clones a team's notes folder; Ciaobot only links it (by absolute path),
 names it, reads its state and keeps it current with a fast-forward-only pull.
-The engine never clones, never connects to a URL itself and never rewrites a
-folder: no reset, rebase, stash, checkout, clean or push. Every update first
-vets the folder's own git config, then that it is still its own checkout, still
-outside the install and vaults, and still fetches from the identity it was linked
-with.
+Every update vets the checkout and verifies its exact approved destination.
+Network fetches run in a private temporary Git repository, and only an offline
+bundle import and fast-forward-only merge write to the linked checkout.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import os
 import re
-import secrets
+import stat
 import subprocess
+import tempfile
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from typing import Any, Literal
+from typing import Any, Callable, Iterator, Literal, TypedDict
+from urllib.parse import urlsplit, urlunsplit
 
 from ciao import job_runs
-from ciao.config import (
-    DEFAULT_SHARING_POLICY,
-    SHARED_BRAIN_NAME_PATTERN,
-    SHARING_POLICIES,
-    SharedBrainLink,
-    SharingConsent,
-    shared_brains_from_rows,
-)
-from ciao.git_proc import EXACT_BYTES, GIT_TIMEOUT_DETAIL, git_output_line, run_git
-from ciao.os_support.files import open_fd, replace_file
-from ciao.os_support.locks import await_exclusive, lock_exclusive, unlock
+from ciao.config import SHARED_BRAIN_NAME_PATTERN, SharedBrainLink
+from ciao.git_proc import EXACT_BYTES, GIT_TIMEOUT_DETAIL, git_output_line, run_git, run_git_sync_bounded
+from ciao.os_support import folder_io
+from ciao.os_support.files import open_fd
+from ciao.os_support.locks import await_exclusive, lock_exclusive
 from ciao.os_support.private import (
     is_private_descriptor_strict,
     make_private_dir,
-    mkstemp_private,
 )
 from ciao.os_support.child_env import child_env
+from ciao.os_support.folder_io import directory_registration_identity, open_chain, revalidate_chain
 from ciao.redact import redact_text
 from ciao.repo_link import validate_repo_path
 
@@ -52,7 +46,10 @@ UPDATE_INTERVAL_S = 1800
 FIRST_UPDATE_DELAY_S = 60
 FETCH_TIMEOUT_S = 60.0
 GIT_TIMEOUT_S = 5.0
+_FETCH_STAMP = "ciaobot-fetch"
+_STAGED_REF = "refs/heads/ciao-incoming"
 MAX_REASON_CHARS = 300
+MAX_CONFIG_BYTES = 64 * 1024
 MAX_BRAINS_PER_WORKSPACE = 5
 MAX_BRAINS_PER_PASS = 20
 NAME_PATTERN = SHARED_BRAIN_NAME_PATTERN
@@ -87,6 +84,7 @@ _SAFE_PLAIN = frozenset({
     "extensions.worktreeconfig", "extensions.objectformat", "extensions.refstorage",
 })
 _ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*"
+_WORKTREE_CONFIG_KEY = "extensions.worktreeconfig"
 _BRANCH_KEY_RE = re.compile(r"branch\..+\.(remote|merge)")
 
 _locks: dict[str, asyncio.Lock] = {}
@@ -118,6 +116,16 @@ def _git_env(folder: Path) -> dict[str, str]:
     return env
 
 
+def _reviewed_git_env(folder: Path) -> dict[str, str]:
+    """Use the reviewed endpoint, without inherited Git redirects or SSH aliases."""
+    return {
+        **_git_env(folder),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_SSH_COMMAND": f"ssh -F {os.devnull} -o BatchMode=yes",
+    }
+
+
 def _git(path: Path, *args: str) -> tuple[int, str]:
     """(returncode, stdout) of a quick sync git call; (1, "") on spawn failure or timeout."""
     try:
@@ -137,1083 +145,18 @@ def _git(path: Path, *args: str) -> tuple[int, str]:
     return proc.returncode, proc.stdout
 
 
-async def _git_async(folder: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+async def _git_async(
+    folder: Path, *args: str, timeout: float = GIT_TIMEOUT_S, env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    if env is None:
+        env = {**_reviewed_git_env(folder), "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1"}
     return await run_git(
-        folder, *_HARDEN, *args, timeout=timeout, env=_git_env(folder)
+        folder, *_HARDEN, *args, timeout=timeout, env=env,
     )
 
 
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def sharing_grant_stored(link: SharedBrainLink) -> bool:
-    """True when the registry row still carries an automatic consent."""
-    return link.sharing_policy == "automatic" and link.sharing_consent is not None
-
-
-def sharing_consent_active(link: SharedBrainLink) -> bool:
-    """True only when the link carries a consent matching its generation and target.
-
-    The three bindings are independent guards: a registry edit that changes the
-    identity, a relink that changes the lifetime, and a revocation that bumps
-    the generation each invalidate the consent on their own. A future publisher
-    must hold the shared checkout/registry fencing across this check, the
-    mutation and the receipt so a revocation cannot interleave.
-    """
-    consent = link.sharing_consent
-    return (
-        link.sharing_policy == "automatic"
-        and consent is not None
-        and consent.generation == link.sharing_generation
-        and consent.identity == link.identity
-        and consent.lifetime_id == link.lifetime_id
-    )
-
-
-def set_sharing_policy(link: SharedBrainLink, policy: str) -> SharedBrainLink:
-    """The link with ``policy`` applied, rotating consent durably.
-
-    A grant stores a fresh consent at a new generation; a revocation clears the
-    consent and bumps the generation again, so neither an old consent nor a
-    publisher that captured one can survive a change of mind. Repeating the
-    current choice returns the same link, so a double-submitted Settings save
-    does not invent a new generation.
-    """
-    if not isinstance(policy, str) or policy not in SHARING_POLICIES:
-        raise ValueError("sharing policy must be review or automatic")
-    if policy == "review":
-        if link.sharing_policy == DEFAULT_SHARING_POLICY and link.sharing_consent is None:
-            return link
-        return replace(
-            link,
-            sharing_policy=DEFAULT_SHARING_POLICY,
-            sharing_generation=link.sharing_generation + 1,
-            sharing_consent=None,
-        )
-    if sharing_consent_active(link):
-        return link
-    generation = link.sharing_generation + 1
-    return replace(
-        link,
-        sharing_policy="automatic",
-        sharing_generation=generation,
-        sharing_consent=SharingConsent(
-            generation=generation,
-            identity=link.identity,
-            lifetime_id=link.lifetime_id,
-            granted_at=_now(),
-        ),
-    )
-
-
-def reset_link_for_restore(link: SharedBrainLink) -> SharedBrainLink:
-    """Expire guide previews on every restore and retire prior permissions."""
-    if (link.kind == "folder" and link.guide_mapping is None
-            and (link.guide_mapping_generation == 0 or link.guide_generation_from_restore_only)):
-        return replace(
-            link, guide_mapping_generation=link.guide_mapping_generation + 1,
-            guide_generation_from_restore_only=True,
-            sharing_policy=DEFAULT_SHARING_POLICY,
-            sharing_generation=link.sharing_generation + 1,
-            sharing_consent=None,
-        )
-    return replace(
-        link,
-        lifetime_id=secrets.token_urlsafe(24),
-        sharing_policy=DEFAULT_SHARING_POLICY,
-        sharing_generation=link.sharing_generation + 1,
-        sharing_consent=None,
-        guide_mapping_generation=link.guide_mapping_generation + 1,
-        guide_mapping=None,
-        guide_generation_from_restore_only=False,
-    )
-
-
-MAX_SHARING_REVOCATIONS = 256
-_SHARING_REVOCATIONS_SCHEMA = 2
-@dataclass(frozen=True, slots=True)
-class SharingRevocations:
-    """A loaded revocation journal; unhealthy or full means fail closed."""
-
-    keys: frozenset[tuple[str, int]] = frozenset()
-    healthy: bool = True
-    fail_closed: bool = False
-
-
-def _sharing_revocations_path(config: Any) -> Path:
-    return Path(config.state_path).parent / "sharing-revocations.json"
-
-
-def load_sharing_revocations(config: Any) -> SharingRevocations:
-    """Load the durable revocation journal.
-
-    A missing file is UNHEALTHY: the journal is required to prove that a
-    persisted automatic grant was not revoked. An existing file that cannot be
-    read, is not JSON, or has the wrong shape is also UNHEALTHY: callers must
-    fail closed (demote every stored automatic grant), never treat it as empty. A
-    journal marked ``fail_closed`` means the bounded journal overflowed and all
-    automatic grants must stay review until a later successful write replaces it.
-    """
-    path = _sharing_revocations_path(config)
-    if not path.exists():
-        # The journal is required to prove that a persisted automatic grant has
-        # not been revoked. Missing is not proof of an empty healthy journal.
-        logger.error("The shared-brain revocation journal is missing; failing closed")
-        return SharingRevocations(healthy=False, fail_closed=True)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        logger.error("The shared-brain revocation journal is unreadable; failing closed")
-        return SharingRevocations(healthy=False, fail_closed=True)
-    if not isinstance(raw, dict) or raw.get("schema") not in (1, _SHARING_REVOCATIONS_SCHEMA):
-        logger.error("The shared-brain revocation journal is malformed; failing closed")
-        return SharingRevocations(healthy=False, fail_closed=True)
-    fail_closed = raw.get("fail_closed") is True
-    grants = raw.get("grants")
-    if not isinstance(grants, list):
-        logger.error("The shared-brain revocation journal has no grant list; failing closed")
-        return SharingRevocations(healthy=False, fail_closed=True)
-    found: set[tuple[str, int]] = set()
-    for row in grants:
-        if not isinstance(row, dict):
-            logger.error("The shared-brain revocation journal has an invalid grant row; failing closed")
-            return SharingRevocations(healthy=False, fail_closed=True)
-        lifetime = row.get("lifetime_id")
-        generation = row.get("generation")
-        if (
-            not isinstance(lifetime, str)
-            or not lifetime
-            or type(generation) is not int
-            or generation < 0
-        ):
-            logger.error("The shared-brain revocation journal has an invalid grant; failing closed")
-            return SharingRevocations(healthy=False, fail_closed=True)
-        found.add((lifetime, generation))
-    return SharingRevocations(
-        keys=frozenset(found), healthy=True, fail_closed=fail_closed
-    )
-
-
-def _persisted_automatic_grants(registry_bytes: bytes | None) -> set[tuple[str, int]] | None:
-    """Keys of automatic grants still present in the persisted registry, or None."""
-    if registry_bytes is None:
-        return None
-    try:
-        data = json.loads(registry_bytes.decode("utf-8", "strict"))
-    except (UnicodeError, ValueError):
-        return None
-    if isinstance(data, dict):
-        rows = list(data.values())
-    elif isinstance(data, list):
-        rows = data
-    else:
-        return None
-    found: set[tuple[str, int]] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            return None
-        links = row.get("shared_brains", [])
-        if not isinstance(links, list):
-            return None
-        for link in links:
-            if not isinstance(link, dict):
-                return None
-            generation = link.get("sharing_generation")
-            consent = link.get("sharing_consent")
-            lifetime = link.get("lifetime_id")
-            if (
-                link.get("kind", "git") == "git"
-                and link.get("sharing_policy") == "automatic"
-                and isinstance(lifetime, str)
-                and lifetime
-                and type(generation) is int
-                and isinstance(consent, dict)
-                and consent.get("generation") == generation
-            ):
-                found.add((lifetime, generation))
-    return found
-
-
-def _bounded_revocation_keys(
-    keys: set[tuple[str, int]], registry_bytes: bytes | None
-) -> tuple[set[tuple[str, int]], bool]:
-    """Drop entries already repaired in the registry and bound the journal.
-
-    Only a revocation whose exact old grant is still in the persisted registry
-    needs to survive. Once a successful registry write has moved that link to
-    review, its journal entry is safe to drop. If the result exceeds the bound,
-    keep the journal bounded and mark it fail-closed instead of dropping keys
-    that might still be needed.
-    """
-    pending = _persisted_automatic_grants(registry_bytes)
-    if pending is not None:
-        keys = {key for key in keys if key in pending}
-    if len(keys) > MAX_SHARING_REVOCATIONS:
-        return set(), True
-    return keys, False
-
-
-def save_sharing_revocations(
-    config: Any,
-    keys: set[tuple[str, int]],
-    *,
-    registry_bytes: bytes | None = None,
-    force_fail_closed: bool = False,
-) -> None:
-    """Atomically persist a compacted, bounded revocation journal; raises on failure."""
-    keys, fail_closed = _bounded_revocation_keys(set(keys), registry_bytes)
-    fail_closed = fail_closed or force_fail_closed
-    if fail_closed and not force_fail_closed:
-        logger.error("The shared-brain revocation journal exceeded its bound; failing closed")
-    parent = Path(config.state_path).parent
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    make_private_dir(parent)
-    rows = [
-        {"lifetime_id": lifetime, "generation": generation}
-        for lifetime, generation in sorted(keys)
-    ]
-    payload = (
-        json.dumps(
-            {
-                "schema": _SHARING_REVOCATIONS_SCHEMA,
-                "fail_closed": fail_closed,
-                "grants": rows,
-            },
-            indent=2,
-        )
-        + "\n"
-    ).encode("utf-8")
-    fd, temp_name = mkstemp_private(dir=parent, prefix=".sharing-revocations-")
-    temp = Path(temp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        replace_file(temp, _sharing_revocations_path(config))
-        if hasattr(os, "O_DIRECTORY"):
-            directory_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
-
-
-@contextmanager
-def _sharing_journal_claim(config: Any):
-    """One interprocess read-modify-write lock for the revocation journal."""
-    root = Path(config.state_path).parent / "locks"
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    make_private_dir(root)
-    fd = open_fd(
-        root / "sharing-revocations.lock",
-        os.O_CREAT | os.O_RDWR,
-        0o600,
-        follow_symlinks=False,
-    )
-    try:
-        if not is_private_descriptor_strict(fd):
-            raise OSError("shared-brain journal lock is not private")
-        lock_exclusive(fd)
-        yield
-    finally:
-        try:
-            unlock(fd)
-        finally:
-            os.close(fd)
-
-
-def merge_sharing_revocations(
-    config: Any,
-    new_keys: set[tuple[str, int]],
-    *,
-    registry_bytes: bytes | None = None,
-    force_fail_closed: bool | None = None,
-) -> None:
-    """Merge revocations under one interprocess journal lock.
-
-    Distinct checkout paths can record drift concurrently without losing each
-    other's keys. The locked read-modify-write is what makes the journal
-    authoritative; each caller's ``registry_bytes`` only guides compaction.
-    """
-    with _sharing_journal_claim(config):
-        state = load_sharing_revocations(config)
-        keys = set(state.keys) | set(new_keys)
-        if force_fail_closed is None:
-            force_fail_closed = state.fail_closed or not state.healthy
-        save_sharing_revocations(
-            config,
-            keys,
-            registry_bytes=registry_bytes,
-            force_fail_closed=force_fail_closed,
-        )
-
-
-def _sharing_fence_dir(config: Any) -> Path:
-    return Path(config.state_path).parent / "sharing-pending"
-
-
-def _private_atomic_write(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    make_private_dir(path.parent)
-    fd, temp_name = mkstemp_private(dir=path.parent, prefix=".sharing-pending-")
-    temp = Path(temp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        replace_file(temp, path)
-        if hasattr(os, "O_DIRECTORY"):
-            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
-
-
-def _fenced_grants_for_path(config: Any, link: SharedBrainLink) -> list[dict[str, Any]]:
-    """Exact current automatic grants at a path, read without origin observation."""
-    canonical = os.path.realpath(link.path)
-    grants: list[dict[str, Any]] = []
-    for workspace_name, workspace in getattr(config, "workspaces", {}).items():
-        for item in getattr(workspace, "shared_brains", None) or []:
-            if (
-                item.kind == "git"
-                and os.path.realpath(item.path) == canonical
-                and sharing_grant_stored(item)
-                and (
-                    item.lifetime_id != link.lifetime_id
-                    or item.sharing_generation == link.sharing_generation
-                )
-            ):
-                grants.append(
-                    {
-                        "workspace": workspace_name,
-                        "name": item.name,
-                        "path": item.path,
-                        "identity": item.identity,
-                        "lifetime_id": item.lifetime_id,
-                        "generation": item.sharing_generation,
-                    }
-                )
-    return grants
-
-
-def write_pending_sharing_fence(
-    config: Any, link: SharedBrainLink, grants: list[dict[str, Any]] | None = None
-) -> tuple[Path, list[dict[str, Any]]]:
-    """Persist the exact grants at risk BEFORE any authorization-relevant origin read."""
-    if grants is None:
-        grants = _fenced_grants_for_path(config, link)
-    if not grants:
-        return _sharing_fence_dir(config) / "none", []
-    canonical = os.path.realpath(link.path)
-    key = json.dumps(
-        {"path": canonical, "grants": sorted(grants, key=lambda row: (row["workspace"], row["name"], row["lifetime_id"], row["generation"]))},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    name = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    path = _sharing_fence_dir(config) / (name + ".json")
-    payload = (
-        json.dumps(
-            {
-                "schema": 1,
-                "path": canonical,
-                "observed_at": _now(),
-                "grants": grants,
-            },
-            indent=2,
-        )
-        + "\n"
-    ).encode("utf-8")
-    _private_atomic_write(path, payload)
-    return path, grants
-
-
-def fence_before_origin_read(
-    config: Any, link: SharedBrainLink, owner: Any
-) -> tuple[Path | None, list[dict[str, Any]]]:
-    """Write a fence for persisted automatic grants before any origin read."""
-    if link.kind != "git" or path_problem(config, link.path):
-        return None, []
-    grants = _fenced_grants_for_path(config, link)
-    matching = _fence_matching_grants({"grants": grants}, owner.current)
-    if not matching:
-        return None, []
-    try:
-        return write_pending_sharing_fence(config, link, matching)
-    except OSError:
-        # No fence could be written. Fail closed in this process and try a
-        # durable global marker before the caller treats the read as unavailable.
-        changed = _demote_fenced_grants(config, matching)
-        config.workspaces.update(changed)
-        config._sharing_recovery_pending = True
-        try:
-            merge_sharing_revocations(
-                config, set(), registry_bytes=owner.current, force_fail_closed=True
-            )
-        except OSError:
-            logger.exception("No durable shared-brain fence or fail-closed marker could be written")
-        raise
-
-
-def settle_fence_after_healthy_probe(
-    fence_path: Path | None,
-    grants: list[dict[str, Any]],
-    live_identity: str,
-) -> None:
-    """Clear a fence only when every fenced grant still matches the live origin."""
-    if fence_path is None:
-        return
-    if live_identity and all(row.get("identity") == live_identity for row in grants):
-        try:
-            fence_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def probe_under_fence(config: Any, link: SharedBrainLink, owner: Any) -> dict[str, Any]:
-    """Fence, validate all origin identities, then settle only on a healthy result."""
-    return observe_under_fence(config, link, owner).state
-
-
-@dataclass(frozen=True, slots=True)
-class SharingObservation:
-    """One fenced read of a link's live state and exact origin URLs."""
-
-    state: dict[str, Any]
-    configured_urls: tuple[str, ...]
-    fetch_urls: tuple[str, ...]
-    push_urls: tuple[str, ...]
-    origin_identity: str
-
-
-def _origin_urls_from_listing(listing: str) -> tuple[str, ...]:
-    return tuple(value for key, value in _own_entries(listing) if key == "remote.origin.url")
-
-
-def _git_urls(folder: Path, *args: str) -> tuple[str, ...]:
-    code, output = _git(folder, *args)
-    if code != 0:
-        return ()
-    return tuple(line.strip() for line in output.splitlines() if line.strip())
-
-
-def _current_link(
-    config: Any, link: SharedBrainLink, *, workspace: str | None = None
-) -> SharedBrainLink | None:
-    """The exact in-memory row for this lifetime, never a same-path sibling.
-
-    A checkout may be linked from several workspaces with the same name and
-    path. Their lifetimes and generations are independent, so name and path
-    alone would pick whichever workspace happens to be first.
-    """
-    workspaces: dict[str, Any] = getattr(config, "workspaces", {})
-    selected = [workspace] if workspace is not None else list(workspaces)
-    for name in selected:
-        record = workspaces.get(name)
-        if record is None:
-            continue
-        links: list[SharedBrainLink] = list(
-            getattr(record, "shared_brains", None) or []
-        )
-        for item in links:
-            if (
-                item.name == link.name
-                and item.path == link.path
-                and item.identity == link.identity
-                and item.lifetime_id == link.lifetime_id
-            ):
-                return item
-    return None
-
-
-def _registry_workspace(
-    registry_bytes: bytes | None, link: SharedBrainLink
-) -> str | None:
-    """The workspace whose persisted grant names this exact lifetime."""
-    grants = _registry_grants(registry_bytes)
-    if grants is None:
-        return None
-    for row in grants:
-        if (
-            row["name"] == link.name
-            and row["path"] == link.path
-            and row["identity"] == link.identity
-            and row["lifetime_id"] == link.lifetime_id
-        ):
-            workspace = row["workspace"]
-            return workspace if isinstance(workspace, str) else None
-    return None
-
-
-def _registry_grant_pending(
-    registry_bytes: bytes | None,
-    link: SharedBrainLink,
-    *,
-    workspace: str | None = None,
-) -> bool:
-    """Whether the persisted registry still carries this lifetime's grant.
-
-    An unreadable or missing registry is fail-closed: the caller keeps the
-    revoke control rather than assuming the demoted in-memory row is durable.
-    """
-    grants = _registry_grants(registry_bytes)
-    if grants is None:
-        return True
-    return any(
-        (workspace is None or row["workspace"] == workspace)
-        and row["name"] == link.name
-        and row["path"] == link.path
-        and row["identity"] == link.identity
-        and row["lifetime_id"] == link.lifetime_id
-        for row in grants
-    )
-
-
-def _authoritative_grant_pending(
-    config: Any, link: SharedBrainLink, workspace: str
-) -> bool:
-    """Read pending state from the authoritative registry under its claim."""
-    from ciao.workspaces import acquire_workspace_registry
-
-    try:
-        owner = acquire_workspace_registry(config, blocking=False)
-    except (OSError, RuntimeError, ValueError):
-        return True
-    try:
-        return _registry_grant_pending(
-            owner.current, link, workspace=workspace
-        )
-    finally:
-        owner.close()
-
-
-def _demote_bad_observation(
-    config: Any, link: SharedBrainLink, owner: Any, state: dict[str, Any]
-) -> None:
-    failed = False
-    workspace = _registry_workspace(getattr(owner, "current", None), link)
-    try:
-        invalidate_sharing_on_drift(config, link, owner)
-    except (OSError, RuntimeError, ValueError):
-        # A journal or registry write failed. The fence (or fail-closed marker)
-        # is what makes the pending grant revocable after a restart.
-        failed = True
-        config._sharing_recovery_pending = True
-    current = _current_link(config, link, workspace=workspace)
-    persisted = _registry_grant_pending(
-        getattr(owner, "current", None), link, workspace=workspace
-    )
-    state["origin_changed"] = True
-    state["problem"] = "origin_changed"
-    state["sharing_policy"] = DEFAULT_SHARING_POLICY
-    state["sharing_granted_at"] = ""
-    if current is not None:
-        state["sharing_generation"] = current.sharing_generation
-    state["sharing_grant_pending"] = persisted
-    state["sharing_invalidation_failed"] = failed
-
-
-def observe_under_fence(
-    config: Any, link: SharedBrainLink, owner: Any
-) -> SharingObservation:
-    """Validate path/config first, fence, then read all three origin identities."""
-    state = _initial_state(link)
-    if link.kind != "git":
-        state["problem"] = "upstream_unavailable"
-        return SharingObservation(state, (), (), (), "")
-    problem = path_problem(config, link.path)
-    if problem:
-        state["problem"] = problem
-        state["missing"] = problem == "missing"
-        return SharingObservation(state, (), (), (), "")
-    folder = Path(link.path)
-    # This is the configuration validation read; no origin URL is touched yet.
-    code, listing = _git(folder, "config", "--list", "--show-scope")
-    if code != 0:
-        state["problem"] = "not_a_checkout"
-        return SharingObservation(state, (), (), (), "")
-    if _first_unsafe_key(listing) is not None:
-        state["problem"] = "unsafe_config"
-        if _fenced_grants_for_path(config, link):
-            _demote_bad_observation(config, link, owner, state)
-            state["problem"] = "unsafe_config"
-        return SharingObservation(state, (), (), (), "")
-
-    fence_path, grants = fence_before_origin_read(config, link, owner)
-    configured = _origin_urls_from_listing(listing)
-    fetch = _git_urls(folder, "remote", "get-url", "--all", "origin")
-    push = _git_urls(folder, "remote", "get-url", "--push", "--all", "origin")
-    identities: list[str] = []
-    if len(configured) == 1 and len(fetch) == 1 and len(push) == 1:
-        for urls in (configured, fetch, push):
-            identity = _safe_identity(urls[0])
-            if not identity:
-                identities = []
-                break
-            identities.append(identity)
-    consistent = (
-        bool(identities)
-        and len(set(identities)) == 1
-        and identities[0] == link.identity
-    )
-    live_identity = identities[0] if consistent else ""
-    state = _brain_state_owned(link, config)
-    if not consistent or live_identity != link.identity:
-        # Configured, effective fetch and effective push must each prove the
-        # linked identity. Any unparseable or divergent destination durably
-        # retires the affected consent before the operation may proceed.
-        _demote_bad_observation(config, link, owner, state)
-    elif not state.get("problem"):
-        settle_fence_after_healthy_probe(fence_path, grants, live_identity)
-    return SharingObservation(
-        state=state,
-        configured_urls=configured,
-        fetch_urls=fetch,
-        push_urls=push,
-        origin_identity=live_identity,
-    )
-
-
-def _load_fence(path: Path) -> dict[str, Any] | None:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return None
-    if not isinstance(raw, dict) or raw.get("schema") != 1:
-        return None
-    grants = raw.get("grants")
-    if not isinstance(grants, list):
-        return None
-    for row in grants:
-        if not isinstance(row, dict):
-            return None
-        if not all(
-            isinstance(row.get(key), str) and row.get(key)
-            for key in ("workspace", "name", "path", "identity", "lifetime_id")
-        ) or type(row.get("generation")) is not int:
-            return None
-    return raw
-
-
-def _registry_grants(registry_bytes: bytes | None) -> list[dict[str, Any]] | None:
-    if registry_bytes is None:
-        return None
-    try:
-        data = json.loads(registry_bytes.decode("utf-8", "strict"))
-    except (UnicodeError, ValueError):
-        return None
-    rows = list(data.values()) if isinstance(data, dict) else data
-    if not isinstance(rows, list):
-        return None
-    found: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            return None
-        workspace = row.get("name")
-        links = row.get("shared_brains", [])
-        if not isinstance(workspace, str) or not isinstance(links, list):
-            return None
-        for link in links:
-            if not isinstance(link, dict):
-                return None
-            if (
-                link.get("kind", "git") == "git"
-                and link.get("sharing_policy") == "automatic"
-                and isinstance(link.get("name"), str)
-                and isinstance(link.get("path"), str)
-                and isinstance(link.get("lifetime_id"), str)
-                and type(link.get("sharing_generation")) is int
-                and isinstance(link.get("sharing_consent"), dict)
-                and link["sharing_consent"].get("generation") == link["sharing_generation"]
-            ):
-                found.append(
-                    {
-                        "workspace": workspace,
-                        "name": link["name"],
-                        "path": link["path"],
-                        "identity": link.get("identity", ""),
-                        "lifetime_id": link["lifetime_id"],
-                        "generation": link["sharing_generation"],
-                    }
-                )
-    return found
-
-
-def _fence_matching_grants(
-    fence: dict[str, Any], registry_bytes: bytes | None
-) -> list[dict[str, Any]]:
-    persisted = _registry_grants(registry_bytes)
-    if persisted is None:
-        return []
-    wanted = {
-        (row.get("workspace"), row.get("name"), row.get("identity"), row.get("lifetime_id"), row.get("generation"))
-        for row in fence.get("grants", [])
-        if isinstance(row, dict)
-    }
-    return [
-        row
-        for row in persisted
-        if (row["workspace"], row["name"], row["identity"], row["lifetime_id"], row["generation"]) in wanted
-    ]
-
-
-def _demote_fenced_grants(config: Any, grants: list[dict[str, Any]]) -> dict[str, Any]:
-    changed: dict[str, Any] = {}
-    wanted = {
-        (row.get("workspace"), row.get("name"), row.get("identity"), row.get("lifetime_id"), row.get("generation"))
-        for row in grants
-    }
-    for workspace_name, workspace in getattr(config, "workspaces", {}).items():
-        links = list(getattr(workspace, "shared_brains", None) or [])
-        kept: list[SharedBrainLink] = []
-        touched = False
-        for item in links:
-            if (
-                item.kind == "git"
-                and sharing_grant_stored(item)
-                and (workspace_name, item.name, item.identity, item.lifetime_id, item.sharing_generation) in wanted
-            ):
-                kept.append(set_sharing_policy(item, DEFAULT_SHARING_POLICY))
-                touched = True
-            else:
-                kept.append(item)
-        if touched:
-            workspace.shared_brains = kept
-            changed[workspace_name] = workspace
-    return changed
-
-
-def _demote_all_automatic(config: Any) -> dict[str, Any]:
-    changed: dict[str, Any] = {}
-    for workspace_name, workspace in getattr(config, "workspaces", {}).items():
-        links = list(getattr(workspace, "shared_brains", None) or [])
-        kept: list[SharedBrainLink] = []
-        touched = False
-        for item in links:
-            if item.kind == "git" and sharing_grant_stored(item):
-                kept.append(set_sharing_policy(item, DEFAULT_SHARING_POLICY))
-                touched = True
-            else:
-                kept.append(item)
-        if touched:
-            workspace.shared_brains = kept
-            changed[workspace_name] = workspace
-    return changed
-
-
-def recover_pending_sharing_fences(config: Any, owner: Any | None = None) -> bool:
-    """Turn abandoned drift fences into persisted review before admission."""
-    from ciao.workspaces import (
-        WorkspaceRegistryBusy,
-        acquire_workspace_registry,
-        persist_workspaces,
-        read_workspace_registry_bytes,
-        workspace_registry_lock,
-    )
-
-    directory = _sharing_fence_dir(config)
-    try:
-        paths = sorted(directory.glob("*.json"))
-    except OSError:
-        return False
-    if not paths:
-        return True
-    own_owner = owner is None
-    if owner is None:
-        try:
-            owner = acquire_workspace_registry(config)
-        except WorkspaceRegistryBusy:
-            return False
-    try:
-        for path in paths:
-            fence = _load_fence(path)
-            with workspace_registry_lock(config):
-                if fence is None:
-                    changed = _demote_all_automatic(config)
-                    matching = None
-                else:
-                    matching = _fence_matching_grants(fence, owner.current)
-                    changed = _demote_fenced_grants(config, matching)
-                if not changed:
-                    # No surviving authority to retire; the fence is settled.
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError:
-                        return False
-                    continue
-                config.workspaces.update(changed)
-                try:
-                    persist_workspaces(config, dict(config.workspaces), owner=owner)
-                except Exception:
-                    return False
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    return False
-        return True
-    finally:
-        if own_owner and owner is not None:
-            owner.close()
-
-
-def recover_sharing_state(config: Any, owner: Any | None = None) -> bool:
-    """Durably settle fences and the journal before the server admits work."""
-    from ciao.workspaces import (
-        WorkspaceRegistryBusy,
-        acquire_workspace_registry,
-        persist_workspaces,
-        read_workspace_registry_bytes,
-        workspace_registry_lock,
-    )
-
-    own_owner = owner is None
-    if owner is None:
-        try:
-            owner = acquire_workspace_registry(config)
-        except WorkspaceRegistryBusy:
-            return False
-    try:
-        if not recover_pending_sharing_fences(config, owner):
-            return False
-        state = load_sharing_revocations(config)
-        if state.healthy and not state.fail_closed and not state.keys:
-            return True
-        with workspace_registry_lock(config):
-            if not state.healthy or state.fail_closed:
-                changed = _demote_all_automatic(config)
-            else:
-                fenced = [
-                    {"workspace": workspace_name, "name": item.name,
-                     "identity": item.identity,
-                     "lifetime_id": item.lifetime_id,
-                     "generation": item.sharing_generation}
-                    for workspace_name, workspace in getattr(config, "workspaces", {}).items()
-                    for item in getattr(workspace, "shared_brains", None) or []
-                    if item.kind == "git"
-                    and sharing_grant_stored(item)
-                    and (item.lifetime_id, item.sharing_generation) in state.keys
-                ]
-                changed = _demote_fenced_grants(config, fenced)
-            if changed:
-                config.workspaces.update(changed)
-                try:
-                    persist_workspaces(config, dict(config.workspaces), owner=owner)
-                except Exception:
-                    return False
-            # Only after every surviving automatic grant was durably demoted
-            # may a missing/malformed/fail-closed journal be replaced.
-            try:
-                with _sharing_journal_claim(config):
-                    save_sharing_revocations(
-                        config,
-                        set(),
-                        registry_bytes=owner.current,
-                        force_fail_closed=False,
-                    )
-            except OSError:
-                return False
-        return True
-    finally:
-        if own_owner and owner is not None:
-            owner.close()
-
-
-def has_automatic_grants(config: Any) -> bool:
-    return any(
-        item.kind == "git" and sharing_grant_stored(item)
-        for workspace in getattr(config, "workspaces", {}).values()
-        for item in getattr(workspace, "shared_brains", None) or []
-    )
-
-
-def apply_persisted_sharing_revocations(config: Any) -> None:
-    """Load consent state and mark whether durable recovery is needed.
-
-    A healthy journal with no pending keys or fences preserves grants across a
-    restart. Anything else leaves the persisted registry untouched and marks
-    ``_sharing_recovery_pending``; `recover_sharing_state` settles it under the
-    server's authoritative registry claim before work is admitted.
-    """
-    directory = _sharing_fence_dir(config)
-    try:
-        fences = list(directory.glob("*.json"))
-    except OSError:
-        # An inaccessible fence directory cannot be proven empty; fail closed.
-        config._sharing_recovery_pending = True
-        return
-    if fences:
-        config._sharing_recovery_pending = True
-        return
-    if not has_automatic_grants(config):
-        # Nothing needs demotion, so config load must not read, create or log
-        # about a journal. The policy route initializes one before the first grant.
-        config._sharing_recovery_pending = False
-        return
-    state = load_sharing_revocations(config)
-    if state.healthy and not state.fail_closed and not state.keys:
-        config._sharing_recovery_pending = False
-        return
-    config._sharing_recovery_pending = True
-
-
-def record_sharing_revocation_without_registry(
-    config: Any, link: SharedBrainLink
-) -> bool:
-    """Fence and journal a drift revocation when the registry claim is unavailable.
-
-    The fence is written before any origin observation and names the exact
-    grants at risk. It is left in place for startup recovery because the registry
-    could not be rewritten here. Raises OSError if neither the fence nor the
-    journal can be written.
-    """
-    fence_path, grants = write_pending_sharing_fence(config, link)
-    if not grants:
-        return False
-    from ciao.workspaces import read_workspace_registry_bytes
-
-    registry_bytes = read_workspace_registry_bytes(config)
-    matching = _fence_matching_grants(
-        {"grants": grants}, registry_bytes
-    )
-    if not matching:
-        try:
-            fence_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return False
-    keys = {(row["lifetime_id"], row["generation"]) for row in matching}
-    changed = _demote_fenced_grants(config, matching)
-    merge_sharing_revocations(
-        config,
-        keys,
-        registry_bytes=registry_bytes,
-    )
-    config.workspaces.update(changed)
-    return True
-
-
-def invalidate_sharing_on_drift(
-    config: Any, link: SharedBrainLink, owner: Any | None = None
-) -> bool:
-    """Fence the exact grants at risk, then retire them under fresh claims.
-
-    The fence is written before any authorization-relevant origin read. A later
-    re-probe cannot erase the observation: only the fresh persisted registry, not
-    a repaired origin, decides which exact grants are still there to retire.
-
-    The journal is merged before the registry. If the registry write fails, the
-    fence remains and startup recovery demotes the exact grants. If the fence
-    itself cannot be written, the caller gets an OSError and must treat the
-    result as unavailable; this function never claims durable success when no
-    authoritative local record was written.
-    """
-    from ciao.workspaces import (
-        WorkspaceRegistryBusy,
-        acquire_workspace_registry,
-        persist_workspaces,
-        workspace_registry_lock,
-    )
-
-    own_owner = owner is None
-    if owner is None:
-        try:
-            owner = acquire_workspace_registry(config)
-        except WorkspaceRegistryBusy:
-            return record_sharing_revocation_without_registry(config, link)
-    try:
-        fence_path, grants = write_pending_sharing_fence(config, link)
-    except OSError:
-        # The fence could not be written. Fail closed in this process and try
-        # one durable global marker instead: a fail-closed journal revokes all
-        # automatic authority on the next restart. If that also fails, no
-        # durable record exists and the caller receives the OSError.
-        changed = _demote_fenced_grants(config, _fenced_grants_for_path(config, link))
-        config.workspaces.update(changed)
-        config._sharing_recovery_pending = True
-        try:
-            merge_sharing_revocations(
-                config, set(), registry_bytes=owner.current, force_fail_closed=True
-            )
-        except OSError:
-            logger.exception("No durable shared-brain revocation record could be written")
-        raise
-    if not grants:
-        if own_owner and owner is not None:
-            owner.close()
-        return False
-    try:
-        with workspace_registry_lock(config):
-            matching = _fence_matching_grants({"grants": grants}, owner.current)
-            if not matching:
-                # Stale queued grants or a relink: nothing in the fresh registry
-                # still has the authority the fence named.
-                fence_path.unlink(missing_ok=True)
-                return False
-            keys = {(row["lifetime_id"], row["generation"]) for row in matching}
-            changed = _demote_fenced_grants(config, matching)
-            journal_state = load_sharing_revocations(config)
-            journal_failed = False
-            try:
-                merge_sharing_revocations(
-                    config,
-                    keys,
-                    registry_bytes=owner.current,
-                )
-            except OSError:
-                # The registry write below still proves the demotion and the
-                # fence remains until that write succeeds.
-                journal_failed = True
-                logger.exception("Could not write the shared-brain revocation journal")
-            config.workspaces.update(changed)
-            try:
-                persist_workspaces(config, dict(config.workspaces), owner=owner)
-            except Exception:
-                # Leave the fence in place: a restart retires these exact grants.
-                raise
-            # Committed review. The fence is no longer needed.
-            try:
-                fence_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            # Compact only after the new registry bytes are available. If the
-            # journal was unhealthy or fail-closed, keep that global marker while
-            # any unrelated automatic grant still survives.
-            remaining = _persisted_automatic_grants(
-                getattr(config, "_workspace_registry_bytes", None)
-            )
-            keep_fail_closed = bool(
-                (journal_state.fail_closed or not journal_state.healthy)
-                and remaining
-            )
-            try:
-                merge_sharing_revocations(
-                    config,
-                    keys,
-                    registry_bytes=getattr(config, "_workspace_registry_bytes", None),
-                    force_fail_closed=keep_fail_closed,
-                )
-            except OSError:
-                journal_failed = True
-                logger.exception("Could not compact the shared-brain revocation journal")
-            else:
-                journal_failed = False
-            if journal_failed:
-                raise OSError("shared-brain revocation journal could not be written")
-            return True
-    finally:
-        if own_owner and owner is not None:
-            owner.close()
 
 
 _SCP_RE = re.compile(r"(?:[^@/\\:\s]+@)?[^@/\\:\s]+:[^\s]+")
@@ -1308,14 +251,88 @@ def validate_folder_path(config: Any, raw: str) -> str:
     return resolved
 
 
-def _own_entries(listing: str) -> list[tuple[str, str]]:
-    """(key, value) of every local and worktree setting; global, system and -c are not the folder's own."""
-    entries: list[tuple[str, str]] = []
-    for line in listing.splitlines():
-        scope, _, entry = line.partition("\t")
-        if scope in ("local", "worktree"):
-            key, eq, value = entry.partition("=")
-            entries.append((key, value if eq else ""))
+def _read_config(parent: int, name: str) -> bytes | None:
+    info = folder_io.stat_entry(parent, name)
+    if info is None:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_size > MAX_CONFIG_BYTES or folder_io.is_dataless(info)):
+        raise ValueError("Git configuration cannot be read safely")
+    raw, opened = folder_io.read_regular(parent, name, MAX_CONFIG_BYTES + 1)
+    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("Git configuration changed while opening")
+    return raw
+
+
+def _query_config(raw: bytes, *query: str) -> bytes:
+    # Let Git parse only the checked bytes, with includes off and no repository discovery.
+    with tempfile.TemporaryFile() as snapshot:
+        snapshot.write(raw)
+        snapshot.seek(0)
+        result = run_git_sync_bounded(
+            Path("/"), "config", "--file", "-", "--null", "--no-includes", *query,
+            timeout=GIT_TIMEOUT_S, max_output=MAX_CONFIG_BYTES, env=_reviewed_git_env(Path("/")),
+            stdin=snapshot.fileno(),
+        )
+    if result.returncode or result.truncated or (result.stdout and not result.stdout.endswith(b"\0")):
+        raise ValueError("Git configuration cannot be read safely")
+    return result.stdout
+
+
+def _parse_config(raw: bytes) -> list[tuple[str, str]]:
+    entries = []
+    for entry in _query_config(raw, "--list").decode("utf-8").split("\0")[:-1]:
+        key, _, value = entry.partition("\n")
+        entries.append((key, value))
+    return entries
+
+
+def _config_entries(read: Callable[[str], bytes | None]) -> list[tuple[str, str]]:
+    """Interpret the same active, bounded config files for graph and update."""
+    main = read("config")
+    if main is None:
+        raise ValueError("Git configuration is missing")
+    entries = _parse_config(main)
+    count = sum(key == _WORKTREE_CONFIG_KEY for key, _ in entries)
+    if not count:
+        return entries
+    if count != 1:
+        raise ValueError("Git worktree configuration is ambiguous")
+    # --list alone loses the distinction between a bare key and an explicit
+    # empty value. Let Git apply its boolean semantics to the same snapshot.
+    enabled = _query_config(main, "--type=bool", "--get-all", _WORKTREE_CONFIG_KEY)
+    if enabled == b"false\0":
+        return entries
+    if enabled != b"true\0":
+        raise ValueError("Git worktree configuration cannot be read safely")
+    supplemental = read("config.worktree")
+    if supplemental is not None:
+        extra = _parse_config(supplemental)
+        if any(key == _WORKTREE_CONFIG_KEY for key, _ in extra):
+            raise ValueError("Git worktree configuration is ambiguous")
+        entries += extra
+    return entries
+
+
+def _own_entries(folder: Path) -> list[tuple[str, str]]:
+    """Read only the selected checkout's own configuration files."""
+    _require_own_git_dir(str(folder))
+    parts = (*folder.parts[1:], ".git", ".")
+    fd, chain = folder_io.open_chain("/", parts)
+    try:
+        if folder_io.stat_entry(fd, "commondir") is not None:
+            raise ValueError("Automatic updates need a standalone Git checkout")
+        local = _config_entries(lambda name: _read_config(fd, name))
+        folder_io.revalidate_chain("/", parts, chain)
+        return local
+    finally:
+        os.close(fd)
+
+
+def _vetted_entries(folder: Path) -> list[tuple[str, str]]:
+    entries = _own_entries(folder)
+    if (key := _first_unsafe_key(entries)) is not None:
+        raise ValueError(_refusal_message(key))
     return entries
 
 
@@ -1330,17 +347,17 @@ def _entry_allowed(key: str, value: str) -> bool:
     return key in _SAFE_PLAIN or _BRANCH_KEY_RE.fullmatch(key) is not None
 
 
-def _first_unsafe_key(listing: str) -> str | None:
+def _first_unsafe_key(entries: list[tuple[str, str]]) -> str | None:
     """The first of the folder's own settings outside the allowlist, or None."""
-    for key, value in _own_entries(listing):
+    for key, value in entries:
         if not _entry_allowed(key, value):
             return key
     return None
 
 
-def _origin_from_listing(listing: str) -> str:
+def _origin_from_listing(entries: list[tuple[str, str]]) -> str:
     """The folder's own ``remote.origin.url``, or "" when missing or ambiguous."""
-    urls = [value for key, value in _own_entries(listing) if key == "remote.origin.url"]
+    urls = [value for key, value in entries if key == "remote.origin.url"]
     return urls[0] if len(urls) == 1 else ""
 
 
@@ -1351,12 +368,9 @@ def _safe_identity(url: str) -> str:
         return ""
 
 
-def _branch_remote_ok(listing: str, branch: str) -> bool:
+def _branch_remote_ok(entries: list[tuple[str, str]], branch: str) -> bool:
     """A branch whose remote is set must fetch from ``origin`` and nothing else."""
-    for key, value in _own_entries(listing):
-        if key == f"branch.{branch}.remote":
-            return value == "origin"
-    return True
+    return all(value == "origin" for key, value in entries if key == f"branch.{branch}.remote")
 
 
 def _refusal_message(key: str) -> str:
@@ -1368,30 +382,40 @@ def _refusal_message(key: str) -> str:
 
 def _require_own_git_dir(path: str) -> None:
     """A linked worktree or submodule keeps ``.git`` as a pointer file; refuse it."""
-    if not (Path(path) / ".git").is_dir():
+    marker = Path(path) / ".git"
+    if marker.is_symlink() or not marker.is_dir():
         raise ValueError("this folder is a linked worktree or submodule; use a fresh clone")
 
 
 def _link_origin(path: str) -> str:
     """Vet a new link's own config and return its origin URL (``ValueError`` on refusal)."""
-    _require_own_git_dir(path)
-    code, listing = _git(Path(path), "config", "--list", "--show-scope")
-    if code != 0:
-        raise ValueError(f"could not read the git settings of {path}")
-    key = _first_unsafe_key(listing)
-    if key is not None:
-        raise ValueError(_refusal_message(key))
+    entries = _vetted_entries(Path(path))
     for push_url in (
-        value for key, value in _own_entries(listing) if key == "remote.origin.pushurl"
+        value for key, value in entries if key == "remote.origin.pushurl"
     ):
         try:
             canonical_identity(push_url)
         except ValueError as exc:
-            raise ValueError(
-                f"remote.origin.pushurl must be an https, ssh or scp address: "
-                f"{redact_text(push_url)}"
-            ) from exc
-    return _origin_from_listing(listing)
+            raise ValueError("remote.origin.pushurl must be an https, ssh or scp address") from exc
+    return _origin_from_listing(entries)
+
+
+def _checkout_origin(path: str) -> str:
+    origin = _link_origin(path)
+    code, top = _git(Path(path), "rev-parse", "--show-toplevel")
+    if code or not _is_own_checkout(Path(path), top):
+        raise ValueError("Automatic updates need the root of a Git checkout")
+    return origin
+
+
+def git_config_matches(
+    link: SharedBrainLink, read: Callable[[str], bytes | None],
+) -> bool:
+    """Check the exact approved origin from an already fenced metadata reader."""
+    if link.sync_approval is None:
+        return False
+    entries = _config_entries(read)
+    return _first_unsafe_key(entries) is None and _origin_matches(link, _origin_from_listing(entries))
 
 
 def _derived_name(identity: str, taken: set[str]) -> str:
@@ -1403,6 +427,98 @@ def _derived_name(identity: str, taken: set[str]) -> str:
         candidate = f"{base[: 32 - len(suffix)].rstrip('-')}{suffix}"
         n += 1
     return candidate
+
+
+class SyncPreview(TypedDict):
+    origin: str
+    approval: str
+
+
+class LinkPreview(TypedDict):
+    path: str
+    name: str
+    kind: Literal["folder", "git", "git_metadata"]
+    sync: SyncPreview | None
+    sync_unavailable: str
+
+
+def _sync_approval(path: str, origin: str) -> str:
+    return hashlib.sha256(os.fsencode(path) + b"\0" + origin.encode()).hexdigest()
+
+
+def _origin_matches(link: SharedBrainLink, origin: str) -> bool:
+    return (
+        _safe_identity(origin) == link.identity
+        and (link.sync_approval is None or _sync_approval(link.path, origin) == link.sync_approval)
+    )
+
+
+def _reviewed_destination(origin: str) -> str:
+    """The actual configured transport, host, port and case-sensitive path."""
+    if any(ord(char) < 33 or ord(char) == 127 for char in origin) or any(c in origin for c in "?#\\"):
+        raise ValueError("Automatic updates need an origin without spaces, queries or fragments")
+    try:
+        canonical_identity(origin)
+        if "://" not in origin:
+            host, _, path = origin.partition(":")
+            return f"{host.rsplit('@', 1)[-1]}:{path}"
+        parts = urlsplit(origin)
+        _ = parts.port  # malformed host or port must not produce a preview
+        if not parts.hostname or not parts.path or parts.path == "/":
+            raise ValueError
+        return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+    except ValueError:
+        raise ValueError("Automatic updates need a valid HTTPS or SSH origin") from None
+
+
+def _folder_name(path: str, taken: set[str]) -> str:
+    name = Path(path).name
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    if not re.search(r"[a-z0-9]", ascii_name):
+        ascii_name = f"brain-{hashlib.sha256(os.fsencode(name)).hexdigest()[:8]}"
+    return _derived_name(ascii_name, taken)
+
+
+def preview_link(config: Any, raw: str, existing: list[SharedBrainLink]) -> LinkPreview:
+    """Detect the selected folder and derive its name without linking or fetching."""
+    path = validate_folder_path(config, raw)
+    if any(os.path.realpath(link.path) == path for link in existing):
+        raise ValueError("This folder is already linked")
+    if len(existing) >= MAX_BRAINS_PER_WORKSPACE:
+        raise ValueError(f"A workspace can link at most {MAX_BRAINS_PER_WORKSPACE} shared brains")
+    preview: LinkPreview = {
+        "path": path,
+        "name": _folder_name(path, {link.name for link in existing}),
+        "kind": "folder",
+        "sync": None,
+        "sync_unavailable": "",
+    }
+    marker = Path(path) / ".git"
+    if not marker.exists() and not marker.is_symlink():
+        return preview
+    from ciao.workspaces import WorkspaceRegistryConflict, persisted_shared_links, workspace_registry_claim
+
+    try:
+        with checkout_claims_nowait([path], config), workspace_registry_claim(config) as owner:
+            if owner.current != getattr(config, "_workspace_registry_bytes", None):
+                raise WorkspaceRegistryConflict("Workspace registry changed; try again")
+            if conflicts_with_link_kind(config, "", path, "git") or (
+                owner.current is not None and any(
+                    row.get("kind", "git") == "folder" for _, row in persisted_shared_links(owner.current, path)
+                )
+            ):
+                raise ValueError("This path is already registered for local access only")
+            preview["kind"] = "git_metadata"
+            origin = _checkout_origin(path)
+            preview["kind"] = "git"
+            destination = _reviewed_destination(origin)
+            identity = canonical_identity(origin)
+            if any(link.kind == "git" and link.identity == identity for link in existing):
+                raise ValueError("This repository already has a Git link in this workspace")
+            preview["sync"] = {"origin": destination, "approval": _sync_approval(path, origin)}
+    except (ValueError, WorkspaceRegistryConflict) as exc:
+        preview["sync_unavailable"] = str(exc)
+    return preview
 
 
 def conflicts_with_link_kind(config: Any, workspace: str, path: str, kind: str) -> bool:
@@ -1417,7 +533,7 @@ def conflicts_with_link_kind(config: Any, workspace: str, path: str, kind: str) 
 def resolve_links(
     config: Any,
     workspace: str,
-    raw: list[dict[str, str]],
+    raw: list[dict[str, Any]],
     existing: list[SharedBrainLink],
 ) -> list[SharedBrainLink]:
     """The whole new list for one workspace. Git runs only for rows that are new."""
@@ -1435,7 +551,7 @@ def resolve_links(
         key = os.path.realpath(os.path.expanduser(raw_path))
         kind = row.get("kind")
         if kind is None:
-            kind = by_path[key].kind if key in by_path else "git"
+            kind = by_path[key].kind if key in by_path else "folder"
         if kind not in ("git", "folder"):
             raise ValueError("shared brain kind must be 'git' or 'folder'")
         if conflicts_with_link_kind(config, workspace, key, kind):
@@ -1457,18 +573,32 @@ def resolve_links(
                 raise ValueError("retained shared brain name or identity is duplicated")
             names.add(kept.name)
             identities[kept.identity] = kept.name
-            out.append(kept)
+            out.append(replace(kept, enabled=row["enabled"]) if "enabled" in row else kept)
             continue
-        if kind == "folder":
-            path = validate_folder_path(config, raw_path)
-            identity = f"folder:{path}"
-        else:
-            path = validate_brain_path(config, raw_path)
-            origin = _link_origin(path)
+        path = validate_folder_path(config, raw_path)
+        parts = (*Path(path).parts[1:], ".")
+        try:
+            folder_fd, chain = open_chain("/", parts)
             try:
-                identity = canonical_identity(origin)
-            except ValueError as exc:
-                raise ValueError(f"{path}: {exc}") from exc
+                directory_identity = directory_registration_identity(folder_fd)
+                approval = None
+                if kind == "folder":
+                    identity = f"folder:{path}"
+                else:
+                    origin = _checkout_origin(path)
+                    try:
+                        identity = canonical_identity(origin)
+                    except ValueError as exc:
+                        raise ValueError(f"{path}: {exc}") from exc
+                    _reviewed_destination(origin)
+                    approval = _sync_approval(path, origin)
+                    if row.get("sync_approval", approval) != approval:
+                        raise ValueError("The folder or Git origin changed; review it before enabling updates")
+                revalidate_chain("/", parts, chain)
+            finally:
+                os.close(folder_fd)
+        except OSError as exc:
+            raise ValueError("Shared brain directory changed while linking; try again") from exc
         if identity in identities:
             raise ValueError(
                 f"{path} is the same repository as shared brain '{identities[identity]}'"
@@ -1483,20 +613,28 @@ def resolve_links(
             name = _derived_name(identity, names)
         names.add(name)
         identities[identity] = name
-        out.append(SharedBrainLink(name=name, path=path, identity=identity, kind=kind))
+        out.append(SharedBrainLink(
+            name=name, path=path, identity=identity, kind=kind, enabled=row.get("enabled", True),
+            sync_approval=approval,
+            directory_identity=directory_identity,
+        ))
     return out
 
 
 def fetched_at(path: str) -> str | None:
-    """ISO UTC mtime of ``<path>/.git/FETCH_HEAD``, or None. One stat, no subprocess."""
+    """Most recent successful fetch stamp, including Git's own ``FETCH_HEAD``."""
     git_dir = Path(path) / ".git"
-    if not git_dir.is_dir():
+    if git_dir.is_symlink() or not git_dir.is_dir():
         return None
-    try:
-        mtime = (git_dir / "FETCH_HEAD").stat().st_mtime
-    except OSError:
-        return None
-    return datetime.fromtimestamp(mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    times = []
+    for name in (_FETCH_STAMP, "FETCH_HEAD"):
+        try:
+            info = (git_dir / name).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            times.append(info.st_mtime)
+    return datetime.fromtimestamp(max(times), UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if times else None
 
 
 def path_problem(config: Any, path: str) -> str:
@@ -1511,7 +649,8 @@ def path_problem(config: Any, path: str) -> str:
         return "outside_install"
     if not os.path.isdir(path):
         return "missing"
-    if not os.path.isdir(os.path.join(path, ".git")):
+    marker = Path(path) / ".git"
+    if marker.is_symlink() or not marker.is_dir():
         return "not_a_checkout"  # a pointer file, or no repository of its own
     return ""
 
@@ -1541,25 +680,12 @@ def _is_own_checkout(folder: Path, top: str) -> bool:
 
 
 def _initial_state(link: SharedBrainLink) -> dict[str, Any]:
-    automatic = sharing_consent_active(link) if link.kind == "git" else False
-    stored = sharing_grant_stored(link) if link.kind == "git" else False
-    state: dict[str, Any] = {
+    return {
         "name": link.name,
         "kind": link.kind,
+        "enabled": link.enabled,
         "identity": link.identity,
         "path": link.path,
-        "lifetime": link.lifetime_id,
-        "sharing_policy": "automatic" if automatic else DEFAULT_SHARING_POLICY,
-        "sharing_generation": link.sharing_generation if link.kind == "git" else 0,
-        "sharing_granted_at": (
-            link.sharing_consent.granted_at
-            if automatic and link.sharing_consent is not None
-            else ""
-        ),
-        # A stored grant that is not effective (origin drift, a revoked-in-
-        # memory generation, or an invalid row) still needs a revoke action.
-        "sharing_grant_pending": stored and not automatic,
-        "sharing_invalidation_failed": False,
         "origin_changed": False,
         "missing": False,
         "problem": "",
@@ -1571,23 +697,12 @@ def _initial_state(link: SharedBrainLink) -> dict[str, Any]:
         "fetched_at": None,
         "last_update": _last_update.get(_lock_key(link.path)) if link.kind == "git" else None,
     }
-    return state
 
 
 def brain_state(link: SharedBrainLink, config: Any, workspace: str) -> dict[str, Any]:
     """Inspect a registered checkout only while its path and registry are owned."""
     from ciao.workspaces import WorkspaceRegistryConflict, persisted_checkout_links, workspace_registry_claim
 
-    if link.kind == "git" and getattr(config, "_sharing_recovery_pending", False):
-        # Recovery is not settled: do not probe Git without claims.
-        state = _initial_state(link)
-        state["sharing_policy"] = DEFAULT_SHARING_POLICY
-        state["sharing_granted_at"] = ""
-        state["sharing_grant_pending"] = _authoritative_grant_pending(
-            config, link, workspace
-        )
-        state["sharing_invalidation_failed"] = True
-        return state
     if link.kind == "folder":
         return _brain_state_owned(link, config)
     try:
@@ -1596,22 +711,14 @@ def brain_state(link: SharedBrainLink, config: Any, workspace: str) -> dict[str,
                 raise WorkspaceRegistryConflict("workspace registry changed")
             matches = persisted_checkout_links(owner.current, link.path)
             if not any(
-                name == workspace and row.get("name") == link.name and row.get("identity") == link.identity
-                and row.get("lifetime_id", link.lifetime_id) == link.lifetime_id
+                name == workspace and _same_registration(row, link)
                 for name, row in matches
             ):
                 raise WorkspaceRegistryConflict("shared brain link changed")
-            return probe_under_fence(config, link, owner)
+            return _brain_state_owned(link, config)
     except (OSError, ValueError, WorkspaceRegistryConflict):
         state = _initial_state(link)
         state["problem"] = "registry_unavailable"
-        if getattr(config, "_sharing_recovery_pending", False):
-            state["sharing_policy"] = DEFAULT_SHARING_POLICY
-            state["sharing_granted_at"] = ""
-            state["sharing_grant_pending"] = _authoritative_grant_pending(
-                config, link, workspace
-            )
-            state["sharing_invalidation_failed"] = True
         return state
 
 
@@ -1629,8 +736,9 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
         state["missing"] = problem == "missing"
         return state
     folder = Path(link.path)
-    code, listing = _git(folder, "config", "--list", "--show-scope")
-    if code != 0 or _first_unsafe_key(listing) is not None:
+    try:
+        entries = _vetted_entries(folder)
+    except (ValueError, OSError):
         state["problem"] = "unsafe_config"
         return state
     code, top = _git(folder, "rev-parse", "--show-toplevel")
@@ -1639,18 +747,14 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
         return state
     _code, branch = _git(folder, "branch", "--show-current")
     state["branch"] = branch.strip()
-    if not _branch_remote_ok(listing, state["branch"]):
+    if not _branch_remote_ok(entries, state["branch"]):
         state["problem"] = "unsafe_config"
         return state
-    state["origin_changed"] = _safe_identity(_origin_from_listing(listing)) != link.identity
+    state["origin_changed"] = not _origin_matches(link, _origin_from_listing(entries))
     if state["origin_changed"]:
         state["problem"] = "origin_changed"
-        # A retargeted folder is not the audience the consent named. Report
-        # review even before the durable invalidation below has run, so no
-        # reader can mistake this observation for a live automatic grant.
-        state["sharing_policy"] = DEFAULT_SHARING_POLICY
-        state["sharing_granted_at"] = ""
-        state["sharing_grant_pending"] = sharing_grant_stored(link)
+    elif link.sync_approval is None:
+        state["problem"] = "approval_needed"
     code, head = _git(folder, "log", "-1", "--format=%h%x00%cs")
     if code == 0 and head.strip():
         sha, _, day = head.strip().partition("\x00")
@@ -1728,64 +832,41 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
     async with lock:
         try:
             async with _checkout_claim(key, config):
-                from ciao.workspaces import (
-                    WorkspaceRegistryConflict,
-                    persisted_checkout_links,
-                    run_while_claimed,
-                )
+                from ciao.workspaces import WorkspaceRegistryConflict, persisted_checkout_links
 
-                fence_path: Path | None = None
                 owner = None
                 try:
                     owner = await _acquire_registry_claimed(config)
                     raw = owner.current
+                    if raw != getattr(config, "_workspace_registry_bytes", None):
+                        return _result("skipped", "registry_changed")
+                    registrations = [
+                        candidate
+                        for workspace in getattr(config, "workspaces", {}).values()
+                        for candidate in getattr(workspace, "shared_brains", ())
+                        if candidate.path == link.path and candidate.kind == "git"
+                    ]
                     if raw is not None:
-                        if raw != getattr(config, "_workspace_registry_bytes", None):
-                            return _result("skipped", "registry_changed")
                         links = persisted_checkout_links(raw, key)
                         if not any(
-                            row.get("identity") == link.identity
-                            and row.get("name") == link.name
-                            and row.get("lifetime_id", link.lifetime_id) == link.lifetime_id
+                            _same_registration(row, link)
                             for _, row in links
                         ):
                             return _result("skipped", "registry_changed")
+                        registrations = [
+                            candidate for candidate in registrations
+                            if any(_same_registration(row, candidate) for _, row in links)
+                        ]
                     if conflicts_with_link_kind(config, "", key, "git"):
                         return _result("skipped", "folder")
-                    fence_path, _ = await run_while_claimed(
-                        fence_before_origin_read, config, link, owner
-                    )
                 except WorkspaceRegistryConflict:
                     return _result("skipped", "registry_busy")
-                except (OSError, ValueError):
-                    return _result("failed", "fence_unavailable")
                 finally:
                     if owner is not None:
                         owner.close()
-                result = await _update_unlocked(config, Path(key), link.identity)
-                if result.get("reason") == "origin_changed":
-                    try:
-                        await run_while_claimed(
-                            invalidate_sharing_on_drift, config, link
-                        )
-                    except (OSError, WorkspaceRegistryConflict):
-                        result["sharing_invalidation_failed"] = True
-                        config._sharing_recovery_pending = True
-                else:
-                    # Settle the fence only after the same validated observation
-                    # proves every configured, fetch and push identity.
-                    owner = None
-                    try:
-                        owner = await _acquire_registry_claimed(config)
-                        if fence_path is not None:
-                            await run_while_claimed(
-                                observe_under_fence, config, link, owner
-                            )
-                    except (OSError, WorkspaceRegistryConflict):
-                        pass
-                    finally:
-                        if owner is not None:
-                            owner.close()
+                result = await _update_unlocked(config, Path(key), [link, *registrations])
+        except folder_io.FolderChanged:
+            result = _result("failed", "moved")
         except OSError:
             result = _result("failed", "lock_unavailable")
     _last_update[key] = result
@@ -1814,39 +895,191 @@ async def _acquire_registry_claimed(config: Any, *, blocking: bool = True):
         raise
 
 
-async def _update_unlocked(config: Any, folder: Path, identity: str) -> dict[str, Any]:
+def _same_registration(row: dict[str, Any], link: SharedBrainLink) -> bool:
+    return (
+        row.get("name") == link.name and row.get("identity") == link.identity
+        and row.get("lifetime_id", link.lifetime_id) == link.lifetime_id
+        and row.get("sync_approval") == link.sync_approval
+        and row.get("directory_identity") == (
+            list(link.directory_identity) if link.directory_identity is not None else None
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckoutPin:
+    folder: Path
+    git_fd: int
+    chain: list[folder_io.DirectoryIdentity]
+
+    def verify(self) -> None:
+        folder_io.revalidate_chain("/", (*self.folder.parts[1:], ".git", "."), self.chain)
+
+
+@contextmanager
+def _pin_checkout(folder: Path) -> Iterator[_CheckoutPin]:
+    """Keep the worktree and its Git directory inodes alive across transport."""
+    with ExitStack() as cleanup:
+        root_fd, chain = folder_io.open_chain("/", (*folder.parts[1:], ".git"))
+        cleanup.callback(os.close, root_fd)
+        try:
+            git_fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=root_fd)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise folder_io.FolderChanged("the checkout's Git directory changed") from exc
+        cleanup.callback(os.close, git_fd)
+        pin = _CheckoutPin(folder, git_fd, [*chain, folder_io.DirectoryIdentity.from_stat(os.fstat(git_fd))])
+        pin.verify()
+        yield pin
+
+
+def _stamp_fetch(git_fd: int) -> None:
+    stamp = os.open(
+        _FETCH_STAMP, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=git_fd,
+    )
+    try:
+        info = os.fstat(stamp)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            os.utime(stamp)
+    finally:
+        os.close(stamp)
+
+
+async def _fetch_reviewed(
+    config: Any, pin: _CheckoutPin, origin: str, upstream: str, previous: str,
+) -> tuple[int, str, str]:
+    """Fetch one branch with trusted metadata, then import its bundle offline."""
+    folder = pin.folder
+    code, object_format, err = await _git_async(folder, "rev-parse", "--show-object-format")
+    object_format = object_format.strip()
+    if code or object_format not in ("sha1", "sha256"):
+        return code or 1, "", err or "Unknown Git object format"
+    with tempfile.TemporaryDirectory(prefix="ciaobot-brain-fetch-") as staging:
+        stage = Path(staging).resolve()
+        env = _reviewed_git_env(stage)
+        code, _, err = await _git_async(
+            stage, "init", "--bare", "--template=", f"--object-format={object_format}", env=env,
+        )
+        if code:
+            return code, "", err
+        network = {
+            **env,
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "remote.ciao-reviewed.url",
+            "GIT_CONFIG_VALUE_0": origin,
+            "GIT_CONFIG_KEY_1": "http.followRedirects",
+            "GIT_CONFIG_VALUE_1": "false",
+        }
+        branch = upstream.removeprefix("refs/remotes/origin/")
+        remote_ref = f"refs/heads/{branch}"
+        code, advertised, err = await _git_async(
+            stage, "ls-remote", "--exit-code", "--refs", "ciao-reviewed", remote_ref,
+            timeout=FETCH_TIMEOUT_S, env=network,
+        )
+        if code:
+            return code, "", err
+        fetched = previous
+        if advertised.strip() != f"{previous}\t{remote_ref}":
+            code, _, err = await _git_async(
+                stage, "fetch", "--no-tags", "--no-recurse-submodules", "ciao-reviewed",
+                f"{remote_ref}:{_STAGED_REF}", timeout=FETCH_TIMEOUT_S, env=network,
+            )
+            if code:
+                return code, "", err
+            code, fetched, err = await _git_async(stage, "rev-parse", "--verify", _STAGED_REF, env=env)
+            fetched = fetched.strip()
+            if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fetched):
+                return code or 1, "", err or "The fetched commit could not be verified"
+        bundle = str(stage / "incoming.bundle")
+        if fetched != previous:
+            code, _, err = await _git_async(
+                stage, "bundle", "create", bundle, _STAGED_REF, timeout=FETCH_TIMEOUT_S, env=env,
+            )
+            if code:
+                return code, "", err
+
+        # The checkout was not involved in transport. Recheck local policy
+        # before any import; a change during the fetch must not write to it.
+        pin.verify()
+        try:
+            if path_problem(config, str(folder)) or _origin_from_listing(
+                await asyncio.to_thread(_vetted_entries, folder),
+            ) != origin:
+                return 1, "", "The checkout or its origin changed during the fetch"
+        except (ValueError, OSError):
+            return 1, "", "The checkout settings changed during the fetch"
+        if fetched != previous:
+            pin.verify()
+            code, _, err = await _git_async(
+                folder, "bundle", "unbundle", bundle, timeout=FETCH_TIMEOUT_S,
+            )
+            if code:
+                return code, "", err
+            pin.verify()
+            code, _, err = await _git_async(
+                folder, "update-ref", "--no-deref", upstream, fetched, previous,
+            )
+            if code:
+                return code, "", err
+        pin.verify()
+        try:
+            _stamp_fetch(pin.git_fd)
+        except OSError:
+            logger.warning("Could not record a shared brain's fetch time")
+        return 0, fetched, ""
+
+
+async def _update_unlocked(
+    config: Any, folder: Path, registrations: list[SharedBrainLink],
+) -> dict[str, Any]:
     if not folder.is_dir():
         return _result("failed", "missing")
     problem = path_problem(config, str(folder))
     if problem:
         return _result("failed", problem)
-    code, listing, _ = await _git_async(folder, "config", "--list", "--show-scope")
-    if code != 0 or _first_unsafe_key(listing) is not None:
+    with _pin_checkout(folder) as pin:
+        return await _update_pinned(config, pin, registrations)
+
+
+async def _update_pinned(
+    config: Any, pin: _CheckoutPin, registrations: list[SharedBrainLink],
+) -> dict[str, Any]:
+    folder = pin.folder
+    try:
+        entries = await asyncio.to_thread(_vetted_entries, folder)
+    except (ValueError, OSError):
         return _result("failed", "unsafe_config")
-    if _safe_identity(_origin_from_listing(listing)) != identity:
+    origin = _origin_from_listing(entries)
+    matching = [link for link in registrations if _origin_matches(link, origin)]
+    if not matching:
         return _result("failed", "origin_changed")
+    if not any(link.sync_approval is not None for link in matching):
+        return _result("skipped", "approval_needed")
     code, top, _ = await _git_async(folder, "rev-parse", "--show-toplevel")
     if code != 0 or not _is_own_checkout(folder, top):
         return _result("failed", "not_a_checkout")
     code, branch, _ = await _git_async(folder, "branch", "--show-current")
     if code != 0 or not branch.strip():
         return _result("skipped", "detached")
-    if not _branch_remote_ok(listing, branch.strip()):
+    if not _branch_remote_ok(entries, branch.strip()):
         return _result("failed", "unsafe_config")
-    code, _, _ = await _git_async(
-        folder, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"
+    code, upstream, _ = await _git_async(
+        folder, "rev-parse", "--symbolic-full-name", "@{u}"
     )
-    if code != 0:
+    upstream = git_output_line(upstream)
+    if code or not upstream.startswith("refs/remotes/origin/") or not upstream.removeprefix("refs/remotes/origin/"):
         return _result("skipped", "no_upstream")
-    code, _, err = await _git_async(
-        folder, "fetch", "--no-tags", "--no-recurse-submodules", timeout=FETCH_TIMEOUT_S
-    )
+    code, previous, _ = await _git_async(folder, "rev-parse", "--verify", upstream)
+    previous = previous.strip()
+    if code or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", previous):
+        return _result("skipped", "no_upstream")
+    pin.verify()
+    code, fetched, err = await _fetch_reviewed(config, pin, origin, upstream, previous)
     if code == -1 and err == GIT_TIMEOUT_DETAIL:
         return _result("failed", "timeout", err)
     if code != 0:
         return _result("failed", "fetch_failed", err)
     code, counts, err = await _git_async(
-        folder, "rev-list", "--left-right", "--count", "HEAD...@{u}"
+        folder, "rev-list", "--left-right", "--count", f"HEAD...{fetched}"
     )
     parts = counts.split()
     if code != 0 or len(parts) != 2:
@@ -1861,7 +1094,14 @@ async def _update_unlocked(config: Any, folder: Path, identity: str) -> dict[str
     )
     if code != 0 or status.strip():
         return _result("skipped", "local_changes")
-    code, _, err = await _git_async(folder, "merge", "--ff-only", "@{u}")
+    code, current_branch, _ = await _git_async(folder, "branch", "--show-current")
+    if code or current_branch != branch:
+        return _result("skipped", "branch_changed")
+    code, current_upstream, _ = await _git_async(folder, "rev-parse", "--symbolic-full-name", "@{u}")
+    if code or git_output_line(current_upstream) != upstream:
+        return _result("skipped", "branch_changed")
+    pin.verify()
+    code, _, err = await _git_async(folder, "merge", "--ff-only", "--no-overwrite-ignore", fetched)
     if code != 0:
         return _result("failed", "merge_failed", err)
     return _result("updated")

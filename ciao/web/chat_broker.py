@@ -14,17 +14,21 @@ import re
 import shlex
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Coroutine
+from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.models import (
+    ManagedMcpAttachment,
     AssistantTextDelta,
+    ChildRoundEvent,
     ContextCompactedEvent,
     ModelCapabilityQuestionEvent,
     ShellFinishedEvent,
     WakeNoticeEvent,
     ModelChangedEvent,
     PermissionRequestEvent,
+    PromptParts,
     PromptCancelledEvent,
     ResultEvent,
     StreamEvent,
@@ -32,6 +36,7 @@ from ciao.models import (
     ThinkingEvent,
     TokenUsageEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,9 +75,13 @@ def edit_pending_list(
     """Update text and images of the entry with ``entry_id`` in ``items``."""
     for item in items:
         if item.get("id") == entry_id:
+            # An edited wake may still contain its original text. Clearing its
+            # display origin must not promote it to human archive evidence.
+            item["evidence_excluded"] = excludes_queue_evidence(item)
             item["text"] = text
             item["images"] = list(images or [])
             item.pop("origin", None)
+            item.pop("prompt_parts", None)
             return True
     return False
 
@@ -103,7 +112,7 @@ def take_pending_list(items: list[dict], entry_id: str) -> dict | None:
 #: is the note the engine leaves when it stops a loop after failed runs (#3509).
 TURN_ORIGINS = frozenset({
     "background_run", "chat_action", "cli_task_wake", "loop", "loop_stop", "retry",
-    "restart_resume", "schedule", "task_delegation", "task_resume", "webhook", "update_task",
+    "restart_resume", "schedule", "task_delegation", "task_resume", "webhook",
 })
 def _flushed_entry(entry: dict) -> dict:
     """A drained entry as it flushes or parks."""
@@ -114,11 +123,40 @@ def _flushed_entry(entry: dict) -> dict:
     }
     if entry.get("origin"):
         flushed["origin"] = str(entry["origin"])
+    if isinstance(entry.get("evidence_excluded"), bool):
+        flushed["evidence_excluded"] = entry["evidence_excluded"]
+    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"]).strip()):
+        flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
     if entry.get("send_ids"):
         flushed["send_ids"] = list(entry["send_ids"])
     return flushed
+
+
+def excludes_queue_evidence(entry: dict) -> bool:
+    """Only a current, explicitly human queue entry is eligible as evidence."""
+    return bool(entry.get("origin")) or entry.get("evidence_excluded") is not False
+
+
+def transcript_input_origin(origin: str, *, excluded: bool) -> str:
+    """A Retry card describes delivery, not who authored the saved input."""
+    if origin == "retry":
+        return "excluded"
+    return origin or ("excluded" if excluded else "")
+
+
+def queued_prompt_parts(entries: list[dict]) -> PromptParts:
+    """Preserve the exact parked send boundaries, including unknown legacy entries."""
+    parts: list[tuple[str, str]] = []
+    for entry in entries:
+        text = str(entry.get("text", "")).strip()
+        if not text:
+            continue
+        stored = verified_prompt_parts(entry.get("prompt_parts"), text)
+        origin = str(entry.get("origin") or ("excluded" if excludes_queue_evidence(entry) else ""))
+        parts.extend(stored or ((origin, text),))
+    return tuple(parts)
 
 
 def shared_origin(entries: list[dict]) -> str:
@@ -560,6 +598,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
         if event.phase:
             payload["phase"] = event.phase
         return payload
+    if isinstance(event, ChildRoundEvent):
+        return {"type": "child_round", "round_id": event.round_id, "status": event.status}
     if isinstance(event, ToolUseEvent):
         if event.type == "tool_result":
             # A call's completion is its own frame (#1416). OpenCode sends
@@ -595,6 +635,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["session_id"] = event.session_id
             return payload
         payload = {"type": "tool_use", "tool_name": event.tool_name}
+        if event.background:
+            payload["background"] = True
         if event.tool_input:
             payload["tool_input"] = event.tool_input
         if event.tool_use_id:
@@ -685,6 +727,55 @@ def event_to_json(event: StreamEvent) -> dict | None:
     return None
 
 
+TurnReference = tuple[int, str]
+
+
+class BackgroundFollowupScope(NamedTuple):
+    chat_identity: int
+    project_identity: int
+    workspace: str
+    workspace_lifetime: str | None
+    provider: str
+    session_id: str
+    mode: str
+    model: str
+    thinking_level: str
+    memory_draft: tuple[str, str] | None
+    stop_count: int
+
+
+class ExecutionIdentity(NamedTuple):
+    sequence: int
+    turn: TurnReference | None
+
+
+class _ExecutionFrame(dict):
+    """Private provenance carried through buffering without changing the wire payload."""
+
+    __slots__ = ("execution",)
+
+    def __init__(self, payload: dict, execution: ExecutionIdentity) -> None:
+        super().__init__(payload)
+        self.execution = execution
+
+
+def frame_execution(payload: dict) -> ExecutionIdentity | None:
+    return payload.execution if isinstance(payload, _ExecutionFrame) else None
+
+
+FIRST_EXECUTION = 1
+
+
+class CareDispatchToken(NamedTuple):
+    """Engine-owned provenance captured before the canonical Care admission."""
+
+    workspace: str
+    workspace_lifetime: str
+    owner: object
+    turn_index: int
+    stops: int
+
+
 class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 
@@ -709,6 +800,19 @@ class ChatStream:
         "waiting",
         "user_stopped",
         "background",
+        "foreground_origin",
+        "archive_prompt_parts",
+        "include_memory_draft",
+        "followup_scope",
+        "followup_entry",
+        "followup_position",
+        "exclude_queue_starter",
+        "care_dispatch_token",
+        "loop_dispatch",
+        "admitted_turn",
+        "execution",
+        "completed_execution",
+        "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
         # turn ends. `stop_chat` cancels it after the provider-level stop
@@ -734,6 +838,8 @@ class ChatStream:
     )
 
     def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
+        self._managed_mcp: ManagedMcpAttachment | None = None
+        self.loop_dispatch: tuple[str, str] | None = None
         self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()
@@ -767,6 +873,21 @@ class ChatStream:
         # queued user messages — a user send while one is active
         # starts a real turn instead (the drain is cancelled first).
         self.background: bool = background
+        # The foreground driver carries this through persistence and parked
+        # prompts, including mixed-origin sends whose public echo is untagged.
+        self.foreground_origin = ""
+        self.archive_prompt_parts: PromptParts = ()
+        self.include_memory_draft = False
+        self.followup_scope: BackgroundFollowupScope | None = None
+        self.followup_entry: dict | None = None
+        self.followup_position: int | None = None
+        self.exclude_queue_starter = False
+        # Set only on new admission. A reused broker stream cannot take credit
+        # for another Workspace Care dispatch.
+        self.care_dispatch_token: object | None = None
+        self.admitted_turn: TurnReference | None = None
+        self.execution: ExecutionIdentity | None = None
+        self.completed_execution: ExecutionIdentity | None = None
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
         # Cleared by the drive loop the moment it decides this stream is over.
@@ -794,6 +915,8 @@ class ChatStream:
         entry_id: str | None = None,
         origin: str = "",
         send_id: str = "",
+        *,
+        evidence_excluded: bool = False,
     ) -> str:
         """Queue a user message to flush after this stream finishes.
 
@@ -813,6 +936,7 @@ class ChatStream:
         }
         if origin:
             entry["origin"] = origin
+        entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
         self._pending.append(entry)
@@ -876,20 +1000,7 @@ class ChatStream:
 
         They were queued earlier, so list order puts them first.
         """
-        adopted: list[dict] = []
-        for entry in entries:
-            d: dict = {
-                "id": entry.get("id", ""),
-                "text": entry.get("text", ""),
-                "images": list(entry.get("images") or []),
-            }
-            if entry.get("origin"):
-                d["origin"] = entry["origin"]
-            if entry.get("send_id"):
-                d["send_id"] = str(entry["send_id"])
-            if entry.get("send_ids"):
-                d["send_ids"] = list(entry["send_ids"])
-            adopted.append(d)
+        adopted = [_flushed_entry(entry) for entry in entries]
         self._pending = [*adopted, *self._pending]
 
     @property
@@ -931,8 +1042,16 @@ class ChatStream:
         """Return a shallow copy of currently buffered events."""
         return list(self._events)
 
-    def publish(self, payload: dict) -> None:
+    def start_execution(self, turn: TurnReference | None = None) -> ExecutionIdentity:
+        """Identify one foreground or background execution on this stream."""
+        sequence = self.execution.sequence + 1 if self.execution is not None else FIRST_EXECUTION
+        self.execution = ExecutionIdentity(sequence, turn)
+        return self.execution
+
+    def publish(self, payload: dict, *, execution: ExecutionIdentity | None = None) -> None:
         """Record an event and fan-out to subscribers."""
+        if execution is not None:
+            payload = _ExecutionFrame(payload, execution)
         self._events.append(payload)
         for queue in list(self._subs):
             try:
@@ -1078,11 +1197,27 @@ class ChatStream:
         entry["event"].set()
         return True
 
+    @property
+    def managed_mcp(self) -> ManagedMcpAttachment | None:
+        return self._managed_mcp
+
+    @managed_mcp.setter
+    def managed_mcp(self, attachment: ManagedMcpAttachment | None) -> None:
+        if self._managed_mcp is not attachment:
+            self.invalidate_note_effects()
+        self._managed_mcp = attachment
+
+    def invalidate_note_effects(self) -> None:
+        attachment = self._managed_mcp
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.invalidate_note(attachment.bearer)
+
     def finish(self) -> None:
         """Mark the stream complete and notify subscribers."""
         with self.publish_lock:
             if self._done:
                 return
+            self.invalidate_note_effects()
             self._done = True
             self.publish_generation += 1
             self.publish_active = False
@@ -1167,11 +1302,65 @@ class ChatStream:
             self._subs.discard(queue)
 
 
+_MAX_RETAINED_DISPATCH_STREAMS = 8
+
+
+class DispatchStreamWatch:
+    """Retain ordered admissions until the owning dispatch reads them."""
+
+    def __init__(self) -> None:
+        self._pending: deque[ChatStream] = deque()
+        self._last: ChatStream | None = None
+        self.ambiguous = False
+
+    def add(self, stream: ChatStream) -> None:
+        if self.ambiguous:
+            return
+        if (
+            len(self._pending) >= _MAX_RETAINED_DISPATCH_STREAMS
+            or (self._last is not None and not self._last.done)
+        ):
+            self.ambiguous = True
+            self.clear()
+        else:
+            self._last = stream
+            self._pending.append(stream)
+
+    def discard_initial(self, stream: ChatStream) -> None:
+        if self._pending and self._pending[0] is stream:
+            self._pending.popleft()
+
+    def take(self) -> ChatStream | None:
+        return self._pending.popleft() if self._pending else None
+
+    def clear(self) -> None:
+        self._pending.clear()
+        self._last = None
+
+    @property
+    def settled(self) -> bool:
+        return not self.ambiguous and not self._pending
+
+
 class ChatStreamBroker:
     """Tracks one ChatStream per chat_id."""
 
     def __init__(self) -> None:
         self._streams: dict[str, ChatStream] = {}
+        self._dispatch_watches: dict[str, DispatchStreamWatch] = {}
+
+    def watch_dispatch(self, chat_id: str) -> DispatchStreamWatch | None:
+        """Watch future registrations, with at most one owner per chat."""
+        if chat_id in self._dispatch_watches:
+            return None
+        watch = DispatchStreamWatch()
+        self._dispatch_watches[chat_id] = watch
+        return watch
+
+    def release_dispatch_watch(self, chat_id: str, watch: DispatchStreamWatch) -> None:
+        if self._dispatch_watches.get(chat_id) is watch:
+            del self._dispatch_watches[chat_id]
+            watch.clear()
 
     def get(self, chat_id: str) -> ChatStream | None:
         """Return the active (not-yet-done) stream for this chat, if any."""
@@ -1197,6 +1386,12 @@ class ChatStreamBroker:
         call, so cleanup normally lands a tick later — a race window, not a
         guarantee.
         """
+        previous = self._streams.get(chat_id)
+        if previous is not None and previous is not stream:
+            previous.invalidate_note_effects()
+        watch = self._dispatch_watches.get(chat_id)
+        if watch is not None and self._streams.get(chat_id) is not stream:
+            watch.add(stream)
         self._streams[chat_id] = stream
 
     def clear(self, chat_id: str, stream: ChatStream | None = None) -> None:
@@ -1209,6 +1404,7 @@ class ChatStreamBroker:
             return
         if stream is not None and current is not stream:
             return
+        current.invalidate_note_effects()
         self._streams.pop(chat_id, None)
 
 

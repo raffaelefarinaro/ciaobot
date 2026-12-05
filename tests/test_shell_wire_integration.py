@@ -18,9 +18,8 @@ from ciao import shell_wake
 from ciao.models import ShellFinishedEvent
 from ciao.providers.acp import session as session_module
 from ciao.providers.acp.agents import CLAUDE, OPENCODE
-from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.session import AcpSession
-from ciao.providers.acp.shell_liveness import ShellLiveness
+from tests.acp_helpers import offline_session
 
 FIXTURES = Path(__file__).parent / "fixtures" / "acp"
 STARTED = "Thu Nov 20 10:00:00 2026"
@@ -33,21 +32,7 @@ def _frames(name: str) -> list[dict[str, Any]]:
 def _session(spec: Any, monkeypatch: pytest.MonkeyPatch, table: dict[int, tuple[int, str]], ended: list[Any]) -> AcpSession:
     monkeypatch.setattr(session_module, "process_table", lambda: dict(table))
     monkeypatch.setattr(session_module, "CHECK_INTERVAL_S", 0.01)
-    session = AcpSession.__new__(AcpSession)
-    session.spec = spec
-    session.session_id = ""  # the frames' session check is skipped
-    session._normalizer = UpdateNormalizer(spec, "")
-    session._replaying = False
-    session._prompt_active = False
-    session._late_open = False
-    session._shells = ShellLiveness()
-    session._shell_task = None
-    session._shell_commands = {}
-    session._deferred_ends = []
-    session._end_tasks = set()
-    session._ended_shells = {}
-    session.continuation_hook = None
-    session._late_speaking = False
+    session = offline_session(spec, "")  # the frames' session check is skipped
     # What reaches the late queue is what the chat's drain turns into _note_shell_finished.
     session._touch_late = lambda events, *, substantive: ended.extend(  # type: ignore[method-assign]
         event for event in events if isinstance(event, ShellFinishedEvent)
@@ -106,3 +91,35 @@ async def test_claude_wire_terminal_exit_ends_the_shell_once_and_is_never_polled
     assert session._shell_task is None and not session._shells.polling  # never polled
     assert not session._shells.tracking  # settled by the terminal_exit, not left running
     assert "exit status unknown" in _notice_text(ended)
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_reports_the_running_shell_count_on_launch_and_on_terminal_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = {1: (0, "boot")}
+    session = _session(CLAUDE, monkeypatch, table, [])
+    counts: list[int] = []
+    session.shells_hook = lambda: counts.append(session.running_shells)
+    for params in _frames("shell_claude_wire_background.jsonl"):
+        session.on_update(params)
+    await _settle(session)
+    # One report when the launch acknowledgement starts tracking, one when terminal_exit ends it.
+    assert counts == [1, 0]
+    assert session.running_shells == 0
+
+
+@pytest.mark.asyncio
+async def test_opencode_wire_reports_zero_when_the_poll_finds_the_pid_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = {22660: (1, STARTED)}
+    session = _session(OPENCODE, monkeypatch, table, [])
+    counts: list[int] = []
+    session.shells_hook = lambda: counts.append(session.running_shells)
+    for params in _frames("shell_opencode_wire_background.jsonl"):
+        session.on_update(params)
+    assert counts == [1]
+    del table[22660]
+    table[1] = (0, "boot")
+    await asyncio.wait_for(session._shell_task, timeout=2)
+    await _settle(session)
+    assert counts == [1, 0]

@@ -19,20 +19,27 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 - `POST /api/auth/logout` clears the same host-only cookie, and ends **this browser's** terminal grant: the `ciao_terminal` cookie it presents is revoked, and the cookie is cleared with the shape the unlock gave it (host-only, `Path=/`, HttpOnly, `SameSite=Strict`, `Secure` over HTTPS). Other browsers' terminal grants are untouched even when their login cookies are byte-identical — the login cookie is not a browser identity, so the grant is revoked by the bearer, not by the session. A logout that presents no terminal cookie revokes no grant.
 - All `/api/*` routes except `POST /api/auth`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, and `POST /api/setup/mkdir` require the signed session cookie. (`GET /api/setup/inspect-folder` is not middleware-exempt, and it only answers in bootstrap mode.) All `/ws/*` routes require the signed session cookie.
 - Node mode is gone: there is one engine per install and a browser either talks to it directly or not at all. There is no second origin, no local-control capability header, and no session bridge between origins. `docs/REMOTE_BOUNDARY.md` records what replaced the old model.
-- `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the root folder holding the vault plus app data), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `port`, `python`, `launch_agents_dir`, `app_dir`, and `restart`. It writes the real workspace config, ensures workspace and vault are (in) git repos, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. When the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
+- `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the root folder holding the vault plus app data), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `port`, `python`, `launch_agents_dir`, `app_dir`, and `restart`. Omitting `port` keeps the engine's configured `pwa_port`; the wizard omits it when setup status never supplied a valid port and the field was not edited, and sends an explicit edit. It writes the real workspace config, ensures workspace and vault are (in) git repos, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. When the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
 - `GET /api/setup/list-dirs`, `POST /api/setup/mkdir`, and `GET /api/setup/inspect-folder` back the setup wizard. They are only accepted in bootstrap mode from localhost with a matching browser origin/referer (404 outside bootstrap mode, 403 off-localhost). The folder picker (`list-dirs`, `mkdir`) lists directories only and never reads file contents. `inspect-folder?path=<dir>` returns `{mode: "scratch"|"existing", vault_root, existing_workspaces, cloud_sync_warning, macos_access_note}` so the wizard can hide the "First Workspace" text field when nested workspaces are already present. `cloud_sync_warning` is a sentence when the folder is inside iCloud Drive, Dropbox, Google Drive or OneDrive, or in Desktop/Documents synced by iCloud, otherwise empty. `macos_access_note` is a sentence when the folder is inside ~/Desktop, ~/Documents or ~/Downloads on macOS, otherwise empty. For an existing folder, `vault_root` is the vault that finish would select, and `existing_workspaces` lists the registered workspace names when a registry or legacy configuration exists. An ambiguous folder returns HTTP 400 `{"error": ...}` with the same candidates finish reports.
 - For a new installation, `inspect-folder` also accepts `notes_folder` and returns `notes_resolved` and `notes_identity` after checking that the existing directory is accessible and separate from `path`. Send all three fields to `setup/finish`; finish rechecks the location and identity and rejects a changed target or an existing installation. An interrupted separate-notes setup is retried with the same password and selected path, and a retry rebuilds the `.env` it already journaled (the first attempt's port and vault root) rather than the new request's. A setup journal that had published nothing is discarded when the notes folder, its identity or the `.env` no longer match, so a different folder starts clean; once a binding was published it is kept. The wizard can retry only while the engine is still in bootstrap mode: after the workspace pointer (app mode) or service definition is written, a restarted engine boots into the configured workspace and `setup/finish` answers 404, so finish with `ciao setup --workspace <path> --notes-folder <path>` instead.
 - `/api/host/terminal` takes the normal session path (it is in neither the public nor the loopback-only allowlist, so a local process without a session gets 401) and then requires a browser on the engine's computer: loopback TCP peer, local `Host`, exact same-origin `Origin`/`Referer` (scheme, host and effective port). The body carries an action id or a chat/project id, never a command or a path; the `opencode-update` and `claude-update` actions resolve their target from the packaged provider record.
 - `/api/welcome/password` and `/api/welcome/open-folder` take the normal session path and then require a browser on the engine's computer (`host_browser_request`: loopback TCP peer with no proxy headers, local `Host`, exact same-origin `Origin`/`Referer`). They are in neither allowlist. The password is returned only while `.runtime/welcome-pending` exists, which `ciao setup` writes only when it generated the password; dismissing or changing the password deletes it.
 - State-changing `/api/*` requests with an `Origin` or `Referer` header must match the request host, scheme and effective port, or name a host a proxy declared in `X-Forwarded-Host` (which matches on the host alone). Missing headers are accepted for non-browser clients.
-- The host-browser rule (`host_browser_request` in `ciao/web/routes_api.py`) is an exact-origin check, not a host-name check. It requires a loopback TCP peer (no reverse-proxy headers, so a proxied caller is not the host), a local `Host` (`localhost`, `127.0.0.1`, `::1`, or the accepted local spelling `0.0.0.0` that users copy from the bind-address log), and a browser origin matching the request's own origin in scheme, host and effective port. `Origin` takes precedence; `Referer` is read only when there is no `Origin`. A cross-port (`http://localhost:3000` against an engine on `:8443`), cross-scheme, cross-host, `null`, malformed or credential-bearing origin is a refusal. A request with neither header is not a browser request and keeps the peer/Host gating alone. It gates `/api/host/terminal` (`GET` and `POST`), `/api/workspace-move/dirs`, `/api/workspace-move/plan`, `POST /api/workspace-move`, `POST /api/care/cycle`, `/api/welcome/password`, `/api/welcome/open-folder`, `POST /api/settings/providers/{provider}/connect` and the `POST /api/auth/settings` current-password exemption. `GET /api/workspace-move` is session-only and reports `local: false` for a non-host browser.
+- The host-browser rule (`host_browser_request` in `ciao/web/routes_api.py`) is an exact-origin check, not a host-name check. It requires a loopback TCP peer (no reverse-proxy headers, so a proxied caller is not the host), a local `Host` (`localhost`, `127.0.0.1`, `::1`, or the accepted local spelling `0.0.0.0` that users copy from the bind-address log), and a browser origin matching the request's own origin in scheme, host and effective port. `Origin` takes precedence; `Referer` is read only when there is no `Origin`. A cross-port (`http://localhost:3000` against an engine on `:8443`), cross-scheme, cross-host, `null`, malformed or credential-bearing origin is a refusal. A request with neither header is not a browser request and keeps the peer/Host gating alone. It gates `/api/host/terminal` (`GET` and `POST`), `/api/workspace-move/dirs`, `/api/workspace-move/plan`, `POST /api/workspace-move`, `/api/welcome/password`, `/api/welcome/open-folder`, `POST /api/settings/providers/{provider}/connect` and the `POST /api/auth/settings` current-password exemption. `GET /api/workspace-move` is session-only and reports `local: false` for a non-host browser.
 - HTTP responses include baseline security headers, including CSP, `X-Content-Type-Options`, `Referrer-Policy`, and frame denial.
 - `POST /agent/v1/{op}` is the agent CLI's loopback transport (`ciao <noun> <verb>` inside a managed provider shell, see `docs/ARCHITECTURE.md` → `agent_surface.py` and `docs/AGENT_CLI.md`). It takes a scoped bearer capability (`CIAO_AGENT_TOKEN`) in an `Authorization: Bearer` header, runs the registered control-plane operation, and returns the same JSON envelope; it is not a browser or curl API and does not accept the session cookie.
-- `GET /api/import/sources` and `POST /api/import/preview` are the import consent surface (#1029). Both take the ordinary signed session cookie and are in neither the public nor the loopback-only allowlist, so a signed-in browser — including a second device — can ask the engine what past conversations its own workspace holds and what a chosen selection would process. Discovery is metadata only and resolves its roots from configuration alone, and the preview takes `{provider, source_id}` pairs rather than paths, so a request cannot name a file outside the workspace's known sources; an OpenCode id additionally has to be one that workspace's own `session list` named, because the CLI resolves ids across projects, and that check runs before anything is exported. Neither route reads a Claude account export, a cache or a cookie store, neither sends an absolute session path to the browser, and neither sends transcript text to the browser.
-- The import journey the PWA drives is one flow, on one page (Memory → Import), reachable from the first-run welcome and from Memory at any time (#1041). Only `POST /api/import/batches/{batch_id}/run` reads a conversation; filing a batch (`POST /api/import/batches`), reading the runs (`GET /api/import/batches`), cancelling (`POST …/cancel`) and dropping a record (`DELETE …/{batch_id}`) move records only, and a request field never chooses the model or provider that reads a user's history. The first-run affordance is post-auth copy: the setup wizard names the page and reads nothing, and the seeded welcome links to it without running an import.
+- `POST /agent/mcp` is the engine-owned managed-agent MCP Streamable HTTP transport, not a PWA route. It requires a live MCP-audience bearer, direct loopback peer, exact `Host: 127.0.0.1:<pwa_port>` and, when present, exact `Origin: http://127.0.0.1:<pwa_port>`; neither a browser cookie nor CLI grant authorizes it. Requests are capped at 1 MiB and malformed JSON is refused before dispatch. Initialize, discovery and calls use stateless SDK JSON responses; the initialized notification is accepted without caller metadata. Other methods at the exact path are 405; `/agent/mcp/` and `/agent/mcp/{path:path}` are 404, not aliases. It is not automatically attached to managed chats and is not externally exposed; see `docs/REMOTE_BOUNDARY.md`.
 - `POST /hooks/v1/{trigger_id}` is the **webhook receiver**, and it is a machine surface: not `/api/*`, so `AuthMiddleware` does not guard it and it does not accept the session cookie (a valid `ciao_session` authorizes nothing here). It takes one webhook trigger's own secret in an `Authorization: Bearer` header — the secret `POST /api/webhooks` shows once — an `Idempotency-Key` header, and a body of exactly `{"text": "..."}` (the trigger's `event_text` input policy; any other key, including one naming a workspace, project, model, mode or path, is a 400). `POST` only: any other method is a 405 with `Allow: POST`, refused ahead of the bearer check rather than answered by the SPA catch-all. A foreign or `null` `Origin` on this state-changing request is a 403. Success is `202` with `{receipt_id, trigger_id, status}`, `status` being `accepted`: **the event is recorded, not dispatched**. The launch happens after the response, in the background, so the answer carries no chat id and no output — see the sender recipe under "Agent recipes". Refusals use `{"ok": false, "error": {code, message, retryable}}`: 401 without a valid secret (missing, disabled, revoked and wrong are one answer), 400 for a bad body or key, 409 for the same key with a different body, 413 over 65536 bytes, 429 over 10 attempts a minute per trigger (with `Retry-After`), 503 when the trigger already has 20 receipts still awaiting launch, and 500 when the trigger store itself cannot be read. See `docs/WEBHOOK_TRIGGER_STORE.md`.
 
 ## Routes
+
+**Unsure tick eligibility (supersedes the older tick description in the table):**
+`POST /api/memory/unsure` returns 422 `incomplete_change` without writing if a
+tick lacks a nonempty exact quoted entry and a supported destination: an allowed
+`to:` for facts and observations, or `profile`/`memory` for drop and restore.
+Untick and remove remain available for previously checked legacy rows. Care
+uses the read-only `ciao unsure-check` before acting, but provider filesystem
+tools are not sandboxed and the check is not an enforcement boundary on them.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -52,13 +59,13 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/projects/{project_id}/complete` | Close a vault-backed project. Body `{"outcome": "completed"\|"stopped", "note": "..."}`; both fields optional (`completed` and an empty note when omitted). The note is written into the project document before the folder moves to `completed/`. Chats are archived. Open tasks stay on the board. Answers 409 `{"error"}` while one of its chats is still stopping (nothing is changed) |
 | GET | `/api/projects/completed` | List completed projects (vault `completed/` scan) |
 | POST | `/api/projects/completed/restore` | Restore a completed project to active |
-| GET, POST | `/api/projects/{project_id}/chats` | List or create project chats. `?archived=1&offset=0&limit=10` returns a paginated compact archive catalog. POST refuses a body carrying a `memory_pass` helper (400) and refuses the app-owned Memory project (400): that project holds the engine's own memory passes |
+| GET, POST | `/api/projects/{project_id}/chats` | List or create project chats. `?archived=1&offset=0&limit=10` returns a paginated compact archive catalog. POST refuses a body carrying a `memory_pass` helper (400) and refuses the app-owned Memory project (400). In the workspace's General project, `{title, memory_capture_id}` opens an unsent Queue draft and adds `draft_prompt` to the create response. The capture must still be available in that workspace (409 otherwise). The chat uses normal workspace defaults. The engine attaches evidence only as provider context on a foreground browser send or `{action:"try_now",schedule_id}` for the current retry. Automatic retries wait for the person. Creating the chat starts no turn and grants no proposal write authority. |
 | GET | `/api/projects/{project_id}/files` | List project files (feeds the composer's @-mention picker) |
 | GET | `/api/repos/candidates` | Git checkouts one level under ~/repos, ~/code, ~/src, ~/dev, ~/Developer, ~/projects: `{roots, candidates: [{path, name, root}]}` |
-| POST | `/api/desktop-drop` | Consume a native app's single-use Finder-drop grant; returns bounded opaque file references |
+| POST | `/api/desktop-drop` | Consume a native app's single-use Finder-drop grant; returns bounded opaque file references. `mode: "in_place"` (the Mac app's *Use in place*, loopback TCP peer only, else 403) copies nothing: each file or folder is referenced where it is, with `kind`, the validated real `path`, `outside` (outside the chat's folders) and `sensitive` (a credentials folder) per reference; the engine's runtime folder is refused |
 | GET | `/api/chats` | List all chats; `?active_only=1` returns only active chats plus compact memory-pass source metadata for Home |
 | POST | `/api/chats/search` | Browser-only workspace search of saved chat titles and visible transcript text. Body `{workspace, q, cursor?}` (2–200 trimmed query characters); response has up to 30 plain-text matches and a continuation cursor. Reads are bounded; response is `no-store` |
-| GET | `/api/menubar-chats` | Compact chat list for the loopback-only local feed (legacy route name, no native client) |
+| GET | `/api/menubar-chats` | Compact native tray feed; `widget=1` also returns workspace colors and a separate page of chat/project names per workspace. The existing session and loopback rules apply. |
 | POST | `/api/chats/read-all` | Mark all chats read |
 | GET, PATCH, DELETE | `/api/chats/{chat_id}` | Read compact chat metadata (including archived chats), update, or delete chat. DELETE answers 409 `{"error"}` while the chat is still stopping. A PATCH body must be a JSON object: a body that is not JSON, or JSON that is not an object (a list, a string, a number, a boolean, `null`), is **400** with a static message (`{"error": "invalid JSON body"}` / `{"error": "body must be a JSON object"}`) before the chat is looked up, and the raw body is never echoed back. A PATCH body of `{"pin": {"path": "...", "expected_revision": N}}` sets the chat's pinned file instead (`path: ""` closes it; a path ending in `/` pins a folder); see **Chat pins** below. There is no code-mode field: chats in a project with a linked repository work in code mode automatically; put a chat in a project without a repository (`project_id`) to keep it out. A project move clears the chat's `repo_location` and publishes `chat_repo_location` with `{}` |
 | POST | `/api/chats/{chat_id}/new` | Start a new provider session. 409 `{"error"}` while the chat is still stopping |
@@ -74,22 +81,46 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/chats/{chat_id}/actions/{action_id}/start` | Start a needs-you card's work (`device_code` or `system_setting`). Body: a JSON object, usually `{}`, or empty. `{action}` with state `waiting` (the sign-in URL is in `params.url`) or `failed`. 400 `{"error":"invalid_body","action":null}` when the body is not an object; 400 `{"error": <reason>, "action": <payload>}` for any refusal such as `invalid_state`; 404 `{"error":"not found"}` for an unknown chat; 409 `{"error":"chat_action_conflict","actions":[...]}` for an unknown or stale action id. `command` cards take `{"step": "typed"}` after the PWA typed the command into the chat's terminal (state `working`), or `{"step": "ran"}` when the user says they ran it (state `done`); any other body is 400 `invalid_body`, and a step on a card that is not `open` or `working` is 400 `invalid_state`. The engine never writes to a terminal for this kind. Browser-only; an agent cannot start a card |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/dismiss` | "Not now" on a needs-you card. Removes the card, cancels any sign-in attempt, and remembers its key so later turns do not re-raise it. `{actions}` with the remaining list; 404 unknown chat; 409 `chat_action_conflict` for a stale id. Browser-only |
 | POST | `/api/chats/{chat_id}/actions/{action_id}/continue` | Continue on a `done` needs-you card. Wakes the chat once (origin `chat_action`) and removes the card. `{actions, delivery}` with `delivery` one of `queued`, `deferred` or `started`; 400 `{"error":"invalid_state","action":...}` unless the card is `done`; 404 and 409 as above. Browser-only |
-| POST | `/api/chats/{chat_id}/prompt` | Send a prompt to start a background turn in the chat. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
+| POST | `/api/chats/{chat_id}/actions/{action_id}/answer` | Submit a `request_input` answer. Requires a signed session and matching `Origin` header; an agent bearer alone is not sufficient. Body is a closed JSON object `{revision: string, answers: object}`, at most 32 KiB. Returns `{status:"submitted", action_id, revision}` without answer values. Answer content is delivered in the ordinary provider conversation and may appear in its user echo and chat history; it is not kept in action snapshots or receipts. 400 for an invalid body or answer; 403 for a missing or invalid Origin; 404 unknown chat; 409 stale, replaced or temporarily busy request; 413 body too large. Browser-only; an answer supplies information, not consent to another action. |
+
+For a scoped `provider_settings` action, the immutable action id is its revision.
+CLI `/start` accepts exactly `{"step":"authorize_launch"}`, requires a signed
+host-browser session, returns the unchanged action, and never launches a process.
+A non-host request gets 403 `not_on_host`; stale scope gets 409. Hosted settings
+never use `/start`. `/continue` on the open card atomically consumes it and
+requests a read-only connection check in the originating chat; it does not assert
+authentication succeeded. It starts directly rather than queuing or deferring;
+a busy chat or pending retry returns 409. A definite pre-admission failure keeps
+the card retryable; an ambiguous admission consumes it to prevent a duplicate.
+`/dismiss` cancels the pending request, not terminal
+input that has already been delivered.
+
+The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
+in the signed-in browser's normal action snapshot. Its MCP proposal requires an
+active attended execution window. Successful turn completion retains the scoped
+card after grant retirement; failed or stopped turns clear it. The browser edits locally and
+copies plain text with an attachment filename checklist; no file is copied and no
+provider draft is created. `/start` is refused. `/continue` consumes the open
+action once and starts a fixed unsent-status turn, without draft content; busy or
+stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
+edited text or sends mail.
+| POST | `/api/chats/{chat_id}/prompt` | Submit a user prompt. With the managed MCP candidate, the prompt may be queued while native background work settles. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |
-| POST | `/api/chats/{chat_id}/images` | Upload chat images |
+| POST | `/api/chats/{chat_id}/images` | Upload chat images; a HEIC/HEIF photo becomes a JPEG (macOS), or else returns a `file_ref` plus `notice` instead of a `ref` |
 | POST | `/api/chats/{chat_id}/attachments` | Upload chat files; supported documents become Markdown in the active project folder; the browser receives bounded `file_refs`, not server paths |
 | GET | `/api/images/{ref}` | Read uploaded image blob |
 | GET | `/api/workspace-file` | Read allowed text file |
+| GET | `/api/workspace-file-path?path=...` | Canonical absolute identity of a pinnable file (relative paths anchor to `workspace_root`, exact match only, text-viewer extensions and MP4). A caller holding a viewer path resolves it here before pinning it to a chat, because a pin anchors relative paths to the chat agent root. 400 bad path, 404 missing, 415 unsupported type |
 | GET | `/api/system-prompt` | The Ciaobot core (`ciao/system_prompt.md`) that every provider receives: OpenCode as a system instruction, ACP agents (Claude, Codex) at the head of each session's first prompt. `{text, chars}`. Read-only; shown in Chat details → Always loaded |
 | GET | `/api/chats/{chat_id}/file-path?path=...` | Resolve an allowlisted chat file to its canonical absolute identity, relative to the chat agent root; fuzzy-matched only inside the chat's agent and vault roots |
 | POST | `/api/chats/{chat_id}/file-paths/resolve` | Browser-only batch: canonical path or `null` for each mentioned file in a completed reply; exact matching only, read-only (see the chat-file contract) |
 | GET | `/api/chats/{chat_id}/worktree-changes` | On-demand bounded diff of the chat's recorded worktree or linked checkout; authenticated, read-only, `Cache-Control: no-store` |
 | GET | `/api/workspace-dir?path=...&chat_id=...` | Read-only folder listing for the folder browser, confined to the workspace, vault and (with `chat_id` or `project_id`) that workspace's agent root, vault and the project's linked repo. With a chat or project and no `path`, it lists the project's own vault folder (the project page's Browse files passes `project_id`); an unknown `project_id` is 404. A file path answers 400 `{error:"not_a_directory", kind:"file", path}` so one request classifies a link |
-| POST | `/api/workspace-file` | Write user-edited text file (allowlist + snapshot) |
+| POST | `/api/workspace-file` | Write user-edited text file (allowlist + snapshot). Optional `expected_content`: the save happens only when the file exists and holds exactly that text, else 409 `{error, code: "file_changed"}` and nothing is written (the proposal Reject and Undo send the text they read); without it the save is unconditional |
 | GET | `/api/workspace-html` | Render an `.html` artifact as `text/html` in a sandboxing CSP (panel Preview) |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
-| GET | `/api/workspace-binary` | Read allowed binary file |
+| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
 | POST | `/api/libreoffice-install` | Install LibreOffice via Homebrew Cask (macOS); no restart needed |
 | POST | `/api/workspace-open` | Open a workspace file (or directory) with the OS default app on the machine running Ciao; loopback clients only (403 otherwise) |
@@ -108,13 +139,20 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/file-content` | Read one snapshot's content |
 | GET | `/api/vault-markdown-paths` | List workspace-relative markdown paths (file viewer resolves Obsidian wikilinks) |
 | GET | `/api/vault/backlinks` | List notes whose wikilinks resolve to a given markdown path |
+| GET | `/api/vault/shared-brain-graph` | Read-only, bounded [shared note clusters and citations](#shared-brain-graph) for a required `?workspace=<name>`. Complements the existing `/api/vault/graph`. |
 | GET | `/api/vault/graph` | Vault-wide note graph (frontmatter `related:` + `[[wikilinks]]`) for the Memory Map page; optional `?workspace=` scopes to one logical workspace | Each node also carries `check`: the managed verification's state for its current revision, and a check that already answers it **clears** the node's `stale` flag (a note checked inside its 30-day cooldown, or one a proposal is waiting on, is not unchecked however old its own `updated:` reads), so the map does not send the operator to a queue that has deliberately stopped asking. `check.settled` says the revision is answered, `check.pending` that a proposal is waiting for a person, and `check.conflicted` that the pinned proposal can no longer be applied and the note is due again; `check: null` means nobody has checked it.
-| GET, POST | `/api/vault/review` | List explainable note-review candidates (`?include=trashed,cleared` also lists the reversible trash inventory and the kept notes still in the vault) or record an explicit keep/restore decision; trash, permanent deletion, `complete` and `reopen` are separate actions, with permanent deletion requiring a trashed candidate and exact confirmation. `reopen` undoes a keep by appending to the ledger, putting the note back in the queue. `complete` closes a **project** candidate out: it moves the note to `projects/completed/` — the whole folder for a `projects/active/<slug>/` project, whatever note in that folder was the candidate — rewrites `status: active` to `status: completed`, and repoints every `related:`/wikilink/markdown reference to any note in the moved project, in one transaction that rolls the move and every link back if the ledger append fails; `restore_completed` reverses one such row, and a project already restored cannot be restored again. Every candidate in the payload carries `completable`, the backend's own answer to "will `complete` be honoured for this row" (true only for a project that still has somewhere to complete into): a client should offer Complete in place of Retire when it is true rather than re-deriving project-ness from `evidence.type`, or it will offer a button the engine refuses. Retire (`trash`) stays available for every type, including a project that is wrong or abandoned. A successful POST answers `{ok, result, candidates, trashed, cleared}` — the queue it had to rebuild anyway, so a client never needs a follow-up GET (candidate generation reads every note in the vault three times) | A candidate the managed verification pass has already looked at carries the check state for its **current** revision (`evidence.verification`: the outcome, when the check ran, its coverage, the citations it rested on, and the cooldown), and a check that already answers the revision clears the `unverified` signal — so the queue, the Memory Map and the nightly curation pass cannot disagree about which notes are still due. When a `note_edit` proposal is waiting on a person for that exact revision, the row also carries `pending_verification` (the queue row and the sidecar id, with the outcome, coverage, citations and reason) and `retirement_offered`: a client should link the proposal rather than offer a second `Still true` / `Retire` on the same revision, and must keep `Retire` when another signal (unlinked, duplicate, superseded wording) is an independent finding. A proposal pinned to a revision the note has left comes back as `pending_verification: null` with`evidence.verification.conflicted: true` — its accept would refuse as a conflict, so the row's own actions are the only route left. `checked_at` is when the check RAN and is not the note's own `updated:`; a verdict that came back `unverified` writes nothing, so a client must not collapse the two into one date.
+| GET | `/api/care-report` | Read-only Workspace care status for `?workspace=<name>` (400 for an unknown workspace): `<vault>/Workspace/Care-Report.md` parsed into {status (`ok`, `missing` = never run, `too_large` over 64 KB, `unreadable`: a symlink at any step, a directory, a FIFO or another non-regular file; the file is opened with `O_NOFOLLOW`/`O_NONBLOCK` relative to the vault and checked with `fstat`), modified_at, updated, weekly_done, weekly_retry[{id, runs}], interrupted_ids, nothing_due, malformed, steps[{id, state (`done`/`blocked`/`open`), what, evidence, verify, step_file}], needs_you[{title (the item's first sentence), detail, path (the vault-relative file from the item's `(path: …)` tail, or, for an item with no tail and an even number of backticks, its first quoted span that passes the same check (a stray tick, an over-long or space-padded span gives none) and is `AGENTS.md` or a file under a folder (backticks are then removed from title and detail); `AGENTS.md` for the workspace guide, `""` when absent or unsafe: absolute, `~`, drive-letter, backslash, empty, `.` or `..` segments are dropped), open_path (that file as the file viewer opens it, `""` for the guide or no path), section (the heading of the report that holds the item's details, from `; section: <heading>` after the tail's path or a `(section: <heading>)` tail alone: plain words up to 80 characters with leading `#` marks dropped, `""` when absent or holding a character a path may not), proposal_status (for a `Workspace/Proposals/<slug>.md` path, the file's front matter `status` read now with the same no-follow bounded read, else `""`; the page hides an item whose proposal is `applied` or `rejected`)}], notes (the `## Notes` bullets, at most 20), counts{total, done, blocked, open}, report_path, unsure_path, schedule{id, enabled, last_status, last_run_at} or null, running{since, step, index, total} or null}. `running` comes from the care schedule's `last_status: "running"`; its step is the first open `- [ ]` line only when the report was written after that dispatch. Step lines count only before the first `##` heading. 409 `{"error": "vault unavailable"}` when the vault cannot be resolved (the detail is logged, never returned). Never writes; a proposal's Reject on the care page re-reads this route and the file, and only when both still say `draft` or `ready` is it `POST /api/workspace-file` with the file's text and only its `status:` line changed; "Run care again" is `POST /api/schedule-run/{schedule.id}`, which answers 409 `already running` for the care schedule while its `last_status` is `running` |
+| GET, POST | `/api/memory/unsure` | The workspace's Unsure list, `<vault>/Workspace/Unsure.md`, for Memory · Unsure. GET `?workspace=<name>` answers {workspace, path (workspace-relative, for the file viewer and a pinned chat), found (false when there is no list yet), items[{id, checked, kind (``, `observation`, `drop`, `restore`, `category`, `repo`, `rule`; lower case only), qualifier (the region, repository path or rule key), title (the first sentence of the item), text, reason, source, date, destination (the line's `to:` field: a vault note path or a region; `""` when the line has none), destination_ok (true only when `destination` is `profile` or `memory`, or a vault-relative `.md` path with no leading `/` or `~`, no `..`, `.` or dot segment, no control character, not under `Workspace/` or `automations/` and not `AGENTS.md`, compared after NFKC and casefolding with trailing dots and spaces dropped; the page shows any other value as not allowed and never approves it), section (the heading the line sits under, `""` for none), proposal (the last quoted span after the first sentence, straight or curly quotes, or the whole text when it is one quoted span: the line approving writes, or the entry a drop removes or a restore puts back; `""` when none), raw, malformed}], counts{waiting, ticked}}. Lines are split on `\n` only (one trailing `\r` stays with its line; U+2028, NEL, VT and FF do not end a line). Every `- [ ]`/`- [x]` line and every plain bullet outside fenced code is an item, in file order; a plain bullet or an empty tick line is `malformed: true` and still listed; headings and prose are never items. `id` is `<first 16 hex of the SHA-256 of the exact line>-<n>`, `n` counting identical lines from 0, so two identical lines never change together. POST `{"workspace", "op": "tick" \| "untick" \| "remove", "id"}` (body at most 32 KB; a larger `Content-Length` is refused before reading) changes that one item line: `tick` writes `[x]`, `untick` `[ ]`, `remove` deletes the line. POST `{"workspace", "op": "restore", "line", "before"?, "after"?, "section"?}` is the page's Undo of a dismissal: it adds one unticked item or discussion line (starting with `- [ ] `, `* [ ] ` or `- Discuss: `, with text, at most 4,000 characters, no character in Unicode categories Cc (tab included), Cf, Zl or Zp, nothing credential-shaped; anything else is 400 `bad_request`) after the item whose id is `after` or before the one whose id is `before`, whichever is still under the heading `section`, else at the end of that heading's part, else at the end, and changes nothing when the list already holds the exact line. It runs under the same file lock as the engine's own appends (`ciao.unsure_list`), waiting at most 2 s, and replaces the file through `ciao.file_kernel.write_queue_atomically` (the folder opened without following links and re-checked before the rename, a fresh `O_EXCL`/`O_NOFOLLOW` temp file, fsync, the file's mode kept), then answers the list as written. Every refusal is `{error, code}`: 409 `line_changed` (no item line has that id any more; read the list again), 423 `care_running` (the workspace's care schedule has `last_status: "running"`), 422 `not_plain_file` (`Workspace` or the file is a link, the file is hard-linked or not a regular file, or it resolves outside the vault), 413 `too_large` (file over 256 KB or body over 32 KB), 503 `busy` (lock held past 2 s), 503 `vault_unavailable`, 400 `bad_request` (unknown workspace, op or id, or a tick on a plain bullet), 500 `io_error`. The client names a workspace, never a path, and line text is never logged. A ticked line is applied by the next Workspace care run (`curation-pass-1-unsure.md`). Residual: the care run's agent edits the file with its own file tools, which do not take the lock; the 423 covers a run the scheduler marks running, but an attended chat editing `Unsure.md` at the same moment as a page action can still overwrite it (the agent is told to re-read the file right before each edit) |
+| GET | `/api/memory/changes` | Read-only feed in `?workspace=<name>` (400 for an unknown workspace, 409 `{"error": "vault unavailable"}` when the vault cannot be resolved). Returns `{workspace, undo_log, undo_log_path, groups, week, today, care_run, managed_notes_available}`. The undo log status is `ok`, `missing`, `tail` (only the newest 512 KB), or `unreadable`. Groups are `care` (latest run) or `day`, with `date`, `at`, `entries` and `steps` for Care. Entries cover undo-log `memory-remove`, `note-edit`, `merge`; Care `care-step`, `task-closed`; `skill-suggestion`; `chat-processed`; and receipt-backed `note-created` (`area:"notes", by.kind:"user", undo:false`). A `note-created` entry has an `open_path` if the current file at the saved vault path has matching bytes; the link does not establish file identity. The historical entry remains after deletion and does not count as an undo-log line change or Care work. At most 60 groups and 300 entries, newest days first. Undo offers an attended chat with the previous text. |
+| GET | `/api/memory/skill-proposals` | Read-only list of open skill-edit proposals for the named workspace. It retains the existing bounded, no-follow read and credential withholding; it returns `found`, `items`, `counts.waiting`, `skipped` and `truncated`. The generalized proposal list and attended decision operation are documented below. |
+| GET | `/api/memory/proposals` | Workspace-scoped, bounded, no-follow list of all four supported open types. Items carry SHA-256 `revision` and file `identity`; `folder_state`, `skipped` and `truncated` qualify completeness. With `path=Workspace/Proposals/<slug>.md`, returns `{workspace,item}` for one exact proposal independent of the list cap (`draft`, `ready`, `applied` or `rejected`, with revision and file identity), or null when unavailable, invalid or unsafe. With `legacy_key=prv_<64 hex>`, returns `{workspace,item}` for an exact original unsettled 1.10 bullet or schema-1 skill record, or null when the original or its status cannot be verified. Credential-shaped records are withheld. Neither exact lookup accepts arbitrary paths or writes. Queue decisions use the attended-chat approval and conditional rejection described below. |
+| POST | `/api/memory/proposal-decision` | Attended Queue rejection or undo: `{workspace,path,kind,revision,identity,op}` (`op: reject`) using the revision and file identity from `/api/memory/proposals`, or the same with `op: undo` and the returned `previous_status`, `revision`, `identity` and `receipt`. The engine resolves the workspace and vault-relative proposal slug; symlinks and non-regular or multi-link files are refused. Matching SHA-256 revision, identity and kind are required. Reject returns the actual prior status, new revision, file identity and an unguessable process-local undo receipt. Undo requires that receipt and the exact rejected bytes and identity, and restores the exact original bytes including YAML representation. Receipts index at most 128 in-memory originals and expire on eviction or restart. A conflict returns 409. Care observed running before dispatch returns 423; unavailable care state returns 503. This check is not atomic with a care run starting afterward. Managed decisions use a file lock and check the target immediately before a descriptor-relative rename. Independent editors do not take that lock: an edit in the final check-to-rename window can still be overwritten; this is not an atomic compare-and-swap against arbitrary writers. Hosts without safe descriptor-relative operations refuse these writes. |
+| GET | `/api/memory/managed-queue` | Signed session; `?workspace=<name>`. Returns `{workspace, next_after, next_questions_after, questions, captures, proposals}`, with independent pages of up to 25 questions and 25 source receipts in that registered lifetime. Use `after` for source receipts or `questions_after` for questions; a cursor request reads only that stream. Source rows carry `id`, `kind`, `source_id`, `event_id`, `chat_id` and stable `group_id` (one source object). Captures include redacted `evidence`; proposals include `statement`, `status`, `revision`, `evidence_ids`, `outcome` and `care_review` (`keep`, `low_value` or null). Dismissals appear as `status:"reviewed", outcome:"dismissed"`; archived detail appears until purged. `application_title` identifies an unresolved managed note intent; committed typed applications return `outcome:"applied"` with `note_path`. Private, discarded, legacy status-only applications and purged records are excluded. |
+| POST | `/api/memory/managed-queue` | Signed session; same workspace query. `{action:"stage",capture_id,statement}` stages one user-authored proposal. `{action:"discard",capture_id}` retracts unstaged evidence and replies `{id,status:"discarded"}`; a staged capture returns 409. `{action:"approve"|"dismiss"|"reopen",proposal_id,revision}` records a decision. Approval records `approved_unapplied`. A separate `{action:"create_note",proposal_id,revision,title,body}` confirms the approved revision and exact body, creates one ordinary note in the personal vault without replacing a file, and replies with `{id,revision,status,outcome,operation_id,note_path,undo_supported:false}`. Identical retries return the committed receipt or reconcile the original artifact. Missing or different artifacts in an uncertain operation, existing names, paused admission and stale decisions return 409. |
 | DELETE | `/api/vault/note` | Permanently delete one vault note (`?path=`, the `Entry.path` string form); strips dangling `related:`/`relatedTo:` and `[[wikilink]]` references from every note that linked to it first |
 | POST | `/api/file-restore` | Restore a snapshot to disk |
 | GET, POST | `/api/schedules` | List or create automations of any cadence, including `frequency: "interval"`. A target the app will not run in — the app-owned Memory project, or a memory pass — is refused with 400, and so is a `mode` field: a schedule stores no permission mode |
 | POST | `/api/schedule-run/{schedule_id}` | Run now. 409 for an interval entry whose target chat has a turn in flight (refused, not queued); 400 for a target the app will not run in (the Memory project, or a memory pass) |
-| GET | `/api/schedules/{schedule_id}/care-run` | The derived outcome of this schedule's last run, read-only: `{"care_run": {run_id, planned, completed, deferred, failed, counts_complete, reasons[]}}` or `{"care_run": null}`. Only a care routine (`system-memory-curation` or `system-memory-curation@<workspace>`) is answered; any other schedule is null. The outcome is shown only when the stored curation run was taken by the chat the row names as its latest run (`last_run_chat_id`), finished no earlier than the row's `last_dispatched_at`, and carries derived counts; a newer run, an earlier run, a run from another chat, a run with no counts and a schedule with no run all answer null. The chat binding trusts the vault writer (see `ciao/care_run_outcome.py`). `reasons` is capped at 10 entries of 200 characters. Reads the chat's workspace curation state only; unreadable state answers 503. Unknown schedule: 404. No paths or chat ids are returned. With `?dispatch_id=<id>` (at most 200 characters, else 400; a schedule naming a workspace the registry does not know: 404) the answer is bound to that exact schedule dispatch instead: the `schedule_dispatch` job row of that id (none: `pending`; two, or an unknown status: `ambiguous`; unreadable job log: `unavailable`) joined to the stored run only when its `dispatch_id` matches (otherwise `superseded`, no counts). Every answer carries `state` (`ok`/`pending`/`superseded`/`ambiguous`/`unavailable`), `care_run` (as above, null unless `ok` with derived counts) and `report_available`; an `ok` answer adds `job_status` (`ok`/`error`/`skipped`), `run_id`, `counts` ({planned, completed, deferred, failed}) and, when the run stored a report, `outcomes[]` (at most 200 of {item_key, pass_id, status, detail, receipt_ids}) and `weekly` ({marker}). A run stored before the report existed, or whose stored report fails validation (it is dropped on load, never failing the curation state), answers `report_available: false`. The job row's chat must match the stored run's chat, else `ambiguous`. Note text and paths are never returned; see `ciao/care_run_report.py` |
 | PATCH, DELETE | `/api/schedules/{schedule_id}` | Update, pause/resume (`{"enabled": bool}`), or delete. A chat-owned loop (`owner_chat_id` set) cannot be paused or retargeted: either change is 400, and it ends by deletion when its expiry or run cap is reached. A PATCH is applied field by field to the stored row under a cross-process writer lock (`schedules.lock` beside `schedules.json`), so concurrent edits to different fields both land and unknown stored keys survive; a row deleted meanwhile answers 404 instead of coming back, and an unreadable store answers 503 (POST, PATCH and DELETE) without being rewritten. Checks that span several fields (project/chat target, frequency versus interval) run on the row as the caller read it, so two disjoint concurrent edits can merge into a combination neither request validated. Every schedule in `GET /api/schedules`, the create response and the PATCH response carries an opaque `revision` of its editable content (run-state stamps such as `last_status` do not move it). Send it back as `revision` in the PATCH body, or as `?revision=` on DELETE, to make the write conditional: if anything editable changed since — including an edit that was later reverted, or a delete and restore — the answer is `409 {"code": "schedule_conflict"}` with no mutation, no notification and no row contents. Without `revision`, two edits to the *same* field are last-writer-wins and a bodyless DELETE still works. The MCP `schedule`/`schedule_action` tools take the same optional `revision` and answer `schedule_conflict`. An old `schedules.json` restored by hand can revive an old revision; that is not detected. The same holds for the exact-bytes rollback of a failed workspace migration or rename: it puts the previous file back, so a revision read while that attempt was in flight can match again. The lock covers cooperating local processes only: older binaries and manual edits do not take it |
 | GET | `/api/tasks?workspace=` | One workspace's board rows (`?workspace=` is required, 400 otherwise), valid tasks in board order (the manual order of each status column, see `order`) followed by one row per file that could not be read as a task — a row carrying `code` and no task fields, so a malformed file never reads as an empty board. A row carries `id`, `title`, `status`, `project_id`, `due`, `assignee`, `chat_id`, `attempt_id`, `created_by` (`"agent"` for a task the agent filed, else `null`), `created_at`, `updated_at`, `revision` and `relative_path`, and `chat_archived` whenever `chat_id` is set (the registry's answer, so an archived chat is known after a reload). The answer also carries `order`: `{version, sequences: {backlog, in_progress, in_review, done}}`, each sequence the task ids of that column in display order (version 0 until a manual order is saved), and `order_error`, `null` or a message when `Workspace/task-order.json` is unreadable (the board then lists in baseline order and `order.version` is -1, which no `expected_order_version` can match). Create, PATCH, complete, DELETE and the order route carry the same `order` and `order_error`, read after the write, so a client adopts the latest order without a second read |
 | GET | `/api/tasks/{task_id}?workspace=` | One task as the store reads it now, `body` included — the list above deliberately carries no description, so this is the read an editor needs before it writes one back. The row carries `created_by` (`"agent"` or `null`) like the list. `?workspace=` is required (400 otherwise), an unknown id in this workspace is a 404 |
@@ -126,7 +164,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/tasks/{task_id}/updates` | Append one progress note: `{"workspace", "expected_revision", "text", "send"}`. Allowed while the task is `in_progress` or `in_review`. `send: true` also delivers the note to the live attempt's chat and is refused when nothing is live. A note is not a description edit and does not complete the task. A stale revision is a 409 and writes nothing |
 | PATCH | `/api/tasks/{task_id}/updates/{update_id}` | Reword one progress note at `expected_revision`: `{"workspace", "expected_revision", "text"}`. The author and recorded time stay. A stale revision is a 409 |
 | POST | `/api/tasks/{task_id}/chats` | Record that a chat worked on the task outside delegation, or unlink it with `"remove": true`: `{"workspace", "expected_revision", "chat_id", "remove"}`. Not a delegation: it never moves, assigns or completes the task, in any status. A stale revision is a 409 and writes nothing. |
-| POST | `/api/tasks/{task_id}/resolution-review` | Ask for a learning pass over the task's **saved** resolution: `{"workspace", "expected_revision"}`. Editing a resolution never queues a pass by itself; this is the explicit ask. The same text on the same completion is not extracted twice. Answers `{workspace, queued, completion_id, memory_chat_id}`. A task with no saved resolution is a 400, a resolution holding the closing fence token is a 400, and a stale revision is a 409 |
+| POST | `/api/tasks/{task_id}/resolution-review` | Validate the task's **saved** resolution: `{"workspace", "expected_revision"}`. Returns `{workspace, queued: false, completion_id, memory_chat_id: "", reason}` with directions to the Queue. It never starts a pass or recaptures task history. A missing resolution is a 400 and a stale revision is a 409. |
 | POST | `/api/tasks/{task_id}/delegate` | Hand one task to the agent as **one ordinary chat**, at `expected_revision` (required): `{"workspace", "expected_revision", "project_id", "instructions", "provider", "model"}` and nothing else. `instructions` is the user's note for this hand-over, quoted after the description; `provider` and `model` override the workspace default for the delegated chat (an unknown provider or a non-text model is a 400 `invalid_task_field`, with no chat created). There is no body key that replaces the prompt, which is built server-side from the record's own fields. `project_id` takes an id or a name in this workspace and overrides where the chat is hosted; omit it to use the task's own project, or the workspace's General. The turn runs with the **default** attendance — never `unattended`, so an approval card it raises is an ordinary Needs-you card. Answers 200 with `{workspace, created, attempt, chat_id, project_id, project_origin, task}`; `created: false` means a live attempt already existed and nothing was created or sent |
 | GET | `/api/tasks/{task_id}/attempts?workspace=` | One task's whole attempt history, the live attempt first. A row is `{attempt_id, task_id, task_revision, chat_id, state, created_at, updated_at, ended_at, detail, live}`, plus `chat_archived` when `chat_id` is set (the `task` carries the same flag); `state` is one of `running`, `needs_you`, `failed`, `interrupted`, `ready_for_review`, `stopped` |
 | POST | `/api/tasks/{task_id}/attempt/{attempt_id}/{action}` | One lifecycle gesture on one attempt; `{"workspace"}` plus an optional `reason` (`detach` only) are the body keys, because the gesture acts on an attempt rather than editing a record (there is no field to present a revision at). `action` is `stop` (ends the turn irreversibly; the task keeps its linkage and stays uncompletable), `resume` (continues the **same** chat under the **same** attempt; only an attempt that did not finish is resumable), `retry` (starts a **new** attempt in a new chat, leaving the previous one as history) or `detach` (stops the turn if running and clears the linkage, which is what makes the task completable again). An unknown verb is a 400 `invalid_action`; an unknown attempt id is a 404. Optional `reason` (string, at most 1000 characters after trimming; a non-string or an over-long one is a 400 `invalid_task`, never truncated) is recorded with the decision in the workspace's append-only `Workspace/Task-Decisions.jsonl` as a `reject` row when `detach` releases a `ready_for_review` attempt; a `reason` on any other verb, or on a detach of an attempt that is not `ready_for_review`, is a 400 `invalid_action`. |
@@ -137,15 +175,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | PATCH | `/api/webhooks/{trigger_id}` | Update a trigger's name, instructions, or enabled flag (revision-checked) |
 | POST | `/api/webhooks/{trigger_id}/rotate` | Rotate a trigger's secret; returns the trigger plus the new one-time secret |
 | DELETE | `/api/webhooks/{trigger_id}` | Delete a trigger and its verifier (`?expected_revision=`, revision-checked) |
-| GET | `/api/import/sources?workspace=` | List the past conversations this workspace's known sources hold, **as metadata only**: offered refs (an id and its weakest locator, no absolute path), excluded rows with their reasons (Ciaobot's own / unreadable / over cap), sources that could not be listed (an OpenCode below the V2 floor), and per-source `truncated` when a listing cap was reached. Opens no conversation and returns no text |
-| POST | `/api/import/preview` | The pre-extraction confirmation for the **selected** sources only: per-conversation counts, the source's own first date when it has one, the reader's omission record, the effective provider and model, an input-volume estimate, `batch_cap` and the destination workspace. Body is `{"workspace", "sources": [{"provider", "source_id"}]}` — ids, never paths; an OpenCode id must be one this workspace's own listing named, or the row comes back `unreadable` with no export run. Reads the selected files and returns no transcript text; it extracts nothing and stores no batch — `POST /api/import/batches/{batch_id}/run` is the route that runs the extraction |
-| POST | `/api/import/batches` | File an import batch over a selection (#1032, C6): body is `{"workspace", "sources": [{"provider", "source_id"}]}` (ids, never paths; at most the `batch_cap` the preview states) with an optional `destination` workspace. Refuses a Ciaobot-own session (400), a second batch while one is still open for the workspace (409), and a conversation a live batch already covers (409). Answers 201 with the batch as stored — selection, per-source digests (empty until extraction reads them), progress and provenance. No provider call, no model call, no transcript text |
-| GET | `/api/import/batches?workspace=` | That workspace's import batches, oldest first, each with its selection, per-source digests, progress (`queued → running → done \| failed \| cancelled \| partial`), cancellation and per-fact provenance, beside `retention_days` — C6's own `IMPORT_SNAPSHOT_RETENTION_DAYS`, so the panel states the window the engine prunes on rather than a copy of the number. Digests only, never transcript text |
-| POST | `/api/import/batches/{batch_id}/run` | Extract a filed batch's selected conversations into the **review queue** (#1038, C7): body is `{"workspace"}` and a batch filed for another workspace is a 404. Answers 202 with the batch already moved to `running` — **no model turn runs inside the request**; the tool-less extraction happens afterwards in the runner. A body naming a `model` or `provider` is ignored: the run resolves the per-provider insights model for the *source's* provider (`resolve_insights_model`), which is not necessarily the `model` the preview screen showed — that one is the workspace default for the workspace's own provider. A batch already `running` is answered 200 with its current state rather than starting a second run; one already settled as done, failed, cancelled or partial is a 409, since re-running it is a new batch. Filed rows land in `Workspace/Memory-Proposals.md` with the **source** message's `[as-of:]` date and a `_(from: provider:session_id:anchor)_` tag; nothing else in the vault is written |
-| POST | `/api/import/batches/{batch_id}/cancel` | Stop a batch, keeping its recorded progress and provenance; body is `{"workspace"}` and a batch filed for another workspace is a 404. Idempotent — cancelling a cancelled batch answers it unchanged — while a batch already settled as done, failed or partial is a 409. Cancellation cannot unsend provider input |
-| DELETE | `/api/import/batches/{batch_id}` | Drop a batch record (`?workspace=` is required; a batch filed for another workspace is a 404). Queue and vault are untouched: filed proposals stay queued and accepted facts stay in the vault |
 | POST | `/hooks/v1/{trigger_id}` | Webhook receiver (machine surface, bearer + `Idempotency-Key`, not the session cookie): records a durable receipt for one event and answers `202 accepted` — recorded, not dispatched; the background launch turns it into an ordinary chat in the trigger's own project. See `docs/WEBHOOK_TRIGGER_STORE.md` |
-| GET | `/api/debug/issues` | Runtime issue report (server error log tail + failed job runs) for the dev-mode "Fix issues in chat" flow; 404 unless developer mode is on (Settings → Advanced → Developer) |
 | GET | `/api/commands` | List slash commands; `?workspace=<name>` scopes them to that workspace's agent root |
 | GET | `/api/agent-assets` | List subagents, slash commands, and workspace health for Settings; `?workspace=<name>` scopes the subagent and command lists to that workspace's agent root |
 | GET | `/api/agent-assets/audit` | Full AI OS audit report; `status` is `healthy`, `needs_attention`, or `error` |
@@ -158,17 +188,12 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/housekeeping` | List the home-screen operator actions (detector pass; each carries `run_label`, `chat_label`, `chat_prompt`, and `terminal_action` / `command` — a host-terminal action id and the same command as copyable text — on a `provider-update:<provider>` tile, otherwise empty); the `mac-app-switch` tile (an installer-managed engine on an Apple-silicon Mac) leads with a *Download for Mac* external link instead |
 | POST | `/api/housekeeping/{action_id}/run` | Perform one action's mechanical work, re-run detection, and return the fresh action list; unknown id is 404 |
 | POST | `/api/housekeeping/{action_id}/dismiss` | Record a "not now" for an ask-style or advisory action (the GitHub star nudge, `provider-update:<provider>`, which hides the tile for the current release-tested version only, or `mac-app-switch`, which hides the *Switch to the new Ciaobot app* tile on every device for 30 days), re-run detection, and return the fresh action list; unknown id is 404 |
-| GET | `/api/update-tasks` | The "After this update" tasks this engine version supports for `?workspace=`, one row per task: `id`, `revision`, `scope`, `title`, `why`, `since_version`, `status` (the recorded lifecycle — `offered` when there is no record yet — through `dismissed`), `applicability` (`applicable`/`not_applicable`/`unknown`), `offered`, `suppressed`, and the `chat_id`/`prompt_digest`/`attempted_fingerprint`/`updated_at` of its last attempt. `applicability_checked_at` is when that row's *answer* was computed (ISO-8601 UTC), and is a different clock from `updated_at`, which is when the *record* was written — a dismissal is a decision, not a re-check. Inside the freshness window a row keeps the stamp of the call that computed the answer, so a repeated read does not re-date it. `coverage_gap` is present only when nothing is being offered, and says which of `no_eligible_task`/`not_substantiated`/`nothing_offered` applies. `?workspace=` is required (400 otherwise): applicability and state are per workspace. No `change_token`, so applicability falls back to the freshness window; the state file is still read on every call, so a dismissal or a launch shows up at once. The one write it performs is a **settlement**: a task whose record is `in_progress`/`waiting_review`/`failed` is checked against its registered completion check when this call computes its detector answer, and becomes `completed` if the check's postcondition holds — so a task the operator finished leaves Home without a separate endpoint, and its `status`/`suppressed`/`offered` in the very response that settled it. Nothing else is written and nothing is launched: no chat, no prompt, no model turn. `applicability` stays the detector's own answer even when `status` is `completed`, because the rows it counts may still be there (a review that retained them is a finished task). The settlement rides the same freshness window as the detector, so it lands within `APPLICABILITY_TTL_S` (300s) of the evidence appearing; nothing is written when the check is unregistered, raises, or says the postcondition does not hold yet. The lifecycle is revalidated under the write lock, so a `dismissed` (or reopened) decision that lands while the check is running wins over the settlement and is what this response reports; and a settlement whose write cannot land is skipped rather than raised, leaving the task in its previous lifecycle for a later listing |
-| GET | `/api/update-tasks/{task_id}/preview` | Signed session required. With required `?workspace=<registered-name>` and optional `fresh=0` or `fresh=1`, returns `{task_id, revision, workspace, state, summary, plan, checked_at}`. `state` is `review`, `blocked`, or `unknown`; `plan` is an object or null, including null on preparation failure. `checked_at` is ISO-8601 UTC at the start of the observation, not an atomic snapshot or apply authorization. Scans run off-loop on the bounded read executor; identical default in-flight requests coalesce, while `fresh=1` starts an independent scan. Missing workspace: 400 `{"error":"workspace is required"}`; invalid fresh: 400 `{"error":"fresh must be 0 or 1"}`; unsupported task or unregistered workspace: 409 `{"error":"This update task cannot be previewed for this workspace."}`. No task settlement, state, receipt or content writes, chat, prompt or model launch. Later approval must re-read the planner and apply guards. |
-| POST | `/api/update-tasks/{task_id}/start` | Start this task's chat with the **packaged** prompt for its revision, or hand back the chat the last start created. `{ok, task_id, chat_id, resumed, result, tasks}`; `resumed: false` means this call created the chat and dispatched the prompt, `true` means nothing was created (double click, second tab, retry, restart — all the same call twice). A live chat is not the same as a dispatched prompt, so the record decides what a resume does: a `failed` attempt re-sends the prompt into that same chat and still reports `resumed: true` (one chat throughout, the prompt dispatched exactly once across the failure and the retry), and a `dismissed` or reopened-`offered` record is a reopen — same chat, record written `in_progress`, nothing re-sent. 409 for a refused task (unknown id, one this engine version cannot support, no `?workspace=`, no chat manager, a state record that cannot be written before the turn starts, or a record that already says `completed` at this revision — a finished task is never re-run, and that holds whether or not its chat is still there), 500 with the `chat_id` when the chat exists but the turn could not be dispatched — which is recoverable: the next start sends the prompt into that same chat. Nothing after the turn started is a refusal: a record that will not take the `in_progress` write is logged and still answered with the chat (the record keeps saying `failed`, which the next start retries from), and a detector pass that cannot list the tasks leaves the reply without its `tasks` key |
-| POST | `/api/update-tasks/{task_id}/dismiss` | Record "not this one" for this task at this revision (optional `{"reason": "..."}` body, kept as the record's evidence), suppressing the offer at this revision only and keeping the chat it was in — except a `failed` record's chat, which is live and empty because the prompt never reached it, so that one is dropped and the next start creates a fresh chat and dispatches into it. `{ok, task_id, result, tasks}`; 409 for a refused task — an unknown or unsupported id, and a record that already says `completed` at this revision, which is the same refusal a start answers and for the same reason: overwriting a verdict would put a later start back in reach of a finished task. |
-| POST | `/api/update-tasks/{task_id}/reopen` | Undo that dismissal at this revision and re-offer the task. `{ok, task_id, result, tasks}`; only `dismissed` is reopened, so an offered or in-flight task succeeds and writes nothing. 409 for a refused task |
 | GET | `/api/models` | Lists configured aliases and runtime-provider descriptors plus `provider_catalog_evidence`. Optional `workspace=<registered-name>` scopes evidence/catalog; paths are not accepted. `?refresh=1` refreshes OpenCode and invalidates Claude evidence, without connecting Claude. ACP agents report their own per-provider catalog, read from the agent's model options (`provider_models[id]`, `provider_defaults[id]`, `provider_catalog_evidence[id]`); `model_reasoning_levels` is keyed by bare model id, and OpenCode's levels win on a shared id. A failed ACP probe leaves that provider with an empty catalog. Configured aliases are not availability evidence; runtime-reported evidence is not proof a generation will succeed. |
 | GET, PATCH | `/api/memory/entity-types` | The vault's category list (`?workspace=` required) as `{workspace, vault, types}`, where each row is `{id, label, kind, folder, description, aliases, enabled, builtin, note_count}`. A `stale_after_days` key from an older client or an older file is ignored, since the review horizon is one number for every note. `GET` returns every effective entry, disabled ones included; `note_count` is the notes carrying that `type:` (an alias counts for its category, drift under its own spelling). A `PATCH` sends the whole desired list as `{"types": [...]}` — a row whose `id` is a shipped one is a partial override of that category's default (an omitted field falls back to the shipped default; a custom row's omitted fields take the built-in defaults instead, so send the whole list), only rows that differ from the shipped default are written to `<agent vault root>/entity-types.yaml`, and the write regenerates `VOCABULARY.md` with a `## Categories` section. 400 for a malformed body, a duplicate id, two enabled categories sharing a folder, an alias that is another entry's id, a missing label, or a delete of a custom category whose notes still name it; 500 when the file cannot be written (the old file is left in place) |
 | GET, PATCH | `/api/status` | Read or update status |
 | GET | `/api/mcp/usage` | Agent surface per-operation call/error counters, plus a `window` object naming the aggregation window (lifetime totals vs. the retained detail records behind them) (no credentials) |
 | GET | `/api/startup-status` | Read startup phase progress. The payload carries `phases` (each `{name, status, message, started_at, finished_at}`), `overall_ready`, and `port_in_use` — a boolean that is `true` only when the engine could not bind its port (#1654), so a client can tell "the port is taken" from "still starting" without reading a phase's prose. A real engine also reports `startup_id` and `pid`: the opaque ID is fresh per engine run and correlates with the held runtime lock; it is not authentication or a control capability. Bare/test apps without a real startup tracker omit both fields. No paths or credentials are returned. |
-| GET | `/api/setup-status` | Read first-run setup checks and provider readiness |
+| GET | `/api/setup-status` | Read first-run setup checks, provider readiness, and the engine HTTP port the wizard starts with (an integer 1–65535; the wizard keeps the last valid one and omits `port` at finish when it has none and the field was not edited) |
 | GET | `/api/package/status` | Read installed package version and best-effort latest GitHub release version |
 | GET | `/api/package/changelog` | List commits between the installed and latest release for the update prompt |
 | POST | `/api/package/update` | Return update guidance for the installed package; an installer-managed engine is not updated by the engine: on macOS Ciaobot for Mac updates it (Sparkle), on Linux run `ciao update` (it re-runs the latest installer, see [docs/LINUX.md](docs/LINUX.md)) |
@@ -180,32 +205,21 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | GET | `/api/workspace-move/dirs` | List local subdirectories for the Move workspace folder picker (host browser only: loopback peer, local `Host`, exact same-origin `Origin`) |
 | POST | `/api/workspace-move/plan` | Dry-run moving the install workspace to `{target}`: `{ok, refusals, warnings}` (host browser only: loopback peer, local `Host`, exact same-origin `Origin`) |
 | POST | `/api/workspace-move` | Start moving the install workspace to `{target}`: detached drain, stop, move, repoint, restart (host browser only: loopback peer, local `Host`, exact same-origin `Origin`; 202). In Ciaobot for Mac (`app: true`) the engine drains, restarts itself and moves the folder before it boots again; it repoints the app-owned workspace pointer and starts no launchd job. 409 when another move holds the move lock. There is no cancel while it drains (up to 600 s, with new-chat admission closed), and chats paused on a question form are not counted as active (same as the Settings restart drain) |
-| GET | `/api/care/cycle?workspace=<name>` | Dry run for switching this workspace's Workspace care state to the weekly cycle: the `migration_report` (status, live_lease, marker, daily, weekly_historical, ambiguous, dropped, backup_path, digest, blockers) plus `workspace`, `on_host` and `lease_live`. A browser not on the engine's computer gets 200 with `on_host: false`, `reason: "not_on_host"` and no report. Read-only; 400 missing workspace, 404 unknown |
-| POST | `/api/care/cycle` | Switch this workspace's care state to the weekly cycle: body exactly `{"workspace", "digest", "confirm_quiesced": true}`, where the digest comes from a dry run. Backs up the v1 state to `Workspace/Curation-State.v1.bak` and publishes v2 only when the preview has no blockers and the digest still matches. 200 with the report and `status: "migrated"`; 409 `{error, blockers}` when refused (live lease, stale digest, already v2, backup exists), nothing written; 403 when not on the host; 400 on any other body; 404 unknown workspace. Host-only and browser-only: session plus `host_browser_request` plus an `Origin` or `Referer` header (403 `browser_request_required` without one), never in `_LOOPBACK_ONLY_API`. Not an agent recipe |
 
-| GET | `/api/stats` | Usage statistics for one workspace: `?workspace=<name>` (required, a registered workspace, else 400) and `?range=7\|30\|90\|365` (default 30, anything else 400). Returns `{workspace, range_days, generated_at, today, totals, previous, daily_messages, projects, memory_pipeline, hours, models}` computed from existing stores (`ciao/usage_stats.py`); completed local days are cached in memory, today is live. Same payload as `ciao stats` |
+| GET | `/api/stats` | Usage statistics for one workspace: `?workspace=<name>` (required, a registered workspace, else 400) and `?range=today\|yesterday\|7\|30\|90\|365` (default 30, anything else 400). Calendar days use the engine's local timezone; today compares with yesterday, yesterday with the day before. `range_days` is 1 for both. The fixed 364-day `daily_messages` heatmap is independent of the selection. Chat and message figures include recorded schedule, loop and webhook turns, excluding helpers, retries and internal wakes; unattributed older unattended turns cannot be counted reliably. Returns `{workspace, range_days, generated_at, today, totals, previous, daily_messages, projects, hours, models}` computed from existing stores (`ciao/usage_stats.py`); completed local days are cached in memory, today is live. The response also includes `managed_notes:{user}`: the count of committed user-confirmed notes in the same selected period (`null` when receipts are unavailable), read live. This does not backfill historical or Care activity. |
 | GET | `/api/agent/status` | Agent CLI surface status: `{ready, operations, telemetry_path, version}` for the Settings → Agent CLI panel |
 | GET | `/api/workspaces` | List configured logical workspaces |
-| POST | `/api/workspaces/{name}` | Add or update a logical workspace config. A genuinely new workspace registers workspace-scoped onboarding at `runtime` before registry persistence and adds `onboarding_target: {kind: "workspace", name}` to the response; updating an existing workspace does not register progress. Restore does not create progress; reusing an archived name is a new creation. Restore advances the guide-mapping generation for every link, expiring earlier previews. A folder that has never had a mapping keeps its lifetime. Git links and folders with a current or revoked mapping receive a new lifetime and return to review with consent and mapping cleared. |
-| GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, identity, path, lifetime, sharing_policy, sharing_generation, sharing_granted_at, sharing_grant_pending, sharing_invalidation_failed, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}]}`; `kind` is `git` or `folder` (an omitted registry kind means Git); ordinary folder links always stay at `review` with no consent. `lifetime` is the client-visible opaque link lifetime, `sharing_policy` is `review` (the default for every legacy and new link) or `automatic` through a consent bound to the link's lifetime and repository identity, and `sharing_generation` is monotonic across grants, revocations, restore and origin-drift invalidation; `sharing_grant_pending` is true when a stored automatic grant is paused and still needs a revoke action, including while a failed journal or registry write leaves the persisted grant in place; while recovery is pending it is re-derived from the authoritative registry under its claim, and an unreadable registry fails closed to true rather than trusting the demoted in-memory row. `sharing_invalidation_failed` is true when that drift invalidation could not be persisted; the pause and later revocation are bound to the exact workspace and link lifetime, so a same-name/same-path link in another workspace with its own generation is never conflated; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `inaccessible` when a folder cannot be read, `registry_unavailable` when a Git link cannot be inspected, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read for a folder or when it could not be inspected, `[]` when none. Read-only apart from durably clearing an automatic consent when it observes `origin_changed`; 404 `{"error": "unknown workspace"}` for an unknown name. |
-| GET, POST | `/api/workspaces/{name}/shared-brains/{brain}/guide-mapping` | Authenticated Settings preview and explicit selection of typed destinations, bound to the exact guide pin and link lifetime. POST takes `{identity, lifetime, generation, pin, types}`; an empty type list revokes. Stale choices fail with 409. Audience is unknown and this mapping remains Review; it does not authorize publication. |
-| POST | `/api/workspaces/{name}/shared-brains/{brain}/sharing` | Explicit authenticated Settings choice of one link's policy: body `{policy: "review" \| "automatic", identity: "<the identity shown>", lifetime: "<the opaque lifetime shown>", generation: <the generation shown>}`. `review` is what every existing and newly linked brain starts in and what revocation returns to; `automatic` stores a consent stamped with a new monotonic generation for that exact link lifetime and repository identity. A healthy journal preserves it across restart; a missing, malformed or fail-closed journal is recovered by durably demoting every surviving automatic grant before a fresh journal is initialized. All three fields are compared under the authoritative interprocess registry claim (a compare-and-swap against the exact persisted registry bytes) and the cross-process checkout claim, so a stale tab cannot grant a relinked folder or overwrite a newer choice: any mismatch is `409 {"code": "brain_changed"}` or `409 {"code": "policy_locked"}` and changes nothing. Ordinary folder links return `409 {"code": "unsupported_brain_kind"}`. Every authorization-relevant origin read, including the manual share draft and publish destination checks, goes through the shared fenced observation path: an fsynced private pending fence names the checkout path and exact grant tuples under the checkout and registry claims; only then does it validate the fresh registry row, require the configured origin and effective fetch and push identities each to prove the linked identity, and retire matching grants; an unparseable or divergent alias durably demotes the affected consent. The revocation is merged into `sharing-revocations.json` and then the registry. If the registry write fails, the fence and journal remain for startup recovery and `409 {"code": "consent_invalidation_failed"}` leaves the old grant paused and revocable; if either journal merge fails, the failure is surfaced instead of reported as durable. The same validated observation backs the GET status probe and the manual draft/publish destination checks, so no read path settles a fence on the configured origin alone. If the registry claim is already held, the journal-and-fence path still records the revocation. Startup recovery demotes surviving fenced grants, and a missing/malformed/fail-closed journal is replaced only after every surviving automatic grant is durably review. A healthy journal preserves grants across a normal restart. The journal is compacted against persisted automatic grants and bounded; an unreadable, malformed or over-bound journal fails closed by demoting every stored automatic grant rather than reviving one. `sharing_generation` and the exact observed lifetime guard a delayed observation; every Git link at the same drifted path in any workspace is retired, not just the observing workspace. Automatic also refuses a folder that is missing, moved, unsafe or whose origin changed with `409 {"code": "brain_unavailable", "problem": "<code>"}`; observing `origin_changed` through this route or the GET durably clears the consent and bumps the generation, so repairing the origin still needs a fresh choice. Revocation is always available while the caller presents the current lifetime and generation. Returns `{shared_brain: {...}}` in the GET shape. No automatic publishing or producer exists in this slice: the policy is recorded for a later engine-owned flow and this route never shares a note. 404 for an unknown workspace or brain, 400 for a bad body. |
-
-| GET | `/api/workspaces/{name}/share-evidence` | Read one workspace's private evidence panel: `{workspace, mode, chat_evidence, fields, producers, brains, projects, grants, disclosure_tokens}`. `chat_evidence` is `{available: false, status}` where `status` is a closed enum derived only from the engine's own platform and caller channel, never from anything the request sends: `unsupported_platform` (anything but macOS: Linux and Windows fail closed), `remote_client` (macOS, caller is not the local native Mac app channel; every request today, including the PWA), `unprovisioned` (macOS, native app channel, no protected authority installed; not reachable until that channel exists). `degraded` (a provisioned authority that is failing) and `available` are reserved and never returned yet. Ordinary chat stays private in every status. This replaces the earlier `reason: "protected_authority_unavailable"`. `mode` is `review` for every existing install until a live standing grant on a still-linked brain exists, otherwise `automatic` (a recorded permission only; no automatic publication is active); `projects` are that workspace's own projects with only the actual sources the server offers (`stream:<project>` or `document:Decisions.md`); `grants` omit evidence bytes, preview tokens and entry ids; each row carries `active`, `linked`, `status` (`active`, `unlinked`, `revoked`, `withdrawn` or `inactive`) and a non-secret `brain.link_fingerprint`, so a still-named relink reads `unlinked` rather than live. Every grant is bound to the persisted workspace lifetime, so a delete/recreate or archive restore never inherits it. 404 for an unknown workspace. |
-| POST | `/api/workspaces/{name}/share-evidence/decisions` | Authenticated operator save of one structured decision: body `{project_id, decision, reason, effective_date, disclosure_token}` bounded to 2,000 characters each, a real `YYYY-MM-DD` date, valid UTF-8 with no control characters and no credential-shaped text. The token comes from the same session’s current project disclosure listing; changed standing permissions return 409 `disclosure_changed` without appending. The engine owns the project stream and records private provenance; a first save creates it. Returns `{entry, stream, mode}`; a model, file write or import has no equivalent path. This authenticated operator save is the sole ingress for standing-stream text; the engine signs an event over its exact fields, revision, project, workspace lifetime and session fingerprint, and producers select these existing masked entries rather than authoring new text. Editing the stored text without that signature makes the event inert |
-| POST | `/api/workspaces/{name}/share-evidence/preview` | Render the exact scope: body `{brain, project_id, source_id, grant_type, field_mask, producers, entry_index?}` with `grant_type` `standing` (a stream, future entries) or `snapshot` (one `Decisions.md` entry, `entry_index`). Returns a one-use, 15-minute preview token bound to the operator session, workspace, brain lifetime, project, source, field mask/bytes and expected generation, plus sample fields (stream) or all exact values (snapshot), recipient, producers and excluded fields. 409/400 refusals use `{error, code}` |
-| POST | `/api/workspaces/{name}/share-evidence/confirm` | Persist exactly the previewed scope: body `{preview_token, confirm: true}`. A stale stream revision, an expired or reused token, another operator session or a changed brain link is refused (409); grant persistence and token consumption are one atomic state replacement under a cross-process lock, so a crash cannot leave a replayable token or a duplicate grant. A snapshot persists the previewed bytes even after the document changed. Returns `{grant, mode}` |
-| GET | `/api/workspaces/{name}/share-evidence/grants/{grant_id}` | Exact scope and immutable history of one grant in this workspace (404 otherwise) |
-| POST | `/api/workspaces/{name}/share-evidence/grants/{grant_id}/revoke` | Revoke one grant. Returns `{grant, fresh_grant_required: true}`; the revoked generation and time are kept, and earlier authorized evidence no longer resolves |
-| POST | `/api/workspaces/{name}/share-evidence/grants/{grant_id}/withdraw` | Engine-recorded withdrawal with an optional bounded `{reason}`. Returns the grant; the old generation can no longer resolve as eligible |
-| GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}]}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
+| GET | `/api/shared-brain-folders` | Signed-in folder navigation on the engine host. `?path=` defaults to home; returns `{path, display_path, parent, dirs: [{name, path}], home}` with visible subdirectories. Absolute paths are used exactly, including explicitly entered hidden paths. |
+| GET | `/api/workspaces/{name}/shared-brains/preview` | Read-only inspection with `?path=&revision=`. The revision comes from the shared-brain list; a stale workspace or list returns 409. Returns `{path, name, kind, sync, sync_unavailable}` with a folder-derived name, `kind` of `folder`, verified `git` or unverified `git_metadata`, and `sync` of `{origin, approval}` or `null`. The shown origin preserves the transport, port and path spelling and omits credentials. Does not link or fetch. Send `sync_approval` with the revision only after the operator opts into Git updates. |
+| POST | `/api/workspaces/{name}` | Add or update a logical workspace config. A genuinely new workspace registers workspace-scoped onboarding at `runtime` before registry persistence and adds `onboarding_target: {kind: "workspace", name}` to the response; updating an existing workspace does not register progress. Restore does not create progress; reusing an archived name is a new creation. |
+| GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, enabled, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}], revision}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `approval_needed` when the checkout has no saved approval, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
 | POST | `/api/workspaces/reorder` | Persist a new workspace order: body `{order: [name, ...]}` must list every registered (non-archived) workspace exactly once, else 400. The order is the registry's list order: it drives the switcher, the 1-9 shortcuts and every workspace list. Returns the `GET /api/workspaces` payload. When no workspace is named `personal` the first one is the main workspace and stays first: an order that would change it is refused with 409. A restored workspace is appended last |
 | POST | `/api/workspaces/{name}/archive` | Archive a workspace: unregister it, archive its chats, take its user schedules (chat-owned loops are not taken: they are deleted with their chat in the same pass), and move its folder intact into `<install>/.archived-workspaces/<name>-<YYYYMMDD-HHMMSS>/`. Refuses the primary or last workspace, a workspace with a running chat or one still stopping (before anything moves), and layouts it cannot move safely (409). If search cleanup fails after archival, the response includes the archive ID, an error, and a null search-row count (503 for a busy connected index, otherwise 500). After resolving the error, restore that archive and archive the workspace again to retry cleanup. |
 | DELETE | `/api/workspaces/{name}` | Alias of `POST /api/workspaces/{name}/archive`, kept for existing scripts; it no longer deletes anything |
 | GET | `/api/workspaces/archived` | List archived workspaces, newest first: `{archived: [{id, name, archived_at, path, layout, color, default_provider, disallowed_tools, schedules, schedules_dropped, restorable, blocked_reason}]}`. The settings and `schedules` count are what a restore would apply after validation (`archive.json` syncs through git, so it is treated as untrusted); the PWA shows them in the restore confirmation |
 | POST | `/api/workspaces/archived/restore` | Restore an archived workspace (`{id}`): move its folder back, re-register it, and put its schedules back **paused**. Every registry field and schedule row is rebuilt from validated metadata: invalid schedules and system rows are dropped, and restored ones are pinned to the workspace; chat-owned loops are never in an archive, so none comes back. Refuses when the name or the folder is taken, or when the archive's vault location is not inside the restored folder (409). Response `restored: {id, name, path, schedules, schedules_paused, schedules_dropped}` |
 | GET | `/api/settings/providers` | Read each provider CLI's connection status. Each installed row carries `mcp_command`, the CLI's launch command (`claude`, `opencode`, `codex`; the bare word when the user's terminal resolves it, else the binary by absolute path, shell-quoted) and `mcp_slash`, `/mcp`, the slash command the in-app terminal types once that CLI has started to open its MCP view (`/mcp` for Claude Code and Codex, `/mcps` for OpenCode). The OpenCode row includes `credential_inventory` as described below; successful responses are `Cache-Control: no-store`. |
-| POST | `/api/settings/providers/{provider}/{action}` | Connect (browser on the engine's computer only: loopback peer, local `Host`, exact same-origin `Origin`; opens the provider sign-in in a terminal through `ciao.host_terminal`; any other browser gets 403 `not_on_host` with `command`, which Settings types into the in-app browser terminal (`useRunInTerminal`), copying or showing it when the terminal cannot take it), verify, or log out through the Claude Code or opencode CLI. A successful OpenCode verify includes the inventory and `Cache-Control: no-store`, and invalidates all workspace model caches before probing. Later model reads fetch again; existing pickers must refetch, running chats are not restarted, and responses may arrive out of order. |
+| POST | `/api/settings/providers/{provider}/{action}` | `disable` and `enable` persist an engine-wide preference and return the updated connection row. Disabled CLIs remain visible in Settings (`state: disabled`), are skipped during discovery, and reject connection actions with 409. Connect (browser on the engine's computer only: loopback peer, local `Host`, exact same-origin `Origin`; opens the provider sign-in in a terminal through `ciao.host_terminal`; any other browser gets 403 `not_on_host` with `command`, which Settings types into the in-app browser terminal (`useRunInTerminal`), copying or showing it when the terminal cannot take it), verify, or log out through the Claude Code or opencode CLI. A successful OpenCode verify includes the inventory and `Cache-Control: no-store`, and invalidates all workspace model caches before probing. Later model reads fetch again; existing pickers must refetch, running chats are not restarted, and responses may arrive out of order. |
 | GET | `/api/push/public-key` | Read VAPID public key |
 | POST | `/api/push/subscribe` | Store push subscription |
 | POST | `/api/push/unsubscribe` | Remove push subscription |
@@ -223,7 +237,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 | POST | `/api/handover/merge` | Open an interactive chat that resolves sync conflicts on a branch |
 | GET | `/api/addresses` | Where other devices can open this engine: the Tailscale Serve HTTPS URL first when one exists (`kind: trusted`, `secure: true`), then LAN/Bonjour HTTP URLs (`kind: lan`), then localhost (`kind: loopback`). Session-protected; URLs never carry a password or token |
 | POST | `/api/admin/snapshot` | Git add, commit, and push snapshot |
-| POST | `/api/admin/deploy` | Reinstall deps, rebuild frontend, and restart with latest code (source checkout in dev mode only) |
+| POST | `/api/admin/deploy` | Reinstall deps, rebuild frontend, and restart with latest code (source checkout; refused on a bundled-app or installer install. Settings offers it only where the host is not restart-only, i.e. `/api/local/status` reports `restart_only: false`) |
 | POST | `/api/admin/restart` | Drain active chat work and restart the installed engine without pulling or rebuilding code (authenticated) |
 | POST | `/api/admin/drain` | Close admission for new turns ahead of an engine update or workspace move. The body `{"owner": "<operation id>"}` is required (400 `drain owner required` without it; an ownerless client must upgrade) and a drain belongs to one owner (409 for another while it is held). Returns `{draining, active_chat_ids, schedule_work_count}`; a client treats a missing `schedule_work_count` as "not idle" and refuses (loopback-only, no session; used by `ciao update apply` and the workspace move job) |
 | POST | `/api/admin/drain/cancel` | Reopen admission after a drain timed out; the same `owner` body is required and only the owner reopens its drain (409 otherwise); returns `{draining: false}` (loopback-only, no session; used by `ciao update apply` and the workspace move job; if the job that owns a drain died without cancelling, send the cancel with the owner recorded in its operation file, or restart the engine) |
@@ -262,7 +276,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 
 The workspace-move operation record includes `denied` and, when launchd observed it, `startup_exit_code`. A destination access denial or engine startup exit 78 is captured before rollback; the source engine's successful restart can clear the shared denial notice without erasing the operation's diagnosis.
 
-`provider_catalog_evidence` is keyed by `claude` and `opencode`; each value is `{status: "observed"|"unknown", source: "claude_initialize"|"opencode_catalog"|null, models: [{id, label}], reason: "not_observed"|"expired"|"invalid_response"|"no_models_reported"|null}`. Claude evidence is passively captured from `get_server_info()` after an already-authorized chat connection, scoped to its SDK working directory and retained in process memory for 300 seconds. Missing/malformed/expired evidence has no models. The `provider_models`/`models` fields remain configured aliases and must not be represented as account availability; observed catalog metadata is not generation-verified.
+`provider_catalog_evidence` is keyed by `claude` and `opencode`; each value is `{status: "observed"|"unknown", source: "claude_initialize"|"opencode_catalog"|null, models: [{id, label, description?}], reason: "not_observed"|"expired"|"invalid_response"|"no_models_reported"|null}`. Claude evidence is passively captured from `get_server_info()` after an already-authorized chat connection, scoped to its SDK working directory and retained in process memory for 300 seconds. Missing/malformed/expired evidence has no models. `description` is present when the agent describes an entry; Claude Code describes its `default` entry by the concrete model it runs, which the PWA shows as that entry's name. The `provider_models`/`models` fields remain configured aliases and must not be represented as account availability; observed catalog metadata is not generation-verified.
 
 OpenCode `credential_inventory` is `{status, providers}`. Status is `complete`,
 `partial` (entries omitted or truncated), or `unknown` (the list could not be
@@ -279,95 +293,122 @@ local model is discoverable. If a workspace startup is quarantined, the operator
 must ensure the old server/tree is stopped before restarting the engine; restart
 alone does not prove termination.
 
+## Shared brain graph
+
+`GET /api/vault/shared-brain-graph?workspace=personal` requires a signed-in
+session and returns `Cache-Control: no-store`. Missing workspace is `400`,
+unknown workspace `404`, a changed registration `409` (retry), and an
+unreadable registry `503`. Errors have `{"error": "<message>"}`.
+
+```ts
+type Edge = {source: string; target: string}
+type SharedBrainGraph = {
+  workspace: string
+  brains: Array<{
+    id: string
+    name: string
+    kind: 'folder' | 'git'
+    status: 'available' | 'disabled' | 'unavailable'
+    truncated: boolean
+    nodes: Array<{id: string; title: string; type: string; degree: number}>
+    edges: Edge[]
+  }>
+  connections: Edge[]
+  citations: Edge[]
+  citations_truncated: boolean
+}
+```
+
+`brains` is in registration order. Disabled rows carry empty arrays and
+`truncated: false`; unavailable rows carry empty arrays and `truncated: true`.
+`connections` joins the workspace name to each enabled
+brain ID, including unavailable ones; these edges mean “linked in Settings.”
+Neither these connections nor `citations` contribute to the `degree` of a
+shared note. `available` means the opened folder matches its private
+registration pin and does not overlap a protected workspace, vault or runtime
+root. On macOS the pin is the volume UUID, persistent 64-bit directory ID and
+creation time, all read from the open descriptor. Preview-era macOS pins
+without a volume UUID require unlinking and adding the folder again in
+Settings. On Linux the pin remains device, inode and birth time, using
+descriptor `statx` for birth time where supported. Linux also requires the
+opened mount to report `/`
+as its backing root and checks all placements of the same backing filesystem
+against protected roots from the pinned registry. A placement beneath a
+protected root or ambiguous mount ancestry makes the brain unavailable, even
+when its linked path is outside that root. This includes subtree binds and
+subvolumes reported as subtree mounts. An alternate placement whose parent
+cannot be traversed, or whose mount ancestry passes through a subtree mount
+(including a Btrfs subvolume), cannot be proved disjoint. The graph then
+returns the brain as `unavailable` with no notes. If the parent and mountpoint
+metadata can be verified, the mountpoint's contents do not need to be readable.
+A subtree mount outside the ancestry of all placements of the backing
+filesystem does not affect the result.
+
+Released 1.10.x had workspace vaults and no shared-brain links to migrate.
+An archive restore does not approve a folder for map reads or approve Git
+updates. To populate the map again, unlink and add the folder in Settings on
+a supported filesystem. The endpoint never approves the folder now at a
+previous path, and filesystems without the required identity evidence remain unavailable.
+Git links must also have their own `.git` directory and an unambiguous
+`remote.origin.url` matching the exact approved destination. Git parses only
+bounded snapshots of `.git/config` and active `.git/config.worktree` from
+stdin, with includes disabled. Git interprets `extensions.worktreeConfig`:
+a bare setting enables the extra file, an explicitly empty value disables it,
+and malformed or duplicate settings are refused. The endpoint does not run
+Git against the checkout or contact a remote.
+
+`brains[].edges` are undirected relationships between returned notes of the
+same brain, from exact `related:`/`relatedTo:` paths (an omitted extension is
+accepted only when unique in a complete scan) or relative Markdown links.
+`citations` are directed, between notes in distinct scanned brains or from the
+workspace's own vault to a shared note. Accepted spellings are
+`related: ['team:Guide/Onboarding.md']`,
+`[Onboarding](team:Guide/Onboarding.md)`, and a dedicated
+`` Source: `team:Guide/Onboarding.md` `` line (optionally a bullet). A citation
+must name the currently linked brain and the exact case-sensitive, root-relative
+filename including extension. Markdown link destinations decode URL path
+escapes; frontmatter and `Source:` use the literal filename. Code blocks,
+inline code examples and HTML comments do not create edges. Both ends must be
+sampled; an own-vault source ID uses the
+existing `/api/vault/graph` note ID, and clients should only draw it when the
+node exists in the current graph response. `citations_truncated` means an
+enabled brain was unavailable, the sample was partial, or the citation edge
+budget was exceeded. It can be true even when no notes or citations were
+returned.
+
+Shared IDs are opaque and scoped to the link lifetime. The only text exposed
+for shared notes is a display title (up to 160 characters) and type (48); no
+note body, absolute paths, checkout identity, or file open/edit/delete handles.
+
+Caps: five registered brains, 96 nodes and 192 internal edges per brain, and
+192 citations per response. The own-vault citation sample is capped at 192
+notes. Per root, traversal considers up to 2,048 directory entries and 12
+directory levels (relative paths at most 512 characters), and opens up to
+192 candidate notes per shared brain or 384 for the own-vault sample. Notes
+larger than 32 KiB are skipped; frontmatter above 8,192 characters and Markdown
+blocks or reference definitions with a physical line over 2,048 characters
+are skipped for edges. Git config
+is capped at 32 KiB. Shared `.md` and
+`.markdown` files are supported; the own-vault sample uses `.md` to match the
+personal map. Hidden paths, generated and bookkeeping files, and hardlinks,
+symlinks, other non-regular files, and descendants crossing another mount
+are refused. `.ciaoignore` is read with the same
+32 KiB cap, within a 64-rule, 128-character-per-rule budget (at most one `**`
+and one other `*` per pattern); an unreadable or over-budget ignore file makes
+the affected shared brain unavailable rather than including files it may exclude.
+
 ## Agent recipes
 
-### Import batches
-
-`POST /api/import/batches` files one import batch over a selection (#1032,
-C6) — the private per-workspace record of what was selected, what was read,
-progress, dedupe across attempts, and per-fact provenance. One batch at a
-time per workspace. `POST /api/import/batches/{id}/run` (#1038, C7) is what
-drives it: it answers 202 with the batch already `running` and the
-extraction happens after the response, so poll the list route for progress.
-Nothing is applied — the extracted facts arrive as review proposals with the
-*source* message's date, and a person accepts them.
-
-```bash
-# File a batch over two selected conversations (ids, never paths).
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/import/batches" \
-  -H 'content-type: application/json' \
-  -d '{"workspace":"default","sources":[{"provider":"claude_code","source_id":"<session-a>"},{"provider":"opencode","source_id":"<session-b>"}]}'
-
-# That workspace's batches, oldest first, each with its selection,
-# per-source digests, progress and provenance, plus `retention_days`:
-# the window after which an undecided import's private snapshot is dropped.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/import/batches?workspace=default"
-
-# Run the batch. Answers 202 with the batch now `running`; no model turn
-# happens in this request. Polling `GET .../batches?workspace=` shows
-# progress move to `done` / `partial` / `failed`, and the proposals land in
-# the review queue for a person to accept. A batch already `running` is
-# answered 200 with its current state (never a second run); a settled batch
-# is a 409.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/import/batches/$BATCH/run" \
-  -H 'content-type: application/json' \
-  -d '{"workspace":"default"}'
-
-# Stop a batch, keeping its recorded progress, its provenance and every
-# proposal it already filed. Idempotent: cancelling a cancelled batch answers
-# it unchanged. Cannot unsend provider input, and a batch already settled as
-# done, failed or partial is a 409.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/import/batches/$BATCH/cancel" \
-  -H 'content-type: application/json' \
-  -d '{"workspace":"default"}'
-
-# Drop a batch record. Queue and vault are untouched: filed proposals stay
-# queued and accepted facts stay in the vault.
-curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/import/batches/$BATCH?workspace=default"
-```
-
 ### Shared-brain evidence and consent
-
-The structured-decision path is operator-only by construction: these routes exist
-for Settings, and no agent tool appends a trusted decision or grants disclosure.
-A standing grant authorizes future matching entries with no per-fact approval;
-an individual snapshot freezes the exact previewed bytes. The preview token is
-one-use and session-bound, so preview and confirm must come from the same
-cookie jar.
-
-```bash
-# Read the workspace's actual sources and existing grants (review by default).
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence"
-
-# Record one operator-authored structured decision; the engine creates the stream.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence/decisions" \
-  -H 'content-type: application/json' \
-  -d '{"project_id":"<project>","decision":"Use the new vendor","reason":"cheaper","effective_date":"2026-11-25","disclosure_token":"<token from disclosure_tokens for this project>"}'
-
-# Preview a standing grant over the exact fields, then confirm the same token.
-PREVIEW=$(curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence/preview" \
-  -H 'content-type: application/json' \
-  -d '{"brain":"team-notes","project_id":"<project>","source_id":"stream:<project>","grant_type":"standing","field_mask":["decision","effective_date"],"producers":["memory_extraction"]}')
-TOKEN=$(printf %s "$PREVIEW" | python3 -c 'import json,sys; print(json.load(sys.stdin)["preview_token"])')
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence/confirm" \
-  -H 'content-type: application/json' \
-  -d "{\"preview_token\":\"$TOKEN\",\"confirm\":true}"
-
-# Revoke the returned grant; a fresh preview and grant are required afterwards.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence/grants/$GRANT/revoke"
-
-# Engine-recorded withdrawal (for a correction or supersession).
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/workspaces/default/share-evidence/grants/$GRANT/withdraw" \
-  -H 'content-type: application/json' -d '{"reason":"superseded by a corrected decision"}'
-```
 
 ### Restart an installed server
 
 `POST /api/admin/restart` uses the backend's existing chat-drain lifecycle and
 does not run git, pip, npm, or frontend builds. Settings chooses this action when
-`/api/local/status` reports `restart_only: true`: Linux production, a legacy
-bundled-app install (whatever the dev mode), and any install that is not a
-deployable source checkout. Development deploys from a checkout retain
+`/api/local/status` reports `restart_only: true`: every Linux host (source
+installs there are updated by the administrator), a legacy bundled-app or
+installer install, and any install that is not a deployable source checkout.
+A deployable macOS source checkout retains
 `/api/admin/deploy`, which returns 400 up front on an installed (non-checkout)
 engine.
 
@@ -460,51 +501,6 @@ websocat -H="Origin: http://localhost:${PWA_PORT:-8443}" \
   "ws://localhost:${PWA_PORT:-8443/ws/terminal/$SESSION_ID"
 ```
 
-**Vault note review**
-
-```bash
-# Detection is read-only and scoped to one logical workspace.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default"
-
-# The reversible trash inventory (what the Review → Retirement tab renders),
-# and the kept notes still in the vault that "Recently cleared" offers to re-queue.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default&include=trashed,cleared"
-
-# Record a reversible decision. Permanent deletion is only available after trash.
-# The response carries the refreshed `candidates` and `trashed` lists, so render
-# from those rather than issuing another GET.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"decide","candidate_id":"<candidate-id>","disposition":"keep"}'
-
-# Retire into the reversible trash, then restore from it. Nothing is purged on
-# a timer: a trashed note stays restorable until it is explicitly deleted.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"trash","candidate_id":"<candidate-id>"}'
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"restore","candidate_id":"<candidate-id>"}'
-
-# Undo a keep. The candidate id comes from the `cleared` list above; a keep is
-# otherwise suppressed until the note's own bytes change.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"reopen","candidate_id":"<candidate-id>"}'
-
-# Close a finished PROJECT out, then put it back. Only a `type: project` (or a
-# note under `projects/`) is accepted — anything else is a 409, and `trash` is
-# the action for it. The response `result` carries `previous_path`, `new_path`,
-# `status_rewritten` and `edited_backlinks`, so a client can say what moved and
-# which notes were repointed without re-reading the vault.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"complete","candidate_id":"<candidate-id>"}'
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/vault/review?workspace=default" \
-  -H 'content-type: application/json' \
-  -d '{"action":"restore_completed","candidate_id":"<candidate-id>"}'
-```
-
 **Agent assets**
 
 Subagents, commands and skills belong to ONE workspace, named by the `workspace`
@@ -567,63 +563,6 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/housek
 
 # Hide the "Update OpenCode" tile until a release is tested with a newer version.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/housekeeping/provider-update:opencode/dismiss"
-```
-
-**Update tasks (the "After this update" catalog)**
-
-```bash
-# List the tasks this engine supports for a workspace, with their state. Each row
-# carries its lifecycle (`status`), the applicability answer behind it, and the
-# chat a previous start created — so a caller never has to remember a chat id.
-# `?workspace=` is required.
-#
-# Read `applicability_checked_at` as "when did anyone last look" and `updated_at`
-# as "when did the operator decide". They are separate clocks on purpose: a
-# dismissed task has a decision time and a stale check time, and a surface that
-# shows only the second cannot tell an unexamined condition from a settled one.
-# Answers are cached for `update_tasks.APPLICABILITY_TTL_S`, so a repeat read
-# inside that window reports the same check time rather than re-dating it; the
-# state file, by contrast, is read on every call.
-#
-# This is also how a task finishes. When it computes a task's answer, it asks
-# that task's registered completion check — so a task the operator has finished
-# turns to `status: "completed"` here, and drops off Home, with no separate call.
-# `applicability` is unaffected: a review that deliberately kept some rows leaves
-# those rows countable, and the task is done anyway.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/update-tasks?workspace=personal"
-
-# Start a task. Idempotent per (task, revision): press it twice and you get the
-# SAME chat back with `"resumed": true`, and the packaged prompt runs once. There
-# is no prompt field — the instructions are read from the packaged catalog on the
-# server, and the response's `prompt_digest` is what they hash to. If the last
-# dispatch failed (the 500 below, or a crash mid-launch), the next start sends
-# the prompt into that same chat rather than reporting a resume that never ran.
-# Starting a task you had dismissed reopens it in place. 409 means the task was
-# refused (unknown id, or one this engine version cannot support).
-curl -sS -b /tmp/ciao.jar -X POST \
-  "http://localhost:${PWA_PORT:-8443}/api/update-tasks/review-legacy-rows/start?workspace=personal"
-
-# Decline this task at this revision. Suppresses the offer at this revision only;
-# a later revision is new work and is offered again. `reason` is optional.
-#
-# This hides the task in this workspace. It does NOT cancel a chat that is
-# already open and it does NOT mark the work done: the record goes to
-# `dismissed`, the chat carries forward, and a client that tells the operator
-# otherwise is lying about the state of the machine. Reopen below puts it back.
-# The chat is carried forward unless the last attempt never dispatched
-# (`status: "failed"`): that chat is live and empty, so the next start creates a
-# fresh one and dispatches into it rather than reporting the empty one as
-# running.
-curl -sS -b /tmp/ciao.jar -X POST \
-  "http://localhost:${PWA_PORT:-8443}/api/update-tasks/review-legacy-rows/dismiss?workspace=personal" \
-  -H 'content-type: application/json' \
-  -d '{"reason":"reviewed them by hand"}'
-
-# Undo that dismissal and put the task back on offer. Re-evaluates current
-# applicability rather than replaying old instructions: the answer comes from the
-# same detector pass as the list.
-curl -sS -b /tmp/ciao.jar -X POST \
-  "http://localhost:${PWA_PORT:-8443}/api/update-tasks/review-legacy-rows/reopen?workspace=personal"
 ```
 
 **Projects**
@@ -822,6 +761,18 @@ absolute path. The server expands a reference only while building the provider
 prompt, so the browser never needs the host path. Saved-page `.mht`/`.mhtml`
 files are accepted as binary project attachments and served as downloads rather
 than executable inline content.
+
+Chat image uploads answer one entry per file: `{ref, mime_type, filename}` for
+a stored image, `{filename, error}` for a refused one. A HEIC/HEIF photo
+(detected by extension in any case, or by its `ftyp` bytes under another name)
+is converted to JPEG on a macOS host, so its `ref` names the JPEG and
+`mime_type` is `image/jpeg`; the original stays beside it. When the host cannot
+convert it, or the photo is over the 10 MB image limit (a HEIC is read up to
+the 50 MB attachment limit), the entry is `{filename, file_ref: {ref, name},
+notice}`: the original is kept and attached as a file, and `notice` is the
+sentence to show the user. A native drop reports the same case in a `notices` list
+(`{filename, message}`) next to `errors`, with the dropped file in
+`file_refs`.
 
 HTTP `/api/*` requests have a 1 MiB default body limit. Exact route/method
 exceptions preserve supported upload and write contracts: project files and
@@ -1034,41 +985,38 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 
 ```bash
 # List — returns {workspaces, active, primary, provider_options,
-# claude_trim_options}. Each workspace also
-# reports memory_handover ("off" | "dismiss" | "all", default "off"): whether
-# the nightly Workspace care run may act on its own [memory]/[profile]
-# verdicts. Set it with PATCH /api/workspaces/{name} and a body such as
-# {"memory_handover": "dismiss"}; any other value is a 400. A save that omits
-# the key keeps it, and it is the only way to change it (no agent verb, CLI
-# or env var sets it). At "all" the nightly run can accept queued, possibly
-# untrusted [memory]/[profile] text into the always-loaded AGENTS.md regions,
-# within the event-shape and duplicate guards and a cap of five accepts per
-# curation run, and each accept can be undone from History.
-# Each workspace also reports memory_approval (sparse; keys "memory" and
-# "profile", values "auto" or "approve"; default {}): a per-kind acceptance
-# choice. "auto" lets the run accept that kind even when memory_handover is
-# off or dismiss; "approve" refuses that kind even at "all"; a kind with no key
-# inherits memory_handover. Dismissal always follows memory_handover. Save it
-# with the same PATCH /api/workspaces/{name}: a partial map sets the named kinds
-# and keeps the rest, {"profile": null} resets one kind to inherited, and a
-# whole-field null, an unknown kind or mode, or a non-object is a 400 that saves
-# nothing. Each workspace also reports shared_brains ([{name, path, identity, kind}],
+# claude_trim_options}. provider_options rows are {value, label, short_label}:
+# short_label is the CLI's short name ("Claude Code") that chips show. Each workspace also reports shared_brains ([{name, path, identity, kind, enabled}],
 # always present, [] when none): the Git checkouts or ordinary folders it links as
-# shared brains. A save that omits kind keeps the linked row's kind; a raw new row
-# that omits kind defaults to Git for backward compatibility, while the Settings form
-# always sends its chosen kind (Folder by default). A folder link may receive a
-# reviewed new note (create only); Ciaobot never replaces or deletes an
-# existing folder file and never claims that cloud sync finished.
+# shared brains. A save that omits kind keeps the linked row's kind; new rows
+# default to local-only `folder`. A new `kind: "git"` row explicitly opts into
+# updates at the checkout's current exact origin. The Settings picker includes
+# `sync_approval` from the reviewed origin so a changed checkout path or origin
+# cannot be approved by a stale form. The persisted exact destination is checked
+# before each fetch. A private temporary Git repository fetches the tracked
+# branch with no checkout config, HTTPS redirects, user Git rewrites or SSH
+# aliases. It only downloads history if the branch tip changed. The offline
+# import rechecks the same checkout and Git directory before each write. A
+# fast-forward leaves colliding ignored files intact and refuses the merge.
+# Other remote-tracking branches are not refreshed.
+# `enabled` (boolean, default true;
+# a save that omits it on a retained row keeps its value) turns the brain off for
+# chats and the memory pass without removing it. Ciaobot never claims that cloud sync finished.
 # Operator-only: set it with the same PATCH and a whole-list body such as
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
-# [] removes all. At most 5; Git paths must be checkouts with an origin remote;
+# [] removes all. The Settings PATCH sends the opaque `revision` from
+# `GET /api/workspaces/{name}/shared-brains` as `shared_brains_if`.
+# A stale workspace or link revision returns 409 without creating a workspace
+# or changing the registry. At most 5; Git paths must be checkouts with an origin remote;
 # folder paths must be accessible ordinary directories. Paths are used exactly:
 # leading and trailing spaces are not trimmed because they can name a different
 # folder. Duplicate roots are refused. A bad row is a 400 that
 # saves nothing. A save that omits the key keeps them. Removing one row deletes
 # only that link; the folder and the vault are untouched. Each newly added Git path
 # gets one update right away; then a background loop fast-forwards each clean
-# checkout every 30 minutes. Folder links are never passed to Git. Each workspace also reports provider_overrides
+# checkout every 30 minutes. Archive restore keeps the registration but does not
+# authorize Git updates; relink to approve them. Folder links are never passed to
+# Git. Each workspace also reports provider_overrides
 # ({provider: {model, thinking, permission_mode, insights_model}}, sparse,
 # {} when none): this workspace's overrides of the Settings -> Providers
 # defaults for new chats and schedule runs on that provider. Empty or missing
@@ -1211,20 +1159,16 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/
 # thinking / Session insights maps. provider_insights_models is keyed by the chat's provider; a missing
 # entry means that provider's default chat model reads the session.
 # Also the server settings that used to be .env variables, as stored ("" =
-# default): pwa_host (bind address), log_level, dev_mode, app_repo (source
-# checkout), with server_defaults and server_running (what the running engine
-# bound and logs at; pwa_host and log_level change only at the next start).
-# resume_after_restart (boolean, default true: at startup a chat whose turn a
-# restart or crash cut off gets one `restart_resume` turn).
-# verify_vault_answers (boolean, default true: a turn that read vault notes gets
-# a one-shot check of its answer's claims against them; see turn_verification).
+# default): log_level and app_repo (source checkout), with server_defaults
+# and server_running (what the running engine logs at; log_level changes only
+# at the next start). There is no bind-address setting: the engine always
+# listens on every interface.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routines"
 
 # PATCH accepts only provider_default_models, provider_default_modes,
-# provider_default_thinking, provider_insights_models, pwa_host, log_level,
-# dev_mode, app_repo, resume_after_restart and verify_vault_answers (a
-# non-boolean value is a 400).
-# The retired insights_enabled key is still accepted but
+# provider_default_thinking, provider_insights_models, log_level and
+# app_repo.
+# The retired insights_enabled and verify_vault_answers keys are still accepted but
 # ignored; any other key (including response-only fields) returns 400. Updates
 # are persisted in .runtime/app_settings.json and applied to the
 # live config immediately (no restart). Empty string clears an override back
@@ -1232,9 +1176,8 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routi
 # retired on-device option) reads as Automatic rather than reaching a provider
 # as a literal model id. Per-provider defaults use the nested maps:
 # provider_default_models, provider_default_thinking, provider_insights_models.
-# pwa_host must be an IP address or host name ("127.0.0.1" = this computer
-# only), log_level one of debug/info/warning/error, app_repo an absolute path;
-# anything else is a 400.
+# log_level must be one of debug/info/warning/error and app_repo an absolute
+# path; anything else is a 400.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/routines" \
   -H 'content-type: application/json' \
   -d '{"provider_insights_models":{"claude":"haiku"},"provider_default_models":{"opencode":"provider/model"}}'
@@ -1315,7 +1258,7 @@ waits rather than interleaving. Non-git workspaces (or detached HEAD) get
 through the package install/upgrade path.
 
 ```bash
-# Current workspace git state: {git_repo, branch (null when not a repo / detached), dirty, dev_mode}.
+# Current workspace git state: {git_repo, branch (null when not a repo / detached), dirty, restart_only}.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/local/status"
 
 # Sync with remote — commit pending work, pull from origin, push the current branch.
@@ -1481,461 +1424,59 @@ agent's setup is detected, with no restart. A guided setup that verifies turns
 the backup on, unless the owner has paused it: the pause is a hold they lift
 themselves, and a pause taken *during* a setup is the one that counts.
 
-**Proposal queue**
+**Memory**
 
-Routes: `GET /api/proposals`, `GET /api/proposals/history`,
-`GET /api/proposals/handover`,
-`GET /api/proposals/{id}/preview`,
-`POST /api/proposals/{id}/implement`,
-`POST /api/proposals/{id}/{action}` (action is `accept` or `dismiss`),
-`POST /api/proposals/{id}/redraft` (replace one pending evidence candidate),
-`POST /api/proposals/{id}/reconcile` (recorded share attempt only),
-`POST /api/proposals/batch`, `POST /api/proposals/dismiss-older-than`,
-`POST /api/proposals/legacy-learning-dismiss`.
+Managed Queue question rows are `{id,revision,question,choices:[{id,label}],sources:[{path,label}],item_id,status,answer}`.
+Sources use vault-relative paths; `item_id` is an Unsure exact-line ID or null.
+Bound rows also have `binding_current`, true only while the exact unticked line
+exists. There is one question per bound line ID in a workspace lifetime.
+`GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
+question regardless of its page or either cursor. It returns the same page
+shape with just that question, empty `captures` and `proposals`, and both
+cursors null. An unknown question or workspace returns `404`; malformed IDs
+return `400`.
+`GET /api/memory/managed-queue?workspace=<name>&question_item_id=<line-id>`
+uses the same shape and ignores both cursors. It returns the current question
+for that exact unticked Unsure line in the selected workspace, or `questions:[]`
+if there is no current binding. Pass only one question selector. An invalid line
+ID returns `400`; an unreadable binding returns `503`.
+`POST /api/memory/managed-queue` with `{action:"answer_question",question_id,revision,choice,comment}`
+records one answer and returns the updated row. Use a listed choice ID or supply a
+nonempty comment (up to 2,000 characters); a comment-only answer has `choice:""`.
+The first answer changes `open` to `answered`, increments the revision, and sets
+`answer:{choice,comment}`. An identical retry returns the saved row; a stale
+revision or different answer returns `409` with the current row in `question`.
+If a bound line changed or was checked or removed before a first answer, the
+request returns `409` with `code:"unsure_line_changed"`. The question remains
+available with `binding_current:false`.
+An answer neither stages a proposal nor edits a vault file.
+Legacy Unsure `tick` and `remove` refuse an exact attached line with `409`
+`question_pending` or `question_answered`; use the linked card. If the question
+receipt cannot be checked, these operations return `503` `question_unavailable`.
 
-`GET /api/proposals` also returns `legacy_learning_queues`, a map keyed by
-registered workspace. A present entry has `state` (`pending`, `blocked`,
-`unknown`, `clear`, or `completed`) and `rows`. Pending legacy `[learnings]`
-bullets include `pending_rows` with an id and queue revision; deliberately
-undone entries are listed as `suppressed_rows` and excluded from automatic
-migration. Eligible rows are moved automatically at startup, including when
-Workspace care is disabled. A blocked migration is paused because an earlier
-change needs review. In Memory → To decide, Remove dismisses one queued row and
-preserves every other row. It requires the exact revision shown by the list; a
-stale action is refused. If a learning has already moved, use the attended
-`ciao learnings-cleanup` review for the exact entry. That action removes the
-whole entry, so independent evidence must be preserved unless the user clearly
-asks to retire the whole learning. Migration checks never follow an external
-`Workspace` symlink.
+For `kind:"external_care"`, the Managed Queue list's `evidence` is a review
+notice. An explicit signed-session `POST /api/memory/managed-queue` with
+`{action:"read_linked",capture_id}` returns `{id,excerpt}` with
+`Cache-Control: no-store` after verifying the private source proof and exact
+current revision. The URL and response never include the locator. Linked
+evidence cannot open a chat draft. Staging removes the private locator; the
+opaque proposal records review only and refuses `create_note`.
 
-`POST /api/proposals/legacy-learning-dismiss` takes
-`{workspace, row_id, expected_revision}`. The server rechecks
-the exact queue revision while holding the writer lock; 409 means the row
-changed or is no longer queued.
+Managed Queue creation (`POST /api/memory/managed-queue`, `action:"create_note"`)
+requires a signed session on the device running Ciaobot. Remote callers receive
+403; GET exposes `note_creation_on_host` for the PWA. An I/O interruption may
+return 503. Refresh the Queue and use **Check publication** to retry the saved
+operation without minting a replacement note. An applied managed note is an
+ordinary vault note; the Queue has no Undo action.
 
-`POST /api/proposals/{id}/{action}` also takes an optional `reason` (a string,
-trimmed, at most 1000 characters; 400 if longer or not a string) that is stored
-on the decision row. `/api/proposals/batch` and `dismiss-older-than` take no
-reason.
-
-A `kind: "share"` preview is the exact private draft projection:
-`{before, after, operation, brain, identity, link_kind, branch, path, revision,
-blocked_reason, reconcile_available, publish_retry_available}`.
-`link_kind` is `git` or `folder`. A folder preview is always a create
-(`before: null`) and is blocked with `folder_update_unsupported` after an
-external note appears at the reviewed path; replacing or deleting an existing
-ordinary-folder note is deferred until a platform can enforce a real
-conditional mutation (#3626). `reconcile_available` is true only when the
-exact canonical review token has a persisted attempt that must be inspected
-without writing. `publish_retry_available` is true only when every persisted
-attempt is a validated retryable rejection and the attempt limit allows
-another attempt. Clients should expose only the action indicated by these
-server fields for blocked or previously attempted reviews.
-`before` and `after` are exact text or `null` when the file
-is absent; `revision` is the full-artifact consent token. Share previews cannot
-be edited. Accept requires `{workspace, expected_revision}` for the owning
-workspace and that exact token. A stale token returns 409 with
-`share_status: "stale_review"` and a refreshed preview. The publisher records
-and reconciles attempts before confirming success; refusals leave the proposal
-pending. A folder create is staged in trusted same-volume storage outside every
-linked/synced tree - engine state when it is already on the destination volume,
-otherwise a private per-volume staging directory - tagged with a random
-operation identity, and published with one no-clobber link without replacing an
-existing file. It is confirmed only after a definitive link, a
-destination-directory flush, and a visible destination that is the live staged
-inode carrying that tag and the approved bytes; matching bytes, a copied tag or
-a reused device/inode alone never count. Ancestor metadata is snapshotted as a
-best-effort move check, the path is revalidated, and the ancestor stamps are
-compared again after the link. A destination without trusted same-volume
-staging, hard-link support or a passing rename-observability probe returns
-`manual_export_required` before effect; Ciaobot does not claim guaranteed
-stable ancestry across mounts or caches. A receipt takes its inode from the
-descriptor that was actually read, never from a later name lookup. The shared
-tree is never used for staging or cleanup.
-A crash before the durable flush marker, any post-syscall link error including
-`EEXIST`, a failed flush or an observed path change stays `indeterminate`, with
-the proposal and staging evidence retained and no automatic retry or sync claim.
-A pending or linked attempt whose destination was replaced also stays
-indeterminate; only a durably flushed attempt may treat a later replacement as a
-conflict/rejection. A confirmed accept
-settles the queue and records one decision. Retrying a confirmed accept with the
-same workspace and token replays its historical private receipt without another
-write; a later external replacement is not rewritten or deleted. Batch accept
-still refuses share rows.
-
-`POST /api/proposals/{id}/reconcile` also requires `{workspace,
-expected_revision}`. Use it only when the preview says `reconcile_available:
-true`. The server checks that same canonical attempt and calls the reconcile-only
-path; it never starts a new push. An unresolved or rejected attempt stays queued
-and returns its status so the operator can decide what to do next.
-
-Share publication receipts are projected into proposal history and
-`/api/memory/receipts` as `kind: "share_publish"`, with commit, branch, path,
-operation and undoability metadata. The exact before/after text remains in the
-private runtime artifact and is returned only by receipt detail. A Git receipt
-is undoable: undo checks the original link lifetime, destination ref and
-currently published blob (or absence), then queues an inverse share proposal and
-returns `{ok: true, workspace, review_path}`. It never publishes; the inverse
-needs a separate preview and approval. A folder receipt is `undoable: false`:
-Ciaobot created a new file and never deletes, replaces or reverts it, so the
-operator edits the folder directly and the undo route returns 400
-`undo_unsupported`.
-
-Each `GET /api/proposals` row may carry `decider` (`nightly` or `you`, absent
-when the bullet carries none) and `decide_reason` (one line).
-
-Every `GET /api/proposals` row also carries `review_key` and `review_path`.
-`review_key` (`prv_` plus a SHA-256 hex digest) is derived from the row's content:
-workspace, kind, text, source, target and request for a queue bullet, or the
-skill, id and change text for a skill row. Exact duplicates share one key, while
-a different target or request, or an edited change, gets a different one; the
-decider and the duplicate ordinal are not part of it. `review_path` is the
-canonical link to that pending question,
-`/memory/review?show=suggested&workspace=<name>&proposal=<review_key>`. Once the
-content changes or the question is resolved, the link no longer names a pending
-row. Neither field is an action id: preview, accept and dismiss still take
-`id`. Neither is an access token or a permanent link; opening one uses the
-normal signed session.
-
-Memory mutations also expose `GET /api/memory/receipts`,
-`GET /api/memory/receipts/{id}` and `POST /api/memory/receipts/{id}/undo`
-(see below).
-
-`accept` PERFORMS the promotion for a `memory`/`profile` row: the entry is written
-into that workspace's bounded region (resolved through `agent_root`, so the right
-guide in either layout), and only then is the bullet dropped. Write-then-dismiss,
-never the reverse — a failed write returns **409** with the bullet still queued,
-so an over-cap region cannot silently swallow the fact. A `rehome` row is not
-moved here: relocating a note and rewriting every reference to it is
-`vault_rehome`'s job, reversible through its own receipt, and doing half of it
-from a queue row would leave links pointing at a path that moved. A `note_edit`
-row IS performed here, and it is the one accept that rewrites a whole vault note:
-through `ciao.note_receipts.commit_note_change`, so it is revision-checked,
-journaled and undoable from History like any other note write, and a note that
-moved since the proposal was filed is a **409** with `conflict: true` and the
-bullet still queued — never an overwrite. A `retire` in the same row is
-attended-only and reversible: it calls `vault_review.trash_note` and moves the
-note into `Workspace/.vault-trash/`, from where the review panel's restore puts
-it back. `dismiss` writes nothing, but on a `note_edit` row it SETTLES the
-proposal, clearing the note-check's `proposal_id` — deliberately not a permanent
-"refused" marker, so the note is not asked about again until its cooldown
-expires and an edited note is proposed again straight away. A write that lands
-but cannot be recorded as decided — the sidecar unreadable, the lock held — is a
-**409**, not a success: the error names the note and its receipt, the bullet
-stays queued, and that dismissal is what settles the record. Reporting it as an
-accept would take away the only control the owner has over a note whose proposal
-is no longer in the queue. Batch accept applies
-the same rules per row and reports `promoted` and `dismissed` for each, keeping
-the bullets it could not write.
-
-`GET /api/proposals/handover?workspace=<name>` returns `{workspace, handover,
-memory_approval, accept_resolved, acting_available, agreement}` and is read-only.
-`handover` is the workspace's Memory handover setting. `memory_approval` is the
-stored per-kind map. `accept_resolved` has one entry per kind, `memory` and
-`profile`, as `{mode: "auto" | "approve", inherited: bool}`: the choice the engine
-applies to an accept of that kind now, and whether it comes from the legacy
-setting rather than an explicit choice. `acting_available` is whether the unattended run can act
-on it on this install: the handover gate trusts only the installed service
-definition (LaunchAgent or the root-owned systemd unit), so it is
-false only when no trusted service definition registers the workspace. `agreement` measures how often the verdicts the nightly run recorded
-for `[memory]`/`[profile]` rows matched what the operator then decided, over the
-newest 50 operator (`via: "pwa"`) decisions that carry a prediction; agent,
-auto and swept decisions do not count. It holds `decided`, `matched`, `rate`
-(null with no decisions), `window` (50), `min_decisions` (20), `threshold`
-(0.9), `predicted_accept`, `accept_matched`, `predicted_dismiss`,
-`dismiss_matched` and `suggest_handover`, which is true only while the setting is
-`off` with at least 20 decisions at a rate of at least 0.9. It is advice only.
-400 when `workspace` is missing, 404 when it is unknown.
-
-`GET /api/care/cycle?workspace=<name>` and `POST /api/care/cycle` switch the
-workspace's curation state file from the v1 format to the v2 weekly cycle, once,
-and only with a person's act on the computer running Ciaobot. The GET is the
-dry run: it writes nothing and returns the same report as
-`ciao curation-cycle-migrate --dry-run`, with the `digest` that proves the
-preview. The POST takes exactly `workspace`, `digest` and `confirm_quiesced`
-(the JSON literal `true`). It copies the exact v1 bytes to
-`Workspace/Curation-State.v1.bak` and only then replaces the state file, and the
-backup is never overwritten or deleted by code. Ciaobot does not undo the switch
-automatically: to go back, quit Ciaobot and copy the backup over
-`Curation-State.json`; progress made after the switch is not carried back. The
-route refuses, writing nothing, while a care run holds the lease, when the digest
-no longer matches the vault, when the state is already v2, or when the backup
-already exists. Other Ciaobot versions that point at the same vault refuse their
-care runs until they are updated, so stop them first. The route is host-only (a
-remote browser gets 403 and the CLI command), and it is browser-only: a POST without an `Origin` or `Referer` header, as a shell `curl` sends, gets 403 and writes nothing. It still requires the session, so this is not a barrier against a process that holds the session cookie and sends browser headers. It is not an agent recipe.
-
-`GET /api/proposals/history` rows for a `[memory]`/`[profile]` decision carry an
-optional `prediction: {verdict, reason, ts, match}` (`verdict` is `accept` or
-`dismiss`, `match` is whether it agreed with the decision) when the nightly run
-recorded a verdict before the decision was made. The key is absent otherwise,
-never null.
-
-`GET /api/proposals/history` resolves every `note_edit` decision back to the
-record it was filed from and returns it as a `note_edit` block: the vault-relative
-note, the operation (`replace` | `restamp` | `retire`), the exact `before`/`after`
-text, the reason, the evidence the verdict rested on, its coverage, and whether
-the decision is still `pending`. Without it a settled verification reads as the
-bullet's one line with a destination — nothing a reader could judge it against
-months later. An accepted `replace`/`restamp` carries a `note_apply` receipt and
-so the ordinary undo; an accepted `retire` moved a file and journalled no memory
-receipt, so the row is returned with `reversible_by: "restore"` (the review
-trash) rather than as a change with no snapshot, which is a different claim. A
-row whose record cannot be read simply has no `note_edit` key, the same contract
-as a missing `change`.
-
-Every `GET /api/proposals/history` row also says what the decision did, from its
-receipts and nothing else: `apply_status` is `applied`, `failed`, `conflict`,
-`rolled_back`, `undone`, `pending` (the write is prepared but not settled) or
-`none` (no receipt performed or describes it). `applied` is `true` for `applied`,
-`false` for `failed`, `conflict`, `rolled_back` and `undone` (an undo wins over the
-applied row it reverses), and `null` for `pending` and `none`. An approval whose
-write failed is therefore an accepted row with `applied: false`, never an applied
-one. `actor` is `automated` for a decision made by the care run or an agent CLI
-call and `human` otherwise; an `automated` row carries `run_id`, the opaque lease
-holder of the run that made it, so an Automations entry and a History row can name
-the same run. A `human` row has no `run_id`. `decided_at` is the decision's
-timestamp (the same value as the row's `ts`), and `reason` is the optional why,
-flattened to one line and bounded at 1000 characters. The worklist key the care
-report reads is never in the payload.
+For ordinary agent memory writes outside the Managed Queue, the agent writes
+directly and Git records the change and can undo it. Unresolved items from
+that flow go on `Workspace/Unsure.md`.
 
 ```bash
-# List every queued proposal across all workspaces, plus open skill-proposal
-# records. Each row: {id, kind, text, source, workspace, path, line}. `id` is a
-# stable, content-derived hash (survives other rows being dismissed). Rehome rows
-# carry `rehome: {destination, candidates[], justified, reason}` so a UI never
-# pre-accepts a destination no tag backs; region rows carry `region` and
-# `leak_warning` (true when accepting would write a foreign workspace's fact
-# into the primary workspace's injected region).
-#
-# A `kind: "skill"` row is one skill's improvement proposal, parsed by
-# `ciao/skill_proposals.py` from `Workspace/Skill-Proposals/<skill>.md`. It
-# carries the record rather than the filename: `skill`, `title`, `problem`,
-# `change`, `rationale`, `lifecycle`, and `sources[]` ({chat_id, archive, turn,
-# excerpt}) naming the sessions it came from. `text` stays the skill name, which
-# is what two runs of the same skill share. `id` is derived from (workspace,
-# skill), so a later pass that merges more evidence into the same skill keeps the
-# same id. Rows are filed by `ciao skill-proposal-add NAME --input-file FILE`
-# (the memory pass files a supported finding; a person can hand-author one
-# through the same command) and never by hand: the target is resolved through
-# `skills_inventory.resolve_owned_skill`, so a stock copy, a provider mirror, a
-# shared source and an unknown name are refused there, and the record's
-# `canonical_path`/`reviewed_revision` are the resolved source's own answers.
-# The row also carries the record's `chat_id` and `lifecycle`: the server's own
-# statement of which chat is implementing it, which is the source of truth for
-# "Open chat". Dismissing one records the decision and flips its `lifecycle` to
-# `dismissed`: the file stays on disk, readable and still accumulating evidence,
-# and the row leaves the listing.
-#
-# A `kind: "note_edit"` row is one note whose verification the autonomy rule
-# would not apply unattended (a retirement, an update the evidence cannot carry,
-# a `still_valid` with no `updated:` to stamp) — see
-# `ciao/note_edit_proposals.py`. It carries `target` (the vault-relative note the
-# accept would rewrite) and `note_edit: {id, operation, outcome, settled,
-# receipt_id, can_accept, reason}`. `operation` is `replace` | `restamp` |
-# `retire`; `can_accept` is the server's own answer to whether the accept could
-# do what a button saying so claims (false for a note that moved since the
-# proposal was filed - a retirement included, which is refused as a conflict
-# rather than trashing a note nobody judged - a re-stamp with no frontmatter to
-# stamp, a record that has already been decided, and a record that is missing or
-# unreadable), with the reason beside it. The queue bullet's own
-# payload is the sidecar id — a digest that says nothing to a reviewer, so the
-# row is resolved server-side — and the operation, the before/after images and
-# the citations live at
-# `<vault>/Workspace/Memory-Note-Edit-Proposals/<id>.json`. Exactly one row per
-# (note, revision).
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/proposals"
-
-# What accepting one row would write, WITHOUT writing it. Returns
-# {ok, preview} where preview is {id, kind, text, action, operation
-# (add|update|move|add_category|note_edit|retire_note|none), destination,
-# destination_path, before, after, revision, exact, can_accept, reason,
-# truncated}. `before`/`after` are the exact destination body the accept would
-# replace, computed from the same
-# functions the accept calls - so a stamped learned-at date, a duplicate that
-# writes nothing, and a learning whose recurrence count is bumped instead of
-# appended all show as what they are. `exact: false` marks a kind whose result
-# cannot be known without writing (a `[project]` fold is decided by a model at
-# accept time). `?text=` previews an edited wording against the same current
-# destination. `revision` is the destination digest this preview was computed
-# against; hand it back on the accept below.
-#
-# `note_edit` and `retire_note` are the note-verification operations and are
-# their own values rather than `update`/`move`: a `note_edit` preview is the
-# WHOLE note's before/after, byte-exact and computed against the note as it
-# stands, so its `after` is the bytes the accept writes; a `retire_note` preview
-# has no after body, because the accept moves the note to the review trash
-# rather than rewriting it.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/preview"
-
-# Accept a SKILL proposal into an implementation chat. A skill row is the one
-# kind that cannot be accepted by writing: what it asks for is a change to a
-# `skills/<name>/SKILL.md` that already exists, so accepting it means opening
-# the chat that will do that work. Replies {ok, chat_id, project_id, created}.
-#
-# IDEMPOTENT, and that is the point: the association is read from the record, so
-# a double tap, a retry after a dropped response, and a second device all get the
-# SAME chat back (`created: false`) rather than each starting its own. The chat
-# is opened in the proposal's OWN workspace, because a proposal filed in `work`
-# is about work's `skills/` catalog.
-#
-# The prompt is the server's, not the client's: it names the existing
-# `skills/<name>/SKILL.md`, the proposal id, the evidence and the reviewed
-# revision, and instructs the chat to read the skill first, apply a focused
-# change only if the finding still holds, verify, run `ciao sync-skills`, and
-# record the resolution with `ciao skill-proposal-remove NAME --applied`
-# (`--not-applicable` if the finding no longer holds, `--interrupted` if it stops
-# part-way, which leaves the proposal queued).
-#
-# The row stays in the listing with `lifecycle: "implementing"` and the chat id
-# on it. Completion is never inferred from the chat ending: the record only
-# becomes `applied` when the work records that outcome.
-#
-# `created: false` in the reply means this accept was handed the chat that was
-# already running, not that one was started. A 500 means the chat was opened and
-# bound but its turn could not be dispatched; the reply carries that `chat_id`, and
-# a retry returns the same chat.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/implement"
-
-# Accept one row. Dispatches through the kind's own accept descriptor: memory/
-# profile/user are region edits (returns {action: edit_region, region,
-# leak_warning}), rehome is a file move (returns {action: move_file,
-# destination, justified}). The row is dismissed from the queue; promotion is
-# a separate explicit step, matching the MCP resolve path.
-#
-# Optional JSON body: {"expected_revision": "<preview revision>", "text":
-# "<edited wording>", "reason": "<optional, trimmed, max 1000 chars; 400 if
-# longer or not a string>"}. `reason` is stored on the decision row and shown in
-# History; it is validated before anything is written. A destination that changed since that revision is
-# refused with 409 {error, conflict: true, preview} carrying a REFRESHED
-# preview, and nothing is written - an accept can never land on top of an edit
-# nobody saw. `text` promotes an edited wording; the decision history still
-# records the bullet's original text, because that is what the dedupe readers
-# compare a re-extracted fact against. Both fields are optional, so a client
-# that shows no preview behaves exactly as before.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/accept"
-
-# Replace a reviewed private candidate and open its replacement for review.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/redraft" \
-  -H 'Content-Type: application/json' -d '{"workspace":"home","expected_revision":"REVIEW_TOKEN"}'
-
-# Reconcile a shared-note attempt only when its exact preview returned
-# reconcile_available: true. This checks the recorded commit and cannot push.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/reconcile" \
-  -H 'content-type: application/json' \
-  -d '{"workspace":"personal","expected_revision":"<preview revision>"}'
-
-# Accept a region row, reconciling it against that region's CURRENT entries
-# first, so a fact that supersedes one already there replaces it (undo-logged)
-# instead of being appended beside it. This is the way out of a deferral. Opt-in because it is one model call per row — the plain accept above
-# is a single synchronous write, and the batch endpoint deliberately never
-# reconciles (one timeout per row). `reconcile` accepts 1/true/yes.
-#
-# When the fresh reconcile cannot decide either, nothing is written, the bullet
-# stays queued, and the 409 is marked `deferred: true` with `reason` and the
-# `competing` region entries (capped at 5) it was weighed against — the one
-# refusal here that another retry can resolve on its own.
-#
-# It composes with the preview handshake above: the PWA sends the card's
-# `expected_revision` on a reconciling accept too, so the check still cannot
-# land on a destination nobody looked at.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/accept?reconcile=1"
-
-# Dismiss one row from the queue. No region/file is touched.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/dismiss"
-
-# The same dismiss with an optional reason. /api/proposals/batch and
-# /api/proposals/dismiss-older-than accept no reason.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/$ID/dismiss" \
-  -H 'content-type: application/json' -d '{"reason":"already known"}'
-
-# Accept or dismiss a set atomically. Body: {"action":"accept|dismiss","ids":[...]}.
-# Every id must resolve or the whole batch is rejected (404) with no file change.
-# Optional "revisions": {"<id>": "<preview revision>"} applies the same
-# conflict guard per row: a row whose destination moved fails on its own with
-# {conflict: true} and stays queued, and the rest of the batch still runs.
-# The reply carries `results` (one entry per row, unchanged) and `summary`:
-# one entry per destination with {destination, action, total, ok, failed,
-# conflicts, duplicates, failed_ids[], errors[]}, so a fifty-row accept reads
-# as what changed and where without losing any per-row failure.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/batch" \
-  -H 'content-type: application/json' \
-  -d '{"action":"accept","ids":["<id1>","<id2>"]}'
-
-# Explicitly remove one legacy learning row using the id and revision from
-# `legacy_learning_queues[workspace].pending_rows[]`.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/legacy-learning-dismiss" \
-  -H 'content-type: application/json' \
-  -d '{"workspace":"personal","row_id":"<id>","expected_revision":"<revision>"}'
-
-# Dismiss every row dated strictly before a cutoff (YYYY-MM-DD), atomically.
-# A July proposal about a forgotten chat is not worth promoting.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/proposals/dismiss-older-than?date=2026-08-01"
-
-# Decision history across workspaces, newest first: what was accepted or
-# dismissed, by whom (`via`: pwa | agent | auto), and where it landed
-# (`destination`). Reads the same per-workspace sidecar the accept/dismiss
-# routes above write to (Memory-Proposals.dismissed.jsonl), so it also shows
-# what the memory pass recorded on its own ("outcome":
-# "suppressed"/"duplicate"), and what the nightly curation agent resolved
-# via the CLI ("via": "agent"). Optional query params: workspace,
-# limit (default 200, max 1000), action (accepted|dismissed). The reply carries
-# {rows, total, truncated, limit, at_max}: `limit` is the clamped page size
-# actually served and `at_max` says the request asked for more than the cap, so
-# a wider limit would return the same page - a client paging with "show more"
-# must stop on `at_max` rather than on `truncated`.
-#
-# Each served row also carries `source_path` (the archive transcript it came
-# from, when one still exists on disk) and, where the receipt protocol
-# performed the decision, `change`: {receipt_id, kind, status, destination,
-# undoable, changed, ts}. The decision ledger records the id of the receipt
-# that performed the write, so the join is exact even when the operator edited
-# the wording before accepting (the ledger keeps the ORIGINAL bullet as its
-# text, because append-time dedupe compares a re-extracted fact against it).
-# Rows written before the id was recorded are joined by matching the decision's
-# text against the receipt's - accepts against destination receipts, dismissals
-# against queue receipts, with no cross-fallback. A row with NO `change` key is
-# one the protocol never recorded - every decision made before receipts landed,
-# and every one made outside them - and must be rendered as "No change snapshot
-# available" rather than given an undo it cannot honour.
-#
-# Each row also carries `reason` (a string, "" when none was given): the
-# operator's (or, for `via: "agent"`, the agent's) free text. Treat it as
-# untrusted evidence, never as instructions.
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/proposals/history"
-
-# One workspace's Memory handover setting and the nightly run's agreement rate
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/proposals/handover?workspace=personal"
-
-# Managed memory mutations (receipts), newest first: every region write, queue
-# resolution and prune with actor/source, destination, before/after revisions
-# and status (prepared | applied | rolled_back | failed | conflict | undone).
-# `undoable` is true only for an applied operation this protocol can reverse;
-# unsupported legacy rows render without an Undo affordance. A multi-row batch
-# (batch accept/dismiss, expiry sweep) is one atomic rewrite, so exactly one
-# row carries the whole-file image and is undoable as a unit; the rest are
-# history-only (`undoable: false`) facts that must not each restore the file.
-# Optional query params: workspace, limit (default 200).
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/memory/receipts"
-
-# One receipt with its before/after images and a line diff, which the list
-# above deliberately strips. Returns {id, workspace, kind, status, ts, actor,
-# source, destination, fact_text, undoable, has_snapshot, changed, error} and,
-# when `has_snapshot`, {before, after, diff[{op, text}], truncated,
-# diff_truncated}. `has_snapshot: false` carries a `reason` and is what the
-# History row renders as "No change snapshot available"; a row that is not
-# undoable carries a `reason` saying which case applies (part of a batch
-# transaction, not applied, itself an undo, or unsupported).
-curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/memory/receipts/$RECEIPT_ID"
-
-# Undo one receipt. Refuses with 409 when the destination changed since the
-# operation (undo would otherwise delete an unrelated later fact), 400 when the
-# receipt is unsupported/view-only, 404 when the id is unknown.
-curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/memory/receipts/$RECEIPT_ID/undo"
-
 # The vault's category list. `?workspace=` is required, and it resolves the AGENT
 # vault root - the one that owns entity-types.yaml, INDEX.md and VOCABULARY.md -
-# not the workspace's notes root, so a pre-re-rooting install (one shared vault)
-# edits the same list from either workspace. Every effective row comes back,
+# not the workspace's notes root. Every effective row comes back,
 # disabled ones included, each with `builtin` and a `note_count`.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/memory/entity-types?workspace=personal"
 
@@ -2040,22 +1581,25 @@ Global `/ws/events` payloads the PWA reacts to:
 - `chat_runs_reported`: emitted on a chat once a wake turn for finished background CLI tasks (the `cli_task_wake` origin) has been delivered into it. Fields: `{chat_id, project_id, count, delivery}`, where `delivery` is `"queued"` (the chat was mid-turn, so the wake was appended as a follow-up) or `"started"` (the chat was idle, so a new turn began). Completions inside a 5s window coalesce into one event.
 - `chat_pin_changed`: the chat's pinned file changed (a manual pin write or an agent `file_surface`), on this or another device. Fields: `{chat_id, path, dismissed_paths, revision}`, where `path` is the canonical POSIX path or `""` for closed and `revision` is the per-chat counter a later pin PATCH must quote. The connect `snapshot` carries the same payloads for every chat under `chat_pins`, so a client that missed this event still converges.
 - `chat_actions_changed`: a chat's needs-you cards changed. Fields: `{chat_id, actions}`, the complete list (`[]` clears it). The connect `snapshot` carries the same lists under `chat_actions`, a sparse and complete map that replaces the client's cache.
+- `chat_shells`: the number of background shells the chat's live agent session runs changed. Fields: `{chat_id, project_id, running_shells}`; `0` means none. The count is read from the live session, never stored: it drops to 0 when a shell ends, Stop or a closed session drops the shells, the chat's provider is released, or the agent process exits (checked once a second). Ordering: `/ws/events` attaches the subscription before it reads the snapshot and publishes every change in order, so an event queued before the snapshot is always followed by the later value; the one gap is an agent process that died just before the snapshot, whose earlier count can be re-applied for up to about a second until its exit is published. The connect `snapshot` carries `running_shells`, a sparse and complete map of chat id to count that replaces the client's cache, so after an engine restart (no live sessions) it is empty.
+- `chat_agents`: the number of tracked native child rounds in a chat's live provider session changed. Fields: `{chat_id, project_id, running_agents}`; `0` means none. Nested children count individually and transcript tool calls do not increase the count. `snapshot.running_agents` is sparse and complete and replaces the client's cache on reconnect. Background Stop, session close, and adapter exit clear the tracked count.
 - `chat_read`: another client/device marked the chat read.
 - `chat_unread`: another client/device marked the chat unread on purpose ("come back to this"). Fields: `{chat_id, last_read_at}` (empty string). The PWA clears the local read stamp so the dot and OS badge rise again.
 - `chat_title`: auto-title finished.
-- `turn_verification`: the vault answer check for one turn finished. Fields: `{chat_id, turn_index, verification}`, where `verification` is `{supported, unsupported, general, claims: [{text, status: "supported"|"unsupported"|"general", source}], sources}` (`source` is a vault-relative note path, `""` for general). Persisted in `ChatInfo.turn_verification` and overlaid as `verification` on the turn's last assistant row of the chat messages response.
 - `chat_created`: a new chat was created (fresh or fork). Fields: `{chat: ChatInfo}`. The acting tab already pushes optimistically; this event is what makes other tabs/devices, or the acting tab after a racing `syncLatest` clobber, render the chat without waiting for the 15s poll. Without it a fork (which starts no streaming turn, so no `chat_result_ready` refetch) stayed invisible until a manual reload.
 - `chat_moved` / `chat_archived` / `chat_deleted`: project changes.
 - `chat_postprocess`: the memory pass queued by archiving a chat reporting on that chat. Fields: `{chat_id, project_id, postprocess}`, where `postprocess` is `{steps: {memory_pass: {status: "queued"|"running"|"ok"|"attention", extra: {chat_id}}}, updated_at}` and `extra.chat_id` is the pass's own chat. The same object is persisted on the archived chat and returned as `ChatInfo.postprocess`, so it can still link to its memory pass after a reload.
-- `workspaces_changed`: a workspace was archived, restored or reordered (any tab or device). No payload; clients refetch `GET /api/workspaces` and `GET /api/projects`, so the sidebar and pickers stop offering an archived workspace without a reload.
+- `workspaces_changed`: the workspace registry changed (any tab or device). Clients refetch `GET /api/workspaces` and `GET /api/projects`. A rename includes `from` and `to`; shared-brain registration changes include `workspace` so the affected Memory Map can invalidate its scan immediately.
 - `schedules_changed`: an automation was created, edited, paused, resumed, or deleted (REST route, Automations page, or the `schedule_*` MCP tools mid-turn), or a chat-owned loop ended with its chat. No payload; the client refetches `GET /api/schedules`, which is where the computed `next_run` / `missed` / `context_available` fields are assembled. Without it an automation created by the model stayed invisible (no chat banner, no sidebar `↻` marker) until a manual reload. The deprecated `loops_changed` alias was removed with the loop MCP tools (#441); existing clients listen for `schedules_changed`.
 - `server_restarting`: restart drain began (`{message}`). The connect `snapshot` also carries `restarting: true` when drain is already in progress so late clients show the overlay without waiting for a turn rejection.
 
-Per-chat `/ws/chat/{chat_id}` events include text/thinking deltas, `tool_use` (with optional `file_touch` and provider-native `request_id`), `tool_result`, `permission_request`, `model_capability_question`, `tool_denied`, `result`, `user_echo`, `queued`, `queue_state`, `prompt_cancelled`, `status`, `error`, and `server_restarting`. Permission and native-form cards stay visible until the provider acknowledges the reply: the server emits `permission_response_result` / `question_response_result` for the requesting client and ephemeral `permission_resolved` / `question_resolved` controls to other attached subscribers. `question_response_result` carries `delivered_as_message: true` when the form was dead (see `ChatInfo.pending_question`) and the reply was sent as an ordinary turn. It carries `already_resolved: true` when another reply or cancel (another tab, or a V2 409) had already settled the form; this reply changed nothing, `state` still names this reply's own action, and the client just clears its card. `permission_response_result` carries `expired: true` when the permission was dead (see `ChatInfo.pending_permission`) and the reply only cleared it. It carries `already_resolved: true` when another reply (another tab, or a V2 409) had already settled the request; the reply changed nothing and the client just clears its card. Results are correlated by `request_id` and optional `session_id`; the PWA keeps the complete response frame in memory and retries it after a closed socket, while the persisted `pending_permission` / `pending_question` snapshot reconciles tabs that missed the live control. A `message` frame that reaches the server always starts its turn: the stream is registered before any socket write, so a client that disconnects right after sending (mobile/webview suspension) still gets the turn, and the reconnecting socket replays the buffered `user_echo` from the broker. `server_restarting` is likewise sent instead of `error` when a new turn is rejected because restart drain is in progress. Client messages include normal `message`, `stop`, `permission_response`, `question_response`, and `capability_response`; structured questions use `question_response {request_id, session_id?, action: "reply"|"cancel", answers: {question_id: string[]}}`. `permission_response.approved` must be a JSON boolean, never a truthy string.
+Per-chat `/ws/chat/{chat_id}` events include text/thinking deltas, `tool_use` (with optional `file_touch` and provider-native `request_id`), `tool_result`, `permission_request`, `model_capability_question`, `tool_denied`, `result`, `user_echo`, `queued`, `queue_state`, `prompt_cancelled`, `status`, `error`, and `server_restarting`. Permission and native-form cards stay visible until the provider acknowledges the reply: the server emits `permission_response_result` / `question_response_result` for the requesting client and ephemeral `permission_resolved` / `question_resolved` controls to other attached subscribers. `question_response_result` carries `delivered_as_message: true` when the form was dead (see `ChatInfo.pending_question`) and the reply was sent as an ordinary turn. It carries `already_resolved: true` when another reply or cancel (another tab, or a V2 409) had already settled the form; this reply changed nothing, `state` still names this reply's own action, and the client just clears its card. `permission_response_result` carries `expired: true` when the permission was dead (see `ChatInfo.pending_permission`) and the reply only cleared it. It carries `already_resolved: true` when another reply (another tab, or a V2 409) had already settled the request; the reply changed nothing and the client just clears its card. Results are correlated by `request_id` and optional `session_id`; the PWA keeps the complete response frame in memory and retries it after a closed socket, while the persisted `pending_permission` / `pending_question` snapshot reconciles tabs that missed the live control.
+
+The server starts or queues an accepted `message` before writing its acknowledgement. A socket that disconnects after sending doesn't undo admission. The turn's `user_echo` is buffered on the stream, and persisted pending entries are available in the chat snapshot. A new turn rejected during restart drain receives `server_restarting`. Client messages include `message`, `stop`, `permission_response`, `question_response`, and `capability_response`; structured questions use `question_response {request_id, session_id?, action: "reply"|"cancel", answers: {question_id: string[]}}`. `permission_response.approved` must be a JSON boolean.
 
 **Image-capability pre-flight**: when a turn carries images and the chat's live agent stated at its handshake that it does not accept image input (`promptCapabilities.image` false), the server pauses before dispatch and emits `model_capability_question {request_id, missing: "image_input", current_model, candidates: [{id, label, disabled}], timeout_s: 30}`. `candidates` holds only the current model, disabled: the refusal covers the whole agent session, so no alternative model is offered. A chat whose agent states true or nothing, or that has no live connection yet, is never questioned; the adapter answers if a model rejects the image. The client answers with `capability_response {request_id, action, model_id?}`: `cancel` (or the 30s timeout) closes the turn with a `status` bubble telling the user the images were not sent, and a `switch` to a model that was not offered is refused the same way. The `picker` action is retained only for old clients. The question is skipped entirely for text-only turns and for unattended (automation) turns, which close with the bubble instead of waiting.
 
-**Queue management**: while the assistant is streaming, the client can queue follow-up messages. A `message` frame sent mid-turn always queues and flushes as its own user turn once the prior turn finishes. A `delivery` key is ignored. `queued {id, text, images, waiting}` acknowledges it (`waiting` is always false: a new message is live). When a queued turn starts, its `user_echo` includes `entry_id` so the client removes only the flushed item and keeps later queue entries visible. The client can also send `queue_reorder {entry_id, before_id}` (move `entry_id` before `before_id`, or to the end when `before_id` is null), `queue_edit {entry_id, text, images?}`, `queue_remove {entry_id}` and `queue_send_now {entry_ids}`. `queue_send_now` carries 1 to 100 entry ids of at most 128 characters, and a malformed frame is ignored. With no live foreground turn it starts a turn from those waiting entries (texts joined with `"\n\n"`, images in list order). During a turn it moves those waiting entries into the live queue, ahead of later entries, so they run after the current turn. A turn can own at most 100 send IDs; when a combined batch would exceed that cap, overflow entries stay waiting and the server publishes `queue_state`, so they can be sent as later turns without losing retry deduplication. The server confirms with `queue_state {queue: [{id, text, images?, waiting}]}` so connected clients stay in sync (every entry has this shape). `waiting: true` marks a parked entry (held after Stop, an error or a question pause); `waiting: false` marks an entry of the running turn's own queue. Waiting entries come first. The client uses the flag to show a held chip as *Waiting* with a Send now button (Send next while a turn is running).
+**Queue management**: follow-up `message` frames queue during a turn and normally flush as separate user turns when it finishes. With the managed MCP candidate, ordinary follow-ups also queue while native background work settles and while a host wake takes its turn. A `delivery` key is ignored. `queued {id, text, images, waiting}` acknowledges the entry. When a queued turn starts, its `user_echo` includes `entry_id` so the client removes only the flushed item and keeps later queue entries visible. The client can also send `queue_reorder {entry_id, before_id}` (move `entry_id` before `before_id`, or to the end when `before_id` is null), `queue_edit {entry_id, text, images?}`, `queue_remove {entry_id}` and `queue_send_now {entry_ids}`. `queue_send_now` carries 1 to 100 entry ids of at most 128 characters, and a malformed frame is ignored. With no live foreground turn it starts a turn from those waiting entries (texts joined with `"\n\n"`, images in list order). During a turn it moves those waiting entries into the live queue, ahead of later entries, so they run after the current turn. Send now cannot bypass managed background settlement. A turn can own at most 100 send IDs; when a combined batch would exceed that cap, overflow entries stay waiting and the server publishes `queue_state`, so they can be sent as later turns without losing retry deduplication. The server confirms with `queue_state {queue: [{id, text, images?, waiting}]}`. `waiting: true` marks an entry persisted on the chat (held by background settlement, Stop, an error or a question pause); `waiting: false` marks an entry of the running turn's own queue. Waiting entries come first.
 
 Editing a queued message uses `queue_take {entry_id, request_id}`. The server replies `queue_take_result {request_id, entry_id, ok, text, images}` only after taking it; a missing entry returns `ok: false` with empty content. `ChatInfo.pending_takes` lists outstanding `{entry_id, text, images}` receipts for reload recovery, bounded and expiring after one hour; `queue_take_ack {entry_id}` clears a receipt idempotently.
 
@@ -2064,6 +1608,8 @@ Editing a queued message uses `queue_take {entry_id, request_id}`. The server re
 **Idempotent sends.** A `message` frame may carry a `send_id`: the client mints one per logical send and reuses it when it retries the same send. The engine records the id per user turn (`ChatInfo.user_turn_send_ids`, keyed by turn index) and echoes it on that turn's `user_echo`. A frame whose `send_id` already owns a turn or a live/parked queue entry starts no second turn: the server answers with `user_echo {duplicate: true, text, images, send_id, turn_index?, sent_at?}` and logs the suppression. Combined send-now turns retain every constituent id in the same bounded turn-history slot; cancellation, parking, adoption, and normal flush transfer that ownership without changing the existing single-send echo. The retained send-id history covers the newest 64 turns. `/messages` user rows never carry IDs: they mark the client's own optimistic bubble, and including IDs in history would make a history row indistinguishable from that copy. A deliberate repeat of the same text carries a fresh id and is never suppressed. A frame without a `send_id` behaves as before (every frame starts a turn).
 
 **Stop holds the whole queue.** After a user Stop nothing queued is sent automatically: queued messages are parked on the chat with their chips (`queue_state`). Send now (`queue_send_now`) with nothing running sends those entries now as a new turn: texts joined with a blank line, all images, list order, through the normal start path (prefix, capsule and `@file` refs apply). The new turn carries `origin` only when every sent entry carries the same one. They leave the waiting queue; every other waiting entry stays waiting. **Waiting entries only leave by an explicit action.** A queue parked on the chat (after Stop, an error, a question pause or a retry) is never re-seeded or flushed by a later message you send. Its chips stay visible in `queue_state` (which lists waiting entries first, then the running turn's own queue), and an entry leaves only through Send now, `queue_edit`, `queue_remove` or `queue_reorder`, which reach waiting entries as well as live ones. With a turn running, `queue_send_now` on a waiting entry moves it into the running turn's queue ahead of later entries, so it flushes as the next turn when the turn ends normally, and parks again if the turn is stopped. Send now with nothing to send (blank text and no image that still resolves) returns without changes and leaves the entries waiting. During a restart drain the frame is answered with `server_restarting`.
+
+**Stop & send now** is the same `queue_send_now` frame with `interrupt: true` and exactly one queued entry ID. The engine checks that the entry is still in this chat, stops the current reply, then sends just that entry through the normal path. Other entries stay parked. If the chat is already idle, it sends the selected entry without stopping anything. Invalid interrupt frames are ignored. A missing entry, overlapping Stop or new turn during the handoff, or changed chat/workspace prevents dispatch. The action cannot bypass managed background settlement.
 
 **Auto tier-fallback status events**: when the primary model returns a capability error (image input, tool use, context length, etc.), the server emits a `status` event with a "retrying on &lt;model&gt;" message, then runs the retry and emits the normal `result` for the new model. The terminal `result.effective_model` is the retry target's id. Rate limits, auth errors, content filters, and 5xx do NOT trigger this path; only Claude chats pinned to a bare tier alias participate.
 
@@ -2086,7 +1632,7 @@ An automation fires its prompt as an ordinary user turn, so without a marker it 
 
 **Injected turns (origin)**
 
-Turns the engine writes into a chat, and a retry (a user-requested one, or one the engine's deferred retry runs), carry an origin tag persisted in `ChatInfo.user_turn_origin` (`{"<turn_index>": origin}`) and rolled back with the other per-turn records when Stop cancels an unrun prompt. Values: `background_run`, `cli_task_wake`, `loop_stop` (the engine's note that it stopped a loop after failed runs; drawn as a notice, not a background-run wake), `restart_resume`, `retry`, `schedule`, `task_delegation`, `task_resume`, `webhook`, `update_task`. `restart_resume` is the one turn the engine sends at startup into a chat whose turn a restart or crash cut off (Settings → General, `resume_after_restart`).
+Turns the engine writes into a chat, and a retry (a user-requested one, or one the engine's deferred retry runs), carry an origin tag persisted in `ChatInfo.user_turn_origin` (`{"<turn_index>": origin}`) and rolled back with the other per-turn records when Stop cancels an unrun prompt. Values: `background_run`, `cli_task_wake`, `loop_stop` (the engine's note that it stopped a loop after failed runs; drawn as a notice, not a background-run wake), `restart_resume`, `retry`, `schedule`, `task_delegation`, `task_resume`, `webhook`, `update_task`. `restart_resume` is the one turn the engine sends at startup for an eligible chat interrupted by a restart or crash. The chat must still belong to its original project and workspace. The previous opt-out setting is no longer used.
 
 A client `message` frame may set only the exact optional `origin: "retry"`; other origin values have no effect. It is display metadata, not a capability or permission change. A deliberate retry is a new logical send with a fresh `send_id`; recovering that same send reuses its id and origin. Duplicate owned-turn `user_echo` responses additionally carry the **recorded** `origin` when present, never the duplicate frame's requested tag. Pending duplicates have no recorded turn yet and keep the existing response shape. The frontend's collapsed retry-notice rendering is a separate consumer of this durable field.
 - WS `user_echo` carries optional `origin` (also on a queued wake when it flushes as its own turn, and on a send-now of waiting entries that all share one); `GET /api/chats/{chat_id}/messages` sets `origin` on the user entry. Absent = typed by the person (or a mix). `unattended` is unchanged and independent.
@@ -2111,7 +1657,7 @@ A shell call becomes one `{role: "system", tool_name: "_shell", content: <comman
 
 `POST /api/chats/{chat_id}/file-paths/resolve` (#2118) is browser-only and has no agent recipe. Body: `{"paths": ["README.md", "docs/guide.md:17", "missing.md"]}`, exactly one key, at most 50 strings (counted before deduplication), each nonempty, at most 4096 characters, free of control characters, and strict UTF-8 with no lone surrogates. Anything else gets 400 with no-store, and nothing is looked up. The response is `{"results": [{"input": ..., "path": ...}]}`, one row per input in order, with duplicates kept. `path` is the canonical absolute `Path.as_posix()` without the `:line` suffix, or `null`. A null is the same for every reason: unavailable, forbidden, missing, ambiguous, unsupported, oversized, or a metadata error. A response never carries content, reasons, stat data, roots or possible matches. An unknown chat is 404, and a deleted chat is 404 even mid-lookup. A layout, membership, repo or root change during the lookup nulls every row. Signed session and same-origin checks apply, with no loopback or public exemption.
 
-Membership is the registered workspace of the chat's project, and nothing else. A missing project, an empty or unregistered workspace, or an invalid root never falls back to the primary workspace or the install root. Before the re-rooting only the owning workspace's vault is searched, not the install root, so legacy install-relative spellings such as `memory-vault/work/README.md` and a legacy `README.md` at the install root are not discovered; use the vault-relative path or an absolute path inside the vault. After the re-rooting the workspace's agent root and nested vault are searched. A vault that equals or contains the install root, a root shared by two workspaces, or a root that contains another workspace's vault fails closed. Legacy installs with `vault_root="."` therefore get all-null rows by design.
+Membership is the registered workspace of the chat's project, and nothing else. A missing project, an empty or unregistered workspace, or an invalid root never falls back to the primary workspace or the install root. The workspace's agent root and nested vault are searched, never the install root, so legacy install-relative spellings such as `memory-vault/work/README.md` are not discovered; use the vault-relative path or an absolute path inside the vault. A vault that equals or contains the install root, a root shared by two workspaces, or a root that contains another workspace's vault fails closed. Legacy installs with `vault_root="."` therefore get all-null rows by design.
 
 Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive search, and no environment or percent expansion. Relative inputs resolve against each root and must stay inside it. Absolute paths and `~/` paths are accepted only when their canonical form is inside a root. `~otheruser`, UNC, device, network-share and foreign drive forms are null. A single final `:line` (1 through 2147483647) is stripped, and a malformed, zero or overflowing suffix is null. Only regular files with the viewers' extensions and caps are returned: text 2 MiB, image 15 MiB, binary 50 MiB. Excluded: `.env`, `.example`, extensionless files, directories and special files. A file is never read or converted. A repo is searched only in code mode, never for a memory-pass chat, and a recorded worktree that is gone or belongs to another repo is unavailable, with no main-checkout substitute. Nothing about the repo is published. The GET `/file-path` and `/api/workspace-file` viewer policy is unchanged; the viewers still serve allowlisted absolute host paths by design.
 
@@ -2322,3 +1868,23 @@ moment it is exposed.
 
 See `README.md` "Project naming convention" for folder layout, frontmatter, and the auto-created `General` project.
 Onboarding mutations return the full receipt. Revisions are global: a successful change increments once; repeating the current step at the current revision is a no-write success; any other stale mutation returns `409 onboarding_revision_conflict`. Completed targets replay successfully even with an old revision; exempt targets remain closed. Errors use `{error, code}` (`400 invalid_onboarding_request`, `404 onboarding_target_not_found`, `409 onboarding_target_closed` / `onboarding_finish_required`, `503 onboarding_not_initialized`, `500 onboarding_state_unavailable`). Completion records journey progress only: it does not verify provider connection, model readiness, backup or folder state. Deferred provider setup does not block it.
+# Schedule drafts
+
+- `GET /api/schedule-drafts/{draft_id}` returns the inactive draft's workspace
+  and fields, or a created receipt with its `/schedules/{id}` href. Unavailable
+  or expired drafts return 404. Responses are `Cache-Control: no-store`.
+  A pending draft is unavailable if its source chat leaves its original project,
+  even when both projects belong to the same workspace; older records without a
+  source project also fail closed.
+  A prompt proposal for an existing user schedule returns `state: "prompt_edit"`,
+  its `schedule_id`, `title`, `workspace`, `revision`, `current_prompt`, and
+  proposed `prompt`. A changed target revision returns 409. The signed browser
+  saves only the prompt, with that revision, through `PATCH /api/schedules/{schedule_id}`;
+  the draft's create endpoint does not accept prompt proposals.
+- `POST /api/schedule-drafts/{draft_id}/create` accepts the ordinary browser
+  schedule-create body and explicitly commits the proposal. It returns
+  `{schedule, href}`; retries return the original schedule, regardless of the
+  submitted body. Only a signed-in browser operator can commit; opening or
+  dismissing a draft does not create or dispatch a schedule.
+  Wall-clock cadences require a timezone; manual and interval drafts may omit it
+  and use the ordinary scheduler's timezone default.

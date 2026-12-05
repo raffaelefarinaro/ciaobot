@@ -1,5 +1,5 @@
 import { devices, expect, test, type CDPSession, type Page } from '@playwright/test'
-import { BOOTED, COMPOSER, boot, isolate, openChatDetails, quiesce } from '../support/app'
+import { BOOTED, COMPOSER, boot, isolate, openChatDetails, quiesce, TOUCH_FLOOR } from '../support/app'
 
 /**
  * DESIGN.md requires every interactive target to be at least 44x44 CSS px on
@@ -8,15 +8,15 @@ import { BOOTED, COMPOSER, boot, isolate, openChatDetails, quiesce } from '../su
  */
 const TOUCH_MIN = 44
 // The workspace settings page is behind `workspacesLoaded`; measure the loaded
-// cards, not the skeleton that satisfies the settings shell (#2274). The list
-// renders in the same branch as the Overview cards and is the stronger wait.
+// cards, not the skeleton that satisfies the settings shell (#2274).
 const WORKSPACE_READY = '.workspace-row'
 const TABS: Array<[string, string]> = [
   ['/settings', '.settings-main'],
   ['/settings/appearance', '.settings-main'],
   ['/settings/access', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspace', '#workspace-name-input'],
+  ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/skills', '.settings-main'],
   ['/settings/subagents', '.settings-main'],
@@ -32,12 +32,13 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/tasks', '.task-card'],
   ['/stats', '.usage-kpi'],
   ['/automations', '.schedule-panel .page-tag'],
-  ['/memory/review', '.pr-select-toggle'],
+  ['/automations/loops', '.schedule-panel #ov-loops-title'],
+  ['/automations/webhooks', '.schedule-panel #wh-section-title'],
   ['/memory/map', '.mm-toolbar-stale'],
   ['/memory/categories', '.cat-h'],
-  ['/memory/import', '.import-title'],
-  ['/memory/retired', '.guide-budget-link'],
-  ['/memory/history', '.ph-seg'],
+  ['/memory/unsure', '.rq-link'],
+  ['/memory/skills', '[data-skills-empty]'],
+  ['/memory/changes', '.mch-empty'],
   ['/project/alpha-general', '.text-action'],
   ['/schedules/alpha-daily-brief', '.text-link'],
   ['/tasks/0123456789abcdef0123456789abcdef', '.task-status-opt'],
@@ -51,7 +52,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
 const POPUP_SURFACES: Array<[string, string]> = [
   ...MAIN_SURFACES,
   ['/chat/alpha-chat-1', COMPOSER],
-  ['/settings/workspace', WORKSPACE_READY],
+  ['/settings/workspaces', WORKSPACE_READY],
   ['/settings/providers', '.settings-main'],
   ['/settings/advanced', '.settings-main'],
 ]
@@ -184,7 +185,7 @@ const TRIGGER_CAP = 80
 const KNOWN_TRIGGERS: Record<string, string[]> = {
   '/': ['Model for the new chat'],
   '/chat/alpha-chat-1': ['More chat actions'],
-  '/settings/workspace': ['New workspace', 'Actions for workspace'],
+  '/settings/workspaces': ['New workspace', 'Actions for workspace'],
 }
 // Triggers a surface may legitimately fail to click because another element
 // covers them. This was one whole-run cap of 3; each surface is now its own
@@ -493,8 +494,11 @@ test.describe('touch targets', () => {
     await expect(popup).toBeVisible()
     await quiesce(page)
 
-    async function checkModeButton(name: string) {
-      const button = popup.locator('.permission-modes__choices').getByRole('button', { name: new RegExp(name) })
+    // Permission mode is a menu button in the footer; its four modes open in a
+    // menu above the popover. Both the button and every mode are 44px targets
+    // that are really hit at their centre, and Escape closes only the menu.
+    async function checkPermissionControl({ openMenu = true } = {}) {
+      const button = popup.locator('.permission-mode-trigger')
       await button.scrollIntoViewIfNeeded()
       await expect(button).toBeVisible()
       await expect(button).toBeInViewport()
@@ -509,22 +513,38 @@ test.describe('touch targets', () => {
           hit: !!hit && (hit === el || el.contains(hit)),
         }
       })
-      expect(geometry.width).toBeGreaterThanOrEqual(TOUCH_MIN)
-      expect(geometry.height).toBeGreaterThanOrEqual(TOUCH_MIN)
+      expect(geometry.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(geometry.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(geometry.withinFooter).toBe(true)
       expect(geometry.hit).toBe(true)
+      if (!openMenu) return
+      await button.click()
+      const options = page.getByRole('menuitemradio')
+      await expect(options).toHaveCount(4)
+      for (const name of ['Manual', 'Auto', 'Bypass', 'Plan']) {
+        const option = page.getByRole('menuitemradio', { name: new RegExp(name) })
+        await expect(option).toBeInViewport()
+        const box = await option.evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          return { width: rect.width, height: rect.height, hit: !!hit && (hit === el || el.contains(hit)) }
+        })
+        expect(box.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(box.hit).toBe(true)
+      }
+      await page.keyboard.press('Escape')
+      await expect(options).toHaveCount(0)
+      await expect(popup).toBeVisible()
+      await expect(button).toBeFocused()
     }
 
     await page.setViewportSize({ width: 1280, height: 900 })
     const desktopFooter = popup.locator('.model-selector__footer')
     const desktopFooterMetrics = await desktopFooter.evaluate(el => ({ height: el.clientHeight, scrollHeight: el.scrollHeight }))
     expect(desktopFooterMetrics.scrollHeight).toBeLessThanOrEqual(desktopFooterMetrics.height)
-    for (const name of ['Manual', 'Auto', 'Bypass', 'Plan']) {
-      await checkModeButton(name)
-      await expect(
-        popup.locator('.permission-modes__choices').getByRole('button', { name: new RegExp(name) }).locator('.permission-mode__description'),
-      ).toBeInViewport()
-    }
+    await checkPermissionControl()
+    await expect(popup.locator('.permission-mode-trigger .menu-select__detail')).toBeInViewport()
     for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport)
       await expect(popup).toBeVisible()
@@ -535,25 +555,28 @@ test.describe('touch targets', () => {
       await expect(list).toBeVisible()
       await expect(footer).toBeVisible()
       await expect(popup.locator('.model-selector__search')).toBeVisible()
-      expect(await listbox.evaluate(el => getComputedStyle(el).overflowY)).toBe('visible')
-      expect(await list.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto')
-      expect(await footer.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto')
-      if (viewport.height <= 600) {
-        expect(await footer.evaluate(el => getComputedStyle(el).scrollbarWidth)).toBe('thin')
+      if (viewport.height > 500) {
+        // Room for both: the list is the scroller and the footer is whole.
+        expect(await list.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto')
+        const footerMetrics = await footer.evaluate(el => ({ height: el.clientHeight, scrollHeight: el.scrollHeight }))
+        expect(footerMetrics.scrollHeight).toBeLessThanOrEqual(footerMetrics.height)
+        await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await expect(popup.locator('.model-selector__item').last()).toBeInViewport()
+        expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+      } else {
+        // A short screen: one scroller, the popover, with list and footer in
+        // it; the footer is never a strip of its own.
+        expect(await popup.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto')
+        expect(await list.evaluate(el => getComputedStyle(el).overflowY)).toBe('visible')
+        expect(await footer.evaluate(el => getComputedStyle(el).overflowY)).toBe('visible')
+        expect(await footer.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
+        // The note line gives its room to the list; its text is still the
+        // permission button's description.
+        await expect(popup.locator('.permission-modes__note')).toBeHidden()
+        await popup.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await expect(popup.locator('.permission-mode-trigger')).toBeInViewport()
       }
-      const footerScrollBeforeList = await footer.evaluate(el => el.scrollTop)
-      await list.evaluate(el => { el.scrollTop = el.scrollHeight })
-      await expect(popup.locator('.model-selector__item').last()).toBeInViewport()
-      const listScrollAfterList = await list.evaluate(el => el.scrollTop)
-      expect(listScrollAfterList).toBeGreaterThan(0)
-      expect(await footer.evaluate(el => el.scrollTop)).toBe(footerScrollBeforeList)
-      const listScrollBeforeFooter = await list.evaluate(el => el.scrollTop)
-      await footer.evaluate(el => { el.scrollTop = el.scrollHeight })
-      const footerScrollAfterFooter = await footer.evaluate(el => el.scrollTop)
-      const footerMetrics = await footer.evaluate(el => ({ height: el.clientHeight, scrollHeight: el.scrollHeight }))
-      if (footerMetrics.scrollHeight > footerMetrics.height) expect(footerScrollAfterFooter).toBeGreaterThan(0)
-      expect(await list.evaluate(el => el.scrollTop)).toBe(listScrollBeforeFooter)
-      for (const name of ['Manual', 'Auto', 'Bypass', 'Plan']) await checkModeButton(name)
+      await checkPermissionControl()
       await expect(popup).toBeInViewport()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       expect(await popup.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -562,8 +585,18 @@ test.describe('touch targets', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.evaluate(() => { document.documentElement.style.zoom = '200%' })
     await expect(popup).toBeVisible()
-    for (const name of ['Manual', 'Auto', 'Bypass', 'Plan']) await checkModeButton(name)
+    // CSS zoom on the root is not browser zoom for a portaled popper: Floating
+    // UI places the menu in unzoomed coordinates. The footer button is checked
+    // here; the menu is checked below at what 200% browser zoom really gives a
+    // 390px phone, a 195px-wide CSS viewport.
+    await checkPermissionControl({ openMenu: false })
     expect(await popup.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+    await page.evaluate(() => { document.documentElement.style.zoom = '' })
+    await page.setViewportSize({ width: 195, height: 422 })
+    await expect(popup).toBeVisible()
+    await checkPermissionControl()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
@@ -576,7 +609,7 @@ test.describe('touch targets', () => {
   }
 
   /**
-   * #2274's regression: on /settings/workspace the New workspace button and
+   * #2274's regression: on /settings/workspaces the New workspace button and
    * every row's actions menu live in a card behind `workspacesLoaded`. Until
    * GET /api/workspaces answers, the page shows a SkeletonLoader that
    * satisfies `.settings-main` and animation quiescence - quiesce only waits
@@ -593,7 +626,7 @@ test.describe('touch targets', () => {
    * existing per-trigger assertion.
    */
   test('#2274: New workspace is reached when /api/workspaces is still pending at boot', async ({ page }) => {
-    const route = '/settings/workspace'
+    const route = '/settings/workspaces'
     // One gate per boot, created before that boot navigates. A request captures
     // the gate current when it starts, so a later boot can neither release an
     // earlier document's fetch nor be released by it.
@@ -629,7 +662,7 @@ test.describe('touch targets', () => {
       enumerated += 1
     }
     const expectLoadingCard = async (where: string) => {
-      await expect(page.getByRole('status', { name: 'Loading workspace' }), `${where}: the skeleton is on screen`)
+      await expect(page.getByRole('status', { name: 'Loading workspaces' }), `${where}: the skeleton is on screen`)
         .toBeVisible()
       await expect(page.locator(WORKSPACE_READY), `${where}: no workspace row before the response`).toHaveCount(0)
       await expect(page.locator('[data-touch-trigger]'), `${where}: nothing is tagged yet`).toHaveCount(0)
@@ -745,13 +778,13 @@ test.describe('touch targets', () => {
   })
 
   test('the workspace reorder handle and Move up / Move down are at least 44×44 on touch', async ({ page }) => {
-    await boot(page, '/settings/workspace', WORKSPACE_READY)
+    await boot(page, '/settings/workspaces', WORKSPACE_READY)
     const handle = page.locator('[data-workspace-handle="beta"]')
     await expect(handle).toBeVisible()
     const box = await handle.boundingBox()
     expect(box).not.toBeNull()
-    expect(box!.width).toBeGreaterThanOrEqual(TOUCH_MIN - 0.5)
-    expect(box!.height).toBeGreaterThanOrEqual(TOUCH_MIN - 0.5)
+    expect(box!.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(box!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
 
     await page.getByRole('button', { name: 'Actions for workspace beta' }).click()
     for (const name of ['Move workspace beta up', 'Move workspace beta down']) {
@@ -759,8 +792,8 @@ test.describe('touch targets', () => {
       await expect(item).toBeVisible()
       const itemBox = await item.boundingBox()
       expect(itemBox, name).not.toBeNull()
-      expect(itemBox!.height, name).toBeGreaterThanOrEqual(TOUCH_MIN - 0.5)
-      expect(itemBox!.width, name).toBeGreaterThanOrEqual(TOUCH_MIN - 0.5)
+      expect(itemBox!.height, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(itemBox!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
   })
 })

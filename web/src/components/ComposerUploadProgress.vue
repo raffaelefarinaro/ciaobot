@@ -11,7 +11,7 @@
 </template>
 
 <script setup lang="ts">
-import type { ComposerUpload } from '../composables/useChatComposer'
+import type { ComposerUpload } from '../composables/useComposerInputs'
 
 defineProps<{ uploads: ComposerUpload[] }>()
 

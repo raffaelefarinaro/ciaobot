@@ -19,23 +19,18 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar, cast
 
 from ciao import provider_registry
 from ciao.claude_trim import coerce_claude_trim
 from ciao.config import (
     CLAUDE_MODELS,
-    DEFAULT_MEMORY_HANDOVER,
-    DEFAULT_NEW_WORKSPACE_MEMORY_HANDOVER,
     DEFAULT_WORKSPACE_COLOR,
     SHARED_BRAIN_NAME_PATTERN,
     SharedBrainLink,
     WorkspaceConfig,
-    coerce_memory_approval,
-    coerce_memory_handover,
     coerce_provider_overrides,
     coerce_workspace_color,
-    merge_memory_approval,
     shared_brain_row,
 )
 from ciao import shared_brain
@@ -45,7 +40,12 @@ from ciao.os_support.files import open_fd, replace_file
 from ciao.os_support.locks import lock_exclusive, lock_shared, unlock
 from ciao.os_support.private import is_private_descriptor_strict, make_private_dir
 
+if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
+
 WORKSPACE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+QUEUE_RETIREMENT_WITNESS = "_memory_queue_retirement"
+_QUEUE_RETIREMENT_KEY = re.compile(re.escape(json.dumps(QUEUE_RETIREMENT_WITNESS).encode()) + rb"\s*:")
 _REGISTRY_LOCKS: dict[int, threading.RLock] = {}
 _REGISTRY_LOCKS_GUARD = threading.Lock()
 
@@ -98,6 +98,7 @@ class WorkspaceRegistryOwnership:
         self.closed = False
         self.path = Path(key) / "workspaces.json"
         self.current = _read_registry_bytes(self.path)
+        self._opened = self.current
 
     def __enter__(self) -> WorkspaceRegistryOwnership:
         return self
@@ -106,8 +107,25 @@ class WorkspaceRegistryOwnership:
         self.close()
 
     def replace(self, payload: bytes | None, *, expected: bytes | None) -> None:
+        if payload != expected:
+            self.preserve_queue_retirements(expected=expected)
+        self._replace(payload, expected=expected)
+
+    def preserve_queue_retirements(self, *, expected: bytes | None) -> None:
+        # The witness is only published by the canonical registry serializer.
+        if expected is not None and _QUEUE_RETIREMENT_KEY.search(expected):
+            from ciao.memory_queue_maintenance import preserve_retirement_witnesses
+
+            self._check_current(expected)
+            # Only a witness inherited at claim entry can be reconciled here.
+            preserve_retirement_witnesses(self, reconcile=expected == self._opened)
+
+    def _check_current(self, expected: bytes | None) -> None:
         if self.closed or self.current != expected or _read_registry_bytes(self.path) != expected:
             raise WorkspaceRegistryConflict("workspace registry changed since it was loaded")
+
+    def _replace(self, payload: bytes | None, *, expected: bytes | None) -> None:
+        self._check_current(expected)
         path = self.path
         if payload is None:
             path.unlink(missing_ok=True)
@@ -124,8 +142,9 @@ class WorkspaceRegistryOwnership:
                 os.fsync(stream.fileno())
             replace_file(temp, path)
             self.current = payload
-        finally:
+        except BaseException:
             temp.unlink(missing_ok=True)
+            raise
 
     def close(self) -> None:
         if self.closed:
@@ -220,11 +239,15 @@ def _read_registry_bytes(path: Path) -> bytes | None:
 def replace_workspace_registry(
     config: Any, payload: bytes, *, expected: bytes | None,
     owner: WorkspaceRegistryOwnership,
-) -> None:
+    retirement: PreparedQueueRetirement | None = None,
+) -> bytes:
     """Compare and atomically replace the registry under its interprocess claim."""
     if owner.closed or owner.key != str(Path(config.state_path).resolve().parent):
         raise WorkspaceRegistryConflict("workspace registry ownership is invalid")
+    if retirement is not None:
+        return retirement.commit_registry(payload, owner=owner, expected=expected)
     owner.replace(payload, expected=expected)
+    return payload
 
 
 def registry_rows(data: Any) -> list[dict[str, Any]]:
@@ -385,7 +408,9 @@ def restore_registry_entries(
             if row is None:
                 return False
             if fields is None:
-                if row != expected_row:
+                if {key: value for key, value in row.items() if key != QUEUE_RETIREMENT_WITNESS} != {
+                    key: value for key, value in expected_row.items() if key != QUEUE_RETIREMENT_WITNESS
+                }:
                     return False
             elif not all((key in row) == (key in expected_row) and row.get(key) == expected_row.get(key) for key in fields):
                 return False
@@ -412,6 +437,9 @@ def restore_registry_entries(
             else:
                 rewritten.append(row)
         if changed:
+            for row in rewritten:
+                if isinstance(row, dict):
+                    row.pop(QUEUE_RETIREMENT_WITNESS, None)
             payload = (json.dumps(rewritten, indent=2) + "\n").encode("utf-8")
             try:
                 owner.replace(payload, expected=owner.current)
@@ -476,6 +504,8 @@ def patch_shared_brain_lifetime(config: Any, workspace: str, link: Any, *, owner
     if raw != getattr(config, "_workspace_registry_bytes", None):
         raise WorkspaceRegistryConflict("workspace registry changed before lifetime initialization")
     item["lifetime_id"] = link.lifetime_id
+    for row in registry_rows(data):
+        row.pop(QUEUE_RETIREMENT_WITNESS, None)
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
     replace_workspace_registry(config, payload, expected=raw, owner=owner)
     config._workspace_registry_bytes = payload
@@ -525,8 +555,14 @@ _WORKSPACE_PROVIDER_LABELS = {
 def workspace_provider_options(config: Any) -> list[dict[str, str]]:
     values = list(provider_registry.provider_ids())
     return [
-        {"value": value, "label": _WORKSPACE_PROVIDER_LABELS[value]}
+        {
+            "value": value,
+            "label": _WORKSPACE_PROVIDER_LABELS[value],
+            # The CLI's short name, which chips and picker headings show.
+            "short_label": provider_registry.label(value, short=True),
+        }
         for value in values
+        if provider_registry.is_enabled(config, value)
     ]
 
 
@@ -580,14 +616,6 @@ def workspace_to_dict(workspace: WorkspaceConfig, config: Any) -> dict:
     except ValueError:
         color = DEFAULT_WORKSPACE_COLOR
     try:
-        memory_handover = coerce_memory_handover(workspace.memory_handover)
-    except ValueError:
-        memory_handover = DEFAULT_MEMORY_HANDOVER
-    try:
-        memory_approval = coerce_memory_approval(workspace.memory_approval)
-    except ValueError:
-        memory_approval = {}
-    try:
         provider_overrides = coerce_provider_overrides(workspace.provider_overrides)
     except ValueError:
         provider_overrides = {}
@@ -607,23 +635,24 @@ def workspace_to_dict(workspace: WorkspaceConfig, config: Any) -> dict:
         ),
         "claude_trim": dict(getattr(workspace, "claude_trim", None) or {}),
         "color": color,
-        "memory_handover": memory_handover,
-        "memory_approval": memory_approval,
         "provider_overrides": provider_overrides,
         "shared_brains": [
-            {"name": link.name, "path": link.path, "identity": link.identity, "kind": link.kind}
+            {
+                "name": link.name, "path": link.path, "identity": link.identity,
+                "kind": link.kind, "enabled": link.enabled,
+            }
             for link in getattr(workspace, "shared_brains", [])
         ],
     }
 
 
-_SHARED_BRAINS_SHAPE = "shared_brains must be a list of {path, name}"
+_SHARED_BRAINS_SHAPE = "shared_brains must be a list of {path, name, kind, enabled, sync_approval}"
 
 
-def _shared_brain_rows(raw: object) -> list[dict[str, str]]:
+def _shared_brain_rows(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         raise ValueError(_SHARED_BRAINS_SHAPE)
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str):
             raise ValueError(_SHARED_BRAINS_SHAPE)
@@ -633,16 +662,25 @@ def _shared_brain_rows(raw: object) -> list[dict[str, str]]:
         kind = item.get("kind")
         if "kind" in item and not isinstance(kind, str):
             raise ValueError(_SHARED_BRAINS_SHAPE)
-        row = {"path": item["path"]}
+        enabled = item.get("enabled")
+        if "enabled" in item and not isinstance(enabled, bool):
+            raise ValueError(_SHARED_BRAINS_SHAPE)
+        row: dict[str, Any] = {"path": item["path"]}
         if name is not None:
             row["name"] = name
         if "kind" in item:
             row["kind"] = kind
+        if "enabled" in item:
+            row["enabled"] = enabled
+        if "sync_approval" in item:
+            if kind != "git" or not isinstance(item["sync_approval"], str):
+                raise ValueError(_SHARED_BRAINS_SHAPE)
+            row["sync_approval"] = item["sync_approval"]
         rows.append(row)
     return rows
 
 
-def requested_brain_rows(raw: object) -> list[dict[str, str]]:
+def requested_brain_rows(raw: object) -> list[dict[str, Any]]:
     rows = _shared_brain_rows(raw)
     if len(rows) > shared_brain.MAX_BRAINS_PER_WORKSPACE:
         raise ValueError(f"A workspace can link at most {shared_brain.MAX_BRAINS_PER_WORKSPACE} shared brains")
@@ -667,14 +705,14 @@ def requested_brain_rows(raw: object) -> list[dict[str, str]]:
 
 
 def check_requested_brain_kinds(
-    owner: WorkspaceRegistryOwnership, requested: list[dict[str, str]], existing: list[SharedBrainLink],
+    owner: WorkspaceRegistryOwnership, requested: list[dict[str, Any]], existing: list[SharedBrainLink],
 ) -> None:
     if any(os.path.realpath(row["path"]) != row["path"] for row in requested):
         raise WorkspaceRegistryConflict("shared brain path changed while acquiring checkout claims")
     if owner.current is None:
         return
     retained = {os.path.realpath(link.path): link.kind for link in existing}
-    kinds = {row["path"]: row.get("kind", retained.get(row["path"], "git")) for row in requested}
+    kinds = {row["path"]: row.get("kind", retained.get(row["path"], "folder")) for row in requested}
     for workspace in registry_rows(json.loads(owner.current)):
         links = workspace.get("shared_brains", [])
         if not isinstance(links, list):
@@ -759,7 +797,10 @@ def workspace_from_request(
             existing.name if existing else None
         )
     available_providers = workspace_provider_values(config)
-    if requested_provider not in available_providers:
+    if requested_provider not in available_providers and not (
+        existing and existing.default_provider == requested_provider
+        and provider_registry.is_provider(requested_provider)
+    ):
         allowed = ", ".join(sorted(available_providers))
         raise ValueError(f"default_provider must be one of: {allowed}")
     provider = requested_provider
@@ -784,23 +825,6 @@ def workspace_from_request(
             color = DEFAULT_WORKSPACE_COLOR
     else:
         color = DEFAULT_WORKSPACE_COLOR
-    if "memory_handover" in data:
-        memory_handover = coerce_memory_handover(data.get("memory_handover"))
-    elif existing is not None:
-        memory_handover = existing.memory_handover
-    else:
-        memory_handover = DEFAULT_NEW_WORKSPACE_MEMORY_HANDOVER
-    if "memory_approval" in data:
-        # A partial save: each named kind is set or, with null, reset to inherited.
-        # Validated whole before anything is returned, so a bad entry changes nothing.
-        memory_approval = merge_memory_approval(
-            existing.memory_approval if existing is not None else {},
-            data.get("memory_approval"),
-        )
-    elif existing is not None:
-        memory_approval = dict(existing.memory_approval)
-    else:
-        memory_approval = {}
     if "provider_overrides" in data:
         provider_overrides = coerce_provider_overrides(data.get("provider_overrides"))
         _check_override_models(provider_overrides)
@@ -840,9 +864,7 @@ def workspace_from_request(
         disallowed_tools=disallowed_tools,
         claude_trim=claude_trim,
         color=color,
-        memory_handover=memory_handover,
         shared_brains=shared_brains,
-        memory_approval=memory_approval,
         provider_overrides=provider_overrides,
     )
 
@@ -887,10 +909,6 @@ def persist_workspaces(
             row["default_provider"] = workspace.default_provider
             if not workspace.claude_trim:
                 row.pop("claude_trim", None)
-            if workspace.memory_handover == DEFAULT_MEMORY_HANDOVER:
-                row.pop("memory_handover", None)
-            if not workspace.memory_approval:
-                row.pop("memory_approval", None)
             if not workspace.provider_overrides:
                 row.pop("provider_overrides", None)
             if not workspace.shared_brains:

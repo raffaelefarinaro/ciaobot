@@ -257,6 +257,16 @@ def system_base_id(schedule_id: str) -> str:
     return (schedule_id or "").split(SYSTEM_ID_SEPARATOR, 1)[0]
 
 
+# The packaged Workspace care routine, fanned out per workspace
+# (`system-memory-curation@<workspace>`).
+CARE_SCHEDULE_BASE_ID = "system-memory-curation"
+
+
+def is_care_schedule_id(schedule_id: str) -> bool:
+    """True for the Workspace care routine's id, bare or fanned out per workspace."""
+    return system_base_id(schedule_id) == CARE_SCHEDULE_BASE_ID
+
+
 def system_schedule_id(base_id: str, workspace: str) -> str:
     return f"{base_id}{SYSTEM_ID_SEPARATOR}{workspace}"
 
@@ -1603,6 +1613,66 @@ def bump_row_revision(row: dict) -> None:
     row[_REV_KEY] = _rev_value(row.get(_REV_KEY)) + 1
 
 
+class ScheduleDraftUnavailable(LookupError):
+    """A draft or its saved schedule is unavailable."""
+
+
+SCHEDULE_DRAFT_RETENTION = timedelta(days=7)
+SCHEDULE_DRAFT_MAX_PENDING = 24
+# Pending slots reserve receipt space, so committing never fails due to this cap.
+SCHEDULE_DRAFT_MAX_RECORDS = 1024
+_DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
+_DRAFT_FIELDS = frozenset({
+    "title", "description", "prompt", "frequency", "daily_time", "timezone",
+    "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
+    "project_id", "provider", "model", "archive_policy",
+})
+
+
+def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    if set(fields) - _DRAFT_FIELDS:
+        raise ValueError("invalid draft fields")
+    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    result: dict[str, object] = {}
+    for key, value in fields.items():
+        if key in {"day_of_month", "interval_minutes"} and type(value) is not int:
+            raise ValueError("invalid draft field")
+        if key == "days_of_week" and not isinstance(value, list):
+            raise ValueError("invalid draft field")
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > limits.get(key, 128):
+                raise ValueError("draft field too long")
+            if any(
+                0xD800 <= ord(c) <= 0xDFFF or
+                (ord(c) < 32 and not (key in {"description", "prompt"} and c in "\n\t"))
+                or 0x7F <= ord(c) <= 0x9F
+                for c in value
+            ):
+                raise ValueError("invalid draft text")
+        elif key == "days_of_week" and isinstance(value, list):
+            if len(value) > 7 or any(not isinstance(x, str) or len(x) > 16 for x in value):
+                raise ValueError("invalid draft days")
+            value = list(value)
+        elif key not in {"day_of_month", "interval_minutes"} or type(value) is not int:
+            raise ValueError("invalid draft field")
+        result[key] = value
+    return result
+
+
+def _live_drafts(data: dict, now: datetime) -> dict:
+    drafts = data.get("schedule_drafts", {})
+    if not isinstance(drafts, dict):
+        raise ScheduleStoreCorrupt("invalid schedule drafts")
+    return {
+        key: value for key, value in drafts.items()
+        if isinstance(key, str) and _DRAFT_ID.fullmatch(key)
+        and isinstance(value, dict)
+        and (stamp := _parse_utc_stamp(value.get("stored_at"))) is not None
+        and now < stamp + SCHEDULE_DRAFT_RETENTION
+    }
+
+
 class ScheduleStore:
     """JSON-backed storage for user schedules plus packaged system schedules."""
 
@@ -1629,6 +1699,96 @@ class ScheduleStore:
         # goes through ``_txn`` so other processes are excluded as well.
         self._lock = root.rlock
         self._txn = root.hold
+
+    def create_draft(
+        self, *, source_chat_id: str, source_project_id: str, workspace: str, fields: Mapping[str, object],
+        edit_target: tuple[str, str] | None = None, now: datetime | None = None,
+    ) -> dict:
+        """Persist an inert proposal. The caller validates the live source and target."""
+        if (not source_chat_id or not source_project_id or not workspace
+                or len(source_chat_id) > 128 or len(source_project_id) > 128 or len(workspace) > 128):
+            raise ValueError("invalid draft binding")
+        cleaned = _draft_fields(fields)
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write(now=current)
+            drafts = _live_drafts(data, current)
+            if len(drafts) >= SCHEDULE_DRAFT_MAX_RECORDS:
+                raise ValueError("draft capacity reached")
+            if sum(d.get("state") == "draft" and d.get("workspace") == workspace
+                   for d in drafts.values()) >= SCHEDULE_DRAFT_MAX_PENDING:
+                raise ValueError("draft capacity reached")
+            draft_id = uuid.uuid4().hex
+            record = {"state": "draft", "draft_id": draft_id, "source_chat_id": source_chat_id,
+                      "source_project_id": source_project_id,
+                      "workspace": workspace, "fields": cleaned, "stored_at": _utc_stamp(current)}
+            if edit_target is not None:
+                schedule_id, revision = edit_target
+                record["edit_target"] = {"schedule_id": schedule_id, "revision": revision}
+            drafts[draft_id] = record
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return dict(record)
+
+    def get_draft(self, draft_id: str, *, now: datetime | None = None) -> dict:
+        """Read a retained proposal or receipt; callers must validate pending bindings."""
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        with self._lock:
+            data = self._load_for_write(now=now)
+            record = _live_drafts(data, now or datetime.now(UTC)).get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            if record.get("state") == "created":
+                if not any(isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id")
+                           for row in data.get("schedules", [])):
+                    raise ScheduleDraftUnavailable()
+            elif record.get("state") != "draft":
+                raise ScheduleDraftUnavailable()
+            return dict(record)
+
+    def commit_draft(
+        self, draft_id: str, *, prepare: Callable[[dict], ScheduleEntry],
+        now: datetime | None = None,
+    ) -> tuple[ScheduleEntry, bool]:
+        """Atomically commit once; prepare validates source/target and builds the row.
+
+        Call synchronously on the registry-owning event loop, without an await
+        between validation in prepare and this transaction. Replays never call
+        prepare; they return the saved row and False, even for a changed body.
+        The caller publishes change events only when the returned bool is True.
+        """
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write(now=current)
+            drafts = _live_drafts(data, current)
+            record = drafts.get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            rows = data.setdefault("schedules", [])
+            if record.get("state") == "created":
+                for row in rows:
+                    if isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id"):
+                        return self._entry_from_item(row), False
+                raise ScheduleDraftUnavailable()
+            if record.get("state") != "draft" or "edit_target" in record:
+                raise ScheduleDraftUnavailable()
+            entry = prepare(record.copy())
+            if entry.scope != "user" or is_owned_loop(entry) or any(
+                isinstance(row, dict) and row.get("schedule_id") == entry.schedule_id for row in rows
+            ):
+                raise ValueError("invalid schedule candidate")
+            self._finalize_entry(entry)
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            rows.append(row)
+            drafts[draft_id] = {"state": "created", "draft_id": draft_id,
+                                "schedule_id": entry.schedule_id, "stored_at": _utc_stamp(current)}
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return entry, True
 
     def list_entries(self, *, chat_id: int | None = None) -> list[ScheduleEntry]:
         with self._lock:
@@ -1661,6 +1821,31 @@ class ScheduleStore:
         return None
 
     def create(
+        self, *, daily_time_utc: str, prompt: str, model: str, chat_id: int,
+        timezone_name: str = DEFAULT_TIMEZONE, days_of_week: list[str] | None = None,
+        thread_id: int | None = None, frequency: str = "weekly", interval_minutes: int = 0,
+        day_of_month: int | None = None, run_at_date: str | None = None,
+        web_chat_id: str | None = None, web_project_id: str | None = None,
+        web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
+        workspace: str = "", title: str = "", description: str = "", command: str = "",
+    ) -> ScheduleEntry:
+        entry = self.prepare_create(
+            daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
+            timezone_name=timezone_name, days_of_week=days_of_week, thread_id=thread_id,
+            frequency=frequency, interval_minutes=interval_minutes, day_of_month=day_of_month,
+            run_at_date=run_at_date, web_chat_id=web_chat_id, web_project_id=web_project_id,
+            web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
+            workspace=workspace, title=title, description=description, command=command,
+        )
+        with self._txn():
+            data = self._load_for_write()
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            data.setdefault("schedules", []).append(row)
+            self._save(data)
+        return entry
+
+    def prepare_create(
         self,
         *,
         daily_time_utc: str,
@@ -1715,13 +1900,7 @@ class ScheduleStore:
             description=description or "",
             command=normalize_schedule_command(command),
         )
-        with self._txn():
-            data = self._load_for_write()
-            normalize_auto_archive(entry)
-            row = self._serialize_entry(entry)
-            row[_REV_KEY] = 0
-            data.setdefault("schedules", []).append(row)
-            self._save(data)
+        normalize_auto_archive(entry)
         return entry
 
     def create_owned_loop(
@@ -2286,7 +2465,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             return {"schedules": []}
 
-    def _load_for_write(self) -> dict:
+    def _load_for_write(self, *, now: datetime | None = None) -> dict:
         """Load for a read-modify-write; refuse a store that cannot be parsed."""
         if not self._path.exists():
             return {"schedules": []}
@@ -2296,6 +2475,8 @@ class ScheduleStore:
             raise ScheduleStoreCorrupt(f"{self._path.name} is unreadable: {exc}") from exc
         if not isinstance(data, dict) or not isinstance(data.get("schedules", []), list):
             raise ScheduleStoreCorrupt(f"{self._path.name} is not a schedule store")
+        if "schedule_drafts" in data:
+            data["schedule_drafts"] = _live_drafts(data, now or datetime.now(UTC))
         return data
 
     def _save(self, payload: dict) -> None:
@@ -2514,7 +2695,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
-        from ciao.core_prompt import resolve_prompt_asset_paths
+        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
 
         definitions = [
             item for item in data.get("schedules", [])
@@ -2523,6 +2704,8 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
+                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
+                    prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions
@@ -2734,7 +2917,6 @@ class ScheduleManager:
             [ScheduleEntry, str, str, BridgeMode, str], str | None
         ]
         | None = None,
-        is_node_active: Callable[[], bool] | None = None,
         chat_busy: Callable[[str], bool] | None = None,
         chat_dispatchable: Callable[[ScheduleEntry], bool] | None = None,
         target_refusal: Callable[[ScheduleEntry], str] | None = None,
@@ -2760,7 +2942,6 @@ class ScheduleManager:
         self._chat_awaiting_answer = chat_awaiting_answer
         self._dispatch_to_web = dispatch_to_web
         self._prepare_chat = prepare_chat
-        self._is_node_active = is_node_active
         self._chat_busy = chat_busy
         self._chat_dispatchable = chat_dispatchable
         # Why an entry's target is refused, or '' when it may run. The engine
@@ -3587,8 +3768,6 @@ class ScheduleManager:
             # is stamped and no one-shot is consumed: every due entry is still
             # due on the tick after the claim is released.
             return
-        if self._is_node_active is not None and not self._is_node_active():
-            return
         current = now or _now_utc()
         self._record_first_seen(current)
         for entry in self._store.list_entries():
@@ -3767,23 +3946,12 @@ class ScheduleManager:
         replayed — and only once per slot (``last_recovered_on``), so a run
         that keeps failing cannot make every restart dispatch it again.
 
-        The startup pass is automatic, so it is gated on the same predicate
-        :meth:`tick` follows: an install whose legacy ``node_state.json`` reads
-        ``client``/``invalid`` must not dispatch every missed slot locally
-        against a vault it does not own. The guard sits ahead of
-        :meth:`reconcile_interrupted_runs` so such an install does not rewrite
-        persisted run state either. Manual "Run now" (:meth:`dispatch_now`)
-        stays available: that is a person asking, not an automation.
-
         Returns the list of schedule_ids that were fired.
         """
         if self._admission_refuses():
             # Deferred, not lost: a missed one-shot is still in the store and
             # is caught up once admission reopens or on its next exact tick.
             logger.info("Schedule catch-up deferred: a server update is pending")
-            return []
-        if self._is_node_active is not None and not self._is_node_active():
-            logger.info("Schedule catch-up skipped: legacy node state says this install is not the engine's own")
             return []
         # Turns that were streaming when the previous process stopped are
         # indistinguishable from running ones until they are written down as

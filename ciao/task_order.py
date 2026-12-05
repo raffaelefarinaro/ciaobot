@@ -81,10 +81,6 @@ class Placement:
     expected_version: int
 
 
-def empty_order(version: int = 0) -> TaskOrder:
-    return TaskOrder(version=version, sequences={status: () for status in STATUSES})
-
-
 def title_key(title: str) -> str:
     """Accent-stripped, case-folded title used for the baseline tie-break."""
     decomposed = unicodedata.normalize("NFKD", title)

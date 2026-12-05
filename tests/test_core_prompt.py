@@ -141,6 +141,21 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
     assert "ciao vault search" in append
 
 
+def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
+    from ciao.core_prompt import managed_mcp_core, unified_core
+
+    guidance = managed_mcp_core()
+    assert "task_get" in guidance
+    assert "/tasks/{id}" in guidance
+    assert "provider and model" in guidance
+    assert "call task_update at the revision" in guidance
+    assert "use task_action with `complete`" in guidance
+    assert "task_delete to prepare a review link" in guidance
+    assert "or approving linked work" in guidance
+    assert "/tasks/{id}" not in unified_core()
+    assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
+
+
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:
     payload = mi.system_prompt_payload("hello memory")
     assert payload is not None
@@ -212,7 +227,7 @@ def test_core_sections_are_tag_delimited() -> None:
         assert append.count(f"</{tag}>") == 1, tag
         assert append.index(f"<{tag}>") < append.index(f"</{tag}>")
     assert "\n## " not in append and not append.startswith("# ")
-    assert "ciao vault review" not in append  # the synopsis lives in ciao-cli
+    assert "ciao vault review" not in append
 
 
 def test_rules_carry_a_reason_in_the_same_bullet() -> None:
@@ -290,8 +305,7 @@ def test_core_synopsis_only_offers_agent_allowed_task_move_columns() -> None:
 def test_disclosed_memory_procedures_remain_available() -> None:
     root = Path(mi.__file__).parent / "stock/skills/ciao-capabilities/references/memory-operations"
     skill = (root / "guide.md").read_text(encoding="utf-8")
-    assert "For writing or curating durable vault memory, read [Writing documents and regions]" in skill
-    assert "(references/writing.md)" in skill
+    assert "[Writing documents and regions](references/writing.md)" in skill
     procedures = (root / "references/writing.md").read_text(encoding="utf-8")
     for instruction in (
         "Separate entries with `§`",
@@ -299,7 +313,7 @@ def test_disclosed_memory_procedures_remain_available() -> None:
         "`README.md` first, then `<folder-name>.md`",
         "relative Markdown links",
         "preserve its frontmatter",
-        "`ciao file surface",
+        "`file_surface`",
     ):
         assert instruction in procedures, instruction
 
@@ -308,5 +322,5 @@ def test_system_prompt_points_operator_steps_to_sidebar_terminal() -> None:
     payload = mi.system_prompt_payload("")
     assert payload is not None
     text = payload["append"]
-    for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "`/mcp`", "navigation", "provider TUI"):
+    for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "provider TUI"):
         assert fact in text

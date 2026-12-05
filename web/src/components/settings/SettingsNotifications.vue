@@ -7,7 +7,9 @@
           ? (mac !== null
             ? 'Ciaobot for Mac shows a macOS notification when a chat replies. This is the same switch as the menu bar\'s Settings → Chat Notifications.'
             : 'Ciaobot for Mac shows a macOS notification when a chat replies.')
-          : 'Ciaobot notifies you when a chat replies and the browser tab is in the background.' }}
+          : iosApp
+            ? 'The Ciaobot app notifies you when a chat replies or needs your answer.'
+            : 'Ciaobot notifies you when a chat replies and the browser tab is in the background.' }}
         <a
           class="settings-help-link"
           href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
@@ -79,11 +81,13 @@ import {
   type MacNotificationSettings,
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
-import { isDesktopClient, isIos, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import { isDesktopClient, isIos, isIosClient, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
 
 /** Ciaobot for Mac sends its own native notifications, so no Web Push state
  *  or enable control applies inside it. */
 const desktop = isDesktopClient()
+/** The iOS app delivers its own notifications too; WKWebView has no Web Push. */
+const iosApp = isIosClient()
 const pushSupportedFlag = ref(false)
 const pushEnabledFlag = ref(false)
 const pushPending = ref(false)
@@ -137,7 +141,7 @@ onBeforeUnmount(() => {
 })
 
 const showToggle = computed(
-  () => !desktop && !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
+  () => !desktop && !iosApp && !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
 )
 
 type Tone = 'ok' | 'warn' | 'off'
@@ -157,6 +161,13 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
       label: 'Handled by the Mac app',
       tone: 'off',
       detail: 'Ciaobot for Mac sends notifications itself. Turn them on or off in System Settings &rarr; Notifications &rarr; Ciaobot.',
+    }
+  }
+  if (iosApp) {
+    return {
+      label: 'Handled by the iPhone app',
+      tone: 'off',
+      detail: 'The Ciaobot app sends notifications itself. Turn them on or off in Settings &rarr; Notifications &rarr; Ciaobot on this device.',
     }
   }
   if (needsIosInstall.value) {
@@ -193,6 +204,7 @@ onMounted(async () => {
     }
     return
   }
+  if (iosApp) return
   pushSupportedFlag.value = pushSupported()
   if (isIos() && !isStandalone()) {
     needsIosInstall.value = true

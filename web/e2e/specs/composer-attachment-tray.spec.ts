@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
 /**
  * Staged images and comments share one chip shape, and at least two chips fit
@@ -45,7 +45,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 700 
     await page.reload()
 
     for (const name of ['a.png', 'b.png']) {
-      await page.locator('.image-btn input[type=file]').setInputFiles({ name, mimeType: 'image/png', buffer: PNG_1X1 })
+      await attachComposerFile(page, { name, mimeType: 'image/png', buffer: PNG_1X1 })
       await expect(page.locator('.composer-upload')).toHaveCount(0)
     }
     await stageComment(page, 'A long comment that would otherwise claim the whole row for itself and then some more')

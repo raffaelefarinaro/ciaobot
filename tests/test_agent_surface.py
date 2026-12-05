@@ -1,7 +1,6 @@
 """The agent CLI surface: dispatcher, route, CLI mapping and prompt variant."""
 from __future__ import annotations
 
-import argparse
 import asyncio
 import inspect
 import io
@@ -24,7 +23,9 @@ from starlette.testclient import TestClient
 from ciao import agent_cli
 from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
 from ciao.core_prompt import system_prompt_payload
+from ciao.mcp_server import OPERATIONS
 from ciao.web.routes_agent import agent_dispatch_endpoint
+from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
 from tests.test_mcp_server import _service
 
 
@@ -72,41 +73,6 @@ def test_dispatch_runs_the_registered_tool_and_tags_telemetry_cli(tmp_path: Path
     assert record["status"] == "ok"
 
 
-def test_managed_recall_cli_mapping_and_argument_surface(tmp_path: Path) -> None:
-    parser = agent_cli.build_parser()
-    payload = tmp_path / "claims.json"
-    payload.write_text("[]", encoding="utf-8")
-    assert agent_cli.resolve(parser.parse_args(["vault", "recall-check", "--claims-file", str(payload)])) == (
-        "vault_recall_check", {"claims_json": "[]"}
-    )
-    with pytest.raises(SystemExit):
-        parser.parse_args(["vault", "recall-check"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(["vault", "recall-check", "--claims-json", "[]"])
-
-
-def test_managed_recall_cli_file_reader_is_bounded_and_strict(tmp_path: Path, monkeypatch) -> None:
-    from ciao.agent_surface import RECALL_CHECK_MAX_REQUEST_BYTES
-    from ciao.agent_cli import UsageError
-
-    exact = tmp_path / "exact.json"
-    exact.write_bytes(b" " * RECALL_CHECK_MAX_REQUEST_BYTES)
-    assert len(agent_cli._recall_claims_file(str(exact)).encode()) == RECALL_CHECK_MAX_REQUEST_BYTES
-    too_large = tmp_path / "large.json"
-    too_large.write_bytes(b"x" * (RECALL_CHECK_MAX_REQUEST_BYTES + 1))
-    with pytest.raises(UsageError, match="request size limit"):
-        agent_cli._recall_claims_file(str(too_large))
-    invalid = tmp_path / "invalid.json"
-    invalid.write_bytes(b"\xff")
-    with pytest.raises(UsageError, match="UTF-8"):
-        agent_cli._recall_claims_file(str(invalid))
-    credential = tmp_path / ".runtime" / "token.json"
-    credential.parent.mkdir()
-    credential.write_text("[]")
-    with pytest.raises(UsageError, match="credential"):
-        agent_cli._recall_claims_file(str(credential))
-
-
 def test_memory_learn_cli_file_reader_reports_filesystem_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,98 +107,6 @@ def test_memory_learn_cli_file_reader_reports_symlink_loops_as_usage_errors(
     second.symlink_to(first)
     with pytest.raises(UsageError, match="could not be read"):
         agent_cli._learning_text_file(str(first))
-
-
-def test_managed_recall_cli_reader_observes_stat_guards_and_read_limit(tmp_path: Path, monkeypatch) -> None:
-    import stat as stat_module
-
-    path = tmp_path / "claims.json"
-    path.write_text("[]", encoding="utf-8")
-    real_stat = Path.stat
-    real_fstat = os.fstat
-    real_open = Path.open
-    seen: list[tuple[str, int | None]] = []
-
-    def stat_guard(candidate, *args, **kwargs):
-        seen.append(("stat", None))
-        return real_stat(candidate, *args, **kwargs)
-
-    def fstat_guard(fd):
-        seen.append(("fstat", None))
-        return real_fstat(fd)
-
-    class TrackingFile:
-        def __init__(self, handle):
-            self.handle = handle
-
-        def __enter__(self):
-            self.handle.__enter__()
-            return self
-
-        def __exit__(self, *args):
-            return self.handle.__exit__(*args)
-
-        def fileno(self):
-            return self.handle.fileno()
-
-        def read(self, limit):
-            seen.append(("read", limit))
-            return self.handle.read(limit)
-
-    def open_guard(candidate, *args, **kwargs):
-        seen.append(("open", None))
-        return TrackingFile(real_open(candidate, *args, **kwargs))
-
-    monkeypatch.setattr(Path, "stat", stat_guard)
-    monkeypatch.setattr(Path, "open", open_guard)
-    monkeypatch.setattr(os, "fstat", fstat_guard)
-    assert agent_cli._recall_claims_file(str(path)) == "[]"
-    labels = [event for event, _value in seen]
-    open_index = labels.index("open")
-    fstat_index = labels.index("fstat")
-    read_index = labels.index("read")
-    assert any(event == "stat" for event in labels[:open_index])
-    assert open_index < fstat_index < read_index
-    assert seen[read_index] == ("read", agent_cli.RECALL_CHECK_MAX_REQUEST_BYTES + 1)
-
-    # A stable nonregular pre-open target is rejected without opening it.
-    seen.clear()
-    monkeypatch.setattr(
-        Path, "stat",
-        lambda *_a, **_k: SimpleNamespace(st_mode=stat_module.S_IFIFO),
-    )
-    monkeypatch.setattr(Path, "open", lambda *_a, **_k: pytest.fail("nonregular target opened"))
-    with pytest.raises(agent_cli.UsageError, match="ordinary"):
-        agent_cli._recall_claims_file(str(path))
-    assert seen == []
-
-    # The descriptor check is independent; this uses a regular path and injects
-    # a nonregular opened handle without creating a FIFO.
-    monkeypatch.setattr(Path, "stat", stat_guard)
-    monkeypatch.setattr(Path, "open", lambda candidate, *a, **k: real_open(candidate, *a, **k))
-
-    class NonregularHandleStat:
-        def __init__(self, value):
-            self.value = value
-
-        @property
-        def st_mode(self):
-            return stat_module.S_IFIFO
-
-        def __getattr__(self, name):
-            return getattr(self.value, name)
-
-    monkeypatch.setattr(os, "fstat", lambda fd: NonregularHandleStat(real_fstat(fd)))
-    with pytest.raises(agent_cli.UsageError, match="ordinary"):
-        agent_cli._recall_claims_file(str(path))
-
-
-def test_managed_recall_operation_is_read_only_with_narrow_schema() -> None:
-    from ciao import mcp_server
-
-    operation = mcp_server.OPERATIONS_BY_NAME["vault_recall_check"]
-    assert operation.annotations == mcp_server._READ
-    assert set(inspect.signature(operation.fn).parameters) == {"service", "claims_json"}
 
 
 def test_unknown_operation_and_bad_arguments_are_envelopes_with_telemetry(tmp_path: Path) -> None:
@@ -309,27 +183,6 @@ def test_chat_operations_dispatch_on_cli_only(tmp_path: Path) -> None:
     assert chat_group <= set(service.operation_table)
 
 
-def test_note_verification_dispatches_on_cli_only_and_is_write_gated(
-    tmp_path: Path,
-) -> None:
-    """The managed operation that replaced hand-editing stale notes.
-
-    Two properties beyond registration. It is `mutating` — the annotations are
-    what `service._invoke`'s plan-mode gate reads, so a `_READ` entry here would
-    let a plan-mode chat write a note. And its whole schema is one path: there is
-    no argument through which a note's text could arrive, which is the property
-    the CLI cannot express and the server has to hold.
-    """
-    from ciao import mcp_server
-
-    service, _ = _service(tmp_path)
-    assert "verify_note" in service.operation_table
-    operation = mcp_server.OPERATIONS_BY_NAME["verify_note"]
-    assert operation.annotations.readOnlyHint is False
-    assert operation.annotations.destructiveHint is False
-    assert set(inspect.signature(operation.fn).parameters) == {"service", "payload_file"}
-
-
 def test_note_related_is_a_read(tmp_path: Path) -> None:
     from ciao import mcp_server
 
@@ -351,16 +204,6 @@ def test_a_plan_mode_chat_cannot_create_a_note(tmp_path: Path) -> None:
     token = _token(service)
     with _client(service) as client:
         response = _post(client, token, "note_create", {"note_type": "person", "title": "Sofia"})
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "plan_mode_read_only"
-
-
-def test_a_plan_mode_chat_cannot_verify_a_note(tmp_path: Path) -> None:
-    """The gate, end to end, through the CLI surface."""
-    service, _ = _service(tmp_path, mode="plan")
-    token = _token(service)
-    with _client(service) as client:
-        response = _post(client, token, "verify_note", {"payload_file": "verify.json"})
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "plan_mode_read_only"
 
@@ -818,17 +661,8 @@ def test_plan_mode_cannot_delete_task(tmp_path: Path) -> None:
             ("memory_update", {"region": "profile", "action": "replace", "entry": "new", "match": "old"}),
         ),
         (["vault", "search", "who is Sofia", "--limit", "3"], ("vault_search", {"query": "who is Sofia", "limit": 3})),
-        (["vault", "review", "list"], ("vault_review", {"action": "list"})),
-        (["vault", "review", "keep", "--candidate", "c1"], ("vault_review", {"action": "decide", "candidate_id": "c1", "disposition": "keep"})),
-        (["vault", "review", "complete", "--candidate", "c1"], ("vault_review", {"action": "complete", "candidate_id": "c1"})),
-        # The verb is hyphenated on the command line and snake_cased on the wire.
-        (["vault", "review", "restore-completed", "--candidate", "c1"], ("vault_review", {"action": "restore_completed", "candidate_id": "c1"})),
         (["file", "surface", "out/report.md"], ("file_surface", {"path": "out/report.md"})),
-        # The payload crosses as a path; the verdict's prose never does.
         (["note", "related", "People/Mo.md"], ("note_related", {"path": "People/Mo.md", "limit": 15})),
-        (["note", "verify", "--payload-file", "out/verify.json"], ("verify_note", {"payload_file": "out/verify.json"})),
-        (["note", "share", "--path", "Notes/Idea.md", "--body-file", "draft.md", "--brain", "team"],
-         ("note_share", {"path": "Notes/Idea.md", "body_file": "draft.md", "brain": "team"})),
         (
             ["note", "create", "--type", "person", "--title", "Sofia Rossi"],
             ("note_create", {
@@ -979,9 +813,8 @@ def test_repo_candidates_dispatches(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert [c["name"] for c in body["data"]["candidates"]] == ["app"]
 
 
-def test_every_documented_command_parses(tmp_path: Path) -> None:
-    """The skill's telemetry table is the contract: each row must be a real command."""
-    table = json.loads((Path(agent_cli._SKILL_PATH).parent / "commands.json").read_text(encoding="utf-8"))
+def test_every_cli_command_resolves_to_a_registered_cli_operation(tmp_path: Path) -> None:
+    """Walk the retained parser and check parity with CLI-exposed registry operations."""
     parser = agent_cli.build_parser()
     # `task report` reads its summary at parse time, so it needs a real file
     # rather than the placeholder names the flag-only rows get.
@@ -990,21 +823,14 @@ def test_every_documented_command_parses(tmp_path: Path) -> None:
     # `chat needs-action command` reads its command at parse time too.
     command = tmp_path / "command.txt"
     command.write_text("ls -la\n", encoding="utf-8")
-    claims = tmp_path / "claims.json"
-    claims.write_text("[]", encoding="utf-8")
     lesson = tmp_path / "lesson.txt"
     lesson.write_text("A lesson.\n", encoding="utf-8")
     required = {
         "memory update": ["--region", "memory", "--action", "add"],
         "memory learn": ["--text-file", str(lesson), "--source", "chat-a"],
-        "vault search": ["q"], "vault review show": ["p"],
-        "vault recall-check": ["--claims-file", str(claims)],
-        "vault review keep": ["--candidate", "c"], "vault review trash": ["--candidate", "c"],
-        "vault review restore": ["--candidate", "c"], "vault review delete": ["--candidate", "c", "--confirm", "c"],
-        "vault review complete": ["--candidate", "c"], "vault review restore-completed": ["--candidate", "c"],
+        "vault search": ["q"],
         "note create": ["--type", "note", "--title", "t"],
-        "note related": ["People/Mo.md"], "note verify": ["--payload-file", "p.json"],
-        "note share": ["--path", "Notes/Idea.md", "--body-file", "draft.md"],
+        "note related": ["People/Mo.md"],
         "file surface": ["p"], "chat send": ["--chat", "c", "--prompt", "p"], "chat stop": ["--chat", "c"],
         "chat needs-action": ["command", "--command-file", str(command)],
         "chat continue": ["--chat", "c"], "project create": ["--name", "n"], "project restore": ["s"],
@@ -1025,48 +851,16 @@ def test_every_documented_command_parses(tmp_path: Path) -> None:
         "webhook rotate": ["a" * 32, "--revision", "1"],
         "webhook delete": ["a" * 32, "--revision", "1"],
     }
-    for command, operation in table.items():
-        argv = command.split() + required.get(command, [])
+    expected = {operation.name for operation in OPERATIONS if operation.cli_exposed}
+    resolved = set()
+    for leaf in cli_parser_leaves():
+        command = " ".join(leaf)
+        argv = [*leaf, *required.get(command, [])]
         assert agent_cli.is_agent_invocation(argv), command
         op, _arguments = agent_cli.resolve(parser.parse_args(argv))
-        assert op == operation, command
-
-
-def test_every_agent_command_is_in_the_telemetry_table() -> None:
-    """The other direction: a command the parser offers is a command we name.
-
-    `test_every_documented_command_parses` walks the table into the parser, so
-    a verb the CLI dispatches but the table never listed passed it — and
-    `task report` (#1064) was exactly that for the life of the operation. The
-    cost is quiet and lands on the eval, not the CLI: `behavioral_eval`
-    normalizes a `ciao <noun> <verb>` invocation to its operation *through this
-    table*, by longest matching prefix, so an unlisted verb never becomes
-    `task_report` and a probe whose agent reported a delegated task scored as a
-    wrong tool. `ciao help` is the one deliberate exclusion: it is the long
-    reference `AGENT_CLI.md` points at, not an operation.
-    """
-
-    def subparsers(parser: argparse.ArgumentParser) -> list[dict[str, argparse.ArgumentParser]]:
-        return [
-            action.choices
-            for action in parser._actions
-            if isinstance(getattr(action, "choices", None), dict) and action.dest != "help"
-        ]
-
-    def leaves(
-        parser: argparse.ArgumentParser, prefix: list[str]
-    ) -> list[str]:
-        groups = subparsers(parser)
-        if not groups:
-            return [" ".join(prefix)]
-        return [
-            leaf for choices in groups for name, sub in choices.items()
-            for leaf in leaves(sub, [*prefix, name])
-        ]
-
-    table = json.loads((Path(agent_cli._SKILL_PATH).parent / "commands.json").read_text(encoding="utf-8"))
-    unlisted = sorted(set(leaves(agent_cli.build_parser(), [])) - set(table) - {"help"})
-    assert unlisted == [], f"agent commands missing from ciao-cli/commands.json: {unlisted}"
+        assert op in expected, (command, op)
+        resolved.add(op)
+    assert resolved == expected
 
 
 def test_only_agent_nouns_route_to_the_agent_surface() -> None:
@@ -1080,9 +874,9 @@ def test_only_agent_nouns_route_to_the_agent_surface() -> None:
 def test_cli_usage_errors_exit_2_before_any_request(capsys: pytest.CaptureFixture[str]) -> None:
     # A noun without its verb is argparse's own usage error, not a misleading hint.
     with pytest.raises(SystemExit) as excinfo:
-        agent_cli.main(["vault", "review"])
+        agent_cli.main(["vault"])
     assert excinfo.value.code == 2
-    assert "<action>" in capsys.readouterr().err
+    assert "<verb>" in capsys.readouterr().err
     assert agent_cli.main(["chat", "handover", "--messages", "{not json"]) == 2
     assert "--messages" in capsys.readouterr().err
 
@@ -1183,24 +977,24 @@ _CLI_TOPIC_REFERENCES = {
 
 
 def _cli_reference_text(relative: str) -> str:
-    return (agent_cli._SKILL_PATH.parent / relative).read_text(encoding="utf-8")
+    return (agent_cli._HELP_ENTRY.parent / relative).read_text(encoding="utf-8")
 
 
 def _expected_help(relatives: tuple[str, ...] = _CLI_REFERENCE_ORDER) -> str:
-    return agent_cli._SKILL_PATH.read_text(encoding="utf-8") + "".join(
+    return agent_cli._HELP_ENTRY.read_text(encoding="utf-8") + "".join(
         "\n" + _cli_reference_text(relative) for relative in relatives
     )
 
 
-def test_cli_help_prints_the_skill_document(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_help_prints_the_operator_reference(capsys: pytest.CaptureFixture[str]) -> None:
     assert agent_cli.main(["help"]) == 0
     out = capsys.readouterr().out
     assert out == _expected_help()
-    assert out.startswith("---\nname: ciao-cli")
+    assert out.startswith("# ciao CLI\n")
     assert "vault search" in out
     assert out.count("# ciao CLI reference") == 1
     for heading in (
-        "## Memory", "## Vault", "## Review queues", "## Notes", "## Files",
+        "## Memory", "## Vault", "## Proposal files and rules", "## Notes", "## Files",
         "## Chats", "## Reloading tools", "## Projects", "## Tasks",
         "## Schedules", "## Webhook triggers", "## Workspace and status",
         "## Worked examples", "## Common mistakes", "## Long-running commands",
@@ -1217,14 +1011,14 @@ def test_cli_help_topic_routes_to_expected_reference(
     assert agent_cli.main(["help", topic]) == 0
     out = capsys.readouterr().out
     assert out == _expected_help((reference,))
-    assert out.startswith("---\nname: ciao-cli")
+    assert out.startswith("# ciao CLI\n")
 
 
 def test_cli_help_topic_does_not_read_unrelated_references(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    base = agent_cli._SKILL_PATH.parent
-    watched = {agent_cli._SKILL_PATH, *(base / relative for relative in _CLI_REFERENCE_ORDER)}
+    base = agent_cli._HELP_ENTRY.parent
+    watched = {agent_cli._HELP_ENTRY, *(base / relative for relative in _CLI_REFERENCE_ORDER)}
     reads: list[Path] = []
     original_read_text = Path.read_text
 
@@ -1236,7 +1030,7 @@ def test_cli_help_topic_does_not_read_unrelated_references(
     monkeypatch.setattr(Path, "read_text", spy_read_text)
     assert agent_cli.main(["help", "task"]) == 0
     capsys.readouterr()
-    assert reads == [agent_cli._SKILL_PATH, base / "references/tasks.md"]
+    assert reads == [agent_cli._HELP_ENTRY, base / "references/tasks.md"]
 
 
 def test_cli_help_topics_fit_context_budget(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1250,13 +1044,13 @@ def test_cli_help_topics_fit_context_budget(capsys: pytest.CaptureFixture[str]) 
 def test_cli_help_budget_is_measured_in_utf8_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    skill = tmp_path / "SKILL.md"
-    entry = "---\nname: ciao-cli\n---\n"
-    skill.write_text(entry, encoding="utf-8")
+    help_entry = tmp_path / "index.md"
+    entry = "# ciao CLI\n"
+    help_entry.write_text(entry, encoding="utf-8")
     reference = tmp_path / "references" / "tasks.md"
     reference.parent.mkdir()
     reference.write_text("é" * 8_001, encoding="utf-8")
-    monkeypatch.setattr(agent_cli, "_SKILL_PATH", skill)
+    monkeypatch.setattr(agent_cli, "_HELP_ENTRY", help_entry)
 
     assert agent_cli.main(["help", "task"]) == 0
     out = capsys.readouterr().out
@@ -1291,11 +1085,11 @@ def test_cli_help_is_available_without_an_agent_session(
     monkeypatch.setattr(agent_cli, "post", fail_post)
     assert agent_cli.main(["help"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("---\nname: ciao-cli")
+    assert out.startswith("# ciao CLI\n")
     assert "## Worked examples" in out
     assert agent_cli.main(["help", "task"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("---\nname: ciao-cli")
+    assert out.startswith("# ciao CLI\n")
     assert "task report" in out
 
 
@@ -1304,7 +1098,7 @@ def test_cli_help_json_flag_remains_compatible(capsys: pytest.CaptureFixture[str
     with_json = capsys.readouterr().out
     assert agent_cli.main(["help", "task"]) == 0
     assert with_json == capsys.readouterr().out
-    assert with_json.startswith("---\nname: ciao-cli")
+    assert with_json.startswith("# ciao CLI\n")
 
 
 @pytest.mark.parametrize("failing_read", [1, 2, 3])
@@ -1312,8 +1106,8 @@ def test_cli_help_preserves_missing_resource_fallback(
     failing_read: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     sequence = [
-        agent_cli._SKILL_PATH,
-        *(agent_cli._SKILL_PATH.parent / relative for relative in _CLI_REFERENCE_ORDER),
+        agent_cli._HELP_ENTRY,
+        *(agent_cli._HELP_ENTRY.parent / relative for relative in _CLI_REFERENCE_ORDER),
     ]
     written = ""
     for index, path in enumerate(sequence[: failing_read - 1]):
@@ -1346,7 +1140,7 @@ def test_cli_help_preserves_missing_resource_fallback(
 def test_cli_help_topic_preserves_missing_reference_fallback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    entry_path = agent_cli._SKILL_PATH
+    entry_path = agent_cli._HELP_ENTRY
     tasks_path = entry_path.parent / "references/tasks.md"
     entry = entry_path.read_text(encoding="utf-8")
     parser_text = agent_cli.build_parser().format_help()
@@ -1391,14 +1185,16 @@ def test_cli_help_topics_retain_operational_guards(capsys: pytest.CaptureFixture
     assert "You can never apply it yourself." in chat
     assert "`/mcp`, `/reload-plugins`" in chat
     assert "ciao chat reload" in chat
-    assert "Standalone `/mcp` is app navigation" in chat
-    assert "Chat details → MCP, which runs the agent's own MCP command" in chat
+    assert "Settings → MCP, whose button runs the agent's own MCP command" in chat
+    assert "Chat details → MCP" not in chat
     assert "mcp_auth" not in chat
 
     webhook = topic_help("webhook")
     assert "never save a copy in notes, memory or source files" in webhook
 
-    assert "--verification-file" in topic_help("queues")
+    queues = topic_help("queues")
+    assert "proposal-check" in queues
+    assert "exit 0 valid, 1 problems, 2 unreadable" in queues
 
     examples = topic_help("examples")
     assert "shared entry" in examples
@@ -1424,7 +1220,7 @@ def test_cli_surface_prompt_variant_names_ciao_commands() -> None:
 
 
 def test_cli_surface_prompt_carries_a_compact_synopsis() -> None:
-    """The prompt keeps a compact synopsis; the full reference is ciao-cli (#1464).
+    """The CLI prompt keeps its compact synopsis (#1464).
 
     An eval showed routing accuracy fell (0.823 -> 0.726, recall answered
     without `ciao vault search`) once the synopsis left the prompt, so the
@@ -1436,11 +1232,11 @@ def test_cli_surface_prompt_carries_a_compact_synopsis() -> None:
     """
     cli = system_prompt_payload("")["append"]
     reference = agent_cli._help_text()
-    missing = [command for command in _commands() if command not in reference]
+    missing = [" ".join(leaf) for leaf in cli_parser_leaves() if " ".join(leaf) not in reference]
     assert missing == []
     assert "ciao help <topic>" in cli and "ciao <noun> --help" in cli
     assert "vault search       QUERY" in cli and "task report" in cli
-    assert "vault review restore-completed" not in cli
+    assert "vault review" not in cli
     assert len(cli) < 12000
 
 
@@ -1464,14 +1260,60 @@ def test_ciao_entrypoint_routes_agent_nouns_before_the_operator_parser(
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "no_agent_session"
 
 
-def test_ciao_cli_skill_is_not_synced_into_workspaces_yet(tmp_path: Path) -> None:
-    from ciao.sync_skills import TRANSITIONAL_SKILLS, _install_stock_skills
+def test_operator_entry_points_survive_managed_catalog_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ciao import cli
 
-    assert "ciao-cli" in TRANSITIONAL_SKILLS
+    monkeypatch.delenv(AGENT_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(AGENT_URL_ENV, raising=False)
+    for argv, expected in (
+        (["--help"], "proposal-check"),
+        (["task", "--help"], "report"),
+        (["vault", "--help"], "search"),
+        (["vault-index", "--help"], "--vault-root"),
+        (["vault-lint", "--help"], "--vault-root"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(argv)
+        assert excinfo.value.code == 0
+        assert expected in capsys.readouterr().out
+
+    assert cli.main(["help", "task"]) == 0
+    assert "task_revision_conflict" in capsys.readouterr().out
+    assert cli.main(["proposal-check", str(tmp_path / "missing.md")]) == 2
+    assert "cannot read" in capsys.readouterr().err
+
+
+def test_operator_help_is_not_synced_into_workspaces(tmp_path: Path) -> None:
+    from ciao.sync_skills import _install_stock_skills
+
     _install_stock_skills(tmp_path)
     installed = {p.name for p in (tmp_path / ".claude" / "skills").iterdir()}
     assert "ciao-cli" not in installed
+    assert "operator_help" not in installed
     assert "ciao-capabilities" in installed
+
+
+@pytest.mark.parametrize("stock_owned", [False, True])
+def test_retired_skill_sync_preserves_unknown_copies(tmp_path: Path, stock_owned: bool) -> None:
+    from ciao.sync_skills import STOCK_SKILL_MARKER, _install_stock_skills
+
+    generated = tmp_path / ".claude" / "skills" / "ciao-cli"
+    generated.mkdir(parents=True)
+    entry = generated / "SKILL.md"
+    entry.write_text("# Existing skill\n", encoding="utf-8")
+    if stock_owned:
+        (generated / STOCK_SKILL_MARKER).touch()
+    owned = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    owned.parent.mkdir(parents=True)
+    owned.write_text("# Workspace skill\n", encoding="utf-8")
+
+    _, pruned = _install_stock_skills(tmp_path)
+
+    assert pruned == 0
+    assert entry.read_text(encoding="utf-8") == "# Existing skill\n"
+    assert owned.read_text(encoding="utf-8") == "# Workspace skill\n"
 
 
 def test_dispatch_requires_the_ciaobot_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1767,10 +1609,6 @@ def test_chat_delete_archive_and_handover_turn_a_teardown_refusal_into_a_tool_er
 # prefix is pre-approved (an allow prefix is a shell-suffix bypass risk). Auto
 # mode keeps a card on every shell command; users who want no cards switch to
 # `bypass`. These tests assert there is no argv allow-list to regress into.
-
-
-def _commands() -> dict[str, str]:
-    return json.loads((Path(agent_cli._SKILL_PATH).parent / "commands.json").read_text(encoding="utf-8"))
 
 
 def test_no_argv_allow_or_ask_patterns_remain() -> None:
@@ -2208,7 +2046,7 @@ def test_a_needs_action_refuses_an_unattended_turn(tmp_path: Path) -> None:
     assert manager.get_chat(chat.chat_id).actions == []
 
 
-@pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "update_task", "restart_resume"])
+@pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])
 def test_a_needs_action_refuses_a_turn_the_person_did_not_type(
     tmp_path: Path, origin: str
 ) -> None:

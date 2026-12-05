@@ -16,9 +16,9 @@ from ciao.web.routes_api import (
     provider_config_settings,
     reorder_workspaces,
     upsert_workspace_setting,
+    workspace_shared_brain_folders,
+    workspace_shared_brain_preview,
     workspace_shared_brains,
-    workspace_shared_brain_guide_mapping,
-    set_workspace_shared_brain_sharing,
 )
 
 
@@ -207,6 +207,11 @@ class _PCM:
         self.archived.append(workspace)
         return {"projects": 2, "chats": 1}
 
+    def list_projects(self, workspace: str) -> list:
+        from types import SimpleNamespace
+
+        return [SimpleNamespace(project_id=p, workspace=workspace) for p in ("p1", "p2")]
+
 
 def _client(
     tmp_path: Path,
@@ -242,12 +247,8 @@ def _client(
                 workspace_shared_brains,
                 methods=["GET"],
             ),
-            Route("/api/workspaces/{name}/shared-brains/{brain}/guide-mapping", workspace_shared_brain_guide_mapping, methods=["GET", "POST"]),
-            Route(
-                "/api/workspaces/{name}/shared-brains/{brain}/sharing",
-                set_workspace_shared_brain_sharing,
-                methods=["POST"],
-            ),
+            Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
+            Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
             Route(
                 "/api/workspaces/{name}",
                 archive_workspace_setting,
@@ -295,21 +296,20 @@ def test_post_workspace_persists_runtime_registry_and_updates_live_config(tmp_pa
     ]
     assert pcm.refresh_count == 1
     assert data["provider_options"] == [
-        {"value": "claude", "label": "Anthropic (via Claude Code)"},
-        {"value": "opencode", "label": "OpenCode"},
-        {"value": "codex", "label": "OpenAI (via Codex)"},
+        {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
+        {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
+        {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
     ]
 
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
     client_workspace = next(item for item in stored if item["name"] == "client-a")
     assert client_workspace == {
         "name": "client-a",
-        "vault_root": "memory-vault/client-a",
+        "vault_root": "client-a/memory-vault",
         "lifetime_id": client_workspace["lifetime_id"],
         "default_provider": "claude",
         "disallowed_tools": ["mcp__claude_ai_Slack", "Bash"],
         "color": "amber",
-        "memory_handover": "all",
     }
     assert client_workspace["lifetime_id"]
 
@@ -338,7 +338,7 @@ def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
     assert json.loads((tmp_path / ".runtime" / "workspaces.json").read_text()) == [
         {
             "name": "personal",
-            "vault_root": "memory-vault/personal",
+            "vault_root": "personal/memory-vault",
             "lifetime_id": json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())[0]["lifetime_id"],
             "default_provider": "claude",
             "disallowed_tools": None,
@@ -373,7 +373,7 @@ def test_workspace_save_never_accepts_a_request_body_vault_path(tmp_path):
     assert created.status_code == 201
     assert (
         config.workspace_vault_root("research")
-        == tmp_path / "memory-vault" / "research"
+        == tmp_path / "research" / "memory-vault"
     )
 
     existing = config.workspace("research")
@@ -387,60 +387,6 @@ def test_workspace_save_never_accepts_a_request_body_vault_path(tmp_path):
     assert config.workspace("research").vault_root == str(
         tmp_path / "external-vault"
     )
-
-
-def test_workspace_creation_rejects_a_symlinked_vault_folder(tmp_path):
-    target = tmp_path / "outside"
-    target.mkdir()
-    vault = tmp_path / "memory-vault"
-    vault.mkdir()
-    (vault / "research").symlink_to(target, target_is_directory=True)
-    client, config, pcm = _client(tmp_path)
-
-    response = client.post("/api/workspaces", json={"name": "research"})
-
-    assert response.status_code == 400
-    assert "symlink" in response.json()["error"]
-    assert config.workspace("research") is None
-    assert pcm.refresh_count == 0
-
-
-def test_workspace_creation_persists_or_refuses_memory_handover(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    created = client.post("/api/workspaces", json={"name": "research", "memory_handover": "dismiss"})
-    assert created.status_code == 201
-    assert config.workspace("research").memory_handover == "dismiss"
-    stored = next(w for w in json.loads(registry.read_text()) if w["name"] == "research")
-    assert stored["memory_handover"] == "dismiss"
-
-    before = registry.read_bytes()
-    refused = client.post("/api/workspaces", json={"name": "other", "memory_handover": "everything"})
-    assert refused.status_code == 400
-    assert config.workspace("other") is None
-    assert registry.read_bytes() == before
-
-
-def test_new_workspace_defaults_to_all_memory_handover_without_changing_existing(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    created = client.post("/api/workspaces", json={"name": "research"})
-
-    assert created.status_code == 201
-    assert config.workspace("personal").memory_handover == "off"
-    assert config.workspace("research").memory_handover == "all"
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert stored["research"]["memory_handover"] == "all"
-    listed = client.get("/api/workspaces").json()
-    assert next(w for w in listed["workspaces"] if w["name"] == "research")["memory_handover"] == "all"
-
-    disabled = client.patch("/api/workspaces/research", json={"memory_handover": "off"})
-    assert disabled.status_code == 200
-    assert config.workspace("research").memory_handover == "off"
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert "memory_handover" not in stored["research"]
 
 
 def test_workspace_creation_rejects_case_and_vault_owner_collisions(tmp_path):
@@ -459,7 +405,7 @@ def test_workspace_creation_rejects_case_and_vault_owner_collisions(tmp_path):
     # workspace serves here — the point is that its vault folder is already owned.
     existing = config.workspace("personal")
     assert existing is not None
-    existing.vault_root = str(tmp_path / "memory-vault" / "client")
+    existing.vault_root = str(tmp_path / "client" / "memory-vault")
     root_collision = client.post(
         "/api/workspaces",
         json={"name": "client"},
@@ -489,9 +435,9 @@ def test_workspace_provider_options_are_the_runtime_providers(tmp_path):
 
     data = client.get("/api/workspaces").json()
     assert data["provider_options"] == [
-        {"value": "claude", "label": "Anthropic (via Claude Code)"},
-        {"value": "opencode", "label": "OpenCode"},
-        {"value": "codex", "label": "OpenAI (via Codex)"},
+        {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
+        {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
+        {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
     ]
 
     resp = client.post(
@@ -514,13 +460,13 @@ def test_stale_stored_provider_serializes_coerced_and_saves(tmp_path):
             [
                 {
                     "name": "personal",
-                    "vault_root": "memory-vault/personal",
+                    "vault_root": "personal/memory-vault",
                     "default_provider": "ollama",
                     "model_bucket": "big",
                 },
                 {
                     "name": "work",
-                    "vault_root": "memory-vault/work",
+                    "vault_root": "work/memory-vault",
                     "default_provider": "claude",
                 },
             ]
@@ -573,7 +519,7 @@ def test_persist_workspace_registry_normalizes_stale_provider(tmp_path):
     (runtime / "workspaces.json").write_text(
         json.dumps([{
             "name": "personal",
-            "vault_root": "memory-vault/personal",
+            "vault_root": "personal/memory-vault",
             "default_provider": "ollama",
         }]) + "\n",
         encoding="utf-8",
@@ -825,51 +771,6 @@ def test_seeding_failure_does_not_undo_the_created_workspace(tmp_path, monkeypat
     assert config.workspace("client-c") is not None
 
 
-def test_proposal_action_rejects_an_unknown_action_before_touching_the_queue(tmp_path):
-    """An unrecognised action must never discard a queued fact.
-
-    `POST /api/proposals/{id}/{action}` did not validate `action`: anything that
-    was not `accept` skipped the promotion block but still fell through to the
-    bullet removal and returned the dismiss-shaped success payload, so a typo or
-    a stale client silently threw away a fact nobody had asked to dismiss. The
-    batch endpoint already validates; this follows its shape.
-    """
-    from ciao.web.routes_api import list_proposals, proposal_action
-
-    env = {
-        "PWA_AUTH_TOKEN": "t",
-        "CIAO_WORKSPACE": str(tmp_path),
-        "CIAO_RUNTIME_ROOT": str(tmp_path / ".runtime"),
-    }
-    config = CiaoConfig.from_env(env)
-    queue = config.workspace_vault_root("personal") / "Workspace" / "Memory-Proposals.md"
-    queue.parent.mkdir(parents=True, exist_ok=True)
-    bullet = "- [memory] Remember the lesson about check-first.  _(from: Decisions)_"
-    queue.write_text(
-        f"# Memory Proposals\n\n## 2026-08-19 curation pass\n\n{bullet}\n",
-        encoding="utf-8",
-    )
-    app = Starlette(
-        routes=[
-            Route("/api/proposals", list_proposals, methods=["GET"]),
-            Route("/api/proposals/{id}/{action}", proposal_action, methods=["POST"]),
-        ]
-    )
-    app.state.config = config
-    client = TestClient(app)
-
-    listed = client.get("/api/proposals")
-    assert listed.status_code == 200, listed.text
-    pid = listed.json()["rows"][0]["id"]
-
-    resp = client.post(f"/api/proposals/{pid}/accpet")
-
-    assert resp.status_code == 400, resp.json()
-    assert "accept|dismiss" in resp.json()["error"]
-    # The fact is still queued.
-    assert bullet in queue.read_text(encoding="utf-8")
-
-
 # ---- vault ownership overlap ------------------------------------------------
 
 
@@ -977,7 +878,6 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path, monkeypatc
 
     from ciao.config import CiaoConfig, WorkspaceConfig
     from ciao.config import SharedBrainLink
-    from ciao.import_store import ImportStore, engine_store_path
     from ciao.schedules import ScheduleStore
     from ciao.webhooks import WebhookStore
 
@@ -988,10 +888,10 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path, monkeypatc
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha"
+                name="alpha", vault_root="alpha/memory-vault"
             ),
             "work": WorkspaceConfig(
-                name="work", vault_root="memory-vault/work"
+                name="work", vault_root="work/memory-vault"
             ),
         },
     )
@@ -1024,11 +924,6 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path, monkeypatc
     webhooks = WebhookStore(runtime / "webhooks.json")
     trigger, secret = webhooks.create(
         name="hook", workspace="alpha", instructions="do the thing"
-    )
-    imports = ImportStore(engine_store_path(config))
-    batch = imports.create(
-        workspace="alpha",
-        sources=[{"provider": "claude_code", "source_id": "sess-1"}],
     )
     pcm = _RenamePCM()
     app = Starlette(
@@ -1064,7 +959,6 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path, monkeypatc
     assert schedules.get(user.schedule_id) is not None
     assert schedules.get(user.schedule_id).workspace == "beta"  # type: ignore[union-attr]
     assert webhooks.get(trigger.trigger_id).workspace == "beta"
-    assert imports.get(batch.batch_id).workspace == "beta"
     assert claimed == [True]
     assert config.workspaces["beta"].shared_brains[0].lifetime_id == link.lifetime_id
 
@@ -1085,9 +979,9 @@ def test_patch_rename_without_the_key_keeps_provider_overrides(tmp_path):
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha", provider_overrides=overrides
+                name="alpha", vault_root="alpha/memory-vault", provider_overrides=overrides
             ),
-            "work": WorkspaceConfig(name="work", vault_root="memory-vault/work"),
+            "work": WorkspaceConfig(name="work", vault_root="work/memory-vault"),
         },
     )
     config.persist_workspace_registry()
@@ -1129,7 +1023,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     from starlette.testclient import TestClient
 
     from ciao.config import CiaoConfig, WorkspaceConfig
-    from ciao.import_store import ImportStore, engine_store_path
     from ciao.schedules import ScheduleStore
     from ciao.webhooks import WebhookStore
 
@@ -1140,10 +1033,10 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha"
+                name="alpha", vault_root="alpha/memory-vault"
             ),
             "work": WorkspaceConfig(
-                name="work", vault_root="memory-vault/work"
+                name="work", vault_root="work/memory-vault"
             ),
         },
     )
@@ -1166,11 +1059,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     trigger = webhooks.update(
         trigger.trigger_id, expected_revision=trigger.revision, enabled=True
     )
-    imports = ImportStore(engine_store_path(config))
-    batch = imports.create(
-        workspace="alpha",
-        sources=[{"provider": "claude_code", "source_id": "sess-1"}],
-    )
     pcm = _RenamePCM()
     app = Starlette(
         routes=[
@@ -1191,7 +1079,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
             runtime / "workspaces.json",
             runtime / "schedules.json",
             runtime / "webhooks.json",
-            engine_store_path(config),
         )
     }
 
@@ -1204,7 +1091,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
         runtime / "workspaces.json",
         runtime / "schedules.json",
         runtime / "webhooks.json",
-        engine_store_path(config),
     ):
         assert path.read_bytes() == before[path.name]
     assert pcm.events.published == []
@@ -1212,42 +1098,7 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     assert schedules.get(user.schedule_id).workspace == "alpha"  # type: ignore[union-attr]
     assert webhooks.get(trigger.trigger_id).workspace == "alpha"
     assert webhooks.authenticate(trigger.trigger_id, secret) is not None
-    assert imports.get(batch.batch_id).workspace == "alpha"
     assert not (tmp_path / "beta").exists()
-
-
-def test_workspace_memory_handover_defaults_off_persists_and_validates(tmp_path):
-    """The handover is operator-set per workspace, stored only when not off."""
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    def stored_row() -> dict:
-        return next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
-
-    assert config.workspace("personal").memory_handover == "off"
-    listed = client.get("/api/workspaces").json()
-    assert next(w for w in listed["workspaces"] if w["name"] == "personal")["memory_handover"] == "off"
-
-    patched = client.patch("/api/workspaces/personal", json={"memory_handover": "dismiss"})
-    assert patched.status_code == 200
-    updated = next(w for w in patched.json()["workspaces"] if w["name"] == "personal")
-    assert updated["memory_handover"] == "dismiss"
-    assert stored_row()["memory_handover"] == "dismiss"
-
-    # A save that does not mention it keeps it.
-    kept = client.patch("/api/workspaces/personal", json={"color": "cyan"})
-    assert kept.status_code == 200
-    assert config.workspace("personal").memory_handover == "dismiss"
-    assert stored_row()["memory_handover"] == "dismiss"
-
-    # Back to off removes the key from the file.
-    off = client.patch("/api/workspaces/personal", json={"memory_handover": "off"})
-    assert off.status_code == 200
-    assert "memory_handover" not in stored_row()
-
-    bad = client.patch("/api/workspaces/personal", json={"memory_handover": "everything"})
-    assert bad.status_code == 400
-    assert config.workspace("personal").memory_handover == "off"
 
 
 def test_workspace_provider_overrides_persist_validate_and_clear(tmp_path):
@@ -1340,7 +1191,7 @@ def test_a_stored_scope_is_ignored_and_dropped_on_save(tmp_path: Path) -> None:
     (runtime / "workspaces.json").write_text(
         json.dumps([{
             "name": "personal",
-            "vault_root": "memory-vault/personal",
+            "vault_root": "personal/memory-vault",
             "agent_fs_scope": "workspace",
         }]),
         encoding="utf-8",
@@ -1532,6 +1383,21 @@ def test_reorder_workspaces_publishes_workspaces_changed(tmp_path):
     assert pcm.events.published == [{"type": "workspaces_changed"}]
 
 
+def test_shared_registration_changes_publish_workspace_event(tmp_path):
+    client, _, pcm = _client(tmp_path)
+    pcm.events = _ReorderEvents()
+    folder = _away(tmp_path) / "notes"
+    folder.mkdir(parents=True)
+    link = {"path": str(folder), "kind": "folder"}
+    url = "/api/workspaces/personal"
+    for links in ([link], [{**link, "enabled": False}], []):
+        assert client.patch(url, json={"shared_brains": links}).status_code == 200
+    assert client.patch(url, json={"shared_brains": []}).status_code == 200
+    assert pcm.events.published == [
+        {"type": "workspaces_changed", "workspace": "personal"}
+    ] * 3
+
+
 def test_rename_keeps_position_after_reorder(tmp_path):
     client, config, _pcm = _reorder_client(tmp_path)
     pcm = _RenamePCM()
@@ -1554,7 +1420,7 @@ def _no_personal_client(tmp_path: Path, names=("work", "clientA", "other")):
     client, config, pcm = _client(tmp_path)
     config.workspaces.clear()
     for name in names:
-        config.workspaces[name] = WorkspaceConfig(name=name, vault_root=f"memory-vault/{name}")
+        config.workspaces[name] = WorkspaceConfig(name=name, vault_root=f"{name}/memory-vault")
     config.persist_workspace_registry()
     pcm.events = _ReorderEvents()
     return client, config, pcm
@@ -1637,86 +1503,6 @@ def test_reorder_workspaces_waits_for_the_registry_lock(tmp_path):
     asyncio.run(scenario())
 
 
-def test_memory_approval_patch_merges_one_kind_and_keeps_the_other(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    assert client.post("/api/workspaces", json={"name": "research"}).status_code == 201
-
-    first = client.patch("/api/workspaces/research", json={"memory_approval": {"profile": "auto"}})
-    second = client.patch("/api/workspaces/research", json={"memory_approval": {"memory": "approve"}})
-    assert first.status_code == second.status_code == 200, second.json()
-    assert config.workspace("research").memory_approval == {"profile": "auto", "memory": "approve"}
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert stored["research"]["memory_approval"] == {"profile": "auto", "memory": "approve"}
-    listed = client.get("/api/workspaces").json()
-    row = next(w for w in listed["workspaces"] if w["name"] == "research")
-    assert row["memory_approval"] == {"profile": "auto", "memory": "approve"}
-    # No silent propagation to another workspace.
-    assert config.workspace("personal").memory_approval == {}
-
-
-def test_memory_approval_null_for_one_kind_resets_only_that_kind(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    client.post("/api/workspaces", json={"name": "research"})
-    client.patch("/api/workspaces/research", json={"memory_approval": {"memory": "approve", "profile": "auto"}})
-
-    reset = client.patch("/api/workspaces/research", json={"memory_approval": {"profile": None}})
-
-    assert reset.status_code == 200, reset.json()
-    assert config.workspace("research").memory_approval == {"memory": "approve"}
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert stored["research"]["memory_approval"] == {"memory": "approve"}
-
-
-def test_a_patch_that_leaves_memory_approval_out_keeps_it(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    client.post("/api/workspaces", json={"name": "research"})
-    client.patch("/api/workspaces/research", json={"memory_approval": {"memory": "auto"}})
-
-    saved = client.patch("/api/workspaces/research", json={"color": "amber"})
-
-    assert saved.status_code == 200, saved.json()
-    assert config.workspace("research").memory_approval == {"memory": "auto"}
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"memory_approval": None},  # whole-field null is refused; reset per kind
-        {"memory_approval": "auto"},
-        {"memory_approval": {"project": "auto"}},
-        {"memory_approval": {"memory": "everything"}},
-        {"memory_approval": {"memory": "approve", "profile": "Auto"}},  # one bad entry refuses all
-    ],
-)
-def test_a_bad_memory_approval_refuses_the_whole_save(tmp_path, body):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    client.post("/api/workspaces", json={"name": "research"})
-    client.patch("/api/workspaces/research", json={"memory_approval": {"profile": "auto"}})
-    before_registry = registry.read_bytes()
-
-    refused = client.patch("/api/workspaces/research", json={**body, "color": "amber"})
-
-    assert refused.status_code == 400, refused.json()
-    assert config.workspace("research").memory_approval == {"profile": "auto"}
-    assert registry.read_bytes() == before_registry
-
-
-def test_creating_a_workspace_with_a_kind_choice_stores_it_sparse(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    created = client.post("/api/workspaces", json={"name": "research", "memory_approval": {"memory": "approve"}})
-
-    assert created.status_code == 201, created.json()
-    assert config.workspace("research").memory_approval == {"memory": "approve"}
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert stored["research"]["memory_approval"] == {"memory": "approve"}
-    assert "memory_approval" not in stored["personal"]
-
-
 def _away(tmp_path: Path) -> Path:
     """A folder outside the test install (its root is tmp_path), where a shared brain may live."""
     return tmp_path.parent / f"away-{tmp_path.name}"
@@ -1729,87 +1515,6 @@ def _checkout(path: Path, origin: str) -> Path:
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
     subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
     return path
-
-
-def test_workspace_shared_brains_default_empty_persist_validate_and_unlink(tmp_path, monkeypatch):
-    """The list is operator-set per workspace, whole-list, stored sparsely and validated."""
-    from ciao.web import routes_api  # noqa: F401  (route module loaded by the helper)
-    from ciao import shared_brain
-
-    scheduled: list[str] = []
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
-
-    assert config.workspace("personal").shared_brains == []
-    listed = client.get("/api/workspaces").json()
-    assert next(w for w in listed["workspaces"] if w["name"] == "personal")["shared_brains"] == []
-
-    saved = client.patch(
-        "/api/workspaces/personal",
-        json={"shared_brains": [
-            {
-                "path": str(acme),
-                "lifetime_id": "browser-forgery",
-                "sharing_policy": "automatic",
-                "sharing_consent": {"generation": 1, "identity": "github.com/acme/notes"},
-            },
-            {"path": str(other), "name": "team"},
-        ]},
-    )
-    assert saved.status_code == 200, saved.text
-    assert all(
-        link.sharing_policy == "review" and link.sharing_consent is None
-        for link in config.workspace("personal").shared_brains
-    )
-    rows = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")["shared_brains"]
-    assert [(r["name"], r["identity"]) for r in rows] == [
-        ("notes", "github.com/acme/notes"),
-        ("team", "github.com/other/notes"),
-    ]
-    first_lifetime = rows[0]["lifetime_id"]
-    assert first_lifetime != "browser-forgery"
-    public_brains = next(w for w in saved.json()["workspaces"] if w["name"] == "personal")["shared_brains"]
-    assert all("lifetime_id" not in link for link in public_brains)
-    assert len(scheduled) == 2
-
-    reloaded = _client(tmp_path)[1]
-    assert [link.name for link in reloaded.workspace("personal").shared_brains] == ["notes", "team"]
-    assert reloaded.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
-
-    original_persist = routes_api.persist_workspaces
-    saved_registry = registry.read_text()
-    def fail_persist(_config, *_args, **_kwargs):
-        raise OSError("disk full")
-    monkeypatch.setattr(routes_api, "persist_workspaces", fail_persist)
-    with pytest.raises(OSError, match="disk full"):
-        client.patch("/api/workspaces/personal", json={"shared_brains": []})
-    assert config.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
-    assert registry.read_text() == saved_registry
-    monkeypatch.setattr(routes_api, "persist_workspaces", original_persist)
-
-    bad = client.patch(
-        "/api/workspaces/personal",
-        json={"shared_brains": [{"path": str(acme)}, {"path": str(tmp_path / "missing")}]},
-    )
-    assert bad.status_code == 400
-    assert [link.name for link in config.workspace("personal").shared_brains] == ["notes", "team"]
-
-    removed_one = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(other)}]})
-    assert removed_one.status_code == 200
-    assert [link.name for link in config.workspace("personal").shared_brains] == ["team"]
-    assert acme.is_dir() and (acme / ".git").is_dir()
-
-    cleared = client.patch("/api/workspaces/personal", json={"shared_brains": []})
-    assert cleared.status_code == 200
-    assert config.workspace("personal").shared_brains == []
-    row = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
-    assert "shared_brains" not in row
-    relinked = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]})
-    assert relinked.status_code == 200
-    assert config.workspace("personal").shared_brains[0].lifetime_id != first_lifetime
 
 
 def test_shared_brain_folder_paths_preserve_a_trailing_space(tmp_path):
@@ -1844,14 +1549,103 @@ def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
     client, _config, _pcm = _client(tmp_path)
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    body = {"shared_brains": [{"path": str(acme)}]}
+    revision = client.get("/api/workspaces/personal/shared-brains").json()["revision"]
+    preview = client.get(
+        "/api/workspaces/personal/shared-brains/preview", params={"path": str(acme), "revision": revision},
+    )
+    assert preview.status_code == 200 and preview.json()["sync"]["origin"] == "https://github.com/acme/notes"
+    assert scheduled == []
+    body = {"shared_brains_if": revision, "shared_brains": [{
+        "path": str(acme), "kind": "git", "sync_approval": preview.json()["sync"]["approval"],
+    }]}
 
     assert client.patch("/api/workspaces/personal", json=body).status_code == 200
     assert scheduled == [str(acme.resolve())]
-    assert client.patch("/api/workspaces/personal", json=body).status_code == 200
+    assert client.patch("/api/workspaces/personal", json=body).status_code == 409
     assert scheduled == [str(acme.resolve())]
     assert client.patch("/api/workspaces/personal", json={"shared_brains": []}).status_code == 200
     assert scheduled == [str(acme.resolve())]
+
+
+def test_shared_brain_picker_keeps_exact_path_and_a_stale_save_cannot_overwrite(tmp_path, monkeypatch):
+    from ciao import shared_brain
+
+    scheduled: list[str] = []
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
+    client, config, _pcm = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "Team Notes ", "https://github.com/acme/notes")
+    other = checkout.parent / "Other Notes"
+    other.mkdir()
+    listing = client.get("/api/shared-brain-folders", params={"path": str(checkout)})
+    assert listing.status_code == 200 and listing.json()["path"] == str(checkout)
+    endpoint = "/api/workspaces/personal"
+    revision = client.get(endpoint + "/shared-brains").json()["revision"]
+    assert client.patch(endpoint, json={
+        "shared_brains_if": revision, "shared_brains": [{"path": str(checkout)}],
+    }).status_code == 200
+    assert client.patch(endpoint, json={
+        "shared_brains_if": revision, "shared_brains": [{"path": str(other)}],
+    }).status_code == 409
+    assert [(link.path, link.kind) for link in config.workspace("personal").shared_brains] == [(str(checkout), "folder")]
+    assert scheduled == []
+
+
+def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp_path):
+    client, config, pcm = _client(tmp_path)
+    folder = _away(tmp_path) / "team"
+    folder.mkdir(parents=True)
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    endpoint = "/api/workspaces/team"
+    listing = endpoint + "/shared-brains"
+    rows = [{"path": str(folder), "kind": "folder"}]
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    first_list = client.get(listing).json()
+    assert client.patch(endpoint, json={"shared_brains": []}).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    second_list = client.get(listing).json()
+    assert second_list["shared_brains"] == first_list["shared_brains"]
+    assert second_list["revision"] != first_list["revision"]
+    assert client.patch(endpoint, json={
+        "shared_brains_if": first_list["revision"], "shared_brains": [],
+    }).status_code == 409
+    client.app.state.project_chat_manager = None
+    assert client.patch(endpoint, json={"name": "renamed"}).status_code == 200
+    stale = {"shared_brains_if": second_list["revision"], "shared_brains": rows}
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team") is None
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team").shared_brains == []
+    before_archive = client.get(listing).json()["revision"]
+    client.app.state.project_chat_manager = pcm
+    assert client.delete(endpoint).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
+    assert config.workspace("team") is None
+
+
+def test_shared_brain_picker_requires_auth_and_same_origin_for_saves(tmp_path):
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    client, config, _ = _client(tmp_path)
+    serializer = URLSafeTimedSerializer("test-secret")
+    endpoint = "/api/workspaces/personal"
+    paths = ("/api/shared-brain-folders", endpoint + "/shared-brains", endpoint + "/shared-brains/preview")
+    app = Starlette(routes=client.app.routes, middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    folder = _away(tmp_path) / ".private-notes"
+    folder.mkdir(parents=True)
+    with TestClient(app, base_url="https://ciao.example") as signed:
+        for path in paths:
+            assert signed.get(path, params={"path": str(folder)}).status_code == 401
+        signed.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+        revision = signed.get(paths[1]).json()["revision"]
+        for path in (paths[0], paths[2]):
+            assert signed.get(path, params={"path": str(folder), "revision": revision}).status_code == 200
+        body = {"shared_brains_if": revision, "shared_brains": [{"path": str(folder), "kind": "folder"}]}
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://other.example"}).status_code == 403
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://ciao.example"}).status_code == 200
 
 
 def test_workspace_save_retries_when_registry_changes_while_claims_wait(tmp_path, monkeypatch):
@@ -1866,7 +1660,7 @@ def test_workspace_save_retries_when_registry_changes_while_claims_wait(tmp_path
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
     other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
     link_response = client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
+        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]}
     )
     assert link_response.status_code == 200
     original_link = config.workspace("personal").shared_brains[0]
@@ -1893,7 +1687,7 @@ def test_workspace_save_retries_when_registry_changes_while_claims_wait(tmp_path
     monkeypatch.setattr(shared_brain, "_checkout_claim", interleaved_claim)
     saved = client.patch(
         "/api/workspaces/personal",
-        json={"shared_brains": [{"path": str(acme)}, {"path": str(other)}]},
+        json={"shared_brains": [{"path": str(acme), "kind": "git"}, {"path": str(other), "kind": "git"}]},
     )
 
     assert saved.status_code == 200, saved.text
@@ -1914,12 +1708,12 @@ def test_workspace_shared_brains_route_lists_states_empty_and_404(tmp_path, monk
     monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
     client, _config, _pcm = _client(tmp_path)
     empty = client.get("/api/workspaces/personal/shared-brains")
-    assert empty.status_code == 200 and empty.json() == {"shared_brains": []}
+    assert empty.status_code == 200 and empty.json()["shared_brains"] == [] and empty.json()["revision"]
     assert client.get("/api/workspaces/nope/shared-brains").status_code == 404
 
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
     assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
+        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]}
     ).status_code == 200
     states = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"]
     assert [s["name"] for s in states] == ["notes"]
@@ -1928,617 +1722,6 @@ def test_workspace_shared_brains_route_lists_states_empty_and_404(tmp_path, monk
 
 
 
-def _sharing_body(
-    state: dict,
-    policy: str = "automatic",
-    *,
-    identity: str | None = None,
-    lifetime: str | None = None,
-    generation: int | None = None,
-) -> dict:
-    """A Settings policy body as the card builds it from one live state row."""
-    return {
-        "policy": policy,
-        "identity": state["identity"] if identity is None else identity,
-        "lifetime": state["lifetime"] if lifetime is None else lifetime,
-        "generation": state["sharing_generation"] if generation is None else generation,
-    }
-
-
-def test_guide_mapping_preview_save_stale_and_relink(tmp_path, monkeypatch):
-    from ciao import shared_brain
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda *args: None)
-    client, config, _ = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "mapping", "https://github.com/acme/notes")
-    document = {"version": 1, "scope": "Decisions", "exclusions": [], "types": {
-        "decision": {"kind": "section", "path": "notes/decisions.md", "section": "Decisions", "operation": "append"}}}
-    (acme / "CIAO-CONTENT-GUIDE.md").write_text("```ciao-guide\n" + json.dumps(document) + "\n```\n")
-    assert client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post("/api/workspaces/personal/shared-brains/notes/sharing", json=_sharing_body(state)).status_code == 200
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "automatic"
-    path = "/api/workspaces/personal/shared-brains/notes/guide-mapping"
-    preview = client.get(path)
-    assert preview.status_code == 200, preview.text
-    view = preview.json()
-    assert view["mapping_mode"] == "review" and "policy" not in view and view["audience"]["status"] == "unknown"
-    choice = {k: view[k] for k in ("identity", "lifetime", "generation", "pin")}
-    choice["types"] = ["decision"]
-    other, _, _ = _client(tmp_path)
-    assert client.post(path, json=choice).status_code == 200
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "automatic"
-    assert other.post(path, json=choice).status_code == 409
-    assert config.workspace("personal").shared_brains[0].guide_mapping is not None
-    assert client.post(path, json=choice).status_code == 409
-    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].guide_mapping is not None
-    from ciao.shared_brain_mapping import discover_workspace_destinations, resolve_workspace_destination, revalidate_snapshot
-    from ciao.workspaces import workspace_registry_claim
-    with shared_brain.checkout_claims_nowait([str(acme)], config), workspace_registry_claim(config) as owner:
-        snapshot = resolve_workspace_destination(config, "personal", "notes", note_type="decision", owner=owner)
-        assert snapshot is not None and snapshot.destination.destination.path == "notes/decisions.md"
-        discovered = discover_workspace_destinations(config, "personal", "notes", owner=owner)
-        assert [(item.note_type, item.path, item.operation) for item in discovered] == [("decision", "notes/decisions.md", "append")]
-        assert revalidate_snapshot(config, snapshot, owner=owner)
-        assert resolve_workspace_destination(config, "personal", "notes", note_type="decision", relative_path="notes/other.md", owner=owner) is None
-    (acme / "CIAO-CONTENT-GUIDE.md").write_text("changed")
-    with shared_brain.checkout_claims_nowait([str(acme)], config), workspace_registry_claim(config) as owner:
-        assert not revalidate_snapshot(config, snapshot, owner=owner)
-        assert discover_workspace_destinations(config, "personal", "notes", owner=owner) == ()
-    assert client.get(path).json()["guide_status"] == "malformed"
-    assert client.patch("/api/workspaces/personal", json={"shared_brains": []}).status_code == 200
-    assert client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}).status_code == 200
-    assert config.workspace("personal").shared_brains[0].guide_mapping is None
-    assert client.post(path, json=choice).status_code == 409
-
-
-def test_shared_brain_sharing_defaults_review_and_grant_survives_healthy_restart(tmp_path, monkeypatch):
-    """A healthy journal preserves the grant across a restart."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-
-    before = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert before["sharing_policy"] == "review"
-    assert before["sharing_generation"] == 0
-    assert before["sharing_granted_at"] == ""
-    assert before["lifetime"]
-
-    granted = client.post(path, json=_sharing_body(before))
-    assert granted.status_code == 200, granted.text
-    state = granted.json()["shared_brain"]
-    assert state["sharing_policy"] == "automatic"
-    assert state["sharing_generation"] == 1
-    assert state["sharing_granted_at"]
-
-    row = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
-    stored = row["shared_brains"][0]
-    assert stored["sharing_policy"] == "automatic"
-    assert stored["sharing_generation"] == 1
-    assert stored["sharing_consent"]["identity"] == "github.com/acme/notes"
-    assert stored["sharing_consent"]["generation"] == 1
-
-    reloaded = _client(tmp_path)[1].workspace("personal").shared_brains[0]
-    assert reloaded.sharing_policy == "automatic"
-    assert shared_brain.sharing_consent_active(reloaded)
-
-    # A whole-list save for the same folder keeps the link, its lifetime and its consent.
-    resent = client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    )
-    assert resent.status_code == 200, resent.text
-    assert shared_brain.sharing_consent_active(
-        config.workspace("personal").shared_brains[0]
-    )
-
-    revoked = client.post(path, json=_sharing_body(state, "review"))
-    assert revoked.status_code == 200, revoked.text
-    state = revoked.json()["shared_brain"]
-    assert state["sharing_policy"] == "review"
-    assert state["sharing_generation"] == 2
-    assert state["sharing_granted_at"] == ""
-    row = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
-    stored = row["shared_brains"][0]
-    assert stored["sharing_policy"] == "review"
-    assert stored["sharing_generation"] == 2
-    assert "sharing_consent" not in stored
-    assert not shared_brain.sharing_consent_active(
-        _client(tmp_path)[1].workspace("personal").shared_brains[0]
-    )
-
-
-def test_shared_brain_sharing_is_isolated_per_link_and_workspace(tmp_path, monkeypatch):
-    from ciao import shared_brain
-    from ciao.config import WorkspaceConfig
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
-    assert client.patch(
-        "/api/workspaces/personal",
-        json={"shared_brains": [{"path": str(acme)}, {"path": str(other), "name": "team"}]},
-    ).status_code == 200
-    config.workspaces["research"] = WorkspaceConfig(
-        name="research", vault_root="memory-vault/research"
-    )
-    config.persist_workspace_registry()
-    assert client.patch(
-        "/api/workspaces/research", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-
-    personal_before = {
-        state["name"]: state
-        for state in client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"]
-    }
-    granted = client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(personal_before["notes"]),
-    )
-    assert granted.status_code == 200, granted.text
-
-    personal = {
-        state["name"]: state
-        for state in client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"]
-    }
-    assert personal["notes"]["sharing_policy"] == "automatic"
-    assert personal["team"]["sharing_policy"] == "review"
-    research = client.get("/api/workspaces/research/shared-brains").json()["shared_brains"]
-    assert research[0]["sharing_policy"] == "review"
-    assert research[0]["sharing_generation"] == 0
-
-
-def test_shared_brain_sharing_refuses_invalid_input(tmp_path, monkeypatch):
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, _config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    body = _sharing_body(state)
-
-    assert client.post(
-        "/api/workspaces/nope/shared-brains/notes/sharing", json=body
-    ).status_code == 404
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/nope/sharing", json=body
-    ).status_code == 404
-    assert client.post(path, json={**body, "policy": "always"}).status_code == 400
-    assert client.post(path, json={**body, "policy": ["automatic"]}).status_code == 400
-    assert client.post(path, json={k: v for k, v in body.items() if k != "identity"}).status_code == 400
-    assert client.post(path, json={k: v for k, v in body.items() if k != "lifetime"}).status_code == 400
-    assert client.post(path, json={k: v for k, v in body.items() if k != "generation"}).status_code == 400
-    assert client.post(path, json={**body, "generation": True}).status_code == 400
-    assert client.post(path, json=["automatic"]).status_code == 400
-    assert client.get(
-        "/api/workspaces/personal/shared-brains"
-    ).json()["shared_brains"][0]["sharing_policy"] == "review"
-
-
-def test_shared_brain_sharing_refuses_a_stale_tab_after_relink_or_newer_choice(
-    tmp_path, monkeypatch
-):
-    """A stale tab cannot grant a relinked folder or overwrite a newer policy."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    first = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-
-    stale_identity = client.post(
-        path, json=_sharing_body(first, identity="github.com/other/notes")
-    )
-    assert stale_identity.status_code == 409
-    assert stale_identity.json()["code"] == "brain_changed"
-
-    granted = client.post(path, json=_sharing_body(first))
-    assert granted.status_code == 200, granted.text
-    assert granted.json()["shared_brain"]["sharing_generation"] == 1
-
-    # Both a second grant and a revoke from the pre-grant tab are refused.
-    for policy in ("automatic", "review"):
-        stale = client.post(path, json=_sharing_body(first, policy))
-        assert stale.status_code == 409, policy
-        assert stale.json()["code"] == "brain_changed"
-    still = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert still["sharing_policy"] == "automatic"
-    assert still["sharing_generation"] == 1
-
-    # Remove and re-add: a new lifetime makes every field from the old tab stale.
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": []}
-    ).status_code == 200
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    relinked = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert relinked["lifetime"] != first["lifetime"]
-    assert relinked["sharing_policy"] == "review"
-
-    stale_relink = client.post(path, json=_sharing_body(first))
-    assert stale_relink.status_code == 409
-    assert stale_relink.json()["code"] == "brain_changed"
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-    # A fresh tab can still choose automatic for the relinked link.
-    fresh = client.post(path, json=_sharing_body(relinked))
-    assert fresh.status_code == 200, fresh.text
-    assert fresh.json()["shared_brain"]["sharing_policy"] == "automatic"
-
-
-def test_shared_brain_origin_drift_retires_automatic_grant_for_good(tmp_path, monkeypatch):
-    """Seeing a retargeted folder clears the consent durably; repairing the origin needs a fresh choice."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    granted = client.post(path, json=_sharing_body(healthy))
-    assert granted.status_code == 200, granted.text
-    assert granted.json()["shared_brain"]["sharing_generation"] == 1
-
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-    drifted = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert drifted["problem"] == "origin_changed"
-    assert drifted["sharing_policy"] == "review"
-    assert drifted["sharing_generation"] == 2
-    assert drifted["sharing_granted_at"] == ""
-    assert not shared_brain.sharing_consent_active(
-        config.workspace("personal").shared_brains[0]
-    )
-    row = next(w for w in json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-               if w["name"] == "personal")
-    assert row["shared_brains"][0]["sharing_policy"] == "review"
-    assert row["shared_brains"][0]["sharing_generation"] == 2
-    assert "sharing_consent" not in row["shared_brains"][0]
-
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/acme/notes"],
-        check=True,
-    )
-    repaired = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert repaired["problem"] == ""
-    assert repaired["sharing_policy"] == "review"
-    assert repaired["sharing_generation"] == 2
-
-    # The old grant is gone even though the origin matches again.
-    stale = client.post(path, json=_sharing_body(healthy))
-    assert stale.status_code == 409
-    assert stale.json()["code"] == "brain_changed"
-    fresh = client.post(path, json=_sharing_body(repaired))
-    assert fresh.status_code == 200, fresh.text
-    assert fresh.json()["shared_brain"]["sharing_generation"] == 3
-
-
-def test_shared_brain_sharing_requires_a_session_and_same_origin(tmp_path, monkeypatch):
-    """The policy is a Settings choice: no cookie is refused and cross-site POST is refused."""
-    from itsdangerous import URLSafeTimedSerializer
-    from starlette.applications import Starlette
-    from starlette.middleware import Middleware
-    from starlette.routing import Route
-    from starlette.testclient import TestClient
-
-    from ciao import shared_brain
-    from ciao.web.auth import SESSION_COOKIE, AuthMiddleware
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    setup_client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert setup_client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-
-    serializer = URLSafeTimedSerializer("test-secret")
-    app = Starlette(
-        routes=[
-            Route(
-                "/api/workspaces/{name}/shared-brains/{brain}/sharing",
-                set_workspace_shared_brain_sharing,
-                methods=["POST"],
-            )
-        ],
-        middleware=[Middleware(AuthMiddleware, serializer=serializer)],
-    )
-    app.state.config = config
-    client = TestClient(app, base_url="http://localhost:8443", client=("127.0.0.1", 50000))
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    state = setup_client.get(
-        "/api/workspaces/personal/shared-brains"
-    ).json()["shared_brains"][0]
-    body = _sharing_body(state)
-
-    assert client.post(path, json=body).status_code == 401
-    cookie = serializer.dumps({"user": "owner"})
-    crossed = client.post(
-        path,
-        json=body,
-        headers={"Cookie": f"{SESSION_COOKIE}={cookie}", "Origin": "https://evil.example"},
-    )
-    assert crossed.status_code == 403
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-    accepted = client.post(
-        path,
-        json=body,
-        headers={"Cookie": f"{SESSION_COOKIE}={cookie}", "Origin": "http://localhost:8443"},
-    )
-    assert accepted.status_code == 200, accepted.text
-    assert accepted.json()["shared_brain"]["sharing_policy"] == "automatic"
-
-
-def test_relinking_a_shared_brain_starts_at_review_again(tmp_path, monkeypatch):
-    """Removing and adding the same folder is a new link lifetime, never inherited consent."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    first = config.workspace("personal").shared_brains[0]
-    first_state = client.get(
-        "/api/workspaces/personal/shared-brains"
-    ).json()["shared_brains"][0]
-    granted = client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(first_state),
-    )
-    assert granted.status_code == 200, granted.text
-    assert shared_brain.sharing_consent_active(
-        config.workspace("personal").shared_brains[0]
-    )
-
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": []}
-    ).status_code == 200
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    relinked = config.workspace("personal").shared_brains[0]
-    assert relinked.lifetime_id != first.lifetime_id
-    assert relinked.sharing_policy == "review"
-    assert relinked.sharing_generation == 0
-    assert relinked.sharing_consent is None
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert state["sharing_policy"] == "review"
-    assert state["sharing_generation"] == 0
-
-
-def test_shared_brain_sharing_revocation_needs_no_healthy_folder(tmp_path, monkeypatch):
-    """Turning automatic sharing off must work even after the checkout disappears."""
-    import shutil
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    granted = client.post(path, json=_sharing_body(healthy))
-    assert granted.status_code == 200, granted.text
-    granted_state = granted.json()["shared_brain"]
-
-    shutil.rmtree(acme)
-    revoked = client.post(path, json=_sharing_body(granted_state, "review"))
-    assert revoked.status_code == 200, revoked.text
-    state = revoked.json()["shared_brain"]
-    assert state["sharing_policy"] == "review"
-    assert state["sharing_generation"] == granted_state["sharing_generation"] + 1
-    assert state["problem"] == "missing"
-    assert not shared_brain.sharing_consent_active(
-        config.workspace("personal").shared_brains[0]
-    )
-
-
-def test_shared_brain_drift_persistence_failure_keeps_grant_revocable(
-    tmp_path, monkeypatch
-):
-    """A failed drift write is surfaced, stays paused, and can still be revoked."""
-    import subprocess
-
-    from ciao import shared_brain
-    from ciao.workspaces import persist_workspaces as real_persist
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    granted = client.post(path, json=_sharing_body(healthy))
-    assert granted.status_code == 200, granted.text
-    granted_state = granted.json()["shared_brain"]
-
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_persist(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    # The invalidation imports persist_workspaces lazily, so this models a
-    # registry write that cannot complete while the in-memory row stays old.
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", fail_persist)
-    drifted = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert drifted["problem"] == "origin_changed"
-    assert drifted["sharing_policy"] == "review"
-    assert drifted["sharing_grant_pending"] is True
-    assert drifted["sharing_invalidation_failed"] is True
-    old_link = config.workspace("personal").shared_brains[0]
-    assert old_link.sharing_policy == "review"
-    assert old_link.sharing_consent is None
-    assert not shared_brain.sharing_consent_active(old_link)
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    assert journal.is_file()
-    assert old_link.lifetime_id in journal.read_text()
-
-    # A fresh config applies the journal even though the registry write failed.
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", real_persist)
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    restarted_link = restarted.workspace("personal").shared_brains[0]
-    assert restarted_link.sharing_policy == "review"
-    assert restarted_link.sharing_consent is None
-    assert not shared_brain.sharing_consent_active(restarted_link)
-
-    # Repairing the origin must not resurrect the old grant. The original app
-    # snapshot is now stale, so use the recovered registry's fresh config.
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/acme/notes"],
-        check=True,
-    )
-    client, config, _pcm = _client(tmp_path)
-    repaired = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert repaired["problem"] == ""
-    assert repaired["sharing_policy"] == "review"
-    assert repaired["sharing_grant_pending"] is False
-    assert not shared_brain.sharing_consent_active(
-        config.workspace("personal").shared_brains[0]
-    )
-
-    # Revocation uses the real route writer and repairs the stale registry row.
-    revoked = client.post(path, json=_sharing_body(repaired, "review"))
-    assert revoked.status_code == 200, revoked.text
-    assert revoked.json()["shared_brain"]["sharing_policy"] == "review"
-    assert revoked.json()["shared_brain"]["sharing_grant_pending"] is False
-    row = next(w for w in json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-               if w["name"] == "personal")
-    assert row["shared_brains"][0]["sharing_policy"] == "review"
-    assert "sharing_consent" not in row["shared_brains"][0]
-    assert granted_state["sharing_generation"] == 1
-
-
-def test_shared_brain_sharing_refuses_a_stale_registry_snapshot(tmp_path, monkeypatch):
-    """A writer that changed workspaces.json behind this process is not overwritten."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(path, json=_sharing_body(healthy)).status_code == 200
-
-    registry = tmp_path / ".runtime" / "workspaces.json"
-    rows = json.loads(registry.read_text())
-    row = next(w for w in rows if w["name"] == "personal")
-    link_row = row["shared_brains"][0]
-    # Another writer landed a newer grant, but this process still holds gen 1.
-    link_row["sharing_generation"] = 2
-    link_row["sharing_consent"]["generation"] = 2
-    registry.write_text(json.dumps(rows))
-    before = registry.read_text()
-
-    stale = client.post(path, json=_sharing_body({**healthy, "sharing_generation": 1}, "review"))
-    assert stale.status_code == 409
-    assert stale.json()["code"] == "policy_locked"
-    assert registry.read_text() == before
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "automatic"
-
-
-def test_shared_brain_policy_and_drift_take_the_checkout_claim(tmp_path, monkeypatch):
-    """Policy writes and drift invalidation serialize on the shared checkout claim."""
-    import subprocess
-    from contextlib import asynccontextmanager
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    claimed: list[str] = []
-    original = shared_brain._checkout_claim
-
-    @asynccontextmanager
-    async def record_claim(path, config):
-        claimed.append(path)
-        async with original(path, config):
-            yield
-
-    monkeypatch.setattr(shared_brain, "_checkout_claim", record_claim)
-    client, _config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    claimed.clear()
-
-    granted = client.post(path, json=_sharing_body(healthy))
-    assert granted.status_code == 200, granted.text
-    assert str(acme.resolve()) in claimed
-
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-    claimed.clear()
-    client.get("/api/workspaces/personal/shared-brains")
-    assert str(acme.resolve()) in claimed
-
-
-def test_shared_brain_automatic_grant_refuses_without_the_checkout_claim(
-    tmp_path, monkeypatch
-):
-    """A grant fails closed when another operation holds the cross-process claim."""
-    from contextlib import asynccontextmanager
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-
-    @asynccontextmanager
-    async def unavailable(path: str, config):
-        raise OSError("claim unavailable")
-        yield
-
-    monkeypatch.setattr(shared_brain, "_checkout_claim", unavailable)
-    refused = client.post(path, json=_sharing_body(healthy))
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "policy_locked"
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
 def _link_folder_in_peer(install, folder):
     client, _, _ = _client(install)
     response = client.patch("/api/workspaces/personal", json={
@@ -2550,7 +1733,7 @@ def _link_folder_in_peer(install, folder):
 def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_path, monkeypatch):
     import multiprocessing
     from contextlib import asynccontextmanager
-    from ciao import repo_link, shared_brain
+    from ciao import shared_brain
 
     stale, _, _ = _client(tmp_path)
     folder = _away(tmp_path)
@@ -2575,12 +1758,9 @@ def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_pa
         pytest.fail("Git validation ran on an ordinary folder")
 
     monkeypatch.setattr(shared_brain, "_checkout_claim", after_peer_commit)
-    for module, seam in ((repo_link, "_git"), (shared_brain, "validate_repo_path"),
-                         (shared_brain, "_link_origin"), (shared_brain, "_git"),
-                         (shared_brain, "_git_async"), (shared_brain, "run_git")):
-        monkeypatch.setattr(module, seam, unexpected_git)
+    monkeypatch.setattr(shared_brain, "_checkout_origin", unexpected_git)
 
-    payload = {"shared_brains": [{"path": str(alias)}]}
+    payload = {"shared_brains": [{"path": str(alias), "kind": "git"}]}
     response = stale.patch("/api/workspaces/work", json=payload)
     assert response.status_code == 409, response.text
     current, _, _ = _client(tmp_path)
@@ -2590,44 +1770,59 @@ def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_pa
 
 
 def test_git_discovery_runs_under_checkout_and_registry_ownership(tmp_path, monkeypatch):
-    from ciao import repo_link, shared_brain
+    from ciao import shared_brain
     from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
 
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
     client, config, _ = _client(tmp_path)
     checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
-    original = repo_link._git
+    original = shared_brain._checkout_origin
     observed = []
 
-    def discovery(path, *args):
-        observed.append(path)
+    def discovery(path):
+        observed.append(Path(path))
+        with pytest.raises(WorkspaceRegistryBusy), shared_brain.checkout_claims_nowait([path], config):
+            pytest.fail("checkout claim was free at Git discovery")
         with pytest.raises(WorkspaceRegistryBusy):
-            with shared_brain.checkout_claims_nowait([str(path)], config):
-                pytest.fail("checkout claim was free at Git discovery")
-        with pytest.raises(WorkspaceRegistryBusy):
-            with acquire_workspace_registry(config):
-                pytest.fail("registry claim was free at Git discovery")
-        return original(path, *args)
+            owner = acquire_workspace_registry(config)
+            owner.close()
+            pytest.fail("registry claim was free at Git discovery")
+        return original(path)
 
-    monkeypatch.setattr(repo_link, "_git", discovery)
-    response = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout)}]})
+    monkeypatch.setattr(shared_brain, "_checkout_origin", discovery)
+    response = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout), "kind": "git"}]})
     assert response.status_code == 200, response.text
     assert observed == [checkout.resolve()]
 
 
-@pytest.mark.parametrize("surface", ["settings", "preview"])
-def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatch, surface):
+def test_unstubbed_brain_update_is_refused_on_a_request_portal(tmp_path):
+    """Linking a checkout must not start a real git update on the request's loop.
+
+    The portal is torn down right after the response, mid-spawn; see
+    `no_brain_update_on_a_request_portal` in conftest for the CPython hang.
+    """
+    from ciao import shared_brain
+    from tests.conftest import BackgroundUpdateOnRequestLoop
+
+    client, _, _ = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
+    with pytest.raises(BackgroundUpdateOnRequestLoop):
+        client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout), "kind": "git"}]})
+    assert shared_brain._pending == {}
+
+
+def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatch):
     import concurrent.futures
     import threading
     from contextlib import contextmanager
 
-    from ciao import repo_link, share_proposals, shared_brain
-    from ciao.web import proposal_service
+    from ciao import repo_link, shared_brain
 
     reader, stale, _ = _client(tmp_path)
     checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
     monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
     settings = "/api/workspaces/personal"
-    assert reader.patch(settings, json={"shared_brains": [{"path": str(checkout)}]}).status_code == 200
+    assert reader.patch(settings, json={"shared_brains": [{"path": str(checkout), "kind": "git"}]}).status_code == 200
     link = stale.workspace("personal").shared_brains[0]
     peer, _, _ = _client(tmp_path)
     waiting, proceed = threading.Event(), threading.Event()
@@ -2641,10 +1836,6 @@ def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatc
             yield
 
     monkeypatch.setattr(shared_brain, "checkout_claims_nowait", interleave)
-    monkeypatch.setattr(share_proposals, "load_share", lambda *args, **kwargs: {
-        "immutable": {"brain": link.name, "link_lifetime_id": link.lifetime_id},
-        "review_token": "revision",
-    })
 
     def unexpected(*args, **kwargs):
         pytest.fail("Git ran after the checkout was relinked as a folder")
@@ -2655,12 +1846,7 @@ def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatc
                          (shared_brain, "fetched_at")):
         monkeypatch.setattr(module, seam, unexpected)
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        if surface == "settings":
-            future = pool.submit(reader.get, settings + "/shared-brains")
-        else:
-            future = pool.submit(proposal_service.preview_row, stale, {
-                "workspace": "personal", "row": {"kind": "share", "id": "draft"},
-            })
+        future = pool.submit(reader.get, settings + "/shared-brains")
         try:
             assert waiting.wait(5)
             assert peer.patch(settings, json={"shared_brains": []}).status_code == 200
@@ -2670,11 +1856,8 @@ def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatc
         finally:
             proceed.set()
         result = future.result(timeout=5)
-    if surface == "settings":
-        assert result.status_code == 200
-        assert result.json()["shared_brains"][0]["problem"] == "registry_unavailable"
-    else:
-        assert result["blocked_reason"] == "brain_unavailable"
+    assert result.status_code == 200
+    assert result.json()["shared_brains"][0]["problem"] == "registry_unavailable"
 
 
 def test_status_holds_checkout_and_registry_during_git(tmp_path, monkeypatch):
@@ -2685,7 +1868,7 @@ def test_status_holds_checkout_and_registry_during_git(tmp_path, monkeypatch):
     checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
     monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
     url = "/api/workspaces/personal"
-    assert client.patch(url, json={"shared_brains": [{"path": str(checkout)}]}).status_code == 200
+    assert client.patch(url, json={"shared_brains": [{"path": str(checkout), "kind": "git"}]}).status_code == 200
     _, peer, _ = _client(tmp_path)
     git = shared_brain._git
     observed = []
@@ -2724,702 +1907,77 @@ def test_workspace_lifetime_persists_and_recreate_gets_a_fresh_one(tmp_path):
     assert config.workspace("client-a").lifetime_id
     assert config.workspace("client-a").lifetime_id != lifetime
 
-def test_origin_drift_retires_the_same_path_in_another_workspace(tmp_path, monkeypatch):
-    """Drift is a path property: one workspace observing it also retires the peer link."""
-    import subprocess
+# --- #3615 grant scope and generation binding -------------------------------
 
+
+def test_workspace_shared_brains_default_empty_persist_validate_and_unlink(tmp_path, monkeypatch):
+    """The list is operator-set per workspace, whole-list, stored sparsely and validated."""
+    from ciao.web import routes_api  # noqa: F401  (route module loaded by the helper)
     from ciao import shared_brain
-    from ciao.config import WorkspaceConfig
 
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
+    scheduled: list[str] = []
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
     client, config, _pcm = _client(tmp_path)
+    registry = tmp_path / ".runtime" / "workspaces.json"
     acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    config.workspaces["research"] = WorkspaceConfig(
-        name="research", vault_root="memory-vault/research"
+    other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
+
+    assert config.workspace("personal").shared_brains == []
+    listed = client.get("/api/workspaces").json()
+    assert next(w for w in listed["workspaces"] if w["name"] == "personal")["shared_brains"] == []
+
+    saved = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [
+            {"path": str(acme), "kind": "git", "lifetime_id": "browser-forgery"},
+            {"path": str(other), "kind": "git", "name": "team"},
+        ]},
     )
-    config.persist_workspace_registry()
-    assert client.patch(
-        "/api/workspaces/research", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    for workspace in ("personal", "research"):
-        state = client.get(f"/api/workspaces/{workspace}/shared-brains").json()["shared_brains"][0]
-        granted = client.post(
-            f"/api/workspaces/{workspace}/shared-brains/notes/sharing",
-            json=_sharing_body(state),
-        )
-        assert granted.status_code == 200, granted.text
+    assert saved.status_code == 200, saved.text
+    assert all(link.enabled for link in config.workspace("personal").shared_brains)
+    rows = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")["shared_brains"]
+    assert [(r["name"], r["identity"]) for r in rows] == [
+        ("notes", "github.com/acme/notes"),
+        ("team", "github.com/other/notes"),
+    ]
+    first_lifetime = rows[0]["lifetime_id"]
+    assert first_lifetime != "browser-forgery"
+    public_brains = next(w for w in saved.json()["workspaces"] if w["name"] == "personal")["shared_brains"]
+    assert all("lifetime_id" not in link for link in public_brains)
+    assert len(scheduled) == 2
 
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
+    reloaded = _client(tmp_path)[1]
+    assert [link.name for link in reloaded.workspace("personal").shared_brains] == ["notes", "team"]
+    assert reloaded.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
+
+    original_persist = routes_api.persist_workspaces
+    saved_registry = registry.read_text()
+    def fail_persist(_config, *_args, **_kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(routes_api, "persist_workspaces", fail_persist)
+    with pytest.raises(OSError, match="disk full"):
+        client.patch("/api/workspaces/personal", json={"shared_brains": []})
+    assert config.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
+    assert registry.read_text() == saved_registry
+    monkeypatch.setattr(routes_api, "persist_workspaces", original_persist)
+
+    bad = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [{"path": str(acme), "kind": "git"}, {"path": str(tmp_path / "missing")}]},
     )
-    personal = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert personal["sharing_policy"] == "review"
-    peer = config.workspace("research").shared_brains[0]
-    assert peer.sharing_policy == "review"
-    assert peer.sharing_consent is None
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    assert journal.is_file()
-    payload = json.loads(journal.read_text())
-    # The registry write landed, so the two entries were compacted away.
-    assert payload["fail_closed"] is False
-    assert payload["grants"] == []
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-    assert restarted.workspace("research").shared_brains[0].sharing_policy == "review"
-
-
-def test_shared_brain_policy_refuses_while_the_registry_claim_is_held(tmp_path, monkeypatch):
-    """A held authoritative registry claim blocks both grant and revoke without writing."""
-    from ciao import shared_brain
-    from ciao.web.routes_api import _invalidate_sharing_claim
-    from ciao.workspaces import acquire_workspace_registry
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-
-    holder = acquire_workspace_registry(config)
-    try:
-        for policy in ("automatic", "review"):
-            refused = client.post(path, json=_sharing_body(state, policy))
-            assert refused.status_code == 409
-            assert refused.json()["code"] == "policy_locked"
-    finally:
-        holder.close()
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_malformed_revocation_journal_fails_closed_on_restart(tmp_path, monkeypatch):
-    """A corrupt journal demotes every stored automatic grant, never revives it."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    journal.write_text("{not json")
-
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    link = restarted.workspace("personal").shared_brains[0]
-    assert link.sharing_policy == "review"
-    assert link.sharing_consent is None
-    assert not shared_brain.sharing_consent_active(link)
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json")) == []
-    second = _client(tmp_path)[1]
-    assert second.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_journal_write_failure_still_persists_registry_review(tmp_path, monkeypatch):
-    """When the journal cannot be written, a successful registry write is still durable."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_journal(*_args, **_kwargs):
-        raise OSError("journal disk full")
-
-    monkeypatch.setattr(shared_brain, "save_sharing_revocations", fail_journal)
-    listed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert listed["sharing_policy"] == "review"
-    assert listed["sharing_invalidation_failed"] is True
-    # The registry write landed, so there is no stale grant left to revoke.
-    assert listed["sharing_grant_pending"] is False
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    link = restarted.workspace("personal").shared_brains[0]
-    assert link.sharing_policy == "review"
-    assert link.sharing_consent is None
-
-
-def test_registry_claim_failure_records_a_durable_journal_revocation(tmp_path, monkeypatch):
-    """A held registry claim still lets drift write a journal-only revocation."""
-    import asyncio
-
-    from ciao import shared_brain
-    from ciao.web.routes_api import _invalidate_sharing_claim
-    from ciao.workspaces import acquire_workspace_registry
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    link = config.workspace("personal").shared_brains[0]
-    git_remote = ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"]
-    import subprocess
-
-    subprocess.run(git_remote, check=True)
-
-    holder = acquire_workspace_registry(config)
-    try:
-        assert asyncio.run(_invalidate_sharing_claim(config, link)) is True
-    finally:
-        holder.close()
-
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    payload = json.loads(journal.read_text())
-    # A healthy baseline journal exists from the grant; the claimless write
-    # records the exact observed grant and leaves a fence for startup recovery.
-    assert payload["fail_closed"] is False
-    assert any(row["lifetime_id"] == link.lifetime_id for row in payload["grants"])
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json"))
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_cancel_during_sharing_invalidation_keeps_the_claims(tmp_path, monkeypatch):
-    """A cancelled request cannot release checkout/registry claims before the worker exits."""
-    import asyncio
-    import threading
-
-    from ciao import shared_brain
-    from ciao.web.routes_api import _invalidate_sharing_claim
-    from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    link = config.workspace("personal").shared_brains[0]
-    entered, finish = threading.Event(), threading.Event()
-
-    def slow_invalidate(_config, _link, _owner=None):
-        entered.set()
-        assert finish.wait(5)
-        return True
-
-    monkeypatch.setattr(shared_brain, "invalidate_sharing_on_drift", slow_invalidate)
-
-    async def exercise():
-        task = asyncio.create_task(_invalidate_sharing_claim(config, link))
-        assert await asyncio.to_thread(entered.wait, 3)
-        for _ in range(2):
-            task.cancel()
-            await asyncio.sleep(0)
-            with pytest.raises(WorkspaceRegistryBusy):
-                acquire_workspace_registry(config)
-            assert shared_brain._checkout_lock(link.path).locked()
-        finish.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert not shared_brain._checkout_lock(link.path).locked()
-        owner = await asyncio.to_thread(acquire_workspace_registry, config, blocking=False)
-        await asyncio.to_thread(owner.close)
-
-    asyncio.run(exercise())
-
-
-def test_dual_persistence_failure_never_revives_consent_after_restart(tmp_path, monkeypatch):
-    """If both journal and registry writes fail, a restart still demotes the grant."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_journal(*_args, **_kwargs):
-        raise OSError("journal disk full")
-
-    def fail_registry(*_args, **_kwargs):
-        raise OSError("registry disk full")
-
-    monkeypatch.setattr(shared_brain, "save_sharing_revocations", fail_journal)
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", fail_registry)
-    listed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert listed["sharing_policy"] == "review"
-    assert listed["sharing_invalidation_failed"] is True
-    assert config.workspace("personal").shared_brains[0].sharing_policy == "review"
-    monkeypatch.undo()
-
-    # Repairing the origin before the restart must not revive the persisted row.
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/acme/notes"],
-        check=True,
-    )
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    link = restarted.workspace("personal").shared_brains[0]
-    assert link.sharing_policy == "review"
-    assert link.sharing_consent is None
-    assert not shared_brain.sharing_consent_active(link)
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json")) == []
-
-
-def test_fail_closed_journal_marker_is_cleared_only_after_the_registry_persists(tmp_path, monkeypatch):
-    """A fail-closed marker forces review, then a successful registry write clears it."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    journal.write_text(json.dumps({"schema": 2, "fail_closed": True, "grants": []}))
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    listed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert listed["sharing_policy"] == "review"
-    payload = json.loads(journal.read_text())
-    assert payload["fail_closed"] is False
-    assert payload["grants"] == []
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_checkout_claim_failure_still_journals_the_observed_drift(tmp_path, monkeypatch):
-    """If the checkout claim cannot be taken, GET records a journal-only revocation."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    link = config.workspace("personal").shared_brains[0]
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-    fake_state = {
-        "name": link.name,
-        "kind": "git",
-        "identity": link.identity,
-        "path": link.path,
-        "lifetime": link.lifetime_id,
-        "sharing_policy": "review",
-        "sharing_generation": link.sharing_generation,
-        "sharing_granted_at": "",
-        "sharing_grant_pending": True,
-        "sharing_invalidation_failed": False,
-        "origin_changed": True,
-        "missing": False,
-        "problem": "origin_changed",
-        "branch": "main",
-        "head": "",
-        "head_date": "",
-        "dirty": False,
-        "upstream": False,
-        "fetched_at": None,
-        "last_update": None,
-    }
-    monkeypatch.setattr(shared_brain, "brain_state", lambda *args: dict(fake_state))
-
-    def fail_checkout_claim(*_args, **_kwargs):
-        raise OSError("checkout claim unavailable")
-
-    monkeypatch.setattr(shared_brain, "_checkout_claim", fail_checkout_claim)
-    listed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert listed["sharing_policy"] == "review"
-    assert listed["sharing_invalidation_failed"] is True
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    payload = json.loads(journal.read_text())
-    assert any(row["lifetime_id"] == link.lifetime_id for row in payload["grants"])
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_missing_journal_is_initialized_only_after_durable_review(tmp_path, monkeypatch):
-    """Missing journal: persist review for surviving grants, then write a fresh journal."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    journal.unlink()
-
-    restarted = _client(tmp_path)[1]
-    assert restarted._sharing_recovery_pending is True
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-    payload = json.loads(journal.read_text())
-    assert payload["fail_closed"] is False
-    assert payload["grants"] == []
-    row = next(w for w in json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-               if w["name"] == "personal")
-    assert row["shared_brains"][0]["sharing_policy"] == "review"
-
-
-def test_fence_write_failure_falls_back_to_a_global_fail_closed_journal(tmp_path, monkeypatch):
-    """A failed fence still writes a durable global fail-closed marker when possible."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_fence(*_args, **_kwargs):
-        raise OSError("fence disk full")
-
-    monkeypatch.setattr(shared_brain, "write_pending_sharing_fence", fail_fence)
-    listed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert listed["sharing_policy"] == "review"
-    assert listed["sharing_invalidation_failed"] is True
-    journal = tmp_path / ".runtime" / "sharing-revocations.json"
-    payload = json.loads(journal.read_text())
-    assert payload["fail_closed"] is True
-
-    restarted = _client(tmp_path)[1]
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_status_probe_writes_the_fence_before_the_origin_read(tmp_path, monkeypatch):
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    link = config.workspace("personal").shared_brains[0]
-    seen: list[bool] = []
-    original = shared_brain._brain_state_owned
-
-    def observe(config_arg, link_arg):
-        seen.append(bool(list((tmp_path / ".runtime" / "sharing-pending").glob("*.json"))))
-        return original(config_arg, link_arg)
-
-    monkeypatch.setattr(shared_brain, "_brain_state_owned", observe)
-    shared_brain.brain_state(link, config, "personal")
-    assert seen == [True]
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json")) == []
-
-
-def test_inaccessible_fence_directory_marks_recovery_pending(tmp_path, monkeypatch):
-    from ciao import shared_brain
-
-    client, config, _pcm = _client(tmp_path)
-    real_glob = Path.glob
-
-    def fail_glob(self, pattern):
-        if self.name == "sharing-pending":
-            raise OSError("permission denied")
-        return real_glob(self, pattern)
-
-    monkeypatch.setattr(Path, "glob", fail_glob)
-    shared_brain.apply_persisted_sharing_revocations(config)
-    assert config._sharing_recovery_pending is True
-
-
-def test_post_grant_response_probes_under_a_fence(tmp_path, monkeypatch):
-    """The state returned after a grant commit is probed after a fence exists."""
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    observed: list[bool] = []
-    original = shared_brain._brain_state_owned
-
-    def observe(config_arg, link_arg):
-        observed.append(bool(list((tmp_path / ".runtime" / "sharing-pending").glob("*.json"))))
-        return original(config_arg, link_arg)
-
-    monkeypatch.setattr(shared_brain, "_brain_state_owned", observe)
-    granted = client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    )
-    assert granted.status_code == 200, granted.text
-    assert observed == [False, True]
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json")) == []
-
-
-def test_real_subprocess_exit_after_fence_is_recovered_as_review(tmp_path, monkeypatch):
-    """A process that dies after writing the fence but before settlement is recovered."""
-    import os
-    import subprocess
-    import sys
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    link = config.workspace("personal").shared_brains[0]
-    script = f"""
-import os
-from pathlib import Path
-from types import SimpleNamespace
-from ciao import shared_brain
-from ciao.config import SharedBrainLink, SharingConsent, WorkspaceConfig
-consent = SharingConsent(generation={link.sharing_consent.generation}, identity={link.identity!r}, lifetime_id={link.lifetime_id!r}, granted_at={link.sharing_consent.granted_at!r})
-link = SharedBrainLink(name={link.name!r}, path={link.path!r}, identity={link.identity!r}, lifetime_id={link.lifetime_id!r}, sharing_policy='automatic', sharing_generation={link.sharing_generation}, sharing_consent=consent)
-workspace = WorkspaceConfig(name='personal', vault_root='memory-vault/personal', shared_brains=[link])
-config = SimpleNamespace(state_path=Path({str(config.state_path)!r}), workspaces={{'personal': workspace}})
-shared_brain.write_pending_sharing_fence(config, link)
-os._exit(0)
-"""
-    env = {**os.environ, "PYTHONPATH": str(Path.cwd())}
-    result = subprocess.run([sys.executable, "-c", script], env=env, cwd=Path.cwd())
-    assert result.returncode == 0
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json"))
-
-    restarted = _client(tmp_path)[1]
-    assert restarted._sharing_recovery_pending is True
-    assert shared_brain.recover_sharing_state(restarted)
-    assert restarted.workspace("personal").shared_brains[0].sharing_policy == "review"
-    assert list((tmp_path / ".runtime" / "sharing-pending").glob("*.json")) == []
-    assert _client(tmp_path)[1].workspace("personal").shared_brains[0].sharing_policy == "review"
-
-
-def test_repeated_get_after_failed_registry_write_keeps_grant_revocable(
-    tmp_path, monkeypatch
-):
-    """A failed registry demotion is surfaced and keeps the persisted grant revocable."""
-    import subprocess
-
-    from ciao import shared_brain
-    from ciao.workspaces import persist_workspaces as real_persist
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    path = "/api/workspaces/personal/shared-brains/notes/sharing"
-    healthy = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(path, json=_sharing_body(healthy)).status_code == 200
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_registry(*_args, **_kwargs):
-        raise OSError("registry disk full")
-
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", fail_registry)
-    first = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    second = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    for row in (first, second):
-        assert row["sharing_policy"] == "review"
-        assert row["sharing_grant_pending"] is True
-        assert row["sharing_invalidation_failed"] is True
-    assert second["sharing_generation"] == first["sharing_generation"]
-
-    # The persisted registry still carries the automatic row, so the repeated
-    # response's generation must be usable to turn it off.
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", real_persist)
-    revoked = client.post(path, json=_sharing_body(second, "review"))
-    assert revoked.status_code == 200, revoked.text
-    assert revoked.json()["shared_brain"]["sharing_policy"] == "review"
-    assert revoked.json()["shared_brain"]["sharing_grant_pending"] is False
-    row = next(w for w in json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-               if w["name"] == "personal")
-    assert row["shared_brains"][0]["sharing_policy"] == "review"
-    assert "sharing_consent" not in row["shared_brains"][0]
-    assert config.workspace("personal").shared_brains[0].sharing_consent is None
-
-
-def test_same_path_workspaces_keep_independent_generations_and_revoke(
-    tmp_path, monkeypatch
-):
-    """Drift in one workspace reports that link's generation, not a same-path sibling's."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    created = client.post("/api/workspaces", json={"name": "work"})
-    assert created.status_code == 201, created.text
-    for name in ("personal", "work"):
-        saved = client.patch(
-            f"/api/workspaces/{name}", json={"shared_brains": [{"path": str(acme)}]}
-        )
-        assert saved.status_code == 200, saved.text
-
-    def row(name):
-        return client.get(f"/api/workspaces/{name}/shared-brains").json()["shared_brains"][0]
-
-    def share(name, state, policy="automatic"):
-        return client.post(
-            f"/api/workspaces/{name}/shared-brains/notes/sharing",
-            json=_sharing_body(state, policy),
-        )
-
-    assert share("personal", row("personal")).status_code == 200
-    assert share("work", row("work")).status_code == 200
-    revoked = share("work", row("work"), "review")
-    assert revoked.status_code == 200, revoked.text
-    assert revoked.json()["shared_brain"]["sharing_generation"] == 2
-    # Revoking one workspace's link does not touch the same-path sibling.
-    assert row("personal")["sharing_policy"] == "automatic"
-    assert row("personal")["sharing_generation"] == 1
-    regranted = share("work", row("work"))
-    assert regranted.status_code == 200, regranted.text
-    assert regranted.json()["shared_brain"]["sharing_generation"] == 3
-
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-    personal = row("personal")
-    work = row("work")
-    assert personal["sharing_policy"] == "review"
-    assert personal["sharing_generation"] == 2
-    assert work["sharing_policy"] == "review"
-    assert work["sharing_generation"] == 4
-    assert personal["sharing_grant_pending"] is False
-    assert work["sharing_grant_pending"] is False
-
-
-def test_recovery_pending_fails_closed_when_registry_is_unreadable(
-    tmp_path, monkeypatch
-):
-    """When the authoritative registry cannot be read, keep the revoke control."""
-    import subprocess
-
-    from ciao import shared_brain
-
-    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
-    client, _config, _pcm = _client(tmp_path)
-    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
-    assert client.patch(
-        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme)}]}
-    ).status_code == 200
-    state = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert client.post(
-        "/api/workspaces/personal/shared-brains/notes/sharing",
-        json=_sharing_body(state),
-    ).status_code == 200
-    subprocess.run(
-        ["git", "-C", str(acme), "remote", "set-url", "origin", "https://github.com/other/notes"],
-        check=True,
-    )
-
-    def fail_registry(*_args, **_kwargs):
-        raise OSError("registry disk full")
-
-    monkeypatch.setattr("ciao.workspaces.persist_workspaces", fail_registry)
-    first = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert first["sharing_grant_pending"] is True
-    (tmp_path / ".runtime" / "workspaces.json").write_text("{not json")
-    closed = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"][0]
-    assert closed["sharing_policy"] == "review"
-    assert closed["sharing_grant_pending"] is True
-    assert closed["sharing_invalidation_failed"] is True
+    assert bad.status_code == 400
+    assert [link.name for link in config.workspace("personal").shared_brains] == ["notes", "team"]
+
+    removed_one = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(other), "kind": "git"}]})
+    assert removed_one.status_code == 200
+    assert [link.name for link in config.workspace("personal").shared_brains] == ["team"]
+    assert acme.is_dir() and (acme / ".git").is_dir()
+
+    cleared = client.patch("/api/workspaces/personal", json={"shared_brains": []})
+    assert cleared.status_code == 200
+    assert config.workspace("personal").shared_brains == []
+    row = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
+    assert "shared_brains" not in row
+    relinked = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]})
+    assert relinked.status_code == 200
+    assert config.workspace("personal").shared_brains[0].lifetime_id != first_lifetime

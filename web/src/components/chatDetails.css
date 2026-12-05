@@ -18,7 +18,9 @@
   text-transform: none;
 }
 .cd-count { color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.cd-head-action { margin-left: auto; }
+/* A quiet action at a heading's right end shares the heading's line box, so
+   size, baseline and leading match; weight and colour stay the action's own. */
+.cd-head .cd-head-action { margin-left: auto; line-height: 1.4; }
 .cd-rows { display: flex; flex-direction: column; min-width: 0; }
 .cd-row {
   display: grid;
@@ -71,7 +73,7 @@
   white-space: nowrap;
 }
 .cd-detail--wrap { white-space: normal; overflow-wrap: anywhere; }
-.cd-detail--error { color: var(--error); white-space: normal; overflow-wrap: anywhere; }
+.cd-detail--error { color: var(--error-text); white-space: normal; overflow-wrap: anywhere; }
 .cd-mono { font-family: var(--font-mono); }
 .cd-trail { display: flex; align-items: center; gap: var(--space-1); color: var(--fg3); font-size: var(--text-sm); }
 .cd-row--link:hover .cd-trail { color: var(--fg); }

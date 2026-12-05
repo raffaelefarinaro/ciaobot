@@ -1,7 +1,7 @@
 <template>
   <div class="pinned-file-panel" ref="rootEl">
     <!-- No page tag: the filename is the title. -->
-    <PaneHeader @open-sidebar="$emit('close')">
+    <PaneHeader no-server-chip @open-sidebar="$emit('close')">
       <template #title>
         <div class="header-left">
           <button
@@ -135,6 +135,12 @@
           height="100%"
           style="border: none; flex: 1; min-height: 500px; display: block; border-radius: 4px;"
         ></iframe>
+        <FileVideoPreview
+          v-else-if="kind === 'video'"
+          :file-path="cleanPath"
+          :filename="basename"
+          :reload-token="imageTimestamp"
+        />
         <HtmlArtifactViewer
           v-else-if="kind === 'html' && !isEditingText"
           ref="artifactViewerRef"
@@ -369,6 +375,7 @@ import { handleAppLinkClick } from '../lib/appLinks'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import PaneHeader from './PaneHeader.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
+import FileVideoPreview from './FileVideoPreview.vue'
 import { fileViewerKindForPath, isFolderPin, isPinnableFilePath, useFileViewerStore } from '../stores/fileViewer'
 import type { FileViewerKind, HtmlArtifactView } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath } from '../stores/memoryMap'
@@ -618,10 +625,8 @@ async function load(): Promise<void> {
     if (/\.pptx$/i.test(cleanPath.value)) void checkLibreofficeStatus()
     return
   }
-  if (kind.value === 'html') {
-    // Bumping the token here is what makes the stream-end auto-reload below
-    // refresh the frame after the model revises the artifact. Without it the
-    // panel would keep showing the pre-edit page until a manual refresh.
+  if (kind.value === 'html' || kind.value === 'video') {
+    // Let the embedded preview reload the file without fetching it as text.
     loading.value = false
     error.value = ''
     content.value = ''
@@ -754,7 +759,7 @@ function downloadFile(): void {
   a.download = name || 'download'
   if (kind.value === 'image') {
     a.href = `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (kind.value === 'pdf') {
+  } else if (kind.value === 'pdf' || kind.value === 'video') {
     a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
   } else if (kind.value === 'html') {
     // Straight from the endpoint, not from `content`: an artifact in Preview
@@ -798,7 +803,8 @@ watch(
     // resets the edit session, and wiping half-typed work the moment the model
     // stops is the same class of loss the fileViewer store guards with
     // canReplaceOpenFile. The reload is deferred until they save or cancel.
-    if (filePath && chatId && wasStreaming && !isStreaming) {
+    // Leave video playback alone; the panel's Refresh action reloads it.
+    if (filePath && chatId && kind.value !== 'video' && wasStreaming && !isStreaming) {
       if (isBusyAuthoring.value) deferredReload.value = true
       else load()
     }
@@ -904,10 +910,10 @@ function editFromPopover(c: { id: string; comment: string; images?: string[] }):
 // Highlight rendering inside the rendered markdown body. We strip-and-
 // reapply on every comment list change so deleting a comment removes the
 // highlight cleanly. clearHighlights / highlightInMarkdown live in
-// useFileComments (shared with FileViewerModal); this surface keeps its own
-// kind guards (image/PDF/artifact) and feeds the shared helpers.
+// useFileComments (shared with FileViewerModal); this surface feeds its
+// text preview into the shared helpers.
 function applyHighlights(): void {
-  if (kind.value === 'image' || kind.value === 'pdf' || kind.value === 'html') return
+  if (kind.value !== 'text') return
   if (isMarkdown.value) {
     const root = mdEl.value
     if (!root) return
@@ -1003,8 +1009,7 @@ watch(
 // Markdown/CSV comment through text/line/cell anchors; HTML artifacts comment
 // through the frame bridge (see the artifact section below).
 const isCommentable = computed(() =>
-  !loading.value && !error.value
-  && kind.value !== 'image' && kind.value !== 'pdf' && kind.value !== 'html'
+  !loading.value && !error.value && kind.value === 'text'
 )
 
 const comments = useFileComments({
@@ -1584,7 +1589,7 @@ defineExpose({ isBusyAuthoring })
 .pfp-error {
   padding: 24px;
   text-align: center;
-  color: var(--error, #f87171);
+  color: var(--error-text);
 }
 
 /* ── Skeleton loading (mirrors file + metadata card shape) ─────────────── */
@@ -2005,7 +2010,7 @@ defineExpose({ isBusyAuthoring })
   line-height: 1;
   padding: 0 4px;
 }
-.pfp-sidebar-card-remove:hover { color: var(--error, #f87171); }
+.pfp-sidebar-card-remove:hover { color: var(--error-text); }
 .pfp-sidebar-card-actions {
   display: flex;
   align-items: center;

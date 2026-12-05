@@ -30,6 +30,9 @@ Scenario JSON (every key optional):
 - ``delete_error``: fail ``session/delete`` with that message.
 - ``new_hang``: never answer ``session/new`` (the request blocks until the client goes away).
 - ``config_error``: fail ``session/set_config_option`` with that message.
+- ``config_set_response``: config options returned after setting an option.
+- ``new_session_updates`` / ``config_set_updates``: updates sent before the
+  corresponding RPC responds.
 - ``stderr``: lines written to stderr at startup.
 - ``initialize_delay_ms``: sleep before answering ``initialize``.
 - ``exit_during_initialize``: exit 1 when ``initialize`` arrives.
@@ -87,6 +90,35 @@ class FakeAgent:
         self.prompt_count = 0
         self.cancel_events: dict[str, asyncio.Event] = {}
         self.pending_permissions: dict[str, set[asyncio.Future[Any]]] = {}
+        self.managed_server: dict[str, Any] | None = None
+
+    async def managed_mcp_call(self, *, discover: bool) -> None:
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        import httpx
+
+        assert self.managed_server is not None
+        headers = {item["name"]: item["value"] for item in self.managed_server["headers"]}
+        async with httpx.AsyncClient(headers=headers) as http:
+            async with streamable_http_client(self.managed_server["url"], http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    if discover:
+                        await session.list_tools()
+                    else:
+                        if self.scenario.get("request_managed_input"):
+                            result = await session.call_tool("request_input", {
+                                "question": "Choose", "fields": [
+                                    {"id": "a", "label": "Name", "kind": "text", "required": True}
+                                ],
+                            })
+                            self.log("mcp/request_input", {"result": result.structuredContent})
+                        result = await session.call_tool("context_get", {})
+                        self.log("mcp/context_get", {"result": result.structuredContent})
+                        result = await session.call_tool("memory_update", {
+                            "region": "memory", "action": "add", "entry": "fake test"
+                        })
+                        self.log("mcp/memory_update", {"result": result.structuredContent})
 
     def on_connect(self, conn: Any) -> None:
         self.conn = conn
@@ -149,10 +181,15 @@ class FakeAgent:
             "additionalDirectories": additional_directories,
             "_meta": self._logged_meta(kwargs),
         })
+        if self.scenario.get("discover_managed_mcp"):
+            self.managed_server = _dump(mcp_servers[0])
+            await self.managed_mcp_call(discover=True)
         if self.scenario.get("new_error"):
             raise acp.RequestError(-32002, str(self.scenario["new_error"]))
         if self.scenario.get("new_hang"):
             await asyncio.Event().wait()
+        for update in self.scenario.get("new_session_updates", []):
+            await self._send_update(session_id, update)
         return NewSessionResponse.model_validate({
             "sessionId": session_id,
             "configOptions": self.scenario.get("config_options", []),
@@ -166,8 +203,15 @@ class FakeAgent:
             "additionalDirectories": additional_directories,
             "_meta": self._logged_meta(kwargs),
         })
+        if self.scenario.get("discover_managed_mcp"):
+            self.managed_server = _dump(mcp_servers[0])
+            await self.managed_mcp_call(discover=True)
         if self.scenario.get("load_error"):
             raise acp.RequestError(-32002, str(self.scenario["load_error"]))
+        if self.scenario.get("load_hang"):
+            await asyncio.Event().wait()
+        if self.scenario.get("load_delay"):
+            await asyncio.sleep(self.scenario["load_delay"])
         for update in self.scenario.get("load_replay", []):
             await self._send_update(session_id, update)
         return LoadSessionResponse.model_validate({"configOptions": self.scenario.get("config_options", [])})
@@ -195,9 +239,13 @@ class FakeAgent:
                  {"sessionId": session_id, "configId": config_id, "value": value})
         if self.scenario.get("config_error"):
             raise acp.RequestError(-32602, str(self.scenario["config_error"]))
+        for update in self.scenario.get("config_set_updates", []):
+            await self._send_update(session_id, update)
         from acp.schema import SetSessionConfigOptionResponse
         return SetSessionConfigOptionResponse.model_validate(
-            {"configOptions": self.scenario.get("config_options", [])})
+            {"configOptions": self.scenario.get(
+                "config_set_response", self.scenario.get("config_options", []),
+            )})
 
     async def close_session(self, session_id: str, **kwargs: Any) -> Any:
         self.log("session/close", {"sessionId": session_id})
@@ -280,6 +328,8 @@ class FakeAgent:
 
     async def prompt(self, session_id: str, prompt: Any, **kwargs: Any) -> Any:
         self.log("session/prompt", {"sessionId": session_id, "prompt": [_dump(b) for b in prompt]})
+        if self.scenario.get("discover_managed_mcp"):
+            await self.managed_mcp_call(discover=False)
         prompts = self.scenario.get("prompts", [])
         entry = prompts[self.prompt_count] if self.prompt_count < len(prompts) else {"steps": []}
         self.prompt_count += 1

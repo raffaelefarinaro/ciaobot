@@ -1,10 +1,11 @@
-import { defineComponent, h } from 'vue'
 import type { Component } from 'vue'
-import type { RouteRecordRaw } from 'vue-router'
-import type { MemoryGraphCheck, MemoryGraphEntryCoverage } from '../stores/memoryMap'
+import type { MemoryGraphEntryCoverage } from '../stores/memoryMap'
+import type { SharedMapGraph } from '../lib/memoryBrainGraph'
 import { useMemoryMapStore } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
 import type { FixtureRoute } from './fixtureBoundary'
+import { UNSURE_FIXTURE_ITEMS, unsureFixtureList } from './unsureFixture'
+import { skillFixtureList } from './skillsFixture'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
 
 /**
@@ -39,7 +40,6 @@ type SyntheticNode = {
   stale: boolean
   age_days: number | null
   threshold_days: number | null
-  check?: MemoryGraphCheck | null
   entry_coverage?: MemoryGraphEntryCoverage | null
 }
 
@@ -66,21 +66,8 @@ function makeNode(
     stale: extra.stale ?? false,
     age_days: extra.age_days === undefined ? 18 : extra.age_days,
     threshold_days: extra.threshold_days ?? null,
-    check: extra.check ?? null,
     entry_coverage: extra.entry_coverage ?? null,
   }
-}
-
-const pendingCheck: MemoryGraphCheck = {
-  outcome: 'update', checked_at: '2026-11-01', retry_after: '2026-11-08',
-  coverage: 'partial', reason: 'Storybook verification note', citations: 2,
-  receipt_id: '', settled: true, pending: true, proposal_id: 'storybook-proposal-1', conflicted: false,
-}
-
-const conflictedCheck: MemoryGraphCheck = {
-  outcome: 'update', checked_at: '2026-09-01', retry_after: '2026-09-08',
-  coverage: 'complete', reason: '', citations: 1,
-  receipt_id: '', settled: false, pending: false, proposal_id: '', conflicted: true,
 }
 
 const factsCoverage: MemoryGraphEntryCoverage = {
@@ -99,8 +86,8 @@ export const mapNoteIds = {
   project: 'storybook-vault/Storybook project.md',
   reference: 'storybook-vault/Storybook reference.md',
   meeting: 'storybook-vault/Storybook meeting notes.md',
-  pending: 'storybook-vault/Storybook pending check.md',
-  conflicted: 'storybook-vault/Storybook conflicted check.md',
+  archive: 'storybook-vault/Storybook archive.md',
+  readingList: 'storybook-vault/Storybook reading list.md',
   facts: 'storybook-vault/Storybook facts audit.md',
 } as const
 
@@ -116,8 +103,8 @@ export function syntheticVault(): SyntheticGraph {
     { source: mapHubId, target: mapNoteIds.reference },
     { source: mapHubId, target: 'storybook-vault/Storybook idea.md' },
     { source: mapHubId, target: 'storybook-vault/Storybook colleague.md' },
-    { source: mapHubId, target: mapNoteIds.pending },
-    { source: mapHubId, target: mapNoteIds.conflicted },
+    { source: mapHubId, target: mapNoteIds.archive },
+    { source: mapHubId, target: mapNoteIds.readingList },
     { source: mapHubId, target: mapNoteIds.facts },
     { source: mapNoteIds.reference, target: mapNoteIds.meeting },
     { source: mapNoteIds.person, target: mapNoteIds.project },
@@ -137,8 +124,8 @@ export function syntheticVault(): SyntheticGraph {
       makeNode('storybook-vault/Storybook idea.md', 'Storybook idea', 'idea', 1),
       makeNode('storybook-vault/Storybook colleague.md', 'Storybook colleague', 'person', d('storybook-vault/Storybook colleague.md'), { tags: ['colleague'] }),
       makeNode('storybook-vault/Storybook orphan.md', 'Storybook orphan', 'note', 0, { updated: '2026-11-05', age_days: 14 }),
-      makeNode(mapNoteIds.pending, 'Storybook pending check', 'note', d(mapNoteIds.pending), { updated: '2026-10-28', age_days: 22, check: pendingCheck }),
-      makeNode(mapNoteIds.conflicted, 'Storybook conflicted check', 'note', d(mapNoteIds.conflicted), { check: conflictedCheck }),
+      makeNode(mapNoteIds.archive, 'Storybook archive', 'note', d(mapNoteIds.archive), { updated: '2026-10-28', age_days: 22 }),
+      makeNode(mapNoteIds.readingList, 'Storybook reading list', 'note', d(mapNoteIds.readingList)),
       makeNode(mapNoteIds.facts, 'Storybook facts audit', 'note', d(mapNoteIds.facts), { entry_coverage: factsCoverage }),
     ],
     edges,
@@ -237,22 +224,80 @@ const workspaceGuideRoute: FixtureRoute = {
   }),
 }
 
-/** The section loads the review queues whatever section is on screen. */
-export function reviewQueueRoutes(): FixtureRoute[] {
+export type UnsureMode = 'loaded' | 'empty' | 'error' | 'held' | 'many'
+
+/** The Unsure list in each mode: the thirteen-line list, none, or sixty lines. */
+function unsureBody(mode: UnsureMode) {
+  if (mode === 'empty') return { ...unsureFixtureList(mapWorkspace, []), found: false }
+  if (mode === 'many') {
+    const many = Array.from({ length: 60 }, (_, n) => {
+      const base = UNSURE_FIXTURE_ITEMS[n % UNSURE_FIXTURE_ITEMS.length]
+      return { ...base, id: (n.toString(16) + base.id).slice(0, 16), checked: false }
+    })
+    return unsureFixtureList(mapWorkspace, many)
+  }
+  return unsureFixtureList(mapWorkspace)
+}
+
+/**
+ * Memory · Unsure's reads and its one write: the list, the care report the
+ * page reads for Apply now (care never ran here), and the row action, which
+ * answers the list with its first line approved.
+ */
+export function unsureRoutes(mode: UnsureMode = 'loaded'): FixtureRoute[] {
+  const [first, ...rest] = UNSURE_FIXTURE_ITEMS
+  const items = unsureBody(mode).items
+  const queuePage = { workspace: mapWorkspace, questions: [], captures: [], proposals: [] }
   return [
-    workspaceGuideRoute,
-    { method: 'GET', path: '/api/proposals', respond: () => response({ rows: [] }) },
     {
       method: 'GET',
-      path: `/api/proposals/history?limit=200&workspace=${mapWorkspace}`,
-      respond: () => response({ rows: [], total: 0, at_max: true, limit: 200, truncated: false }),
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}`,
+      respond: () => response(queuePage),
+    },
+    ...items.map(item => ({
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}&question_item_id=${encodeURIComponent(item.id)}`,
+      respond: () => response(queuePage),
+    })),
+    {
+      method: 'GET',
+      path: `/api/memory/unsure?workspace=${mapWorkspace}`,
+      respond: () => mode === 'held' ? held()
+        : mode === 'error' ? response({ error: 'Synthetic Unsure read failure' }, 503)
+          : response(unsureBody(mode)),
+    },
+    {
+      method: 'POST',
+      path: '/api/memory/unsure',
+      respond: () => response(unsureFixtureList(mapWorkspace, [{ ...first, checked: true, id: 'f'.repeat(16) }, ...rest])),
     },
     {
       method: 'GET',
-      path: `/api/vault/review?workspace=${mapWorkspace}&include=trashed,cleared`,
-      respond: () => response({ candidates: [], trashed: [], cleared: [] }),
+      path: `/api/care-report?workspace=${mapWorkspace}`,
+      respond: () => response({
+        status: 'missing', modified_at: '', updated: '', weekly_done: '', weekly_retry: [], interrupted_ids: [],
+        nothing_due: false, malformed: false, steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 },
+        workspace: mapWorkspace, report_path: `memory-vault/${mapWorkspace}/Workspace/Care-Report.md`,
+        unsure_path: `memory-vault/${mapWorkspace}/Workspace/Unsure.md`, schedule: null, running: null,
+      }),
     },
   ]
+}
+
+export type SkillsMode = 'loaded' | 'empty'
+
+/** Memory · Skills' one read: the open skill-edit proposals. */
+export function skillsRoutes(mode: SkillsMode = 'loaded'): FixtureRoute[] {
+  return [{
+    method: 'GET',
+    path: `/api/memory/proposals?workspace=${mapWorkspace}`,
+    respond: () => response(mode === 'empty' ? skillFixtureList(mapWorkspace, []) : skillFixtureList(mapWorkspace)),
+  }]
+}
+
+/** The Memory pages' reads: the guide the Always loaded window reads, and Unsure's. */
+export function memoryPageRoutes(unsure: UnsureMode = 'loaded'): FixtureRoute[] {
+  return [workspaceGuideRoute, ...unsureRoutes(unsure)]
 }
 
 const noteFileBody = (title: string): string =>
@@ -275,11 +320,46 @@ const markdownPathsRoute: FixtureRoute = {
 }
 
 /** The exact declared reads and writes for one MemoryMapView story. */
-export function mapRoutes(options: { graph: GraphMode; dense?: boolean; notes?: string[] }): FixtureRoute[] {
-  const routes = [
-    graphRoute(options.graph, (options.dense ? denseSyntheticVault : syntheticVault)()),
-    ...reviewQueueRoutes(),
+export function syntheticSharedGraph(local: SyntheticGraph, populated = false): SharedMapGraph {
+  if (!populated) return { workspace: mapWorkspace, brains: [], connections: [], citations: [], citations_truncated: false }
+  const brains = [
+    { id: 'studio', name: 'Studio handbook', count: 26 },
+    { id: 'research', name: 'Research library', count: 17 },
+    { id: 'archive', name: 'Design archive', count: 12 },
+  ].map(brain => {
+    const nodes = Array.from({ length: brain.count }, (_, index) => ({
+      id: `${brain.id}-${index}`, title: `${brain.name} note ${index + 1}`,
+      type: ['note', 'project', 'resource', 'document', 'reference'][index % 5], degree: 0,
+    }))
+    const edges = nodes.slice(1).map((node, index) => {
+      const parent = nodes[Math.floor(index / 3)]
+      parent.degree++
+      node.degree++
+      return { source: parent.id, target: node.id }
+    })
+    return { ...brain, status: 'available' as const, truncated: false, nodes, edges }
+  })
+  return {
+    workspace: mapWorkspace, brains,
+    connections: brains.map(brain => ({ source: mapWorkspace, target: brain.id })),
+    citations: [
+      { source: local.nodes[0].id, target: 'studio-0' },
+      { source: local.nodes[12].id, target: 'research-1' },
+      { source: 'studio-3', target: 'research-7' },
+    ],
+    citations_truncated: false,
+  }
+}
+
+export function mapRoutes(options: { graph: GraphMode; dense?: boolean; shared?: boolean; notes?: string[]; unsure?: UnsureMode; skills?: SkillsMode }): FixtureRoute[] {
+  const local = (options.dense ? denseSyntheticVault : syntheticVault)()
+  const routes: FixtureRoute[] = [
+    graphRoute(options.graph, local),
+    { method: 'GET', path: `/api/vault/shared-brain-graph?workspace=${mapWorkspace}`,
+      respond: () => response(syntheticSharedGraph(local, options.shared)) },
+    ...memoryPageRoutes(options.unsure),
   ]
+  if (options.skills) routes.push(...skillsRoutes(options.skills))
   for (const id of options.notes ?? []) routes.push(noteFileRoute(id))
   routes.push(markdownPathsRoute)
   return routes
@@ -326,26 +406,28 @@ export function categoriesRoutes(options: {
 
 // ── Routers ──────────────────────────────────────────────────────────────────
 
-/** Inert Memory destinations so the tiles' RouterLinks resolve without mounting the app. */
-export function memoryRouterRoutes(): RouteRecordRaw[] {
-  return [{
-    path: '/memory/:section?',
-    component: defineComponent({ render: () => h('p', 'Inert Memory destination for workshop routing only.') }),
-  }]
-}
-
 // ── Connected mounts ─────────────────────────────────────────────────────────
 
 export type MapFixtureOptions = {
+  section?: 'unsure' | 'skills' | 'queue'
   view?: 'graph' | 'list'
   selectedId?: string
 }
 
 /** Mounts the production MemoryMapView section owner into the preview's boundary. */
 export function mountMapFixture(host: HTMLElement, component: Component, options: MapFixtureOptions = {}): ConnectedFixture {
+  const source = options.section === 'queue' ? undefined : options.section
+  const inertDestination = { render: () => null }
   return mountConnected(host, {
     component,
-    routerRoutes: memoryRouterRoutes(),
+    entry: {
+      path: '/memory/:section?',
+      location: options.section ? `/memory/queue${source ? `?section=${source}` : ''}` : '/memory/map',
+    },
+    routerRoutes: [
+      { path: '/', component: inertDestination },
+      { path: '/chat/:chatId', component: inertDestination },
+    ],
     seed: (pinia) => {
       useProjectStore(pinia).activeWorkspace = mapWorkspace
       const mm = useMemoryMapStore(pinia)

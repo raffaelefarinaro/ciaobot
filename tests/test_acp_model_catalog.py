@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -131,12 +131,14 @@ async def test_invalidation_discards_in_flight_probe_without_crossing_provider_o
     provider_module._catalog_cache[other_workspace_key] = (0.0, [{"model": "old-workspace-model"}])
     try:
         FakeCatalogProvider.invalidate_model_catalog()
+        after_invalidation = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+        await asyncio.sleep(0)
         release.set()
 
         assert await pending == []
         assert provider_module._catalog_cache[other_key][1] == [{"model": "other-model"}]
         assert other_workspace_key not in provider_module._catalog_cache
-        assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+        assert await after_invalidation == _ROWS
     finally:
         provider_module._catalog_cache.pop(other_key, None)
         provider_module._catalog_cache.pop(other_workspace_key, None)
@@ -156,6 +158,60 @@ async def test_catalog_failure_yields_empty_list(monkeypatch, tmp_path: Path, ca
 
 
 @pytest.mark.asyncio
+async def test_concurrent_catalog_reads_share_a_failed_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    probe = AsyncMock()
+
+    async def time_out_then_recover(root):
+        if probe.await_count == 1:
+            entered.set()
+            await release.wait()
+            raise TimeoutError
+        return _ROWS
+
+    probe.side_effect = time_out_then_recover
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    second = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await asyncio.gather(first, second) == [[], []]
+    assert probe.await_count == 1
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+    assert probe.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_catalog_caller_cancellation_does_not_cancel_the_shared_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_probe(root):
+        entered.set()
+        await release.wait()
+        return _ROWS
+
+    probe = AsyncMock(side_effect=held_probe)
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+    assert probe.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     monkeypatch, tmp_path: Path, caplog
 ) -> None:
@@ -168,7 +224,7 @@ async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     first = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert first == []
     assert "timed out" in caplog.text
-    # The per-key lock is released and a timed-out probe is not cached: a second call probes again.
+    # A completed timed-out probe is not cached: a later call probes again.
     second = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert second == []
     assert _session_news(calls) == 2
@@ -186,6 +242,48 @@ async def test_catalog_keeps_rows_when_closing_the_probe_session_fails(
     monkeypatch.setattr(AcpSession, "close", broken_close)
 
     assert await FakeCatalogProvider.model_catalog(_workspace(tmp_path), force=True) == _ROWS
+
+
+@pytest.mark.asyncio
+async def test_catalog_keeps_rows_when_the_probe_session_never_closes(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    monkeypatch.setattr(provider_module, "_CATALOG_PROBE_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 6.0)
+
+    async def hanging_discard(self) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AcpSession, "discard", hanging_discard)
+
+    assert await FakeCatalogProvider.model_catalog(_workspace(tmp_path), force=True) == _ROWS
+
+
+@pytest.mark.asyncio
+async def test_catalog_request_deadline_does_not_cancel_an_invalidated_probe(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_probe(root):
+        entered.set()
+        await release.wait()
+        return _ROWS
+
+    probe = AsyncMock(side_effect=held_probe)
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    first = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace))
+    await entered.wait()
+    try:
+        FakeCatalogProvider.invalidate_model_catalog()
+        monkeypatch.setattr(provider_module, "_CATALOG_REQUEST_TIMEOUT_S", 0.05)
+        assert await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 1) == []
+        assert not first.done()
+        assert probe.await_count == 1
+    finally:
+        release.set()
+        assert await first == []
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
 
 
 @pytest.mark.asyncio
@@ -224,6 +322,93 @@ def _models_request(config: CiaoConfig):
         "headers": [], "app": SimpleNamespace(state=SimpleNamespace(config=config)),
         "path_params": {}, "query_string": b"",
     })
+
+
+@pytest.mark.asyncio
+async def test_catalog_keeps_the_description_that_names_the_default_entry(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    # Claude Code's adapter describes its `default` entry by the model it runs;
+    # the PWA names that entry by it instead of showing the word "Default".
+    options = [
+        {
+            **_OPTIONS[0],
+            "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Default (recommended)", "description": "Opus 4.5"},
+                {"value": "m-b", "name": "Model B", "description": "  "},
+                {"value": "m-c", "name": "Model C", "description": "Sonnet 4.5 · $3/$15 per Mtok"},
+                {"value": "m-d", "name": "Model D", "description": "x" * 200},
+            ],
+        },
+        _OPTIONS[1],
+    ]
+    _install(monkeypatch, tmp_path, config_options=options)
+    monkeypatch.setattr(OpencodeAcpProvider, "model_catalog", AsyncMock(return_value=[]))
+
+    rows = await FakeCatalogProvider.model_catalog(_workspace(tmp_path), force=True)
+    assert rows == [
+        {
+            "model": "default", "label": "Default (recommended)",
+            "variants": ["low", "high"], "description": "Opus 4.5",
+        },
+        {"model": "m-b", "label": "Model B", "variants": ["low", "high"]},
+        # Only the part before " · ", and never more than 80 characters.
+        {"model": "m-c", "label": "Model C", "variants": ["low", "high"], "description": "Sonnet 4.5"},
+        {"model": "m-d", "label": "Model D", "variants": ["low", "high"], "description": "x" * 80},
+    ]
+
+    body = json.loads((await list_models(_models_request(_route_config(tmp_path)))).body)
+    assert body["provider_catalog_evidence"]["fake"]["models"] == [
+        {"id": "default", "label": "Default (recommended)", "description": "Opus 4.5"},
+        {"id": "m-b", "label": "Model B"},
+        {"id": "m-c", "label": "Model C", "description": "Sonnet 4.5"},
+        {"id": "m-d", "label": "Model D", "description": "x" * 80},
+    ]
+
+
+def test_disabled_providers_are_not_probed_or_advertised(monkeypatch, tmp_path: Path) -> None:
+    from ciao.app_settings import AppSettingsStore
+    from ciao.provider_service import ProviderService
+    from ciao.web.routes_api import provider_connection_action, _provider_config_payload_with_inventory
+
+    config = _route_config(tmp_path)
+    store = AppSettingsStore(tmp_path / "settings.json")
+    request = _models_request(config)
+    request.app.state.app_settings = store
+    existing_chat = ProviderService(config, provider="codex")
+    probes = []
+
+    def probe(self, env, **context):
+        probes.append(self.id)
+        return {"name": self.id, "ok": False, "state": "not_installed"}
+
+    monkeypatch.setattr(provider_registry.ProviderDescriptor, "status_probe", probe)
+    inventory = Mock(return_value={})
+    monkeypatch.setattr("ciao.opencode_cli.opencode_credential_inventory", inventory)
+    for provider in provider_registry.provider_ids():
+        request.scope["path_params"] = {"provider": provider, "action": "disable"}
+        assert json.loads(asyncio.run(provider_connection_action(request)).body)["state"] == "disabled"
+        assert probes == []
+
+    AppSettingsStore(tmp_path / "settings.json").apply_to_config(config)
+    inventory.reset_mock()
+    assert all(row["state"] == "disabled" for row in _provider_config_payload_with_inventory(config)["connections"].values())
+    assert not probes
+    inventory.assert_not_called()
+    catalog = AsyncMock(return_value=[])
+    monkeypatch.setattr("ciao.web.routes_api._acp_catalog", catalog)
+    body = json.loads(asyncio.run(list_models(request)).body)
+    catalog.assert_not_awaited()
+    assert body["providers"] == body["models"] == []
+    assert body["provider_models"] == body["thinking_levels"] == {}
+    with pytest.raises(ValueError, match="Codex is disabled"):
+        existing_chat.ensure_provider("codex")
+    request.scope["path_params"] = {"provider": "codex", "action": "verify"}
+    assert asyncio.run(provider_connection_action(request)).status_code == 409
+    request.scope["path_params"] = {"provider": "codex", "action": "enable"}
+    assert json.loads(asyncio.run(provider_connection_action(request)).body)["state"] == "not_installed"
+    assert probes == ["codex"]
 
 
 def test_list_models_includes_acp_provider_catalog(monkeypatch, tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { config, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { useProjectStore } from '../../stores/projects'
 
 vi.mock('../../lib/api', () => {
   let routineSettings = {
@@ -41,7 +42,7 @@ vi.mock('../../lib/api', () => {
           account: 'person@example.com',
           protocol: 'Agent SDK ready',
           label: 'Claude Code',
-          short_label: 'Claude',
+          short_label: 'Claude Code',
         },
         opencode: {
           name: 'opencode',
@@ -75,11 +76,11 @@ vi.mock('../../lib/api', () => {
     '/api/commands': {
       commands: [
         {
-          name: 'remember',
-          description: 'Store a durable memory',
-          argument_hint: '<note>',
+          name: 'weekly-status',
+          description: 'Draft the weekly status update',
+          argument_hint: '<week>',
           source: 'project',
-          path: '/tmp/workspace/.claude/commands/remember.md',
+          path: '/tmp/workspace/.claude/commands/weekly-status.md',
         },
       ],
     },
@@ -97,17 +98,6 @@ vi.mock('../../lib/api', () => {
         },
       ],
       commands: [
-        {
-          name: 'remember',
-          description: 'Store a durable memory',
-          argument_hint: '<note>',
-          source: 'ciaobot',
-          scope: 'built-in',
-          path: 'commands/remember.md',
-          editable: true,
-          vault_path: '',
-          content: '',
-        },
         {
           name: 'summarize-decision',
           description: 'A user-authored slash command',
@@ -130,7 +120,7 @@ vi.mock('../../lib/api', () => {
       },
       provider_defaults: { claude: 'sonnet', opencode: 'opus' },
       providers: [
-        { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude', capabilities: {} },
+        { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
         { id: 'opencode', label: 'OpenCode', short_label: 'OpenCode', capabilities: {} },
       ],
       opencode_models: ['openai/gpt-5.6-luna', 'anthropic/claude-sonnet-4-6'],
@@ -167,18 +157,6 @@ vi.mock('../../lib/api', () => {
       pending_commits: 0,
       reason: 'up to date',
     },
-    '/api/proposals/handover': {
-      workspace: 'personal',
-      handover: 'off',
-      memory_approval: {},
-      accept_resolved: { memory: { mode: 'approve', inherited: true }, profile: { mode: 'approve', inherited: true } },
-      acting_available: true,
-      agreement: {
-        decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-        predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-        suggest_handover: false,
-      },
-    },
     '/api/local/backup/setup-prompt': {
       context: { folder: '/Users/person/Ciao', scope: 'memory-vault' },
       prompt: 'Set up a private repository for this folder.',
@@ -191,6 +169,10 @@ vi.mock('../../lib/api', () => {
     // miss the fixture the way a real server would not serve a different route.
     const path = rawPath.split('?')[0]
     if (path === '/api/settings/routines') return Promise.resolve(routineSettings)
+    if (path === '/api/workspaces' && (responses[path] as { workspaces: unknown[] }).workspaces.length === 0) {
+      const store = useProjectStore()
+      return Promise.resolve({ ...responses[path] as object, workspaces: store.workspaces, active: store.activeWorkspace })
+    }
     if (path in responses) return Promise.resolve(responses[path])
     if (path.startsWith('/api/chats/')) return Promise.resolve({})
     return Promise.resolve([])
@@ -458,11 +440,6 @@ describe('component mount smoke', () => {
     wrapper.unmount()
   })
 
-  it('CareRunOutcome mounts without throwing', async () => {
-    const errors = await mountAndSettle(() => import('../CareRunOutcome.vue'))
-    expect(errors).toEqual([])
-  })
-
   it('WebhookTriggers mounts without throwing', async () => {
     const errors = await mountAndSettle(() => import('../WebhookTriggers.vue'))
     expect(errors).toEqual([])
@@ -480,7 +457,7 @@ describe('component mount smoke', () => {
     // The shared `/api/webhooks` fixture answers `{ triggers: [] }`, which is an
     // empty list rather than a load error: the mount must not mistake one for the
     // other, or it will render a failure over a workspace that simply has none.
-    expect(wrapper.text()).toContain('Webhook triggers')
+    expect(wrapper.get('h2').text()).toBe('Webhooks')
     expect(wrapper.text()).toContain('No webhook triggers yet')
     expect(wrapper.text()).not.toContain('Could not load webhook triggers')
     wrapper.unmount()
@@ -496,18 +473,8 @@ describe('component mount smoke', () => {
     expect(errors).toEqual([])
   })
 
-  it('SettingsMemoryHandover mounts without throwing', async () => {
-    const errors = await mountAndSettle(() => import('../settings/SettingsMemoryHandover.vue'))
-    expect(errors).toEqual([])
-  })
-
   it('SettingsSharedBrains mounts without throwing', async () => {
     const errors = await mountAndSettle(() => import('../settings/SettingsSharedBrains.vue'))
-    expect(errors).toEqual([])
-  })
-
-  it('SettingsCareCycle mounts without throwing', async () => {
-    const errors = await mountAndSettle(() => import('../settings/SettingsCareCycle.vue'))
     expect(errors).toEqual([])
   })
 
@@ -590,12 +557,12 @@ describe('component mount smoke', () => {
     await nextTick()
 
     expect(wrapper.text()).toContain('researcher')
-    expect(wrapper.text()).not.toContain('/remember')
+    expect(wrapper.text()).not.toContain('/summarize-decision')
     expect(wrapper.text()).not.toContain('+ New command')
     wrapper.unmount()
   })
 
-  it('SettingsView labels an unmodified stock command as Built-in on /settings/commands', async () => {
+  it('SettingsView labels a workspace command as Custom on /settings/commands', async () => {
     const router = makeRouter()
     await router.push('/settings/commands')
     await router.isReady()
@@ -605,10 +572,6 @@ describe('component mount smoke', () => {
     })
     await flushPromises()
     await nextTick()
-
-    const rememberRow = wrapper.findAll('.command-row').find((row) => row.text().includes('/remember'))
-    expect(rememberRow).toBeTruthy()
-    expect(rememberRow!.text()).toContain('Built-in')
 
     const customRow = wrapper.findAll('.command-row').find((row) => row.text().includes('/summarize-decision'))
     expect(customRow).toBeTruthy()
@@ -635,7 +598,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView renders configured workspace providers', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspace')
+    await router.push('/settings/workspaces')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -644,24 +607,27 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    const addButton = wrapper.findAll('button').find((button) => button.text() === 'New workspace')
-    expect(addButton).toBeTruthy()
-    await addButton!.trigger('click')
-    await nextTick()
+    try {
+      const addButton = wrapper.findAll('button').find((button) => button.text() === 'New workspace')
+      expect(addButton).toBeTruthy()
+      await addButton!.trigger('click')
+      await nextTick()
 
-    const providerOptions = wrapper.findAll('select.routine-input option').map((option) => option.text())
-    expect(providerOptions).toContain('Anthropic (via Claude Code)')
-    expect(providerOptions).toContain('OpenCode')
-    // Provider is a native select;
-    // Default model uses the custom ModelSelector component, not a second <select>.
-    expect(wrapper.findAll('select.workspace-select')).toHaveLength(1)
+      const providerOptions = wrapper.findAll('select.routine-input option').map((option) => option.text())
+      expect(providerOptions).toContain('Anthropic (via Claude Code)')
+      expect(providerOptions).toContain('OpenCode')
+      // Provider is a native select;
+      // Default model uses the custom ModelSelector component, not a second <select>.
+      expect(wrapper.findAll('select.workspace-select')).toHaveLength(1)
 
-    const providerField = wrapper.findAll('label.settings-field')
-      .find((field) => field.find('.ws-label').text() === 'Agent CLI/Runtime')
-    expect(providerField).toBeTruthy()
-    await providerField!.find('select').setValue('opencode')
-    await nextTick()
-    wrapper.unmount()
+      const providerField = wrapper.findAll('label.settings-field')
+        .find((field) => field.find('.ws-label').text() === 'Agent CLI/Runtime')
+      expect(providerField).toBeTruthy()
+      await providerField!.find('select').setValue('opencode')
+      await nextTick()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('keeps a legacy workspace provider on a valid registry selection', async () => {
@@ -1136,8 +1102,17 @@ describe('component mount smoke', () => {
     try {
       await flushPromises()
       const row = wrapper.findAll('.provider-connections .credential-row').find(el => el.text().includes('Codex'))!
-      expect(row.find('details.provider-sign-in summary').text()).toBe('Connect Codex')
-      expect(row.find('details code').text()).toBe('codex login')
+      const verify = row.findAll('button').find(button => button.text() === 'Verify')!
+      expect(verify.attributes('aria-describedby')).toBe('provider-verify-note')
+      expect(wrapper.get('#provider-verify-note').text()).toContain('re-reads an enabled CLI')
+      const connect = row.get('button.provider-disclosure')
+      expect(connect.text()).toBe('Connect')
+      expect(connect.attributes('aria-label')).toBe('Connect Codex')
+      expect(connect.attributes('aria-expanded')).toBe('false')
+      await connect.trigger('click')
+      expect(connect.attributes('aria-expanded')).toBe('true')
+      expect(connect.attributes('data-state')).toBe('open')
+      expect(row.get('.guidance code').text()).toBe('codex login')
       expect(row.text()).not.toContain('opencode auth login')
     } finally {
       wrapper.unmount()
@@ -1196,9 +1171,10 @@ describe('component mount smoke', () => {
       expect(details.includes('OAuth')).toBe(showAccount)
       if (auth === 'not_installed') {
         // The install line is never offered as a sign-in command.
-        expect(row.find('details.provider-sign-in').exists()).toBe(false)
+        expect(row.find('.provider-disclosure').exists()).toBe(false)
       } else {
-        expect(row.find('details code').text()).toBe('claude auth login')
+        expect(row.get('.provider-disclosure').text()).toBe(showAccount ? 'Reconnect' : 'Connect')
+        expect(row.get('.guidance code').text()).toBe('claude auth login')
       }
       expect(runInTerminal).not.toHaveBeenCalled()
       expect(vi.mocked(api.post).mock.calls.some(([path]) => String(path).endsWith('/connect'))).toBe(false)
@@ -1513,23 +1489,30 @@ describe('component mount smoke', () => {
     const wrapper = mount(mod.default as never, { global: { plugins: [router], stubs: { Teleport: true } } })
     await flushPromises()
     tasks.markModelCatalogUncertain('opencode')
-    vi.mocked(api.get).mockResolvedValueOnce({
-      models: ['claude-sonnet'], default: 'claude-sonnet',
-      provider_models: { claude: ['claude-sonnet'], opencode: ['stale/model'] },
-      provider_defaults: { claude: 'claude-sonnet', opencode: 'stale/model' },
-    } as never)
+    const get = vi.mocked(api.get)
+    const originalGet = get.getMockImplementation()!
+    get.mockImplementation(((path: string) => path.startsWith('/api/models?')
+      ? Promise.resolve({
+          models: ['claude-sonnet'], default: 'claude-sonnet',
+          provider_models: { claude: ['claude-sonnet'], opencode: ['stale/model'] },
+          provider_defaults: { claude: 'claude-sonnet', opencode: 'stale/model' },
+        })
+      : originalGet(path)) as typeof api.get)
     const state = (wrapper.vm as unknown as { $: { setupState: unknown } }).$.setupState as {
       fetchWorkspaceModels: () => Promise<string>
       workspaceModelsError: string
       workspaceModels: { provider_models: Record<string, string[]> } | null
     }
 
-    await state.fetchWorkspaceModels()
-
-    expect(state.workspaceModels?.provider_models.opencode).toBeUndefined()
-    expect(state.workspaceModelsError).toContain('uncertain for opencode')
-    expect(wrapper.text()).toContain('uncertain for opencode')
-    wrapper.unmount()
+    try {
+      await state.fetchWorkspaceModels()
+      expect(state.workspaceModels?.provider_models.opencode).toBeUndefined()
+      expect(state.workspaceModelsError).toContain('uncertain for opencode')
+      expect(wrapper.text()).toContain('uncertain for opencode')
+    } finally {
+      get.mockImplementation(originalGet)
+      wrapper.unmount()
+    }
   })
 
   it.each(['success', 'failure'] as const)('coalesces logout rereads across an A-B-A transition on %s', async (outcome) => {
@@ -1965,7 +1948,7 @@ describe('component mount smoke', () => {
     const opencodeRow = rows[1]!
     expect(opencodeRow.text()).toContain('CLI not ready')
     const actions = opencodeRow.findAll('.provider-connection-actions button').map((b) => b.text())
-    expect(actions).toEqual(['Verify'])
+    expect(actions).toEqual(['Disable', 'Verify'])
     wrapper.unmount()
   })
 

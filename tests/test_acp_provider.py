@@ -9,6 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import socket
+import threading
+from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -20,6 +24,7 @@ from ciao.models import (
     COMPACT_COMMAND,
     AgentRequest,
     ImageAttachment,
+    ManagedMcpAttachment,
     PermissionRequestEvent,
     ResultEvent,
     StreamEvent,
@@ -27,7 +32,9 @@ from ciao.models import (
 )
 from ciao.provider_registry import ProviderDescriptor
 from ciao.provider_service import ProviderService
+from ciao.mcp_server import AgentSessionRegistry, CiaoMcpService
 from ciao.providers.acp.provider import AcpProvider
+from ciao.providers.acp.connection import AcpConnection, _StdioSender
 from ciao.providers.acp.session import AcpSession, SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
 from tests.acp_helpers import read_calls, write_scenario
@@ -106,6 +113,737 @@ def _prompt_text(calls: Path) -> str:
 
 def _text_turn(text: str) -> dict[str, Any]:
     return {"steps": [{"update": {**_TEXT, "content": {"type": "text", "text": text}}}]}
+
+
+@pytest.mark.asyncio
+async def test_managed_candidate_discovery_gates_prompt_and_revokes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             sessions=["sess-1"], prompts=[_text_turn("done")])
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(managed_mcp=attachment))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+    assert _count(calls, "session/prompt") == 1
+    assert await registry.verify_token(token, audience="mcp") is None
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_acp_reconnects_between_cli_and_managed_with_the_same_reuse_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(
+        chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+    )
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    original_open = AcpSession.open.__func__
+
+    async def discover(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        if kwargs.get("managed_mcp") is not None:
+            assert registry.mark_discovered(token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discover))
+    service = ProviderService(config)
+    cli = _request(extra_env={"CIAO_AGENT_TOKEN": principal.token_id})
+    try:
+        for request in (cli, _request(managed_mcp=attachment), cli):
+            events = await _turn(service, request)
+            assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "initialize") == _count(calls, "session/prompt") == 3
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from tests.test_context_capsule import _make_manager
+    from tests.test_mcp_server import _service
+
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Dispatch barrier", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Dispatch barrier")
+    _, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+        sessions=["existing"], prompts=[_text_turn("valid answer")],
+    )
+    chat.provider, chat.model, chat.session_id = "fake", "fake-model", "existing"
+    mcp, _ = _service(tmp_path)
+    mcp.config.workspace = manager._config.workspace
+    manager._mcp_service = mcp
+    manager._agent_root_for_chat(chat.chat_id).mkdir(exist_ok=True)
+    service = manager._get_provider(chat.chat_id)
+    provider = service.provider
+    grants = []
+    activations = []
+    real_open = AcpSession.open.__func__
+    real_send = _StdioSender.send
+    real_begin = mcp.registry.begin_execution
+    reached: asyncio.Queue[int] = asyncio.Queue()
+    release = [asyncio.Event(), asyncio.Event()]
+    unlockers: list[asyncio.Task[None]] = []
+    prompt_attempts = 0
+
+    async def discovered(cls, *args, **kwargs):
+        session = await real_open(cls, *args, **kwargs)
+        attachment = kwargs["managed_mcp"]
+        grants.append(attachment.bearer)
+        assert mcp.registry.mark_discovered(attachment.bearer)
+        return session
+
+    def begin(token, *, unattended):
+        activations.append(token)
+        return real_begin(token, unattended=unattended)
+
+    async def pause_prompt_write(sender, payload):
+        nonlocal prompt_attempts
+        if payload.get("method") == "session/prompt":
+            attempt = prompt_attempts
+            prompt_attempts += 1
+            await sender._lock.acquire()
+
+            async def unlock():
+                try:
+                    await release[attempt].wait()
+                finally:
+                    sender._lock.release()
+
+            unlockers.append(asyncio.create_task(unlock()))
+            reached.put_nowait(attempt)
+        await real_send(sender, payload)
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    monkeypatch.setattr(provider, "session_meta", lambda request: {"generation": request.managed_mcp.generation})
+    monkeypatch.setattr(_StdioSender, "send", pause_prompt_write)
+    monkeypatch.setattr(mcp.registry, "begin_execution", begin)
+    entry = {"id": "saved-head", "text": "saved follow-up", "images": [],
+             "send_id": "saved-send", "evidence_excluded": False}
+    manager._defer_background_followups(chat, [entry])
+    pending = list(chat.pending_queue)
+    manager._native_followups_settled(chat.chat_id)
+    first = manager._streaming.drive_task(chat.chat_id)
+    try:
+        assert await asyncio.wait_for(reached.get(), 5) == 0
+        assert chat.user_turn_count == 1 and not chat.pending_queue
+        session = provider._session
+        assert session is not None and not session.turn_running
+        monkeypatch.setattr(session, "_arm_quiet", lambda: None)
+        session.on_update({
+            "sessionId": session.session_id, **_TEXT,
+            "content": {"type": "text", "text": "native late reply"},
+        })
+        access = await mcp.registry.verify_token(grants[0], audience="mcp")
+        assert access is not None
+        auth = auth_context_var.set(AuthenticatedUser(access))
+        surface = mcp.surface_var.set("mcp")
+        try:
+            action = await mcp._invoke(
+                "dispatch_barrier_test", lambda *_: pytest.fail("native action was authorized"),
+                requires_input_execution=True,
+            )
+        finally:
+            mcp.surface_var.reset(surface)
+            auth_context_var.reset(auth)
+        assert action["error"]["code"] == "execution_unverified"
+        assert not activations
+        release[0].set()
+        await asyncio.wait_for(first, 5)
+        assert activations == [] and _count(calls, "session/prompt") == 0
+        assert provider._session is session and session.late_turn_open
+        assert "saved follow-up" not in session._journal.path.read_text()
+        assert chat.user_turn_count == 0 and chat.pending_queue == pending
+        assert manager.has_pending_send(chat.chat_id, "saved-send")
+        assert await mcp.registry.verify_token(grants[0], audience="mcp") is None
+
+        session._close_late()
+        assert await asyncio.wait_for(reached.get(), 5) == 1
+        assert activations == [] and _count(calls, "session/prompt") == 0
+        second = manager._streaming.drive_task(chat.chat_id)
+        release[1].set()
+        await asyncio.wait_for(second, 5)
+        assert activations == [grants[1]] and grants[1] != grants[0]
+        assert _count(calls, "session/prompt") == 1 and "saved follow-up" in _prompt_text(calls)
+        assert chat.last_response_status == "success" and chat.last_response == "valid answer"
+        assert chat.user_turn_count == 1 and chat.pending_queue == []
+        assert manager.find_turn_by_send_id(chat.chat_id, "saved-send")["turn_index"] == 0
+        assert await mcp.registry.verify_token(grants[1], audience="mcp") is None
+    finally:
+        for barrier in release:
+            barrier.set()
+        await asyncio.gather(*unlockers)
+        await manager._await_between_turns_drain(chat.chat_id)
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quiet_kind", ["usage", "config", "both"])
+async def test_managed_second_turn_quiet_setup_updates_do_not_resume_native_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, quiet_kind: str,
+) -> None:
+    def option(current: str) -> dict[str, Any]:
+        return {
+            "type": "select", "id": "model", "name": "Model", "category": "model",
+            "currentValue": current,
+            "options": [{"value": value, "name": value} for value in ("default", "chosen")],
+        }
+
+    updates = []
+    if quiet_kind in ("usage", "both"):
+        updates.append({"sessionUpdate": "usage_update", "used": 10, "size": 100})
+    if quiet_kind in ("config", "both"):
+        updates.append({"sessionUpdate": "config_option_update", "configOptions": [option("default")]})
+    updates.extend([
+        {"sessionUpdate": "session_info_update", "title": "Setup title"},
+        {"sessionUpdate": "config_option_update", "configOptions": [option("chosen")]},
+    ])
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        sessions=["sess-1"], config_options=[option("default")],
+        config_set_response=[option("chosen")], config_set_updates=updates,
+        spec_quiet_period_s=60, prompts=[_text_turn("first"), _text_turn("second")],
+    )
+    registry = AgentSessionRegistry()
+    original_open = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)
+    service.set_idle_checkpoint_hook(lambda: None)
+    monkeypatch.setattr(FakeAcpProvider, "session_meta", lambda self, request: {
+        "generation": request.managed_mcp.generation,
+    })
+    try:
+        for index in range(2):
+            token, principal = registry.issue(
+                chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+            )
+            attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+            request = _request(managed_mcp=attachment, resume_session="sess-1" if index else None)
+            request.model = "chosen" if index else "default"
+            request.prompt_entry_check = lambda: None
+            events = await _turn(service, request)
+            assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+            assert events[-1].result in ("first", "second")
+            assert await registry.verify_token(token, audience="mcp") is None
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 2
+        assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
+        assert any(event.type == "model_changed" and event.model == "chosen" for event in events)
+        if quiet_kind in ("usage", "both"):
+            assert events[-1].usage["context_used"] == "10"
+            assert events[-1].usage["context_size"] == "100"
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update_phase", [
+    "new_session", "config_set", "after_setup_usage", "after_setup_commands", "native_during_config",
+])
+async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, update_phase: str,
+) -> None:
+    def model_option(current: str) -> dict[str, Any]:
+        return {
+            "type": "select", "id": "model", "name": "Model", "category": "model",
+            "currentValue": current,
+            "options": [{"value": value, "name": value} for value in ("default", "opencode/big-pickle")],
+        }
+
+    initial = update_phase == "new_session"
+    if initial:
+        updates = [
+            {"sessionUpdate": "available_commands_update", "availableCommands": []},
+            {"sessionUpdate": "session_info_update", "title": "Setup title"},
+        ]
+    else:
+        updates = [
+            {"sessionUpdate": "config_option_update", "configOptions": [model_option("opencode/big-pickle")]},
+        ]
+    native = update_phase == "native_during_config"
+    if native:
+        updates.append(_TEXT)
+    config, calls = _install(
+        monkeypatch, tmp_path, provider_id="opencode", initialize={"mcpCapabilities": {"http": True}},
+        config_options=[model_option("default")],
+        config_set_response=[model_option("opencode/big-pickle")],
+        spec_quiet_period_s=60, prompts=[_text_turn("answer")],
+        **{"new_session_updates" if initial else "config_set_updates": updates},
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(
+        chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+    )
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    original_open = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        if update_phase == "after_setup_usage":
+            session, _ = opened
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 10, "size": 100,
+            })
+        if update_phase == "after_setup_commands":
+            session, _ = opened
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "help", "description": "Show help"}],
+            })
+        assert registry.mark_discovered(token)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)
+    service.set_idle_checkpoint_hook(lambda: None)
+    activations: list[str] = []
+    begin_execution = registry.begin_execution
+
+    def record_activation(bearer: str, *, unattended: bool) -> bool:
+        activations.append(bearer)
+        return begin_execution(bearer, unattended=unattended)
+
+    monkeypatch.setattr(registry, "begin_execution", record_activation)
+    try:
+        request = _request(managed_mcp=attachment)
+        request.model = "opencode/big-pickle"
+        events = await _turn(service, request)
+        assert _count(calls, "session/new") == 1
+        assert _methods(calls, "session/set_config_option")[0]["value"] == "opencode/big-pickle"
+        assert isinstance(events[-1], ResultEvent)
+        if native:
+            assert events[-1].is_error and "background work is outstanding" in events[-1].result
+            assert _count(calls, "session/prompt") == 0 and not activations
+            session = service.provider._session
+            assert session.late_turn_open
+            session._close_late()
+            assert session.late_followups_pending  # The native result has not crossed the idle checkpoint.
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "session_info_update", "title": "Late title",
+            })
+            session.on_update({
+                "sessionId": session.session_id, "sessionUpdate": "config_option_update",
+                "configOptions": [model_option("default")],
+            })
+            session._close_late()
+
+            async def read_through_late_model() -> list[StreamEvent]:
+                seen = []
+                async with aclosing(service.drain_events()) as stream:
+                    async for event in stream:
+                        seen.append(event)
+                        if event.type == "model_changed":
+                            break
+                return seen
+
+            late = await asyncio.wait_for(read_through_late_model(), 1)
+            assert [event.type for event in late] == ["text", "result", "session_title", "model_changed"]
+            assert session.late_followups_pending
+            title, model = late[-2:]
+            assert title.type == "session_title" and title.title == "Late title"
+            assert model.type == "model_changed" and model.model == "default"
+            assert any(event.type == "model_changed" and event.model == "opencode/big-pickle" for event in events)
+        else:
+            assert not events[-1].is_error and events[-1].result == "answer"
+            assert _count(calls, "session/prompt") == 1 and activations == [token]
+            if initial:
+                assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
+            else:
+                assert any(event.type == "model_changed" and event.model == "opencode/big-pickle" for event in events)
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_candidate_missing_discovery_never_prompts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.01)
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    assert registry.mark_discovered(other)
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    assert _count(calls, "session/prompt") == 0
+    assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(other, audience="mcp") is not None
+    assert registry.is_discovered(other)
+    assert "phase=discovery" in caplog.text
+    assert "outcome=timeout" in caplog.text
+    assert "connection_alive=true" in caplog.text
+    assert token not in caplog.text
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_discovery_disconnected_is_distinct(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+
+    async def disconnected(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        monkeypatch.setattr(AcpConnection, "alive", property(lambda self: False))
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(disconnected))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    assert _count(calls, "session/prompt") == 0
+    assert await registry.verify_token(token, audience="mcp") is None
+    assert "phase=discovery outcome=disconnected" in caplog.text
+    assert "connection_alive=false" in caplog.text
+    assert token not in caplog.text
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_session_can_use_the_agent_startup_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S", 0.01)
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        load_delay=0.2, prompts=[_text_turn("done")],
+    )
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(
+        FakeAcpProvider.spec, managed_session_timeout_s=2.0,
+    ))
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+
+    async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(opened_then_discover))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(resume_session="existing", managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 1
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_slow_load_gets_fresh_discovery_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.2)
+    config, calls = _install(monkeypatch, tmp_path,
+                             initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+                             load_delay=0.3, prompts=[_text_turn("done")])
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    original = AcpSession.open.__func__
+    discovery_tasks: list[asyncio.Task[None]] = []
+
+    async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+
+        async def discover() -> None:
+            await asyncio.sleep(0.05)
+            assert registry.mark_discovered(token)
+
+        discovery_tasks.append(asyncio.create_task(discover()))
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(opened_then_discover))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(resume_session="existing", managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "session/load") == 1
+        assert _count(calls, "session/prompt") == 1
+        assert await registry.verify_token(token, audience="mcp") is None
+    finally:
+        for task in discovery_tasks:
+            task.cancel()
+        await asyncio.gather(*discovery_tasks, return_exceptions=True)
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scenario", "outcome"), [
+    ({"load_hang": True}, "timeout"),
+    ({"load_error": "secret-error-detail"}, "error"),
+])
+async def test_managed_load_timeout_has_distinct_sanitized_phase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    scenario: dict[str, Any], outcome: str,
+) -> None:
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_SESSION_TIMEOUT_S", 0.2, raising=False)
+    monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0.01)
+    config, calls = _install(monkeypatch, tmp_path,
+                             initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+                             **scenario)
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                                      provider="fake", audience="mcp")
+    other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    assert registry.mark_discovered(other)
+    service = ProviderService(config)  # type: ignore[arg-type]
+    events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    assert _count(calls, "session/load") == 1
+    assert _count(calls, "session/prompt") == 0
+    provider = service.ensure_provider("fake")
+    assert isinstance(provider, AcpProvider) and not provider.is_connected
+    assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(other, audience="mcp") is not None
+    assert registry.is_discovered(other)
+    assert "phase=session_load" in caplog.text
+    assert f"outcome={outcome}" in caplog.text
+    assert "connection_alive=true" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert token not in caplog.text and other not in caplog.text
+    assert "private-session" not in caplog.text and str(tmp_path) not in caplog.text
+    assert "secret-error-detail" not in caplog.text
+    await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_managed_discovery_prevents_later_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.test_chat_stop_force_close import _make_manager, _wait_for
+
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("discovery-stop", workspace="work")
+    chat = manager.create_chat(project.project_id, title="discovery-stop")
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="fake", audience="mcp")
+    attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = AcpSession.open.__func__
+
+    async def held_open(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        entered.set()
+        await release.wait()
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(held_open))
+    provider = ProviderService(config)  # type: ignore[arg-type]
+    manager._providers[chat.chat_id] = provider
+
+    async def stream_chat(chat_id, prompt, **kwargs):  # type: ignore[no-untyped-def]
+        async for event in provider.execute_streaming(_request(managed_mcp=attachment)):
+            yield event
+
+    manager.stream_chat = stream_chat  # type: ignore[assignment]
+    stream = manager.start_stream(chat.chat_id, "hello")
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        stop = asyncio.create_task(manager.stop_chat(chat.chat_id))
+        await _wait_for(lambda: manager._stop_counts.get(chat.chat_id, 0) > 0)
+        assert not registry.begin_execution(token, unattended=False)
+        release.set()
+        await asyncio.wait_for(stop, 10)
+        assert _count(calls, "session/prompt") == 0
+        assert not registry.input_allowed(token)
+    finally:
+        release.set()
+        if stream.turn_task is not None and not stream.turn_task.done():
+            stream.turn_task.cancel()
+        await provider.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import uvicorn
+    from ciao.web.app import create_app
+    from tests.test_context_capsule import _make_manager
+    from tests.test_mcp_server import _FakeControlPlane
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Candidate", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             discover_managed_mcp=True, prompts=[_text_turn("done")])
+    chat.provider = "fake"
+    mcp = CiaoMcpService(manager._config)
+    control_plane = _FakeControlPlane()
+    mcp.bind(control_plane)  # type: ignore[arg-type]
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    mcp.config.pwa_port = listener.getsockname()[1]
+    manager._mcp_service = mcp
+    request = manager.build_agent_request(chat, prompt="hello")
+    app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=mcp)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="critical", lifespan="on"))
+    task = asyncio.create_task(server.serve(sockets=[listener]))
+    provider = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        await _until(lambda: server.started)
+        events = await _turn(provider, request)
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _methods(calls, "mcp/context_get")[0]["result"]["data"]["chat_id"] == chat.chat_id
+        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "managed_write_forbidden"
+        assert not getattr(control_plane, "memory_updates", [])
+        assert request.managed_mcp is not None
+        assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None
+    finally:
+        await provider.disconnect()
+        server.should_exit = True
+        await task
+        listener.close()
+
+
+@pytest.mark.asyncio
+async def test_fake_acp_question_survives_grant_close_and_signed_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+    import uvicorn
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+    from ciao.control_plane import CiaoControlPlane
+    from ciao.web.app import create_app
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+    from ciao.web.chat_broker import ChatStream
+    from ciao.web.routes_chat_actions import chat_action_answer
+    from tests.test_context_capsule import _make_manager
+
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Candidate", workspace="work")
+    chat = manager.create_chat(project.project_id)
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        discover_managed_mcp=True, request_managed_input=True, sessions=["sess-1"],
+        prompts=[_text_turn("done")],
+    )
+    chat.provider = "fake"
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "original"
+    mcp = CiaoMcpService(manager._config)
+    mcp.bind(CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace()))
+    manager._mcp_service = mcp
+    provider = ProviderService(config)  # type: ignore[arg-type]
+    manager._providers[chat.chat_id] = provider
+    original_stream = ChatStream(prompt_text="hello")
+    original_stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, original_stream)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    mcp.config.pwa_port = listener.getsockname()[1]
+    app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=mcp)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="critical", lifespan="on"))
+    server_task = asyncio.create_task(server.serve(sockets=[listener]))
+    tasks: list[asyncio.Task[list[StreamEvent]]] = []
+    try:
+        await _until(lambda: server.started)
+        request = manager.build_agent_request(chat, prompt="hello")
+        events = await _turn(provider, request)
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _methods(calls, "mcp/request_input")[0]["result"]["ok"] is True
+        assert request.managed_mcp is not None
+        assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None
+        chat.session_id = "sess-1"
+        original_stream.finish()
+        action = manager.chat_action_payloads(chat.chat_id)[0]
+
+        def start_followup(cid: str, prompt: str, **kwargs: Any) -> ChatStream:
+            chat.user_turn_count = 2
+            chat.user_turn_ids["1"] = "answer"
+            chat.user_turn_origin["1"] = kwargs["origin"]
+            stream = ChatStream(prompt_text=prompt)
+            stream.admitted_turn = chat.turn_reference(1)
+            manager._broker.register(cid, stream)
+            async def run_followup() -> list[StreamEvent]:
+                followup = manager.build_agent_request(chat, prompt=prompt, resume_session="sess-1")
+                return await _turn(provider, followup)
+            tasks.append(asyncio.create_task(run_followup()))
+            return stream
+
+        monkeypatch.setattr(manager, "start_stream", start_followup)
+        serializer = URLSafeTimedSerializer("test-secret")
+        browser = Starlette(
+            routes=[Route("/api/chats/{chat_id}/actions/{action_id}/answer", chat_action_answer, methods=["POST"])],
+            middleware=[Middleware(AuthMiddleware, serializer=serializer)],
+        )
+        browser.state.project_chat_manager = manager
+        browser.state.config = manager._config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=browser), base_url="https://ciao.example",
+                                     cookies={SESSION_COOKIE: serializer.dumps({"user": "owner"})}) as client:
+            url = f"/api/chats/{chat.chat_id}/actions/{action['id']}/answer"
+            body = {"revision": action["revision"], "answers": {"a": "private answer"}}
+            first = await client.post(url, headers={"Origin": "https://ciao.example"}, json=body)
+            again = await client.post(url, headers={"Origin": "https://ciao.example"}, json=body)
+        assert first.status_code == 200 and again.status_code == 409
+        assert "private answer" not in first.text + again.text
+        assert len(tasks) == 1
+        followup_events = await tasks[0]
+        assert isinstance(followup_events[-1], ResultEvent) and not followup_events[-1].is_error
+        assert len(_methods(calls, "session/prompt")) == 2
+        assert _methods(calls, "mcp/request_input")[1]["result"]["ok"] is True
+    finally:
+        await provider.disconnect()
+        server.should_exit = True
+        await server_task
+        listener.close()
 
 
 # -- turns through the host path ------------------------------------------------------
@@ -716,7 +1454,9 @@ async def test_late_update_after_close_is_not_routed_to_closed_session(
 
 
 @pytest.mark.asyncio
-async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                        caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="ciao.providers.acp.provider")
     config, calls = _install(monkeypatch, tmp_path, sessions=["a"], initialize={"loadSession": True})
     service = ProviderService(config)  # type: ignore[arg-type]
     first_meta = {"claudeCode": {"options": {"disallowedTools": ["CronCreate"]}}}
@@ -734,6 +1474,41 @@ async def test_changed_session_meta_reloads_same_session(monkeypatch: pytest.Mon
     assert loads[0]["sessionId"] == "a"
     assert loads[0]["_meta"] == second_meta
     assert service.current_session_id == "a"
+    assert "Reloading fake session a: options changed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_managed_meta_reload_does_not_log_session_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ciao.providers.acp.provider")
+    config, calls = _install(monkeypatch, tmp_path, sessions=["private-session"],
+                             initialize={"loadSession": True, "mcpCapabilities": {"http": True}})
+    service = ProviderService(config)  # type: ignore[arg-type]
+    registry = AgentSessionRegistry()
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    first, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", "generation", first, registry)))
+    FakeAcpProvider.meta = {"changed": True}
+    token, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
+                              provider="fake", audience="mcp")
+    caplog.clear()
+    events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", "generation", token, registry)))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+    assert _count(calls, "session/load") == 1
+    assert "options changed" in caplog.text
+    assert "private-session" not in caplog.text and token not in caplog.text
+    await service.disconnect()
 
 
 @pytest.mark.asyncio
@@ -860,3 +1635,140 @@ async def test_config_error_log_omits_adapter_text(
     assert "qqq555secret" not in caplog.text
     assert "access_token" not in caplog.text
     assert "could not set model (RequestError)" in caplog.text
+
+
+# -- running background shells reach the host ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_shell_count_changes_reach_the_service_hook_and_a_dead_agent_reports_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The hook chain the chat rows depend on: session -> AcpProvider -> ProviderService -> host.
+
+    The hook is installed before the provider exists, so the service hands it to the provider it
+    creates, and the provider to the session it opens. When the agent process exits, the count
+    is reported again and reads 0: a dead agent's shells are never seen to end.
+    """
+    config, _ = _install(monkeypatch, tmp_path, sessions=["sess-sh"], prompts=[_text_turn("ok")])
+    service = ProviderService(config)  # type: ignore[arg-type]
+    seen: list[int] = []
+    service.set_shells_hook(lambda: seen.append(service.running_shells))
+    try:
+        await _turn(service, _request())
+        provider = service.provider
+        assert isinstance(provider, AcpProvider)
+        session = provider._session
+        assert session is not None
+        session._shells.track_unpolled("call-1", command="sleep 60")
+        session._shells.track_unpolled("call-2", command="sleep 61")
+        session._report_shells()
+        assert seen == [2]
+        assert service.running_shells == 2
+
+        connection = provider._connection
+        assert connection is not None
+        connection._process.kill()
+        await _until(lambda: len(seen) == 2, timeout=10)
+        assert seen == [2, 0]
+        assert provider.running_shells == 0
+        # The session still tracks both: the count is 0 because the connection is not alive.
+        assert session.running_shells == 2
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_running_shells_is_zero_once_the_connection_is_not_alive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config, _ = _install(monkeypatch, tmp_path)
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    provider._session = SimpleNamespace(running_shells=3)  # type: ignore[assignment]
+    provider._connection = SimpleNamespace(alive=True)  # type: ignore[assignment]
+    assert provider.running_shells == 3
+    provider._connection = SimpleNamespace(alive=False)  # type: ignore[assignment]
+    assert provider.running_shells == 0
+    provider._connection = None
+    assert provider.running_shells == 0
+
+
+def _as_managed_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the installed fake spec as if it were the pinned claude-agent-acp adapter."""
+    import dataclasses
+
+    assert FAKE_SPEC is not None
+    spec = dataclasses.replace(FAKE_SPEC, binary="claude-agent-acp", args=(*FAKE_SPEC.args,))
+    monkeypatch.setattr(sys.modules[__name__], "FAKE_SPEC", spec)
+    monkeypatch.setattr(FakeAcpProvider, "spec", spec, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_a_start_during_the_adapter_install_says_so_and_waits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ciao import adapter_install
+    from ciao.providers.acp import connection as connection_module
+
+    config, _ = _install(monkeypatch, tmp_path)
+    _as_managed_adapter(monkeypatch)
+    installed = threading.Event()
+    launches: list[str] = []
+
+    def launch(name: str) -> list[str]:
+        launches.append(name)
+        if not installed.is_set():
+            raise adapter_install.AdapterInstalling("being installed")
+        return [sys.executable]
+
+    monkeypatch.setattr(adapter_install, "install_in_progress", lambda name: not installed.is_set())
+    monkeypatch.setattr(connection_module, "launch_argv", launch)
+    monkeypatch.setattr(connection_module, "_INSTALL_POLL_S", 0.01)
+    monkeypatch.setattr(connection_module, "_GAVE_UP", {})
+    service = ProviderService(config)  # type: ignore[arg-type]
+    stream = service.execute_streaming(_request())
+    try:
+        first = await asyncio.wait_for(anext(stream), timeout=5)
+        assert isinstance(first, SystemStatusEvent)
+        assert first.status == "Setting up Fake, one moment."
+
+        # The turn is now blocked on the install: it keeps polling and yields nothing more.
+        following = asyncio.ensure_future(anext(stream))
+        await _until(lambda: len(launches) >= 3)
+        assert not following.done(), "the turn went on before the install finished"
+
+        installed.set()
+        events = [await asyncio.wait_for(following, timeout=10)]
+        events += [event async for event in stream]
+    finally:
+        await stream.aclose()
+
+    assert not any(isinstance(event, SystemStatusEvent) for event in events)
+    assert isinstance(events[-1], ResultEvent)
+    assert events[-1].is_error is False
+
+
+@pytest.mark.asyncio
+async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ciao import adapter_install
+    from ciao.providers.acp import connection as connection_module
+
+    config, _ = _install(monkeypatch, tmp_path)
+    _as_managed_adapter(monkeypatch)
+    sentence = "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. npm was not found on this machine."
+
+    def launch(name: str) -> list[str]:
+        raise adapter_install.AdapterNotReady(sentence)
+
+    monkeypatch.setattr(adapter_install, "install_in_progress", lambda name: False)
+    monkeypatch.setattr(connection_module, "launch_argv", launch)
+    service = ProviderService(config)  # type: ignore[arg-type]
+
+    events = await _turn(service, _request())
+
+    assert len(events) == 1
+    assert isinstance(events[0], ResultEvent)
+    assert events[0].is_error is True
+    assert events[0].result == f"fake agent did not start: {sentence}"

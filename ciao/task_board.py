@@ -106,7 +106,6 @@ from ciao.task_order import (
     TaskOrder,
     TaskOrderError,
     apply_placement,
-    empty_order,
     flatten,
     parse_order,
     reconcile,

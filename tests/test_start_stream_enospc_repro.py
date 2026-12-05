@@ -17,7 +17,7 @@ from ciao.config import CiaoConfig
 from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web import project_chats
+from ciao.web import memory_pass, project_chats
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager, SEND_ID_HISTORY_TURNS
 from tests.conftest import attach_stub_mcp
@@ -562,6 +562,8 @@ def test_admission_without_running_loop_rejects_before_mutation(admission_case):
 
 
 async def test_recovery_cas_refusal_rolls_back_staged_memory_and_failure_fields(admission_case, monkeypatch):
+    # Synthetic legacy pass exercises rollback of both state records.
+    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
     manager, chat, registry = admission_case
     source = manager.create_chat(chat.project_id, title="archived source")
     source.archived = True

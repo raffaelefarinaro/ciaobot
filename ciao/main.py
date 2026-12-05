@@ -17,12 +17,6 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 
 from ciao import shared_brain
 from ciao.config import RESTART_EXIT_CODE, CiaoConfig
-from ciao.legacy_node_state import (
-    LegacyNodeState,
-    STATE_FILENAME as LEGACY_STATE_FILENAME,
-)
-from ciao.legacy_node_state import detect as detect_legacy_node_state
-from ciao.legacy_node_state import writers_armed
 from ciao.models import BridgeMode
 from ciao.schedules import (
     ScheduleEntry,
@@ -62,20 +56,6 @@ if TYPE_CHECKING:
     from ciao.provider_service import ProviderService
 
 logger = logging.getLogger(__name__)
-
-
-def _may_archive_completed_learning_drain(
-    verification: Mapping[str, Any], state_record: Any
-) -> bool:
-    """Require a clean, settled queue before archiving its completed helper chat."""
-    return (
-        not verification.get("failed")
-        and not verification.get("unresolved")
-        and not verification.get("automatic_rows")
-        and not verification.get("suppressed_rows")
-        and getattr(state_record, "lifecycle", None) == "completed"
-        and bool(getattr(state_record, "chat_id", ""))
-    )
 
 
 _PhaseStatus = Literal["pending", "in_progress", "done", "failed", "skipped"]
@@ -185,11 +165,8 @@ def _refresh_vault_index(
 ) -> bool:
     """Regenerate each vault's INDEX.md from frontmatter. Non-fatal on failure.
 
-    ``targets`` comes from ``CiaoConfig.vault_scan_targets()``: one shared vault
-    before the re-rooting and one per agent root after it. Without it this wrote
-    a single index at ``config.vault_root``, which on a migrated install is a
-    directory that no longer exists — so every root's index went stale and the
-    startup log said only "does not exist yet; skipping".
+    ``targets`` comes from ``CiaoConfig.vault_scan_targets()``: one vault per
+    agent root.
     """
     try:
         from ciao import vault_index
@@ -230,6 +207,36 @@ def _refresh_vault_index(
         return False
 
 
+def _refresh_configured_vault_index(config: CiaoConfig) -> bool:
+    """Refresh every configured vault's index with one ownership decision per root.
+
+    The managed set and the publication recheck must classify a root the same
+    way: both name the workspace, so a registered local workspace root that
+    setup never recorded (one created later through the API) is Ciao-owned in
+    both, not only in the first.
+    """
+    targets = config.vault_scan_targets()
+    names = {Path(root): name for root, name, _prefix in targets}
+    return _refresh_vault_index(
+        config.workspace_root,
+        config.vault_root,
+        targets,
+        config.state_path.parent,
+        {
+            Path(root)
+            for root, name, _prefix in targets
+            if config.ciao_owned_vault_index(name or None)
+        },
+        {
+            Path(root)
+            for root, name, _prefix in targets
+            if config.adopted_workspace_vault(name)
+        },
+        config.index_source_roots(),
+        lambda root: config.vault_index_ownership(names.get(Path(root)) or None, root) == "ciao",
+    )
+
+
 # The removed `ciao run` runner kept its registry and logs in
 # `<runtime>/background/` (#2225). Nothing reads it any more, so each boot
 # deletes it if it is still there; a missing folder is the normal case.
@@ -253,46 +260,6 @@ def remove_legacy_background_state(runtime_root: Path) -> bool:
         return False
     logger.info("removed legacy background state %s", path)
     return True
-
-
-# Fail-closed legacy node-state gate (#636). A Mac that was a client of
-# another host, or whose `node_state.json` cannot be understood, must not come
-# up as a local writer: node mode's own refusal is what kept two writers off
-# one runtime root, and #577 removes the proxy that used to carry the rest of
-# that behavior. The verdict comes from `ciao.legacy_node_state`, a leaf module
-# that reads the file raw and imports nothing from `ciao`, so it outlives the
-# `NodeStateManager` that is now gone.
-def guard_legacy_writers(runtime_root: Path) -> tuple[LegacyNodeState, bool]:
-    """Classify `runtime_root` once and say whether the writers may arm.
-
-    Returns the classification (also published as `app.state.legacy_node_state`
-    so routes and tests can read the same verdict) and whether this boot is
-    allowed to run schedules and the backup push. Refusing is not failing: an
-    existing client Mac still starts and still serves, it just does not write,
-    which is exactly what client mode did before the proxy.
-    """
-    legacy = detect_legacy_node_state(runtime_root)
-    if writers_armed(legacy):
-        return legacy, True
-    if legacy.kind == "client":
-        logger.warning(
-            "Legacy node state: %s was a client of %s, so Ciaobot will not run "
-            "its writers (schedules, backup push) on this boot. Serve the PWA "
-            "from the host, or remove %s to make this Mac a host again.",
-            runtime_root,
-            legacy.host_url,
-            Path(runtime_root) / LEGACY_STATE_FILENAME,
-        )
-    else:
-        logger.warning(
-            "Legacy node state: %s is invalid — it could not be read as a host "
-            "or a client, so Ciaobot will not run its writers (schedules, backup "
-            "push) on this boot rather than guess. Fix or remove %s to arm "
-            "them again.",
-            runtime_root,
-            Path(runtime_root) / LEGACY_STATE_FILENAME,
-        )
-    return legacy, False
 
 
 # Web Push (RFC 8292) requires a VAPID "sub" contact URI. No push service
@@ -610,20 +577,11 @@ async def _async_main(
         # One-time import of the retired CIAO_WORKSPACES variable; it writes
         # the registry, so it runs under the lock like the persist below.
         config.import_legacy_workspaces_env()
-        if config._workspace_registry_changed:
+        if config._workspace_registry_changed or (
+            config._workspace_registry_bytes is not None
+            and any(not workspace._lifetime_persisted for workspace in config.workspaces.values())
+        ):
             config.persist_workspace_registry()
-        from ciao.shared_brain import recover_sharing_state
-        try:
-            config._sharing_recovery_pending = not recover_sharing_state(config)
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "Could not recover the shared-brain consent journal or fences"
-            )
-            config._sharing_recovery_pending = True
-        if config._sharing_recovery_pending:
-            logging.getLogger(__name__).warning(
-                "Shared-brain consent recovery is pending; automatic authority is disabled"
-            )
         if app_engine:
             # App mode: publish the readiness record for the app's probe and
             # hand the engine's lifetime to the parent watcher, which SIGTERMs
@@ -686,8 +644,8 @@ def _pin_app_engine_bootstrap_host(config: CiaoConfig, *, app_engine: bool) -> N
     """Keep the pre-setup wizard of the app's engine on loopback.
 
     The app engine's bootstrap (no configured workspace yet) must not be a
-    setup wizard reachable on the LAN. Once a workspace is configured the host the
-    settings overlay chose applies as before. This process only, never saved.
+    setup wizard reachable on the LAN. Once a workspace is configured the engine
+    listens on every interface as always. This process only, never saved.
     """
     if app_engine and config.bootstrap_mode:
         config.pwa_host = "127.0.0.1"
@@ -767,7 +725,7 @@ async def check_provider_startup(tracker: StartupTracker, phase: str, descriptor
     await run_provider_startup_check(
         tracker,
         phase,
-        partial(descriptor.status_probe, os.environ),
+        partial(descriptor.status_probe, os.environ, startup=True),
         installing=installing,
     )
 
@@ -815,9 +773,9 @@ async def _run_server_locked(
 
     # Runtime-mutable settings overlay (PWA Settings). Applied on top of the
     # env-backed config so PATCHes take effect without a restart and survive
-    # one via .runtime/app_settings.json. Loaded first: the log level and the
-    # bind address below come from it, and the one-time import of their
-    # retired `.env` variables has to land before either is used.
+    # one via .runtime/app_settings.json. Loaded first: the log level below
+    # comes from it, and the one-time import of the retired `.env` variables
+    # has to land before it is used.
     from ciao.app_settings import AppSettingsStore
 
     app_settings = AppSettingsStore(config.state_path.parent / "app_settings.json")
@@ -873,105 +831,16 @@ async def _run_server_locked(
     from ciao import provider_registry
 
     for descriptor in provider_registry.descriptors():
-        if not descriptor.status_probe_path:
+        if not descriptor.status_probe_path or not provider_registry.is_enabled(config, descriptor.id):
             continue
         phase = provider_startup_phase(descriptor.id)
         tracker.start(phase)
         asyncio.create_task(check_provider_startup(tracker, phase, descriptor))
 
-    # Rename each root's legacy CLAUDE.md onto AGENTS.md, once. Both providers
-    # discover AGENTS.md natively now, but Claude Code only falls back to it
-    # when no CLAUDE.md is present, so the old name has to go for the new one
-    # to take effect (ciao/workspace_guide.py). It runs before the re-root so
-    # the guide has its final name when the re-root moves and splits it, and it
-    # never raises — a guide it cannot move is still read through the legacy
-    # fallback in `guide_path`.
-    try:
-        from ciao.workspace_guide import migrate_if_needed as migrate_guides
-
-        guide_moves = await asyncio.to_thread(migrate_guides, config)
-        moved = {r: a for r, a in guide_moves.items() if a not in ("noop", "failed")}
-        if moved:
-            logger.info("workspace guide migrated in %d root(s)", len(moved))
-    except Exception:  # noqa: BLE001 — never block startup on the guide rename
-        logger.exception("workspace guide migration failed")
-
-    # Re-root the install, once, before anything reads the vault. After the git
-    # sync so the clean-tree gate judges the real tree; before the index refresh
-    # so the indexes are rebuilt for the layout that now exists; and before the
-    # server binds, so no chat is holding a session in a directory that moves.
-    tracker.start("reroot_workspaces")
-    try:
-        from ciao.workspace_reroot import migrate_if_needed
-
-        reroot = await asyncio.to_thread(migrate_if_needed, config)
-        status = str(reroot.get("status", ""))
-        if status == "migrated":
-            tracker.done("reroot_workspaces", f"{len(reroot.get('applied') or [])} moves")
-            # This `config` was loaded before the move, so every per-workspace
-            # vault path it holds now points at a directory that has gone —
-            # `workspace_vault_root("personal")` still says `memory-vault/personal`.
-            # Patching the object in place would leave anything already derived
-            # from it stale, so restart into a process that reads the new
-            # registry from disk. Receipt-gated, so the next boot is a no-op and
-            # this happens exactly once in an install's life.
-            logger.info("re-root: restarting to pick up the new layout")
-            # Returned, not raised: the `except RestartRequested` handler wraps
-            # only `server.serve()`, and this happens long before that. The exit
-            # code is the same one that path returns, so the supervisor restarts
-            # us identically.
-            return RESTART_EXIT_CODE
-        elif status == "refused":
-            # Surfaced by the `workspace-unmigrated` action, which reads the
-            # refusal back out of the receipt and offers the retry.
-            tracker.fail("reroot_workspaces", "refused; see the housekeeping strip")
-        else:
-            tracker.done("reroot_workspaces", status or "skipped")
-    except Exception:
-        tracker.fail("reroot_workspaces", "re-root check failed")
-        logger.exception("Workspace re-root check failed")
-
-    # Move each registered chat's archive from the shared Logs/Chats into its
-    # workspace's own Logs/Chats, once (ciao/logs_split.py). After the re-root,
-    # whose receipt gates it, and before the transcript store and the project
-    # manager read the archive. Never raises: a split that cannot finish is
-    # retried on the next boot.
-    tracker.start("split_chat_logs")
-    try:
-        from ciao.logs_split import migrate_if_needed as split_chat_logs
-
-        split = await asyncio.to_thread(split_chat_logs, config)
-        split_status = str(split.get("status", ""))
-        if split_status == "error":
-            tracker.fail("split_chat_logs", "chat log split failed")
-        else:
-            tracker.done("split_chat_logs", split_status)
-    except Exception:
-        tracker.fail("split_chat_logs", "chat log split failed")
-        logger.exception("Chat log split failed")
-
     # Refresh vault index so INDEX.md reflects the current tree
     tracker.start("refresh_vault_index")
     try:
-        refreshed = await asyncio.to_thread(
-            _refresh_vault_index,
-            config.workspace_root,
-            config.vault_root,
-            config.index_scan_targets(),
-            config.state_path.parent,
-            {
-                Path(root)
-                for root, name, _prefix in config.index_scan_targets()
-                if config.ciao_owned_vault_index(name or None)
-            },
-            {
-                Path(root)
-                for root, name, _prefix in config.index_scan_targets()
-                if config.adopted_workspace_vault(name)
-            },
-            config.index_source_roots(),
-            lambda root: config.vault_index_ownership(None, root) == "ciao",
-        )
+        refreshed = await asyncio.to_thread(_refresh_configured_vault_index, config)
         if refreshed:
             tracker.done("refresh_vault_index")
         else:
@@ -979,24 +848,6 @@ async def _run_server_locked(
     except Exception:
         tracker.fail("refresh_vault_index", "index refresh failed")
         logger.exception("Vault index refresh failed")
-
-    # Reconcile any memory receipt interrupted between its prepared row and its
-    # terminal state. Runs after the re-rooting so the journals it reads are the
-    # ones beside each workspace's vault, and before the server binds so no chat
-    # can resolve a queue while its earlier operation is still ambiguous.
-    tracker.start("recover_memory_receipts")
-    try:
-        from ciao.memory_receipts import recover_memory_journals
-
-        recovery = await asyncio.to_thread(recover_memory_journals, config)
-        tracker.done(
-            "recover_memory_receipts",
-            f"{len(recovery.get('reconciled') or [])} reconciled, "
-            f"{len(recovery.get('conflicts') or [])} conflict(s)",
-        )
-    except Exception:
-        tracker.fail("recover_memory_receipts", "receipt recovery failed")
-        logger.exception("Memory receipt recovery failed")
 
     # A 1.x staged update that was never applied is discarded off the loop and
     # not awaited: removing a whole staged env can take a while, and binding must
@@ -1059,11 +910,7 @@ async def _run_server_locked(
     # Update skills in the background, startup should not wait on npm.
     def _skills_task():
         try:
-            # Every AGENT ROOT, not the install root. After the re-rooting the
-            # install root is not one: syncing it there seeded a stock CLAUDE.md
-            # beside the real per-root guides and pruned the install root's now
-            # stale `.agents/skills` links, reporting 17 tracked deletions for
-            # mirrors nothing reads any more.
+            # Every AGENT ROOT, not the install root, which is not one.
             targets = config.agent_root_targets()
             for root, _name in targets:
                 update_skills(str(root))
@@ -1109,84 +956,10 @@ async def _run_server_locked(
         state_store=state,
         transcript_store=transcripts,
         path=config.state_path.parent / "web_projects.json",
+        schedule_store=schedule_store,
     )
     # Each chat archives under its own workspace's agent root (config.chats_root).
     transcripts.set_archive_root_resolver(pcm.chat_archive_root)
-    # Dispatch failures stamp last_status on the stored schedule row so the
-    # Automations sidebar flags them for attention instead of leaving an
-    # endless string of invisible `stream error` job records (issue #407).
-    # The manager cannot hold a store reference in its constructor without
-    # reshuffling init order, so it is attached right after both exist.
-    pcm.schedule_store = schedule_store
-
-    async def _migrate_legacy_learning_queues() -> None:
-        """Drain only new, unambiguous legacy rows for every registered vault."""
-        from ciao.learnings_queue_drain import drain_registered_workspaces
-
-        try:
-            results = await asyncio.to_thread(drain_registered_workspaces, config)
-        except Exception:
-            logger.exception("Legacy learning migration startup pass failed")
-            return
-        for workspace in config.workspace_names():
-            result = results.get(workspace, {})
-            if result.get("failed") or result.get("unresolved"):
-                logger.error(
-                    "Legacy learning migration for workspace %s needs attention: %s",
-                    workspace,
-                    "; ".join(result.get("failed", []) or result.get("unresolved", [])),
-                )
-            elif result.get("receipts"):
-                logger.info(
-                    "Migrated %s legacy learning row(s) for workspace %s",
-                    len(result.get("rows", [])),
-                    workspace,
-                )
-
-            # Let the task's registered completion check settle its own state.
-            # Archive only that state's exact helper chat, and only when it has
-            # no user follow-up or unfinished interaction to preserve.
-            try:
-                from ciao import __version__
-                from ciao.learnings_queue_drain import inspect as inspect_learning_drain
-                from ciao.update_tasks import evaluate, read_task_state
-                from ciao.web.update_task_launch import may_archive_completed_task_chat
-                from ciao.update_task_catalog import load_catalog
-
-                verification = await asyncio.to_thread(
-                    inspect_learning_drain,
-                    Path(config.workspace_vault_root(workspace)),
-                    workspace=workspace,
-                    runtime_root=Path(config.state_path).parent,
-                )
-                await evaluate(config, workspace=workspace, installed_version=__version__)
-                task = load_catalog().by_id.get("learnings-queue-drain")
-                if task is None:
-                    continue
-                state_record = read_task_state(task, config=config, workspace=workspace)
-                if state_record is None or not _may_archive_completed_learning_drain(
-                    verification, state_record
-                ):
-                    continue
-                chat = next(
-                    (item for item in pcm.list_chats() if item.chat_id == state_record.chat_id),
-                    None,
-                )
-                if chat is None:
-                    continue
-                project = pcm.get_project(chat.project_id)
-                if not may_archive_completed_task_chat(
-                    chat, project, task=task, workspace=workspace
-                ):
-                    continue
-                await pcm.archive_chat(chat.chat_id)
-            except Exception:
-                logger.exception(
-                    "Could not settle or archive the completed learning migration task for %s",
-                    workspace,
-                )
-
-    asyncio.create_task(_migrate_legacy_learning_queues())
 
     def _update_admission_closed() -> bool:
         """Whether a restart drain holds admission closed.
@@ -1243,14 +1016,6 @@ async def _run_server_locked(
         mode = schedule_run_mode(config, entry, provider, workspace)
         return ("claude", model, mode, provider)
 
-    # Classified before anything else touches the runtime root, because the
-    # detector reads the file raw and never writes it: "no state yet" has to
-    # stay "no state yet". The verdict is the boot's answer, published as
-    # `app.state.legacy_node_state`, and both writer sites ask it.
-    legacy_node_state, legacy_writers_armed = guard_legacy_writers(
-        config.state_path.parent
-    )
-
     # An interval schedule bound to an existing chat can only dispatch into a
     # live, non-archived one. Treat an archived (or deleted) target as
     # dispatchable while its project still resolves — the dispatcher forks or
@@ -1274,7 +1039,6 @@ async def _run_server_locked(
         resolve_target=_resolve_schedule_target,
         dispatch_to_web=_dispatch_to_web,
         prepare_chat=_prepare_chat,
-        is_node_active=lambda: legacy_writers_armed,
         chat_busy=pcm.chat_stream_active,
         chat_awaiting_answer=pcm.chat_awaiting_answer,
         chat_dispatchable=_interval_target_dispatchable,
@@ -1301,9 +1065,6 @@ async def _run_server_locked(
         mcp_service=mcp_service,
     )
     app.state.startup_tracker = tracker
-    # The startup gate's own verdict, so routes and tests read the same answer
-    # the writers were armed from instead of re-deriving it from the state file.
-    app.state.legacy_node_state = legacy_node_state
     # Stamp the target project's name on schedules that only recorded its id,
     # while those ids still resolve. After a fresh init they would not, and the
     # run would fall back to General with the user's choice lost.
@@ -1325,9 +1086,6 @@ async def _run_server_locked(
     app.state.state_store = state
     app.state.transcript_store = transcripts
     app.state.project_chat_manager = pcm
-    from ciao import share_evidence  # noqa: PLC0415
-
-    share_evidence.bind_project_manager(pcm)
     # Needs-you handlers reach app singletons (terminal sessions) through this.
     pcm.actions_runtime.bind_app_state(app.state)
 
@@ -1487,21 +1245,9 @@ async def _run_server_locked(
         # because replaying intervals missed during downtime is worthless.
         schedule_manager.start()
 
-        # Import batch retention (C6, #1032): drop terminal batches past the
-        # 30-day snapshot window, keeping accepted fact evidence. Once per
-        # boot is plenty for a 30-day window, and the sweep is fail-soft
-        # (a prune error is logged inside, never blocks startup).
-        from ciao.import_store import sweep_import_batches
-
-        pruned_imports = sweep_import_batches(config)
-        if pruned_imports:
-            logger.info("Pruned %d expired import batch(es)", pruned_imports)
-
         # Resume chats whose turn the previous process never finished (#2128).
         try:
-            resumed = pcm.resume_interrupted_turns(
-                enabled=app_settings.settings.resume_after_restart
-            )
+            resumed = pcm.resume_interrupted_turns()
             if resumed:
                 logger.warning("Resuming %d chat(s) whose turn the restart interrupted", resumed)
         except Exception:
@@ -1589,10 +1335,7 @@ async def _run_server_locked(
     # a non-git root (a fresh `ciao setup` with no remote yet) simply reports
     # `not_configured` and is re-checked.
     #
-    # It also refuses to run on a Mac that is not the host — the same startup
-    # verdict the scheduler asks, published as `app.state.legacy_node_state` —
-    # because a second writer on the same runtime root is exactly the failure
-    # that gate exists to prevent. The `stop` event is what the service's loop
+    # The `stop` event is what the service's loop
     # waits on instead of a bare sleep, so a shutdown never sits out the
     # interval (or the hour a backoff buys).
     from ciao.backup_service import BackupService
@@ -1601,7 +1344,6 @@ async def _run_server_locked(
     app.state.backup_service = BackupService(
         config,
         app_settings,
-        node_state=lambda: legacy_node_state,
         admission_closed=_update_admission_closed,
     )
     app.state.backup_stop = backup_stop
@@ -1778,16 +1520,6 @@ async def _run_server_locked(
                 *(_disconnect_for_shutdown(s) for s in services), return_exceptions=True
             )
 
-    async def _shutdown_links_scan() -> None:
-        # Cancel a Home wikilink scan still in flight and wait for it to
-        # acknowledge, before the read executor below is closed. The walk itself
-        # is not interruptible — `run_read`'s worker finishes and stays joinable —
-        # but leaving a task pending on a closing loop is the part a restart
-        # notices.
-        from ciao.migration_notices import shutdown_links_scan
-
-        await shutdown_links_scan(app.state)
-
     async def _shutdown_vault_reads() -> None:
         # Discard vault reads still queued for the off-loop executor (bounded,
         # cancel_futures=True) so a restart is not held up by a backlog of
@@ -1813,16 +1545,18 @@ async def _run_server_locked(
 
     app.state.shutdown_callbacks = [
         _shutdown_children,
-        # Before the read executor: the scan is waiting on a worker, and closing
-        # the pool out from under a pending task is the leak worth avoiding.
-        _shutdown_links_scan,
         _shutdown_vault_reads,
         _shutdown_backup,
     ]
 
     bind_watch = asyncio.create_task(_mark_bound_when_serving(server, tracker))
     try:
-        await _serve_with_shared_brain(server, config)
+        from ciao.memory_queue_maintenance import queue_maintenance
+
+        async with queue_maintenance(
+            config.state_path.parent, enabled=not getattr(config, "bootstrap_mode", False), active_config=config,
+        ):
+            await _serve_with_shared_brain(server, config)
     except RestartRequested as exc:
         return int(exc.args[0]) if exc.args else RESTART_EXIT_CODE
     except OSError as exc:

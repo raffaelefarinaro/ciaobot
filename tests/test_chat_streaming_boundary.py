@@ -24,7 +24,7 @@ from ciao.models import (
     ToolUseEvent,
 )
 from ciao.provider_service import ProviderService
-from ciao.web.chat_broker import ChatStream, ChatStreamBroker
+from ciao.web.chat_broker import ChatStream, ChatStreamBroker, frame_execution
 from ciao.web.chat_streaming import ChatStreaming, ChatStreamingHost, StreamOutcome
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
 from tests.test_start_stream_enospc_repro import admission_case, consume, driver_probe
@@ -260,6 +260,7 @@ class _DriveHost:
         self._events = SimpleNamespace(publish=self.published.append)
         self._snapshots = SimpleNamespace(schedule_capture=lambda **_: None)
         self._events_to_stream = events
+        self.stream_origins: list[str] = []
         self.saves = 0
         self.announcements: list[tuple[str, str, str, str]] = []
         self.discarded: list[str] = []
@@ -267,6 +268,18 @@ class _DriveHost:
         self.loop_run_ends: list[str] = []
         self.detached_names: list[str] = []
         self.drain_awaits: list[str] = []
+        self.followup_terminals: list[tuple[str, bool]] = []
+
+    def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None:
+        # This host has no background follow-up owner.
+        del chat_id, stream
+
+    def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
+        self.followup_terminals.append((chat_id, park))
+
+    def _background_followup_scope(self, chat: ChatInfo) -> None:
+        del chat
+        return None
 
     def _agent_root_for_chat(self, chat_id: str) -> Path:
         del chat_id
@@ -325,8 +338,10 @@ class _DriveHost:
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
     ) -> AsyncGenerator[StreamEvent, None]:
         del chat_id, prompt, images, unattended, compact
+        self.stream_origins.append(origin)
         for event in self._events_to_stream:
             yield event
 
@@ -373,10 +388,6 @@ class _DriveHost:
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None:
         self.announcements.append((chat_id, project_id, title, snippet))
-
-    async def _maybe_archive_proposal_helper(self, chat_id: str) -> bool:
-        del chat_id
-        return False
 
     async def _memory_pass_turn_finished(self, chat_id: str) -> bool:
         del chat_id
@@ -437,8 +448,10 @@ class _TurnScriptHost(_DriveHost):
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
     ) -> AsyncGenerator[StreamEvent, None]:
         del chat_id, prompt, images, unattended, compact
+        self.stream_origins.append(origin)
         for event in self._scripts.pop(0):
             yield event
 
@@ -463,6 +476,7 @@ async def test_drive_keeps_websocket_payloads_and_lifecycle_events(
     )
     streaming = ChatStreaming(cast(ChatStreamingHost, host))
     stream = ChatStream(prompt_text="hello")
+    stream.foreground_origin = "cli_task_wake"
     host._broker.register("chat-1", stream)
 
     await streaming.drive(
@@ -489,6 +503,7 @@ async def test_drive_keeps_websocket_payloads_and_lifecycle_events(
             "quota": {"five_hour": "7"},
         },
     ]
+    assert host.stream_origins == ["cli_task_wake"]
     assert host.published == [
         {
             "type": "chat_streaming_done",
@@ -502,10 +517,8 @@ async def test_drive_keeps_websocket_payloads_and_lifecycle_events(
     assert host.drain_awaits == ["chat-1"]
     assert host.discarded == ["chat-1"]
     assert host.announcements == [("chat-1", "project-1", "Contract", "done")]
-    assert host.detached_names == [
-        "archive-proposal-helper-chat-1",
-        "memory-pass-chat-1",
-    ]
+    assert host.detached_names == ["memory-pass-chat-1"]
+    assert host.followup_terminals == [("chat-1", False)]
     assert stream.done is True
     assert host._broker.get("chat-1") is None
     assert host.chat.last_response == "done"
@@ -581,6 +594,29 @@ async def _drive_with(host: _DriveHost, stream: ChatStream) -> None:
         is_retry=False,
         unattended=False,
     )
+
+
+@pytest.mark.asyncio
+async def test_hidden_reload_terminal_has_its_own_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    host = _TurnScriptHost([
+        [ResultEvent(type="result", result="Scheduled execution", session_id="session")],
+        [ResultEvent(type="result", result="Hidden reload execution", session_id="session")],
+    ], tmp_path)
+    stream = ChatStream("Workspace Care")
+    stream.foreground_origin = "schedule"
+    stream.reload_continue = True
+
+    async def reload_provider(chat_id: str) -> bool:
+        assert chat_id == "chat-1"
+        return True
+
+    monkeypatch.setattr(host, "reload_provider", reload_provider, raising=False)
+    await _drive_with(host, stream)
+    results = [event for event in stream.buffered_events() if event["type"] == "result"]
+    assert [event["text"] for event in results] == ["Scheduled execution", "Hidden reload execution"]
+    assert [execution.sequence for event in results if (execution := frame_execution(event))] == [1, 2]
+    assert host.stream_origins == ["schedule", "reload"]
+    assert host.chat.user_turn_count == 0
 
 
 @pytest.mark.asyncio
@@ -1849,6 +1885,31 @@ def _late_result(chat, text="late wake"):
         usage={},
         quota={},
     )
+
+
+async def test_native_drain_terminal_cannot_take_a_turn_admitted_after_it_started(
+    admission_case, monkeypatch,
+):
+    manager, chat, _ = admission_case
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "initial"
+
+    async def script(release):
+        await release.wait()
+        yield _late_result(chat)
+
+    service, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    task = asyncio.create_task(manager._streaming.drain_between_turns(chat.chat_id, chat.project_id))
+    await asyncio.wait_for(service.drain_opened_event.wait(), 2)
+    chat.user_turn_count = 2
+    chat.user_turn_ids["1"] = "newer"
+    release.set()
+    await _join(task)
+    stream, = seen.registered
+    terminal, = (event for event in stream.buffered_events() if event["type"] == "result")
+    assert stream.admitted_turn == (0, "initial")
+    assert terminal["text"] == "late wake"
+    assert frame_execution(terminal) is None
 
 
 async def test_superseded_drain_event_has_no_side_effects(

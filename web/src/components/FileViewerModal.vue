@@ -170,6 +170,12 @@
               :title="`Preview of ${basename}`"
               style="border: none; flex: 1; min-height: 500px; display: block; border-radius: 4px;"
             ></iframe>
+            <FileVideoPreview
+              v-else-if="store.kind === 'video'"
+              :file-path="store.path"
+              :filename="basename"
+              :reload-token="store.loadToken"
+            />
             <HtmlArtifactViewer
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
@@ -239,7 +245,7 @@
               v-if="isMarkdown"
               class="fv-md"
               ref="mdEl"
-              v-html="renderedMarkdown"
+              v-html="shownMarkdown"
               @click="onMdClick"
             ></div>
             <CsvViewer
@@ -372,12 +378,14 @@ import { useArtifactSelection } from '../composables/useArtifactSelection'
 import { useViewportHeight } from '../composables/useViewportHeight'
 import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
 import { startFileDiscussion } from '../lib/fileDiscussion'
+import { findHeading } from '../lib/markdownHeadings'
 import type { ArtifactHighlight } from '../lib/artifactBridge'
 import { writeClipboard } from '../lib/codeCopy'
 import { handleAppLinkClick } from '../lib/appLinks'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import CommentComposePopover from './CommentComposePopover.vue'
+import FileVideoPreview from './FileVideoPreview.vue'
 const CsvViewer = defineAsyncComponent(() => import('./CsvViewer.vue'))
 const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
@@ -399,7 +407,7 @@ async function requestClose(): Promise<void> {
   if (!store.isOpen || closePending) return
   closePending = true
   try {
-    await store.dismissSharedPin()
+    await store.close()
   } finally {
     closePending = false
   }
@@ -507,6 +515,21 @@ const metadata = computed(() => buildVaultDocumentMetadata(
   store.markdownPaths,
 ))
 const renderedMarkdown = computed(() => renderVaultMarkdown(metadata.value.body, store.path, store.markdownPaths, true))
+/**
+ * The rendered note with the heading this open asked for marked
+ * `data-fv-target`. Marked in the HTML itself, so every re-render and every
+ * remount of the body keeps it for as long as the open asks for that heading.
+ */
+const shownMarkdown = computed(() => {
+  const html = renderedMarkdown.value
+  if (!store.heading || typeof document === 'undefined') return html
+  const tpl = document.createElement('template')
+  tpl.innerHTML = html
+  const target = findHeading(tpl.content, store.heading)
+  if (!target) return html
+  target.setAttribute('data-fv-target', '')
+  return tpl.innerHTML
+})
 
 function openRelated(path: string): void {
   const cid = store.chatId || ''
@@ -570,7 +593,38 @@ function scrollToHighlight(id: string): void {
   }
 }
 
+// The load whose heading has been landed on: the heading is scrolled to once,
+// not again each time a comment or the rendered text changes.
+let headingShownFor = -1
+
+/** How long the landed-on heading keeps its visual tint. */
+const HEADING_TINT_MS = 1600
+
+/**
+ * Open at a heading (`store.heading`): scroll the marked heading
+ * (`shownMarkdown`) to the top of the body once per open and tint it briefly.
+ * With reduced motion the jump is instant and the tint holds still. A heading
+ * the note does not have leaves the note at its top. The note may render, or
+ * its body mount, after the viewer opens: until the heading is in the DOM this
+ * does nothing, and the next render or mount tries again.
+ */
+function scrollToHeading(): void {
+  if (!bodyEl.value || !mdEl.value || headingShownFor === store.loadToken) return
+  const el = mdEl.value.querySelector<HTMLElement>('[data-fv-target]')
+  if (!el) return
+  headingShownFor = store.loadToken
+  const still = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const top = bodyEl.value.scrollTop + el.getBoundingClientRect().top - bodyEl.value.getBoundingClientRect().top - 16
+  bodyEl.value.scrollTo({ top: Math.max(top, 0), behavior: still ? 'auto' : 'smooth' })
+  el.classList.add('fv-heading-tint')
+  window.setTimeout(() => el.classList.remove('fv-heading-tint'), HEADING_TINT_MS)
+}
+
 function scrollToTarget(): void {
+  if (store.heading) {
+    scrollToHeading()
+    return
+  }
   const line = store.line
   if (!bodyEl.value || line == null) return
 
@@ -1161,6 +1215,10 @@ watch(
   },
 )
 
+// Land on the asked-for heading once it is in the DOM: the body can mount, or
+// the note render, after the open, with no change the watch below follows.
+watch([mdEl, shownMarkdown], () => nextTick(() => { if (store.heading) scrollToHeading() }), { flush: 'post' })
+
 // Re-apply markdown highlights whenever the content or comment list changes.
 watch(
   () => `${store.loadToken}|${store.path}|${activeFileComments.value.map(c => c.id).join(',')}|${renderedMarkdown.value.length}|${store.content.length}`,
@@ -1311,7 +1369,7 @@ function downloadFile(): void {
   a.download = name || 'download'
   if (store.kind === 'image') {
     a.href = store.imageUrl || `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (store.kind === 'pdf') {
+  } else if (store.kind === 'pdf' || store.kind === 'video') {
     a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
   } else if (store.kind === 'html') {
     // Straight from the endpoint: an artifact in Preview view has never
@@ -1335,12 +1393,13 @@ async function shareFile(): Promise<void> {
   const name = cleaned.split('/').pop() || 'file.txt'
   try {
     let file: File
-    if (store.kind === 'image' || store.kind === 'pdf' || store.kind === 'html') {
+    const binary = store.kind === 'pdf' || store.kind === 'video'
+    if (store.kind === 'image' || binary || store.kind === 'html') {
       const endpoint = store.kind === 'image' ? '/api/workspace-image'
-        : store.kind === 'pdf' ? '/api/workspace-binary' : '/api/workspace-file'
+        : binary ? '/api/workspace-binary' : '/api/workspace-file'
       const url = store.kind === 'image' && store.imageUrl
         ? store.imageUrl
-        : `${endpoint}?path=${encodeURIComponent(cleaned)}${store.kind === 'pdf' ? '&raw=1' : ''}`
+        : `${endpoint}?path=${encodeURIComponent(cleaned)}${binary ? '&raw=1' : ''}`
       const response = await fetch(url, { credentials: 'same-origin' })
       if (!response.ok) throw new Error('Could not load the file to share.')
       const blob = await response.blob()
@@ -1363,7 +1422,8 @@ watch(
     // A served image has no workspace path: re-opening it as one on stream end
     // would replace the picture with a file-not-found error.
     // A folder is not a file to reload either: it would replace the listing with a file-not-found error.
-    if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && wasStreaming && !isStreaming) {
+    // Do not interrupt playback of a video when a chat turn ends.
+    if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && store.kind !== 'video' && wasStreaming && !isStreaming) {
       store.open(path, store.line, chatId)
     }
   }
@@ -1603,7 +1663,7 @@ watch(
   color: var(--fg2);
 }
 .fv-error {
-  color: var(--error, #f87171);
+  color: var(--error-text);
 }
 .fv-libreoffice-notice {
   margin: 24px;
@@ -2103,7 +2163,20 @@ watch(
   25%  { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent2) 30%, transparent); }
   100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent2) 0%, transparent); }
 }
+/* A heading the viewer opened at: a brief tint that fades. */
+:deep(.fv-heading-tint) {
+  border-radius: var(--radius-xs);
+  animation: fv-heading-tint 1.6s var(--ease, ease) 1;
+}
+@keyframes fv-heading-tint {
+  0%, 40% { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  100% { background: transparent; }
+}
 @media (prefers-reduced-motion: reduce) {
+  :deep(.fv-heading-tint) {
+    animation: none;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
   :deep(.comment-highlight.comment-pulse),
   .pre-line.comment-highlight.comment-pulse,
   .pre-line.comment-pulse { animation: none; }

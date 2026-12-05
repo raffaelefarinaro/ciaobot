@@ -5,7 +5,8 @@
       <!-- Three separate things, kept separate: what this control changes (the
            next sign-in), what it never touches (the engine running now), and
            the optional app window that SettingsAppInstall owns. -->
-      <p class="hint">
+      <p v-if="appOwnsLogin" class="hint">Use the Ciaobot menu bar: <strong>Settings → Start at Login</strong>.</p>
+      <p v-else-if="loaded" class="hint">
         Whether the Ciaobot engine service on this host is registered to start by itself when you
         sign in to this computer. That is the <em>next</em> sign-in: changing it here never starts or
         stops the engine you are talking to now.
@@ -22,12 +23,12 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <p v-if="!loaded" class="hint" role="status">Checking this host&hellip;</p>
+    <SettingsListSkeleton v-if="!loaded && !appOwnsLogin" label="Checking this host" variant="login" :count="1" />
 
     <!-- First-load failure: the error and a retry. "Could not ask the machine"
          and "the machine says no" are different answers, so neither is ever
          derived from the other. -->
-    <template v-else-if="loadError && !status">
+    <template v-else-if="!appOwnsLogin && loadError && !status">
       <p class="action-result action-result--error" role="alert">
         Could not read this host&rsquo;s sign-in state: {{ loadError }}
       </p>
@@ -38,7 +39,7 @@
       </div>
     </template>
 
-    <template v-else-if="status">
+    <template v-else-if="status && !appOwnsLogin">
       <!-- A failed refresh over a row that is already on screen keeps it, and
            says it is the last known one: only the read failed. -->
       <p v-if="loadError" class="hint hint--warn" role="alert">
@@ -108,7 +109,7 @@
          keeps a line on screen rather than going blank between the click and the
          answer. Last in the chain on purpose: a read over a row that is already
          there is a refresh, and that keeps the row. -->
-    <p v-else-if="loading" class="hint" role="status">Checking this host&hellip;</p>
+    <SettingsListSkeleton v-else-if="!appOwnsLogin && loading" label="Checking this host" variant="login" :count="1" />
   </div>
 </template>
 
@@ -118,7 +119,9 @@ import { api } from '../../lib/api'
 import { isDesktopClient } from '../../lib/pwaPlatform'
 import { COPY_FEEDBACK_MS, writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
+import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
+const props = defineProps<{ appManaged?: boolean }>()
 const desktop = isDesktopClient()
 const LOGIN_ROUTE = '/api/service/login'
 
@@ -199,15 +202,6 @@ const stateView = computed<{ label: string; tone: Tone; detail: string }>(() => 
   const current = status.value
   if (!current) return { label: 'Unknown', tone: 'off', detail: '' }
   const reason = current.reason.trim()
-  // In the Mac app the app owns the login item, so there is no CLI service to
-  // install and no command to show: the row says where the setting lives.
-  if (desktop && current.installed === false) {
-    return {
-      label: 'Managed by Ciaobot for Mac',
-      tone: 'off',
-      detail: 'Ciaobot for Mac starts the engine at login from its menu bar: Settings → Start at Login.',
-    }
-  }
   if (current.installed === false) {
     return {
       label: 'Not installed for this user',
@@ -239,8 +233,11 @@ const actionLabel = computed(() => (
   status.value?.enabled ? 'Disable at sign-in' : 'Enable at sign-in'
 ))
 
-// The app has no CLI command to offer: its own Start at Login is the setting.
-const setupCommand = computed(() => (desktop ? '' : status.value?.setup_command || ''))
+// A Mac client can also be connected to a Linux host with its own service.
+const appOwnsLogin = computed(() => (
+  props.appManaged || (desktop && status.value?.platform === 'macos' && status.value.installed === false)
+))
+const setupCommand = computed(() => status.value?.setup_command || '')
 
 const setupLead = computed(() => (
   status.value?.installed === false
@@ -319,7 +316,9 @@ async function copyCommand(): Promise<void> {
   }, COPY_FEEDBACK_MS)
 }
 
-onMounted(load)
+onMounted(() => {
+  if (!props.appManaged) void load()
+})
 onUnmounted(() => {
   if (revertTimer) clearTimeout(revertTimer)
   revertTimer = null
@@ -336,7 +335,7 @@ onUnmounted(() => {
 /* The error variant of the shared .action-result lives in SettingsView's own
    scoped block, which cannot reach a child's markup, so it is restated here. */
 .action-result--error {
-  color: var(--error);
+  color: var(--error-text);
 }
 /* The key/value status row, the same shape the notifications and install cards
    use for their one fact about this window. */

@@ -17,11 +17,11 @@ describe('settingsTabLabel', () => {
 })
 
 describe('the workspace pages', () => {
-  it('has one Overview page and no separate Manage workspaces page', () => {
+  it('separates workspace management from the active workspace overview', () => {
     expect(SETTINGS_NAV_GROUPS[0].items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
     expect(settingsTabLabel('/settings/workspace')).toBe('Overview')
-    expect(SETTINGS_NAV.some(i => i.to === '/settings/workspaces')).toBe(false)
-    expect(settingsTabLabel('/settings/workspaces')).toBe('Settings')
+    expect(SETTINGS_NAV.some(i => i.to === '/settings/workspaces')).toBe(true)
+    expect(settingsTabLabel('/settings/workspaces')).toBe('Workspaces')
   })
 })
 
@@ -33,7 +33,7 @@ describe('SETTINGS_NAV_GROUPS', () => {
     expect(engine.items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
     expect(workspace.label).toBeNull()
     expect(workspace.items.map(i => i.label)).toEqual(['Overview', 'Skills', 'Subagents', 'Commands', 'MCP servers'])
-    expect(SETTINGS_NAV).toEqual([...engine.items, ...workspace.items])
+    expect(SETTINGS_NAV).toContainEqual({ to: '/settings/workspaces', label: 'Workspaces' })
     const targets = SETTINGS_NAV.map(i => i.to)
     expect(new Set(targets).size).toBe(targets.length)
   })

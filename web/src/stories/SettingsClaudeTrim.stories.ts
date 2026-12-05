@@ -41,10 +41,13 @@ function adminFor(form: Form | null, saving: string | null): WorkspaceAdminConte
   return {
     activeWorkspaceForm: ref(form),
     workspacesSaving: ref(saving),
+    workspacesResult: ref(''),
+    archivingWorkspace: ref(null),
+    workspaceDirty: () => false,
   } as unknown as WorkspaceAdminContext
 }
 
-/** Provides the admin to the production card, as the Workspace overview does in the app. */
+/** Provides the admin to the production card, as SettingsView does in the app. */
 function withAdmin(admin: WorkspaceAdminContext): Component {
   return defineComponent({
     setup() {

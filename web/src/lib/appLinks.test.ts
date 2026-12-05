@@ -6,14 +6,17 @@ const push = vi.hoisted(() => vi.fn(async (_href: string) => undefined))
 const currentRoute = vi.hoisted(() => ({ value: { name: 'chat-detail' as string | undefined } }))
 vi.mock('../router', () => ({ router: { push, currentRoute } }))
 const openTask = vi.hoisted(() => vi.fn((_id: string) => undefined))
-vi.mock('../stores/itemPeek', () => ({ useItemPeekStore: () => ({ openTask }) }))
+const openSchedule = vi.hoisted(() => vi.fn((_id: string) => undefined))
+const openScheduleDraft = vi.hoisted(() => vi.fn((_id: string) => undefined))
+vi.mock('../stores/itemPeek', () => ({ useItemPeekStore: () => ({ openTask, openSchedule, openScheduleDraft }) }))
 
 import {
   handleAppLinkClick,
   isAppRouteHref,
   parseChatHref,
-  parseProposalReviewHref,
   parseTaskHref,
+  parseScheduleHref,
+  parseScheduleDraftHref,
 } from './appLinks'
 
 const ID = '0123456789abcdef0123456789abcdef'
@@ -26,12 +29,9 @@ const PAGES = [
   '/schedules',
   '/automations',
   '/memory',
-  '/memory/review',
   '/memory/map',
   '/memory/categories',
-  '/memory/import',
-  '/memory/retired',
-  '/memory/history',
+  '/memory/unsure',
   '/settings',
   '/settings/home',
   '/settings/workspace',
@@ -60,10 +60,43 @@ afterEach(() => {
   document.body.innerHTML = ''
   push.mockClear()
   openTask.mockClear()
+  openSchedule.mockClear()
+  openScheduleDraft.mockClear()
   currentRoute.value = { name: 'chat-detail' }
 })
 
 describe('isAppRouteHref', () => {
+  it('recognises only an exact draft address', () => {
+    expect(parseScheduleDraftHref(`/automations/drafts/${ID}`)).toBe(ID)
+    for (const suffix of [ID.slice(1), `${ID}0`, ID.toUpperCase(), `${ID}?x=1`, `${ID}%2fmore`]) {
+      expect(parseScheduleDraftHref(`/automations/drafts/${suffix}`)).toBeNull()
+    }
+  })
+  it('opens a draft over chat but leaves modified clicks to the browser', async () => {
+    const a = anchor(`/automations/drafts/${ID}`)
+    expect(handleAppLinkClick(click(a, { metaKey: true }))).toBe(false)
+    expect(handleAppLinkClick(click(a))).toBe(true)
+    await vi.waitFor(() => expect(openScheduleDraft).toHaveBeenCalledWith(ID))
+  })
+  it('recognises exact saved schedule addresses', () => {
+    for (const id of ['sched-a1b2c3d4', 'alpha-daily-brief', 'loop-a1b2c3d4', 'a'.repeat(64)]) {
+      expect(parseScheduleHref(`/schedules/${id}`)).toBe(id)
+      expect(isAppRouteHref(`/schedules/${id}`)).toBe(true)
+    }
+    expect(parseScheduleHref('/schedules/system-memory-curation%40work')).toBe('system-memory-curation@work')
+    for (const id of ['a'.repeat(65), 'a%2fb', 'abc?x=1', 'abc#x']) {
+      expect(parseScheduleHref(`/schedules/${id}`)).toBeNull()
+    }
+  })
+  it('opens a schedule in the peek except on its own pages and modified clicks', async () => {
+    const a = anchor('/schedules/sched-abc')
+    expect(handleAppLinkClick(click(a, { ctrlKey: true }))).toBe(false)
+    expect(handleAppLinkClick(click(a))).toBe(true)
+    await vi.waitFor(() => expect(openSchedule).toHaveBeenCalledWith('sched-abc'))
+    currentRoute.value = { name: 'schedule-detail' }
+    expect(handleAppLinkClick(click(a))).toBe(true)
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/schedules/sched-abc'))
+  })
   it('knows every page an assistant may link to', () => {
     for (const href of PAGES) {
       expect(isAppRouteHref(href), href).toBe(true)
@@ -83,9 +116,9 @@ describe('isAppRouteHref', () => {
     }
   })
 
-  it('no longer treats /settings/workspaces as an app link', () => {
-    expect(isAppRouteHref('/settings/workspaces')).toBe(false)
-    expect(isAppRouteHref('/settings/workspaces#new-workspace')).toBe(false)
+  it('recognises workspace management and its new-workspace link', () => {
+    expect(isAppRouteHref('/settings/workspaces')).toBe(true)
+    expect(isAppRouteHref('/settings/workspaces#new-workspace')).toBe(true)
   })
 
   it('knows a task address by its full record id only', () => {
@@ -117,7 +150,7 @@ describe('isAppRouteHref', () => {
       '/settings/providers?effort=high',
       '/settings/workspace#install-app',
       '/settings/home#new-workspace',
-      '/memory/review#top',
+      '/memory/unsure#top',
       '/settings/../api/x',
       '/tasks/../settings',
     ]) {
@@ -132,25 +165,18 @@ describe('a retired workspace File access link', () => {
   })
 })
 
-describe('a proposal review link', () => {
-  const KEY = `prv_${'0123456789abcdef'.repeat(4)}`
-  const href = (ws = 'work', key = KEY) => `/memory/review?show=suggested&workspace=${ws}&proposal=${key}`
-
-  it('is an app route and parses to its workspace and proposal', () => {
-    expect(isAppRouteHref(href())).toBe(true)
-    expect(parseProposalReviewHref(href())).toEqual({ workspace: 'work', proposal: KEY })
+describe('the memory sections', () => {
+  it('lists the sections that exist', () => {
+    for (const section of ['map', 'categories', 'unsure']) {
+      expect(isAppRouteHref(`/memory/${section}`)).toBe(true)
+    }
   })
 
-  it.each([
-    ['uppercase hex', href('work', `prv_${'0123456789ABCDEF'.repeat(4)}`)],
-    ['a short key', href('work', KEY.slice(0, -1))],
-    ['an extra parameter', `${href()}&x=1`],
-    ['reordered parameters', `/memory/review?workspace=work&show=suggested&proposal=${KEY}`],
-    ['a fragment', `${href()}#top`],
-    ['a workspace containing a space', href('my work')],
-  ])('refuses %s', (_label, bad) => {
-    expect(isAppRouteHref(bad)).toBe(false)
-    expect(parseProposalReviewHref(bad)).toBeNull()
+  it('does not treat the removed review addresses as app links', () => {
+    for (const gone of ['/memory/review', '/memory/retired', '/memory/history', '/memory/import', '/proposals']) {
+      expect(isAppRouteHref(gone)).toBe(false)
+    }
+    expect(isAppRouteHref('/memory/review?show=suggested&workspace=work&proposal=prv_x')).toBe(false)
   })
 })
 

@@ -14,21 +14,36 @@
  * the action and leaves the route, the workspace and the draft as they were.
  * A kind added to `PeekTarget` gets its own branch here.
  */
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
 import TaskWorkspaceSurface from './TaskWorkspaceSurface.vue'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useProjectStore } from '../stores/projects'
+import { useModalFocus } from '../composables/useModalFocus'
+import { pendingConfirm } from '../lib/confirm'
+import { pendingPrompt } from '../lib/prompt'
+const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
 
 const peek = useItemPeekStore()
 const projectStore = useProjectStore()
 const router = inject(routerKey, null)
 
 /** The mounted surface, `null` between targets. */
-const surface = ref<InstanceType<typeof TaskWorkspaceSurface> | null>(null)
+const surface = ref<{ requestClose: () => Promise<boolean>; hasOpenEditor?: () => boolean } | null>(null)
 const visible = computed(() => peek.target?.kind === 'task')
 const targetId = computed(() => (peek.target?.kind === 'task' ? peek.target.id : ''))
+const scheduleTarget = computed(() => peek.target?.kind === 'schedule' || peek.target?.kind === 'schedule-draft' ? peek.target : null)
+const portalTarget = document.getElementById('ciao-app') || document.body
+const dialog = ref<HTMLElement | null>(null)
+useModalFocus(dialog, computed(() => !!scheduleTarget.value && !pendingConfirm.value && !pendingPrompt.value), {
+  restoreFocus: false,
+  synchronous: true,
+  canEscape: () => !pendingConfirm.value && !pendingPrompt.value
+    && !document.querySelector('[data-dismissable-layer]')
+    && !surface.value?.hasOpenEditor?.(),
+  onEscape: () => { void requestSurfaceClose() },
+})
 
 /** Ask the surface to finish; with no surface there is nothing to refuse. */
 async function requestSurfaceClose(): Promise<boolean> {
@@ -62,8 +77,8 @@ function restoreOpener(): void {
   // user out of it on the way out of ours.
   const focused = document.activeElement
   if (focused instanceof HTMLElement && focused.closest('[role="dialog"]')) return
-  if (!focusWasLost()) return
-  target.focus()
+  if (!focusWasLost() && focused !== target) return
+  target.focus({ preventScroll: true })
 }
 
 watch(() => peek.isOpen, (open) => {
@@ -77,9 +92,15 @@ watch(() => peek.isOpen, (open) => {
 
 /** The surface finished on its own terms: the target is done, and the host unmounts it. */
 function onClosed(): void {
+  if (replacing) return
   peek.close()
   void nextTick(restoreOpener)
 }
+let replacing = false
+peek.setCloseGuard(async () => {
+  replacing = true
+  try { return await requestSurfaceClose() } finally { replacing = false }
+})
 
 // Back closes the overlay through the same awaited close as x. Called BEFORE
 // the guard below: the history guard installs first, so its `navigating` flag
@@ -124,6 +145,7 @@ watch(() => peek.isOpen, (open) => {
 }, { immediate: true })
 
 onBeforeUnmount(() => {
+  peek.setCloseGuard(null)
   unregisterRoute?.()
   unregisterWorkspaceGuard()
 })
@@ -135,6 +157,27 @@ onBeforeUnmount(() => {
     ref="surface"
     mode="overlay"
     :task-id="targetId"
+    :delete-review="peek.target?.deleteReview"
     @close="onClosed"
   />
+  <Teleport :to="portalTarget">
+    <div v-if="scheduleTarget" class="peek-backdrop">
+      <div ref="dialog" class="peek-dialog" role="dialog" aria-modal="true" aria-label="Automation" tabindex="-1">
+        <SchedulePanel
+          :key="`${scheduleTarget.kind}:${scheduleTarget.workspace}:${scheduleTarget.id}`"
+          ref="surface"
+          :peek-target="scheduleTarget"
+          @close="onClosed"
+        />
+      </div>
+    </div>
+  </Teleport>
 </template>
+
+<style scoped>
+.peek-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; justify-content: center; align-items: center; background: rgb(0 0 0 / 55%); }
+.peek-dialog { container: chat-pane / inline-size; width: min(1100px, 100%); height: min(900px, 92dvh); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+@media (max-width: 600px) {
+  .peek-dialog { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+}
+</style>

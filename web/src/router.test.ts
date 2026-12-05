@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import { defineComponent } from 'vue'
-import { routes } from './router'
+import { authGuard, routes } from './router'
 
 const Stub = defineComponent({ render: () => null })
 
@@ -15,6 +16,7 @@ function makeRouter() {
 }
 
 describe('router', () => {
+  afterEach(() => vi.unstubAllGlobals())
   it('redirects the renamed models tab to providers, keeping query and hash', async () => {
     const router = makeRouter()
     await router.push('/settings/models?x=1#chat-providers')
@@ -32,18 +34,84 @@ describe('router', () => {
     expect(router.currentRoute.value.name).toBe('settings-tab')
     expect(router.currentRoute.value.params.tab).toBe('skills')
   })
-  it('routes each memory section and sends the old proposals address to To decide', async () => {
+  it('routes each memory section', async () => {
     const router = makeRouter()
-    await router.push('/memory/review?show=revisit')
+    await router.push('/memory/queue')
     expect(router.currentRoute.value.name).toBe('memory')
-    expect(router.currentRoute.value.params.section).toBe('review')
-    expect(router.currentRoute.value.query.show).toBe('revisit')
+    expect(router.currentRoute.value.params.section).toBe('queue')
     await router.push('/memory')
     expect(router.currentRoute.value.name).toBe('memory')
     expect(router.currentRoute.value.params.section ?? '').toBe('')
-    await router.push('/proposals')
-    expect(router.currentRoute.value.path).toBe('/memory/review')
-    expect(router.currentRoute.value.query.show).toBe('suggested')
+  })
+
+  it.each(['/memory/unsure', '/memory/skills'])('redirects %s to Queue without losing a stale selection or fragment', async path => {
+    const router = makeRouter()
+    await router.push(`${path}?proposal=Workspace%2FProposals%2Fgone.md&x=1#top`)
+    expect(router.currentRoute.value.path).toBe('/memory/queue')
+    expect(router.currentRoute.value.query).toEqual({ proposal: 'Workspace/Proposals/gone.md', x: '1', section: path.endsWith('skills') ? 'skills' : 'unsure' })
+    expect(router.currentRoute.value.hash).toBe('#top')
+  })
+
+  it('preserves the section when an old bookmark uses mixed case', async () => {
+    const router = makeRouter()
+    await router.push('/MEMORY/Skills?x=1#top')
+    expect(router.currentRoute.value.path).toBe('/memory/queue')
+    expect(router.currentRoute.value.query).toEqual({ x: '1', section: 'skills' })
+    expect(router.currentRoute.value.hash).toBe('#top')
+  })
+
+  it('retains the canonical section, selection and fragment across sign-in', async () => {
+    setActivePinia(createPinia())
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })))
+    const router = makeRouter()
+    router.beforeEach(authGuard)
+    await router.push('/memory/skills?proposal=Workspace%2FProposals%2Fgone.md#top')
+    expect(router.currentRoute.value.name).toBe('login')
+    const returnTo = String(router.currentRoute.value.query.returnTo)
+    expect(returnTo).toContain('/memory/queue?')
+    expect(returnTo).toContain('section=skills')
+    expect(returnTo).toContain('proposal=Workspace')
+    expect(returnTo).toContain('#top')
+    const { useAuthStore } = await import('./stores/auth')
+    useAuthStore().authenticated = true
+    await router.push(returnTo)
+    expect(router.currentRoute.value.query.section).toBe('skills')
+    expect(router.currentRoute.value.query.proposal).toBe('Workspace/Proposals/gone.md')
+    expect(router.currentRoute.value.hash).toBe('#top')
+  })
+
+  it('routes released bookmarks to Queue but keeps exact review links read-only', async () => {
+    const router = makeRouter()
+    for (const bookmark of ['/proposals', '/memory/review?show=suggested']) {
+      await router.push(`${bookmark}#top`)
+      expect(router.currentRoute.value.path).toBe('/memory/queue')
+      expect(router.currentRoute.value.query.section).toBe('skills')
+      expect(router.currentRoute.value.hash).toBe('#top')
+    }
+    const exact = `/memory/review?workspace=work&show=suggested&proposal=prv_${'a'.repeat(64)}`
+    await router.push(exact)
+    expect(router.currentRoute.value.fullPath).toBe(exact)
+    expect(router.currentRoute.value.params.section).toBe('review')
+  })
+
+  it('has no address for the removed review sections', async () => {
+    const router = makeRouter()
+    for (const gone of ['/memory/retired', '/memory/history']) {
+      await router.push(gone)
+      expect(router.currentRoute.value.name).not.toBe('memory')
+    }
+  })
+
+  it('canonicalizes an old Care proposal link and preserves its workspace, query and fragment', async () => {
+    const router = makeRouter()
+    await router.push('/memory/care?proposal=Workspace%2FProposals%2Ftrim.md&workspace=work&section=unsure&source=care#top')
+    expect(router.currentRoute.value.path).toBe('/memory/queue')
+    expect(router.currentRoute.value.query).toEqual({
+      proposal: 'Workspace/Proposals/trim.md', workspace: 'work', section: 'skills', source: 'care',
+    })
+    expect(router.currentRoute.value.hash).toBe('#top')
+    await router.push('/memory/care?proposal=..%2Foutside.md')
+    expect(router.currentRoute.value.params.section).toBe('care')
   })
 
   it('addresses one task on the board', async () => {
@@ -68,6 +136,24 @@ describe('router', () => {
     const router = makeRouter()
     await router.push('/stats')
     expect(router.currentRoute.value.name).toBe('stats')
+  })
+
+  it('routes the three Automations pages and keeps every automation address', async () => {
+    const router = makeRouter()
+    await router.push('/schedules')
+    expect(router.currentRoute.value.name).toBe('schedules')
+    await router.push('/automations/loops')
+    expect(router.currentRoute.value.name).toBe('automations-loops')
+    await router.push('/automations/webhooks')
+    expect(router.currentRoute.value.name).toBe('automations-webhooks')
+    await router.push('/automations')
+    expect(router.currentRoute.value.path).toBe('/schedules')
+    // An automation literally named like a page is still an automation.
+    for (const id of ['sched-1a2b3c4d', 'loops', 'webhooks']) {
+      await router.push(`/schedules/${id}`)
+      expect(router.currentRoute.value.name).toBe('schedule-detail')
+      expect(router.currentRoute.value.params.scheduleId).toBe(id)
+    }
   })
 
   it('notifications_path_is_not_a_route', () => {

@@ -97,31 +97,6 @@ def test_reserved_frontmatter_exemptions_are_case_insensitive(
     assert vault_lint.run_validation(vault)["frontmatter_errors"] == []
 
 
-def test_a_note_the_entity_writer_created_is_not_an_unknown_type(
-    tmp_path: Path,
-) -> None:
-    """The regression: the writer used to emit no `type:` at all.
-
-    A person note accepted from the proposals queue was written with
-    `tags: [person]` alone, so the linter reported it as `missing_type` — the
-    one thing the writer exists to prevent. It carries `type: person` now, and
-    nothing else about a fresh vault changes.
-    """
-    from ciao.memory_proposals import write_entity_note
-
-    vault = tmp_path / "memory-vault"
-    vault.mkdir()
-    written = write_entity_note(
-        vault, "person", "Alice", "Leads the pilot.", registry_root=vault
-    )
-    assert written == "written"
-
-    issues = vault_lint.run_validation(vault)
-
-    assert issues["frontmatter_errors"] == []
-    assert "unknown_type" not in str(issues)
-
-
 def test_readme_still_requires_frontmatter(tmp_path: Path) -> None:
     vault = tmp_path / "memory-vault"
     vault.mkdir()
@@ -1073,6 +1048,37 @@ def test_ciaoignore_skips_generated_sources_from_every_check(tmp_path: Path):
     assert after["broken_markdown_links"] == []
     assert after["duplicates"] == []
     assert after["orphans"] == []
+
+
+def test_generated_workspace_files_are_never_hygiene_findings(tmp_path: Path):
+    vault = tmp_path / "memory-vault"
+    (vault / "Workspace").mkdir(parents=True)
+    (vault / "People").mkdir()
+    for name in (
+        "Care-Report.md", "Memory-Consolidations.md", "Unsure.md", "Learnings.md",
+        "Observations.md", "Memory-Review-Rules.md", "Task-Rules.md",
+        "Import-Report.md", ".care-notes.md",
+    ):
+        (vault / "Workspace" / name).write_text("# Generated\n", encoding="utf-8")
+    (vault / "People" / "Real.md").write_text("# Real\n[r](../Workspace/Learnings.md)\n", encoding="utf-8")
+    (vault / "Workspace" / "Mine.md").write_text("# Mine\n", encoding="utf-8")
+
+    issues = vault_lint.run_validation(vault)
+    flagged = {e["source"] for e in issues["frontmatter_errors"]}
+    assert flagged == {"People/Real.md", "Workspace/Mine.md"}
+    assert issues["broken_markdown_links"] == []
+    assert not any(o.startswith("Workspace/") and o != "Workspace/Mine.md" for o in issues["orphans"])
+
+
+def test_ciaoignore_exact_path_skips_hygiene_findings(tmp_path: Path):
+    vault = tmp_path / "memory-vault"
+    (vault / "People").mkdir(parents=True)
+    (vault / "People" / "Gen.md").write_text("# Gen\n", encoding="utf-8")
+    (vault / "People" / "Real.md").write_text("# Real\n", encoding="utf-8")
+    (vault / ".ciaoignore").write_text("People/Gen.md\n", encoding="utf-8")
+    issues = vault_lint.run_validation(vault)
+    assert [e["source"] for e in issues["frontmatter_errors"]] == ["People/Real.md"]
+    assert issues["orphans"] == ["People/Real.md"]
 
 
 def test_ciaoignored_files_remain_valid_link_targets(tmp_path: Path):

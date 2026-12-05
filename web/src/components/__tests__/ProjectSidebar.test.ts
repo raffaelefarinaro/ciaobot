@@ -84,6 +84,26 @@ describe('ProjectSidebar chat actions', () => {
     vi.restoreAllMocks()
   })
 
+  it('uses the workspace accent for Delete chat while still requiring confirmation', async () => {
+    const store = useProjectStore()
+    const deleteChat = vi.spyOn(store, 'deleteChat')
+    const wrapper = await mountSidebar()
+    await wrapper.get('[aria-label="Chat actions"]').trigger('click')
+    await flushPromises()
+    const deleteButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === 'Delete')!
+    deleteButton.click()
+    await flushPromises()
+
+    const request = pendingConfirm.value
+    request?.resolve(false)
+    expect(request?.confirmLabel).toBe('Delete chat')
+    expect(request?.destructive).toBe(false)
+    expect(request?.message).toContain('It cannot be recovered.')
+    expect(deleteChat).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('does not replace a retry created while confirmation and history loading are pending', async () => {
     const store = useProjectStore()
     const wrapper = await mountSidebar()
@@ -133,6 +153,35 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
+  it('marks a chat row whose background shells run after its turn', async () => {
+    const store = useProjectStore()
+    store.runningShells = { [chatId]: 3 }
+    const wrapper = await mountSidebar()
+    const shells = wrapper.get('.chat-item .chat-signal--shells')
+    expect(shells.find('.activity-glyph--run').exists()).toBe(true)
+    expect(shells.attributes('aria-label')).toBe('3 shells running')
+    // The Home item's count is attention only: running shells add nothing to it.
+    expect(wrapper.get('a[href="/"]').attributes('data-count')).toBeUndefined()
+    store.runningShells = {}
+    await nextTick()
+    expect(wrapper.find('.chat-signal--shells').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('marks the owning row while its subagents run and clears on completion', async () => {
+    const store = useProjectStore()
+    store.runningAgents = { [chatId]: 2 }
+    const wrapper = await mountSidebar()
+    expect(wrapper.get('.chat-item .chat-signal--working').attributes('aria-label')).toBe('2 subagents running')
+    store.runningAgents = { [chatId]: 1 }
+    await nextTick()
+    expect(wrapper.get('.chat-item .chat-signal--working').attributes('aria-label')).toBe('1 subagent running')
+    store.runningAgents = {}
+    await nextTick()
+    expect(wrapper.find('.chat-signal--working').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows the workspace attention count on the Home item', async () => {
     const store = useProjectStore()
     store.chats[0].last_activity_at = '2026-08-12T10:00:00Z'
@@ -171,10 +220,98 @@ describe('ProjectSidebar chat actions', () => {
     store.projectStreaming[chatId] = true
     await nextTick()
     expect(home.find('.activity-glyph--working').exists()).toBe(true)
-    expect(home.attributes('aria-label')).toContain('working')
+    expect(home.attributes('aria-label')).toContain('chat activity running')
     store.chats[0].archived = true
     await nextTick()
     expect(home.find('.activity-glyph--working').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers Search chats as a destination-style row that opens the dialog', async () => {
+    const wrapper = await mountSidebar()
+    const row = wrapper.get('button.sidebar-search-item')
+    expect(row.classes()).toContain('nav-item')
+    expect(row.find('.nav-item-icon svg').exists()).toBe(true)
+    expect(row.get('.nav-item-label').text()).toBe('Search chats')
+    expect(wrapper.find('.sidebar-search-button').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
+    await row.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('opens a separate unsent search draft in the owning workspace', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch "notes"', 'personal')
+    await flushPromises()
+    expect(create).toHaveBeenCalledOnce()
+    expect(create.mock.calls[0][0]).toBe('project-1')
+    expect(create.mock.calls[0][2]).toContain(JSON.stringify('launch "notes"'))
+    expect(create.mock.calls[0][2]).toContain('ciao chat list')
+    expect(create.mock.calls[0][2]).toContain('ciao chat get')
+    expect(create.mock.calls[0][4]?.requireNew).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('invalidates a pending draft opening after a workspace change, even if switched back', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    let finish!: (value: never) => void
+    const create = vi.spyOn(store, 'createChat').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    const shouldOpen = create.mock.calls[0][4]!.shouldOpen!
+    expect(shouldOpen()).toBe(true)
+    store.activeWorkspace = 'work'
+    store.activeWorkspace = 'personal'
+    expect(shouldOpen()).toBe(false)
+    finish({ chat_id: 'saved' } as never)
+    await flushPromises()
+    expect(store.activeWorkspace).toBe('personal')
+    wrapper.unmount()
+  })
+
+  it('keeps the search dialog open when draft creation fails', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    vi.spyOn(store, 'createChat').mockRejectedValue(new Error('offline'))
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('askBusy')).toBe(false)
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('askError')).toContain('Try again')
+    wrapper.unmount()
+  })
+
+  it('does not navigate away from a Home draft or staged attachments', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const unregister = store.registerHomeDraftGuard(() => true)
+    const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
+    const wrapper = await mountSidebar()
+    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
+    await flushPromises()
+    expect(create).toHaveBeenCalledOnce()
+    expect(create.mock.calls[0][4]!.shouldOpen!()).toBe(false)
+    unregister()
     wrapper.unmount()
   })
 
@@ -303,6 +440,40 @@ describe('ProjectSidebar chat actions', () => {
     const dot = group().get('.project-dot')
     expect(dot.text()).toBe('')
     expect(dot.attributes('aria-label')).toBe('1 unread')
+    wrapper.unmount()
+  })
+
+  it('adds the run glyph to a collapsed project whose chat runs background shells', async () => {
+    const store = useProjectStore()
+    const wrapper = await mountSidebar()
+    await nextTick()
+    const group = () => wrapper.findAll('.project-group').find(g => g.find('.project-name').text().includes('General'))!
+    const chevron = () => group().get('.project-icon')
+    if (chevron().attributes('aria-expanded') === 'true') await chevron().trigger('click')
+    expect(group().find('.project-shells').exists()).toBe(false)
+    store.runningShells = { [chatId]: 2 }
+    await nextTick()
+    const mark = group().get('.project-shells')
+    expect(mark.find('.activity-glyph--run').exists()).toBe(true)
+    expect(mark.attributes('aria-label')).toBe('Background shells are running in this project')
+    // Expanded, the chat row carries the mark instead of the project.
+    await chevron().trigger('click')
+    expect(group().find('.project-shells').exists()).toBe(false)
+    expect(group().find('.chat-signal--shells').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps a collapsed project marked for a tracked child', async () => {
+    const store = useProjectStore()
+    store.runningAgents = { [chatId]: 1 }
+    const wrapper = await mountSidebar()
+    const group = () => wrapper.findAll('.project-group').find(g => g.find('.project-name').text().includes('General'))!
+    const chevron = () => group().get('.project-icon')
+    if (chevron().attributes('aria-expanded') === 'true') await chevron().trigger('click')
+    expect(group().find('.project-working').exists()).toBe(true)
+    store.runningAgents = {}
+    await nextTick()
+    expect(group().find('.project-working').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -819,14 +990,16 @@ describe('ProjectSidebar global new chat', () => {
   it('roams schedules then current task rows after a mode switch with the same context root', async () => {
     const schedules = useTaskStore()
     schedules.schedulesLoaded = true
-    schedules.schedules = ['a', 'b'].map(id => ({
+    schedules.schedules = ['a', 'b'].map((id, i) => ({
       schedule_id: id, title: id, prompt: id, workspace: 'personal',
       enabled: true, frequency: 'daily', daily_time_utc: '09:00', project_id: 'project-1',
+      next_run: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(),
     })) as never
     const wrapper = await mountSidebar('schedules')
     const context = wrapper.get('.sidebar-context').element
+    // The three pages, then Next up's two runs: one list for the arrows.
     const rows = wrapper.findAll<HTMLElement>('.schedule-item')
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(5)
     const vm = wrapper.vm as unknown as { onArrow: (key: string) => boolean }
     rows[0].element.focus()
     expect(vm.onArrow('ArrowDown')).toBe(true)
@@ -924,28 +1097,159 @@ describe('ProjectSidebar global new chat', () => {
     wrapper.unmount()
   })
 
-  it('lists a chat loop under its own Loops group, above Routines', async () => {
-    const schedules = useTaskStore()
-    schedules.schedulesLoaded = true
-    schedules.schedules = [
-      { schedule_id: 'routine', title: 'Routine', prompt: 'r', workspace: 'personal', enabled: true, frequency: 'daily', daily_time_utc: '09:00' },
-      {
-        schedule_id: 'loop', title: 'Watch the build', prompt: 'w', workspace: 'personal', enabled: true,
-        frequency: 'interval', interval_minutes: 5, daily_time_utc: '', web_chat_id: 'chat-a',
-        owner_chat_id: 'chat-a', expires_at: '2099-01-01T00:00:00Z', max_runs: 10, run_count: 3,
-      },
+  async function mountAutomations(path: string) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/schedules/:scheduleId?', component: { template: '<div />' } },
+        { path: '/automations/loops', component: { template: '<div />' } },
+        { path: '/automations/webhooks', component: { template: '<div />' } },
+      ],
+    })
+    await router.push(path)
+    await router.isReady()
+    return mount(ProjectSidebar, {
+      attachTo: document.body,
+      props: { collapsed: false, mode: 'schedules' },
+      global: { plugins: [router] },
+    })
+  }
+
+  const automationBase = {
+    prompt: 'p', daily_time_utc: '09:00', timezone_name: 'UTC', frequency: 'daily', enabled: true,
+    scope: 'user', workspace: 'personal', web_project_id: 'project-1', next_run: '', last_triggered_on: '',
+    days_of_week: null, interval_minutes: 0, day_of_month: null, run_at_date: null, web_chat_id: null,
+    missed: false, model: '', archive_policy: 'manual',
+  }
+  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000 + 60_000).toISOString()
+  const loopEntry = {
+    ...automationBase, schedule_id: 'loop', title: 'Watch the build', frequency: 'interval', interval_minutes: 5,
+    daily_time_utc: '', web_chat_id: 'chat-a', owner_chat_id: 'chat-a', expires_at: '2099-01-01T00:00:00Z',
+    max_runs: 10, run_count: 3, next_run: inHours(0),
+  }
+
+  it('lists Schedules, Loops and Webhooks as destination rows with counts, the current one marked', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [
+      { ...automationBase, schedule_id: 'r1', title: 'Routine one' },
+      { ...automationBase, schedule_id: 's1', title: 'System job', scope: 'system' },
+      loopEntry,
     ] as never
-    const wrapper = await mountSidebar('schedules')
-    expect(wrapper.findAll('.schedule-group-header').map(h => h.text())).toEqual(['Loops', 'Routines'])
-    const loopRow = wrapper.get('.schedule-item[href="/schedules/loop"]')
-    expect(loopRow.text()).toContain('Watch the build')
-    expect(loopRow.attributes('title')).toContain('every 5 min')
-    expect(loopRow.attributes('title')).toContain('7 runs left')
-    expect(wrapper.findAll('.schedule-group-items')[1].text()).toContain('Routine')
+    const { useWebhookStore } = await import('../../stores/webhooks')
+    const webhooks = useWebhookStore()
+    webhooks.loadedWorkspace = 'personal'
+    webhooks.triggers = [{ trigger_id: 't1' }, { trigger_id: 't2' }, { trigger_id: 't3' }] as never
+    const wrapper = await mountAutomations('/automations/loops')
+    // (A zero count is left off, like every destination's.)
+    const header = wrapper.get('.sidebar-label-row')
+    expect(header.text()).toContain('Automations')
+    expect(header.get('button[aria-label="New automation"]').text()).toBe('New')
+    const links = wrapper.findAll('.automations-subnav a')
+    expect(links.map(l => l.attributes('href'))).toEqual(['/schedules', '/automations/loops', '/automations/webhooks'])
+    expect(links.every(l => l.classes().includes('nav-item'))).toBe(true)
+    expect(links.map(l => l.attributes('data-count'))).toEqual(['2', '1', '3'])
+    expect(links.map(l => l.attributes('aria-current') ?? '')).toEqual(['', 'page', ''])
+    expect(links[1].classes()).toContain('nav-item--active')
+    expect(links[0].attributes('aria-label')).toBe('Schedules, 2')
+    // The old groups are gone from the sidebar.
+    expect(wrapper.findAll('.schedule-group-header').map(h => h.text())).toEqual(['Automations', 'Next up'])
     wrapper.unmount()
   })
 
-  it('puts New automation on the Routines label', async () => {
+  it('marks Loops current while a loop is open, and Schedules for any other automation', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [{ ...automationBase, schedule_id: 'r1', title: 'Routine one' }, loopEntry] as never
+    const onLoop = await mountAutomations('/schedules/loop')
+    expect(onLoop.get('.automations-subnav a.nav-item--active').attributes('href')).toBe('/automations/loops')
+    onLoop.unmount()
+    const onRoutine = await mountAutomations('/schedules/r1')
+    expect(onRoutine.get('.automations-subnav a.nav-item--active').attributes('href')).toBe('/schedules')
+    onRoutine.unmount()
+  })
+
+  it('withholds a count until its list has answered, and puts the alert on Schedules when a routine missed a run', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = false
+    tasks.schedules = []
+    const wrapper = await mountAutomations('/schedules')
+    expect(wrapper.findAll('.automations-subnav a').map(l => l.attributes('data-count'))).toEqual([undefined, undefined, undefined])
+    expect(wrapper.text()).toContain('Loading automations')
+    tasks.schedulesLoaded = true
+    tasks.schedules = [{ ...automationBase, schedule_id: 'm', title: 'Missed one', missed: true }] as never
+    await nextTick()
+    // A zero count is left off, like every destination's.
+    expect(wrapper.get('.automations-subnav a[href="/automations/loops"]').attributes('data-count')).toBeUndefined()
+    const schedulesRow = wrapper.get('.automations-subnav a[href="/schedules"]')
+    expect(schedulesRow.find('.nav-item-alert').exists()).toBe(true)
+    expect(schedulesRow.attributes('aria-label')).toBe('Schedules, 1, attention required')
+    wrapper.unmount()
+  })
+
+  it('lists Next up soonest first as sidebar rows: six at most, no paused or loop, with working and missed marks', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [
+      { ...automationBase, schedule_id: 'r9', title: 'Nine', next_run: inHours(9) },
+      { ...automationBase, schedule_id: 'sys', title: 'Workspace care', scope: 'system', next_run: inHours(22) },
+      { ...automationBase, schedule_id: 'once', title: 'Call the bank', frequency: 'once', run_at_date: '2099-01-01', next_run: inHours(2) },
+      { ...automationBase, schedule_id: 'paused', title: 'Paused one', enabled: false, next_run: inHours(1) },
+      loopEntry,
+      { ...automationBase, schedule_id: 'missed', title: 'Missed one', missed: true, next_run: inHours(16) },
+      { ...automationBase, schedule_id: 'run', title: 'Running one', last_status: 'running', next_run: inHours(17) },
+      { ...automationBase, schedule_id: 'r19', title: 'Nineteen', next_run: inHours(19) },
+      { ...automationBase, schedule_id: 'r23', title: 'Late', next_run: inHours(23) },
+    ] as never
+    const wrapper = await mountAutomations('/schedules/r9')
+    const rows = wrapper.findAllComponents(SidebarRow)
+    expect(rows.map(r => r.props('text'))).toEqual(['Call the bank', 'Nine', 'Missed one', 'Running one', 'Nineteen', 'Workspace care'])
+    expect(rows.every(r => r.element.classList.contains('sidebar-row') && r.element.classList.contains('schedule-item'))).toBe(true)
+    expect(rows.map(r => r.get('.sidebar-row-meta').text())).toEqual(['in 2h', 'in 9h', 'in 16h', 'in 17h', 'in 19h', 'in 22h'])
+    expect(rows[0].attributes('href')).toBe('/schedules/once')
+    expect(rows[1].attributes('aria-current')).toBe('page')
+    // The open automation is the one current page: its Schedules row keeps the
+    // fill, not a second aria-current.
+    const schedulesRow = wrapper.get('.automations-subnav a[href="/schedules"]')
+    expect(schedulesRow.classes()).toContain('nav-item--active')
+    expect(schedulesRow.attributes('aria-current')).toBeUndefined()
+    expect(rows[2].find('.missed-dot .activity-glyph--alert').exists()).toBe(true)
+    expect(rows[3].find('.activity-glyph--working').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('closes the phone drawer when a page or a Next up row is followed', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [{ ...automationBase, schedule_id: 'r1', title: 'Routine one', next_run: inHours(1) }] as never
+    const wrapper = await mountAutomations('/schedules')
+    await wrapper.get('.automations-subnav a[href="/automations/loops"]').trigger('click')
+    expect(wrapper.emitted('chat-selected')).toHaveLength(1)
+    await wrapper.get('.automations-next-item').trigger('click')
+    expect(wrapper.emitted('chat-selected')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('says a next run whose time has passed is due', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [{ ...automationBase, schedule_id: 'late', title: 'Late one', next_run: '2020-01-01T00:00:00Z' }] as never
+    const wrapper = await mountAutomations('/schedules')
+    expect(wrapper.get('.automations-next-item .sidebar-row-meta').text()).toBe('due')
+    wrapper.unmount()
+  })
+
+  it('says so when nothing is scheduled', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [{ ...automationBase, schedule_id: 'p', title: 'Paused', enabled: false, next_run: inHours(1) }] as never
+    const wrapper = await mountAutomations('/schedules')
+    expect(wrapper.text()).toContain('Nothing scheduled.')
+    wrapper.unmount()
+  })
+
+  it('puts New automation on the Automations label', async () => {
     const wrapper = await mountSidebar('schedules')
     useTaskStore().schedulesLoaded = true
     await nextTick()
@@ -954,74 +1258,6 @@ describe('ProjectSidebar global new chat', () => {
     await button.trigger('click')
     expect(wrapper.emitted('new-schedule')).toHaveLength(1)
     expect(wrapper.find('.sidebar-footer').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('shows routine times in the browser zone, not the schedule zone', async () => {
-    const previousTz = process.env.TZ
-    process.env.TZ = 'Europe/Rome'
-    try {
-      useTaskStore().schedules = [{
-        schedule_id: 'utc-routine',
-        title: 'Early sweep',
-        prompt: 'sweep',
-        daily_time_utc: '00:01',
-        timezone_name: 'UTC',
-        frequency: 'daily',
-        enabled: true,
-        scope: 'user',
-        workspace: 'personal',
-        web_project_id: 'proj-1',
-        next_run: '2026-12-05T00:01:00Z',
-        last_triggered_on: '',
-        days_of_week: null,
-        interval_minutes: 0,
-        day_of_month: null,
-        run_at_date: null,
-        web_chat_id: null,
-        missed: false,
-        model: '',
-        archive_policy: 'manual',
-      } as never]
-      const wrapper = await mountSidebar('schedules')
-      useTaskStore().schedulesLoaded = true
-      await nextTick()
-      const row = wrapper.get('.schedule-item .sidebar-row-meta')
-      expect(row.text()).toBe('01:01')
-      wrapper.unmount()
-    } finally {
-      if (previousTz === undefined) delete process.env.TZ
-      else process.env.TZ = previousTz
-    }
-  })
-
-  it('draws automation rows with the chat row component, keeping groups, badges and state', async () => {
-    const base = {
-      prompt: 'p', daily_time_utc: '09:00', timezone_name: 'UTC', frequency: 'daily', enabled: true,
-      scope: 'user', workspace: 'personal', web_project_id: 'project-1', next_run: '', last_triggered_on: '',
-      days_of_week: null, interval_minutes: 0, day_of_month: null, run_at_date: null, web_chat_id: null,
-      missed: false, model: '', archive_policy: 'manual',
-    }
-    useTaskStore().schedules = [
-      { ...base, schedule_id: 'r1', title: 'Routine one' },
-      { ...base, schedule_id: 'r2', title: 'Paused routine', enabled: false },
-      { ...base, schedule_id: 'r3', title: 'Missed routine', missed: true },
-      { ...base, schedule_id: 's1', title: 'System job', scope: 'system', frequency: 'interval', interval_minutes: 15 },
-    ] as never
-    const wrapper = await mountSidebar('schedules')
-    useTaskStore().schedulesLoaded = true
-    await nextTick()
-
-    const rows = wrapper.findAllComponents(SidebarRow)
-    expect(rows.map(r => r.props('text'))).toEqual(['Routine one', 'Paused routine', 'Missed routine', 'System job'])
-    // The same row element, title and badge classes as a chat row.
-    expect(rows.every(r => r.element.classList.contains('sidebar-row') && r.element.classList.contains('schedule-item'))).toBe(true)
-    expect(rows[0].get('.sidebar-row-title').text()).toBe('Routine one')
-    expect(rows[1].get('.sidebar-row-meta').text()).toBe('off')
-    expect(rows[1].get('.sidebar-row-title').classes()).toContain('sidebar-row-title--muted')
-    expect(rows[2].find('.missed-dot').exists()).toBe(true)
-    expect(rows[3].get('.sidebar-row-meta').text()).toBe('15m')
-    expect(wrapper.findAll('.schedule-group-header').map(h => h.text())).toEqual(['Routines', 'System'])
     wrapper.unmount()
   })
 
@@ -1376,26 +1612,32 @@ describe('ProjectSidebar accessible context menus', () => {
     wrapper.unmount()
   })
 
-  it('tags every chat of a linked project with a quiet code marker', async () => {
+  it('marks the linked project, not its chats, with a quiet code glyph', async () => {
     const store = useProjectStore()
     store.projects[0].repo = { path: '/r/app', branch: 'main', dirty: false, missing: false }
     const wrapper = await mountSidebar()
     await flushPromises()
-    expect(wrapper.findAll('.chat-code-tag')).toHaveLength(1)
-    expect(wrapper.get('.chat-code-tag').text()).toBe('›_')
-    expect(wrapper.get('.chat-code-tag').attributes('role')).toBe('img')
+    const mark = wrapper.get('.project-name .code-mark')
+    expect(mark.text()).toBe('›_')
+    expect(mark.attributes('aria-hidden')).toBe('true')
+    // The glyph is decorative: the repository is in the row's name and tooltip.
+    expect(wrapper.get('.project-name').text()).toContain('Linked to a repository: app')
+    expect(wrapper.get('.project-name').attributes('title')).toBe('Open project page\nLinked to a repository: app')
+    expect(wrapper.find('.chat-item .code-mark').exists()).toBe(false)
+    expect(wrapper.find('.chat-code-tag').exists()).toBe(false)
     wrapper.unmount()
 
     store.projects[0].repo = null
     const unlinked = await mountSidebar()
     await flushPromises()
-    expect(unlinked.find('.chat-code-tag').exists()).toBe(false)
+    expect(unlinked.find('.code-mark').exists()).toBe(false)
+    expect(unlinked.get('.project-name').attributes('title')).toBe('Open project page')
     unlinked.unmount()
 
     store.projects[0].repo = { path: '/r/app', branch: '', dirty: false, missing: true }
     const missing = await mountSidebar()
     await flushPromises()
-    expect(missing.find('.chat-code-tag').exists()).toBe(false)
+    expect(missing.find('.code-mark').exists()).toBe(false)
     missing.unmount()
   })
 
@@ -1405,31 +1647,15 @@ describe('ProjectSidebar accessible context menus', () => {
     store.chats[0].repo_location = { path: '/r/app-wt', branch: 'feat-x', is_worktree: true, exists: true }
   }
 
-  it('names the worktree branch and folder in the code badge', async () => {
+  it('keeps a chat\'s worktree branch and folder in its row title, with no mark on the row', async () => {
     worktreeChat()
     const wrapper = await mountSidebar()
     await flushPromises()
-    const code = wrapper.get('.chat-code-tag')
-    expect(code.text()).toBe('›_')
-    expect(code.attributes('role')).toBe('img')
-    expect(code.attributes('title')).toContain('feat-x')
-    expect(code.attributes('title')).toContain('/r/app-wt')
-    expect(code.attributes('aria-label')).toContain('feat-x')
-    expect(code.attributes('aria-label')).toContain('/r/app-wt')
-    wrapper.unmount()
-  })
-
-  it('keeps the repository facts in the row title, where a hidden badge cannot hide them', async () => {
-    worktreeChat()
-    const wrapper = await mountSidebar()
-    await flushPromises()
-    const badge = wrapper.get('.chat-code-tag')
-    // A fine pointer hides the row's marks while its actions show, so the
-    // facts the badge carries live in the row's own title too.
-    expect(wrapper.get('.chat-item').attributes('title'))
-      .toBe(`Menu chat\nDrag to move to another project\n${badge.attributes('title')}`)
-    expect(wrapper.get('.chat-item').attributes('title')).toContain('feat-x')
-    expect(wrapper.get('.chat-item').attributes('title')).toContain('/r/app-wt')
+    expect(wrapper.find('.chat-item .code-mark').exists()).toBe(false)
+    expect(wrapper.get('.chat-item').attributes('title')).toBe(
+      'Menu chat\nDrag to move to another project\n'
+      + 'Code mode · app · branch feat-x · worktree: /r/app-wt',
+    )
     wrapper.unmount()
   })
 })

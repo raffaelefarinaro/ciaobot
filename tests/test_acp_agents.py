@@ -1076,6 +1076,7 @@ _CHILD = "opencode/session/child_update"
 
 def test_opencode_spec_spawns_opencode_acp() -> None:
     assert (OPENCODE.binary, OPENCODE.args) == ("opencode", ("acp",))
+    assert OPENCODE.env.get("OPENCODE_DISABLE_FILEWATCHER") == "1"
     assert dict(OPENCODE.client_meta) == {"opencode/child-session-updates": True}
     descriptor = provider_registry.get("opencode")
     assert descriptor is not None
@@ -1120,16 +1121,18 @@ def test_opencode_child_update_nests_under_child_tool(tmp_path: Path) -> None:
         events.extend(provider.ext_update(normalizer, _CHILD, payload))
 
     # The fixture's four parent-state updates (usage, model, mode, compaction) are dropped.
+    node = events[0]
+    anchor = node.tool_use_id
+    assert anchor.startswith("child-round:") and anchor.endswith(":ses_child")
     assert [
         (event.type, getattr(event, "tool_use_id", None), event.parent_tool_use_id) for event in events
     ] == [
-        ("tool_use", "child:ses_child", None),
-        ("text", None, "child:ses_child"),
-        ("tool_use", "ses_child:call_1", "child:ses_child"),
-        ("tool_result", "ses_child:call_1", "child:ses_child"),
-        ("tool_result", "child:ses_child", None),
+        ("tool_use", anchor, None),
+        ("text", None, anchor),
+        ("tool_use", "ses_child:call_1", anchor),
+        ("tool_result", "ses_child:call_1", anchor),
+        ("tool_result", anchor, None),
     ]
-    node = events[0]
     assert (node.tool_name, node.tool_input) == ("Subagent", "Explore")
     assert events[1].text == "NESTED"
     assert events[2].tool_name == "bash"
@@ -1142,10 +1145,10 @@ def test_opencode_child_update_nests_under_child_tool(tmp_path: Path) -> None:
 def test_opencode_grandchild_nests_under_its_child(tmp_path: Path) -> None:
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_root")
-    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "running"))
+    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "created"))
     # A grandchild names its parent child, so it nests under that child's node.
     grand = provider.ext_update(normalizer, _CHILD, {
-        **_child_status("ses_grand", "running", parent="ses_child"), "depth": 2,
+        **_child_status("ses_grand", "created", parent="ses_child"), "depth": 2,
     })
     assert grand[0].tool_use_id == "child:ses_grand"
     assert grand[0].parent_tool_use_id == "child:ses_child"
@@ -1179,7 +1182,7 @@ def test_opencode_child_drops_parent_state_updates(
     normalizer = UpdateNormalizer(OPENCODE, "ses_root")
     normalizer.current_values.update({"model": "chat-model", "mode": "build"})
     provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "running"))
-    caplog.set_level(logging.DEBUG, logger="ciao.providers.acp.agents")
+    caplog.set_level(logging.DEBUG, logger="ciao.providers.acp.normalize")
     for _ in range(2):
         assert provider.ext_update(normalizer, _CHILD, _child_update("ses_child", body)) == []
     # The chat's own gauges, model, mode and compaction are untouched by the child.
@@ -1199,9 +1202,9 @@ def test_opencode_child_guards_drop_foreign_unknown_and_malformed(tmp_path: Path
     assert provider.ext_update(normalizer, _CHILD, foreign) == []
     # Any other extension notification is ignored.
     assert provider.ext_update(normalizer, "opencode/other", _child_status("ses_child", "running")) == []
-    # A non-string status is not a terminal status: the child opens and nothing ends it.
+    # A malformed status cannot create activity.
     events = provider.ext_update(normalizer, _CHILD, _child_status("ses_child", ["completed"]))
-    assert [event.type for event in events] == ["tool_use"]
+    assert events == []
 
 
 def test_opencode_child_title_is_capped_and_stripped_of_control_characters(tmp_path: Path) -> None:
@@ -1225,7 +1228,7 @@ def test_opencode_child_id_at_the_length_cap_is_kept(tmp_path: Path) -> None:
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_root")
     child = "c" * 128
-    opened = provider.ext_update(normalizer, _CHILD, _child_status(child, "running"))
+    opened = provider.ext_update(normalizer, _CHILD, _child_status(child, "created"))
     assert opened[0].tool_use_id == f"child:{child}"
 
 
@@ -1237,7 +1240,7 @@ def test_opencode_child_cap_counts_live_children_and_logs_once(
 ) -> None:
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_root")
-    caplog.set_level(logging.DEBUG, logger="ciao.providers.acp.agents")
+    caplog.set_level(logging.DEBUG, logger="ciao.providers.acp.normalize")
     for index in range(256):
         assert provider.ext_update(normalizer, _CHILD, _child_status(f"ses_{index}", "running"))
     # The 257th live child has no node, and no event for it is emitted.
@@ -1245,7 +1248,7 @@ def test_opencode_child_cap_counts_live_children_and_logs_once(
     assert provider.ext_update(normalizer, _CHILD, _child_update("ses_overflow", _TEXT)) == []
     assert provider.ext_update(normalizer, _CHILD, _child_status("ses_overflow2", "running")) == []
     # One DEBUG line for the whole overflow, and it names no child id.
-    lines = [r.getMessage() for r in caplog.records if r.name == "ciao.providers.acp.agents"]
+    lines = [r.getMessage() for r in caplog.records if r.name == "ciao.providers.acp.normalize"]
     assert lines == [_CHILD_LIMIT_LOG]
     # Children already open keep working.
     assert provider.ext_update(normalizer, _CHILD, _child_status("ses_0", "completed"))[0].type == "tool_result"
@@ -1257,7 +1260,7 @@ def test_opencode_finished_children_free_their_slot(tmp_path: Path) -> None:
     # 300 children one after another, each finished before the next starts: all of them nest.
     for index in range(300):
         child = f"ses_seq_{index}"
-        opened = provider.ext_update(normalizer, _CHILD, _child_status(child, "running"))
+        opened = provider.ext_update(normalizer, _CHILD, _child_status(child, "created"))
         assert [event.tool_use_id for event in opened] == [f"child:{child}"]
         nested = provider.ext_update(normalizer, _CHILD, _child_update(child, _TEXT))
         assert [event.parent_tool_use_id for event in nested] == [f"child:{child}"]
@@ -1266,7 +1269,7 @@ def test_opencode_finished_children_free_their_slot(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_opencode_children_left_running_do_not_fill_the_next_turn(
+async def test_opencode_children_remain_tracked_across_foreground_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = OpencodeAcpProvider(tmp_path)
@@ -1274,25 +1277,27 @@ async def test_opencode_children_left_running_do_not_fill_the_next_turn(
 
     async def turn_with_children_left_running(_self: Any, _request: Any, _register: Any) -> Any:
         for index in range(256):
-            assert provider.ext_update(normalizer, _CHILD, _child_status(f"ses_run_{index}", "running"))
+            assert provider.ext_update(normalizer, _CHILD, _child_status(f"ses_run_{index}", "created"))
         if False:  # pragma: no cover - makes this an async generator with no events
             yield
 
     async def turn_with_one_more_child(_self: Any, _request: Any, _register: Any) -> Any:
-        yield provider.ext_update(normalizer, _CHILD, _child_status("ses_next", "running"))[0]
+        assert provider.ext_update(normalizer, _CHILD, _child_status("ses_next", "running")) == []
+        yield provider.ext_update(normalizer, _CHILD, _child_status("ses_run_0", "completed"))[0]
 
     monkeypatch.setattr(AcpProvider, "run_streaming", turn_with_children_left_running)
     assert [event async for event in provider.run_streaming(None, lambda _h: None)] == []
-    # The turn ended with 256 children still running: the next turn's child still gets a node.
+    # The turn ended with 256 children still running: the next turn can still settle one of them.
     monkeypatch.setattr(AcpProvider, "run_streaming", turn_with_one_more_child)
     events = [event async for event in provider.run_streaming(None, lambda _h: None)]
-    assert [(event.type, event.tool_use_id) for event in events] == [("tool_use", "child:ses_next")]
+    assert [(event.type, event.tool_use_id) for event in events] == [("tool_result", "child:ses_run_0")]
+    assert normalizer.running_agents == 255
 
 
 def test_plain_update_child_meta_names_the_same_node_as_the_ext_path(tmp_path: Path) -> None:
     provider = OpencodeAcpProvider(tmp_path)
     normalizer = UpdateNormalizer(OPENCODE, "ses_root")
-    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "running"))
+    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "created"))
     plain = normalizer.feed({
         **_TEXT,
         "_meta": {"opencode/child-session": {"id": "ses_child", "parentID": "ses_root", "depth": 1}},
@@ -1465,6 +1470,50 @@ def test_repeated_subagent_update_does_not_claim_a_later_child(tmp_path: Path) -
     assert [(event.type, event.tool_name, event.tool_use_id) for event in second] == [
         ("tool_use", "Subagent", "child:ses_second"),
     ]
+
+
+def test_nested_launch_matches_its_native_owner_before_matching_title(tmp_path: Path) -> None:
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_root")
+    provider.ext_update(normalizer, _CHILD, _child_status("ses_parent", "created"))
+    call = {
+        "sessionUpdate": "tool_call", "name": "subagent", "kind": "think",
+        "rawInput": {"agent": "general", "description": "Same name"},
+    }
+    provider.ext_update(normalizer, _CHILD, _child_update("ses_parent", {**call, "toolCallId": "ses_parent:call"}))
+    normalizer.feed({**call, "toolCallId": "root:call"})
+    assert provider.ext_update(normalizer, _CHILD, _child_status(
+        "ses_nested", "created", parent="ses_parent", title="Same name",
+    )) == []
+    assert normalizer.running_agents == 2
+    done = provider.ext_update(normalizer, _CHILD, _child_status("ses_nested", "completed", parent="ses_parent"))
+    assert [(event.tool_use_id, event.parent_tool_use_id) for event in done] == [
+        ("ses_parent:call", "child:ses_parent"),
+    ]
+    assert normalizer.running_agents == 1
+
+
+def test_running_not_launch_ack_opens_a_followup_round_for_the_same_id(tmp_path: Path) -> None:
+    provider = OpencodeAcpProvider(tmp_path)
+    normalizer = UpdateNormalizer(OPENCODE, "ses_root")
+    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "running"))
+    provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "completed"))
+    normalizer.feed({
+        "sessionUpdate": "tool_call", "name": "subagent", "kind": "think", "toolCallId": "followup",
+        "rawInput": {"agent": "general", "description": "Continue", "sessionID": "ses_child"},
+    })
+    ack = {
+        "sessionUpdate": "tool_call_update", "toolCallId": "followup", "status": "completed",
+        "rawOutput": {"metadata": {"sessionID": "ses_child", "status": "running"}},
+    }
+    assert normalizer.feed(ack)[0].background
+    assert normalizer.running_agents == 0
+    assert provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "running")) == []
+    assert normalizer.running_agents == 1
+    done = provider.ext_update(normalizer, _CHILD, _child_status("ses_child", "completed"))
+    assert [(event.tool_use_id, event.subagent_status) for event in done] == [("followup", "completed")]
+    assert normalizer.feed(ack) == []
+    assert normalizer.running_agents == 0
 
 
 def test_opencode_spec_routes_the_unprefixed_child_notification() -> None:

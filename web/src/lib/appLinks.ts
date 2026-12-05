@@ -15,9 +15,7 @@ import { SETTINGS_NAV } from './settingsNav'
  * 32-hex record id `ciao task list` returns; a short prefix is not an id. A
  * conversation is named by its own id, `chat-` plus eight lowercase hex
  * characters. A page is an exact path — no query strings, no arbitrary
- * fragments, and no `/api`, `/ws` or protocol-relative addresses. The one
- * exception is a proposal review link, whose three fixed-order parameters are
- * parsed by `parseProposalReviewHref`. Adding one is a
+ * fragments, and no `/api`, `/ws` or protocol-relative addresses. Adding one is a
  * deliberate decision: an unknown or malformed address stays an ordinary
  * browser link.
  */
@@ -26,13 +24,16 @@ const PAGE_HREFS = [
   '/tasks',
   '/schedules',
   '/automations',
+  '/automations/loops',
+  '/automations/webhooks',
   '/memory',
-  '/memory/review',
   '/memory/map',
   '/memory/categories',
-  '/memory/import',
-  '/memory/retired',
-  '/memory/history',
+  '/memory/unsure',
+  '/memory/skills',
+  '/memory/queue',
+  '/memory/changes',
+  '/memory/care',
 ]
 
 // Settings tabs come from the sidebar's own rail, so a renamed tab cannot
@@ -45,27 +46,28 @@ const SETTINGS_HREFS = [
   '/settings#install-app',
   '/settings/providers#chat-providers',
   '/settings/workspace#new-workspace',
+  '/settings/workspaces#new-workspace',
 ]
 
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])
 const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
+const TASK_DELETE_REVIEW_HREF = /^\/tasks\/([0-9a-f]{32})\?reviewDelete=([0-9a-f]{64})&reviewWorkspace=([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/
+const SCHEDULE_DRAFT_HREF = /^\/automations\/drafts\/([0-9a-f]{32})$/
+const QUEUE_QUESTION_HREF = /^\/memory\/queue\?question=q-[0-9a-f]{32}$/
+export function parseScheduleDraftHref(href: string): string | null {
+  return SCHEDULE_DRAFT_HREF.exec(href)?.[1] ?? null
+}
 // A conversation reference. The id is the shape the engine mints: `chat-`
 // plus eight lowercase hex characters (ciao/web/chat_service.py `_uuid8`).
 // The address is exact: no extra path, no query, no fragment.
 const CHAT_HREF = /^\/chat\/(chat-[0-9a-f]{8})$/
-// One pending proposal's review question, as `proposal_review_path` in
-// ciao/proposal_tracking.py emits it (that parameter order, exactly). The link
-// only locates the question; MemoryMapView's resolver decides whether it is
-// still pending, and nothing here accepts, dismisses or authenticates.
-const PROPOSAL_REVIEW_HREF =
-  /^\/memory\/review\?show=suggested&workspace=([A-Za-z0-9][A-Za-z0-9_-]{0,63})&proposal=(prv_[a-f0-9]{64})$/
-
-/** The workspace and review key an exact proposal review link names, or null. */
-export function parseProposalReviewHref(href: string): { workspace: string; proposal: string } | null {
-  const match = PROPOSAL_REVIEW_HREF.exec((href || '').trim())
-  return match ? { workspace: match[1]!, proposal: match[2]! } : null
+const SCHEDULE_HREF = /^\/schedules\/([A-Za-z0-9_-]{1,64})(?:(?:@|%40)([A-Za-z0-9_-]+))?$/
+export function parseScheduleHref(href: string): string | null {
+  const match = SCHEDULE_HREF.exec((href || '').trim())
+  if (!match) return null
+  if (match[2] && (!match[1]!.startsWith('system-') || match[2].length > 64)) return null
+  return match[2] ? `${match[1]}@${match[2]}` : match[1]!
 }
-
 /** The task id an exact `/tasks/<id>` address names, or null for anything else. */
 export function parseTaskHref(href: string): string | null {
   const match = TASK_HREF.exec((href || '').trim())
@@ -82,8 +84,11 @@ export function isAppRouteHref(href: string): boolean {
   const raw = (href || '').trim()
   return APP_ROUTE_HREFS.has(raw)
     || parseTaskHref(raw) !== null
+    || TASK_DELETE_REVIEW_HREF.test(raw)
+    || parseScheduleHref(raw) !== null
+    || parseScheduleDraftHref(raw) !== null
     || parseChatHref(raw) !== null
-    || parseProposalReviewHref(raw) !== null
+    || QUEUE_QUESTION_HREF.test(raw)
 }
 
 /**
@@ -119,11 +124,29 @@ export function handleAppLinkClick(event: MouseEvent, before?: () => Promise<boo
   void (async () => {
     if (before && !(await before())) return
     const { router } = await import('../router')
-    const taskId = parseTaskHref(href)
+    const deleteReview = TASK_DELETE_REVIEW_HREF.exec(href.trim())
+    const taskId = deleteReview?.[1] ?? parseTaskHref(href)
+    const scheduleId = parseScheduleHref(href)
+    const draftId = parseScheduleDraftHref(href)
     const name = router.currentRoute.value.name
     if (taskId && name !== 'tasks' && name !== 'task-detail') {
       const { useItemPeekStore } = await import('../stores/itemPeek')
-      useItemPeekStore().openTask(taskId)
+      const peek = useItemPeekStore()
+      if (deleteReview) {
+        peek.openTask(taskId, { revision: deleteReview[2]!, workspace: deleteReview[3]! })
+      } else {
+        peek.openTask(taskId)
+      }
+      return
+    }
+    if (scheduleId && name !== 'schedules' && name !== 'schedule-detail') {
+      const { useItemPeekStore } = await import('../stores/itemPeek')
+      await useItemPeekStore().openSchedule(scheduleId)
+      return
+    }
+    if (draftId && name !== 'schedules' && name !== 'schedule-detail' && name !== 'schedule-draft') {
+      const { useItemPeekStore } = await import('../stores/itemPeek')
+      await useItemPeekStore().openScheduleDraft(draftId)
       return
     }
     await router.push(href)
