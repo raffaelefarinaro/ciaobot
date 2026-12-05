@@ -68,11 +68,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
-import NativeServerChip from './NativeServerChip.vue'
 import { nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
+
+// Only older iOS clients publish the in-page switcher.
+const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
 
 const props = withDefaults(defineProps<{
   /** Short marker for the current view: 'home', 'settings', 'automations', … */

@@ -1079,7 +1079,9 @@ final class SparklePackagingTests: XCTestCase {
 
         let xcrun = """
         #!/bin/sh
-        if [ "$1" = appintentsmetadataprocessor ]; then
+        if [ "$1" = swiftc ]; then
+            exit 0
+        elif [ "$1" = appintentsmetadataprocessor ]; then
             mkdir -p "$3/Metadata.appintents"
             echo '{"actions":{"WidgetServerIntent":{}}}' > "$3/Metadata.appintents/extract.actionsdata"
         else

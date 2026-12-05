@@ -242,14 +242,26 @@ mkdir -p "$widget/MacOS" "$widget/Resources"
 cp "$binary_dir/CiaobotChatWidget" "$widget/MacOS/"
 # SwiftPM builds the binary; WidgetKit also needs the App Intent descriptors
 # in the extension's Resources to populate Edit Widget on an installed Mac.
-find "$PWD/Sources/CiaobotChatWidget" -name '*.swift' > "$staging_root/widget.sources"
-find "$build_dir" -ipath '*/release/*' -path '*CiaobotChatWidget*' -name '*.swiftconstvalues' > "$staging_root/widget.constants"
+# The classic SwiftPM driver does not emit Xcode's .swiftconstvalues files.
+# Ask the compiler for the widget configuration declarations explicitly.
+intent_source="$PWD/Sources/CiaobotChatWidget/WidgetServerIntent.swift"
+intent_values="$staging_root/widget.swiftconstvalues"
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+triple="$(uname -m)-apple-macos$minimum_system_version"
+printf '%s\n' '["AppEntity","AppIntent","EntityQuery"]' > "$staging_root/widget.protocols"
+xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotChatWidget.swiftmodule" \
+    -parse-as-library -module-name CiaobotChatWidget -target "$triple" -sdk "$sdk" \
+    -I "$binary_dir" -I "$binary_dir/Modules" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
+    -Xfrontend -emit-const-values-path -Xfrontend "$intent_values" "$intent_source"
+printf '%s\n' "$intent_source" > "$staging_root/widget.sources"
+printf '%s\n' "$intent_values" > "$staging_root/widget.constants"
 xcrun appintentsmetadataprocessor --output "$widget/Resources" \
     --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
-    --module-name CiaobotChatWidget --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+    --module-name CiaobotChatWidget --sdk-root "$sdk" \
     --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
     --platform-family macOS --deployment-target "$minimum_system_version" \
-    --target-triple "$(uname -m)-apple-macos$minimum_system_version" \
+    --target-triple "$triple" \
     --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants"
 plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
 cp Sources/CiaobotMac/Resources/mark_template.png "$widget/Resources/"
