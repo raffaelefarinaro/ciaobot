@@ -197,3 +197,17 @@ export const settingsSectionGuard: NavigationGuard = to => {
 }
 router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)
+// Widget task links carry the board they came from. Never open a same-ID task
+// on the previously selected board if switching is refused or the board is gone.
+router.beforeEach(async to => {
+  if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
+  const workspace = to.query.workspace
+  if (typeof workspace !== 'string' || !workspace) return false
+  const { useProjectStore } = await import('./stores/projects')
+  const store = useProjectStore()
+  if (!store.bootstrapped) await store.fetchAll()
+  if (!store.workspaceOptions.some(option => option.name === workspace)) return { name: 'tasks' }
+  if (!await store.switchWorkspace(workspace, { transition: false })) return false
+  const { workspace: _scope, ...query } = to.query
+  return { name: to.name, params: to.params, query, replace: true }
+})

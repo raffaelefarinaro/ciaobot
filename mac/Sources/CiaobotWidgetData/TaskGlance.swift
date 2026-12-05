@@ -1,0 +1,65 @@
+import Foundation
+
+/// A bounded, credential-free snapshot. Only the first few cards, in the board's
+/// own order within each lane, are ever written into the widget app group.
+public struct TaskGlance: Codable, Equatable {
+    public static let kind = "CiaobotTasks"
+    public struct Card: Codable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let status: String
+        public let project: String?
+        public var label: String {
+            switch status {
+            case "in_review": return "In review"
+            case "backlog": return "To do"
+            default: return "In progress"
+            }
+        }
+    }
+    public let workspace: String
+    public let cards: [Card]
+    public let working: Int
+    public let updatedAt: Date
+    public let hasUnreadableRows: Bool
+    public static func validID(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    public struct Board: Decodable {
+        struct Row: Decodable { let id: String; let title: String?; let status: String?; let project_id: String? }
+        struct Order: Decodable { let sequences: [String: [String]] }
+        let tasks: [Row]
+        let order: Order?
+        public let workspace: String
+    }
+    public init(board: Board, projects: [String: String], now: Date = Date()) {
+        workspace = board.workspace
+        updatedAt = now
+        let valid = board.tasks.filter { Self.validID($0.id) && $0.title != nil && $0.status != nil }
+        hasUnreadableRows = valid.count != board.tasks.count
+        working = valid.filter { $0.status == "in_progress" }.count
+        let byID = Dictionary(valid.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var selected: [Card] = []
+        var seen = Set<String>()
+        for lane in ["in_review", "backlog", "in_progress"] {
+            let ids = (board.order?.sequences[lane] ?? []) + valid.filter { $0.status == lane }.map(\.id)
+            for id in ids where selected.count < 4 {
+                guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
+                selected.append(Card(id: id, title: String((row.title ?? "").prefix(160)), status: lane,
+                                     project: row.project_id.flatMap { projects[$0] }.map { String($0.prefix(64)) }))
+            }
+        }
+        cards = selected
+    }
+    public static func path(workspace: String, task: String?) -> String? {
+        guard !workspace.isEmpty, task.map(validID) ?? true else { return nil }
+        var parts = URLComponents()
+        parts.path = task.map { "/tasks/\($0)" } ?? "/tasks"
+        parts.queryItems = [URLQueryItem(name: "workspace", value: workspace)]
+        return parts.string
+    }
+    public static var example: TaskGlance {
+        let board = Board(tasks: [.init(id: String(repeating: "a", count: 32), title: "Approve the launch checklist", status: "in_review", project_id: "app"), .init(id: String(repeating: "b", count: 32), title: "Verify offline pairing", status: "in_progress", project_id: "app")], order: nil, workspace: "Studio")
+        return TaskGlance(board: board, projects: ["app": "Mobile app"])
+    }
+}

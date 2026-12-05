@@ -14,13 +14,9 @@ final class AppModel: ObservableObject {
     @Published var showingAddServer = false
     @Published private(set) var addServerStart: AddServerStart = .scan
     @Published var showingServers = false
-    @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:] {
-        didSet { publishServerStates() }
-    }
+    @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
-    @Published private(set) var feeds: [UUID: ChatFeed] = [:] {
-        didSet { publishServerStates() }
-    }
+    @Published private(set) var feeds: [UUID: ChatFeed] = [:]
     /// Whether each server's page has loaded at least once this session; the
     /// connecting screen covers the web view until it has.
     @Published private(set) var pageState: [UUID: PageState] = [:]
@@ -123,25 +119,6 @@ final class AppModel: ObservableObject {
         webViews.reloadFromOrigin(serverID)
     }
 
-    /// What the page header's server chip shows: this server, its live state,
-    /// and whether another server has something waiting for you.
-    func nativeState(for server: Server) -> WebViewPool.NativeServerState {
-        let status: String
-        switch streamStatus[server.id] {
-        case .live: status = "live"
-        case .offline: status = "offline"
-        case .signedOut: status = "signedOut"
-        case .connecting, .none: status = SessionVault.session(serverID: server.id) == nil ? "signedOut" : "connecting"
-        }
-        let others = servers.filter { $0.id != server.id }.reduce(0) { $0 + (feeds[$1.id]?.attentionCount ?? 0) }
-        return .init(label: server.label, monogram: server.monogram, tint: server.tintHex, status: status,
-                     othersNeedYou: others, serverCount: servers.count)
-    }
-
-    private func publishServerStates() {
-        for server in servers { webViews.publish(nativeState(for: server), to: server.id) }
-    }
-
     func reload() {
         servers = store.servers
         if selectedID == nil || !servers.contains(where: { $0.id == selectedID }) {
@@ -156,7 +133,6 @@ final class AppModel: ObservableObject {
         let server = store.add(origin)
         reload()
         select(server.id)
-        publishServerStates()
         Haptic.success.play()
         return server
     }
@@ -172,7 +148,6 @@ final class AppModel: ObservableObject {
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
         reload()
-        publishServerStates()
     }
 
     func remove(_ id: UUID) {
@@ -183,7 +158,6 @@ final class AppModel: ObservableObject {
         feeds[id] = nil
         pageState[id] = nil
         reload()
-        publishServerStates()
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -203,6 +177,10 @@ final class AppModel: ObservableObject {
             if let server, servers.contains(where: { $0.id == server }) { select(server) }
             guard let target = selected else { return }
             Task { await openNewChat(on: target) }
+        case .task(let server, let workspace, let id):
+            guard servers.contains(where: { $0.id == server }), let path = TaskGlance.path(workspace: workspace, task: id) else { return }
+            select(server)
+            webViews.navigate(server, path: path)
         case .chat(let server, let chatID):
             guard servers.contains(where: { $0.id == server }) else { return }
             select(server)

@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import Foundation
 import WebKit
@@ -118,6 +119,36 @@ final class AppSessionStatus: ObservableObject {
             arguments: ["workspace": workspace as Any? ?? NSNull()],
             in: nil, in: .page, completionHandler: nil
         )
+    }
+
+    func openWidgetTask(workspace: String, id: String?) {
+        guard let origin = currentOrigin, let path = TaskGlance.path(workspace: workspace, task: id),
+              let url = URL(string: path, relativeTo: origin.url)?.absoluteURL else { return }
+        openChatURL(url)
+    }
+
+    /// Read with the current web view's own session; no credentials enter the widget group.
+    func readWidgetTasks(workspace: String, completion: @escaping (TaskGlance?) -> Void) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { completion(nil); return }
+        webView.callAsyncJavaScript("""
+            if (location.origin !== new URL(expected).origin) return null;
+            const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+            const [tasks, projects] = await Promise.all([
+                fetch('/api/tasks?workspace=' + encodeURIComponent(workspace), options), fetch('/api/projects', options)
+            ]);
+            if (!tasks.ok || !projects.ok) return null;
+            const board = await tasks.json();
+            const names = Object.fromEntries((await projects.json()).filter(p => p.workspace === workspace).map(p => [p.project_id, p.name]));
+            return JSON.stringify({ board, names });
+            """, arguments: ["expected": origin.url.absoluteString, "workspace": workspace], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+            struct Payload: Decodable { let board: TaskGlance.Board; let names: [String: String] }
+            guard let self, let webView, self.webView === webView, self.currentOrigin == origin,
+                  case .success(let raw as String) = result,
+                  let payload = try? JSONDecoder().decode(Payload.self, from: Data(raw.utf8)), payload.board.workspace == workspace
+            else { completion(nil); return }
+            completion(TaskGlance(board: payload.board, projects: payload.names))
+        }
     }
 
     func readWidgetWorkspace(completion: @escaping (String) -> Void) {

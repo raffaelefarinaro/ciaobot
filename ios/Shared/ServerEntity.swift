@@ -8,9 +8,16 @@ struct ServerEntity: AppEntity, Identifiable {
     let id: UUID
     let label: String
 
+    init(id: UUID, label: String) { self.id = id; self.label = label }
+
     init(_ server: Server) {
         id = server.id
         label = server.label
+    }
+
+    static func resolve(_ choice: ServerEntity?) -> Server? {
+        if let choice { return ServerStore.shared.server(id: choice.id) }
+        return ServerStore.shared.selected
     }
 
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(label)") }
@@ -18,16 +25,16 @@ struct ServerEntity: AppEntity, Identifiable {
 
 struct ServerQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [ServerEntity] {
-        ServerStore.shared.servers.filter { identifiers.contains($0.id) }.map(ServerEntity.init)
+        identifiers.map { id in
+            ServerStore.shared.server(id: id).map(ServerEntity.init) ?? ServerEntity(id: id, label: "Forgotten server")
+        }
     }
 
     func suggestedEntities() async throws -> [ServerEntity] {
         ServerStore.shared.servers.map(ServerEntity.init)
     }
 
-    func defaultResult() async -> ServerEntity? {
-        ServerStore.shared.selected.map(ServerEntity.init)
-    }
+
 }
 
 /// The widget's one setting: which server it shows. Empty means the server
@@ -40,6 +47,6 @@ struct ChatsWidgetIntent: WidgetConfigurationIntent {
     var server: ServerEntity?
 
     var resolvedServer: Server? {
-        server.flatMap { ServerStore.shared.server(id: $0.id) } ?? ServerStore.shared.selected
+        ServerEntity.resolve(server)
     }
 }

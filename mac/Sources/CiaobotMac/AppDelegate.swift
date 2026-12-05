@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let dockBadge: DockBadgeApplying?
     private let systemSettings: SystemSettingsOpening?
     private var menuBar: MenuBarControlling?
+    private(set) var serverOverviewFeed: ChatListProviding?
     private var widgetFeed: WidgetFeed?
     /// Prunes saved hosts that point at the bundled engine once its ports are known.
     private var enginePruneSubscription: AnyCancellable?
@@ -512,13 +513,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { savedHosts.removeLoopbackHosts(ports: ownPorts()) }
                 }
             }
-            let widgetFeed = WidgetFeed()
+            let widgetFeed = WidgetFeed(hosts: hostStore)
             self.widgetFeed = widgetFeed
             // One feed pair bound to the connected server feeds both the tray and the widget.
             let chatList = ChatListModel(
                 context: session,
                 transport: URLSessionChatListTransport(widgetDetails: widgetFeed != nil)
             )
+            serverOverviewFeed = chatList
             let activity = ChatActivityModel(context: session)
             widgetFeed?.start(list: chatList, activity: activity, session: session)
             let nativeMenu = MenuBarController(
@@ -579,6 +581,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .chat(let id, let key):
             if widgetFeed?.accepts(key, origin: session.currentOrigin, chatID: id) == true {
                 session.openChat(chatID: id)
+            }
+        case .tasks(let id, let key):
+            if let workspace = widgetFeed?.workspaceForTask(id, key: key, origin: session.currentOrigin) {
+                session.openWidgetTask(workspace: workspace, id: id)
             }
         case .newChat(let key):
             if widgetFeed?.accepts(key, origin: session.currentOrigin) == true {

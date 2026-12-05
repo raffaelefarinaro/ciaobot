@@ -5,6 +5,20 @@ import XCTest
 import CiaobotWidgetData
 
 final class ChatWidgetTests: XCTestCase {
+    func testTaskWidgetFollowsReviewThenTodoInBoardOrder() throws {
+        let a = String(repeating: "a", count: 32)
+        let b = String(repeating: "b", count: 32)
+        let r = String(repeating: "c", count: 32)
+        for review in [false, true] {
+            let rows = [(a, "backlog"), (b, "backlog"), (r, review ? "in_review" : "done")].map {
+                ["id": $0.0, "title": $0.0, "status": $0.1]
+            }
+            let raw: [String: Any] = ["tasks": rows, "workspace": "Work", "order": ["sequences": ["backlog": [b, a]]]]
+            let board = try JSONDecoder().decode(TaskGlance.Board.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertEqual(TaskGlance(board: board, projects: [:]).cards.map(\.id), review ? [r, b, a] : [b, a])
+        }
+    }
+
     func testWidgetUsesTrayTiersAndOnlyListsRemainingChatsAsRecent() {
         let origin = "https://example.test"
         let now = Date(timeIntervalSince1970: 2_000)

@@ -670,14 +670,16 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 `createWebViewWith` uses the WebKit-provided configuration, copied with a fresh user content controller so the child does not inherit the main frame's scripts or gesture bridge. WebKit requires that configuration: returning a webview with a different `websiteDataStore` crashed `createNewPage` in investigation, so a JS popup child cannot be cookie-isolated with public API. A child therefore shares the connection's store, which is safe because the child is restricted to the exact selected origin and the store itself is per-origin. The OAuth placeholder decision path (`about:blank` after a gated `window.open`) shares that store but never loads the external authorization URL: the URL is handed to the system browser and the child closes. The blank-window handoff is tested with a test-only popup setting and a seeded activation; production's real user-gesture/popup-blocker behavior remains unverified. The app has one main window plus these transient content/sign-in windows, and a **Change Server…** command (Command-Shift-L) for recovery. Changing the server dismantles the WebView and returns to the connection screen; if the initial page fails to load, the app returns there with an error.
 
-## Desktop chat widget
+## Desktop Chats and Tasks widgets
 
 **Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
-Center. Small shows one chat, Medium shows one per section, and Large shows
+Center. Small shows one chat, Medium leads with the highest priority chat, and Large shows
 up to two per section. Rows show the owning project below or beside the
 chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
+
+**Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
 The tray’s **Settings → Widget Workspace** menu lets you follow the
 workspace selected in the Mac app or pin a workspace for that server. All

@@ -240,6 +240,18 @@ test -s "$resources/AppIcon.icns"
 widget="$bundle/Contents/PlugIns/CiaobotChatWidget.appex/Contents"
 mkdir -p "$widget/MacOS" "$widget/Resources"
 cp "$binary_dir/CiaobotChatWidget" "$widget/MacOS/"
+# SwiftPM builds the binary; WidgetKit also needs the App Intent descriptors
+# in the extension's Resources to populate Edit Widget on an installed Mac.
+find "$PWD/Sources/CiaobotChatWidget" -name '*.swift' > "$staging_root/widget.sources"
+find "$build_dir" -ipath '*/release/*' -path '*CiaobotChatWidget*' -name '*.swiftconstvalues' > "$staging_root/widget.constants"
+xcrun appintentsmetadataprocessor --output "$widget/Resources" \
+    --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
+    --module-name CiaobotChatWidget --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+    --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
+    --platform-family macOS --deployment-target "$minimum_system_version" \
+    --target-triple "$(uname -m)-apple-macos$minimum_system_version" \
+    --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants"
+plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
 cp Sources/CiaobotMac/Resources/mark_template.png "$widget/Resources/"
 cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
