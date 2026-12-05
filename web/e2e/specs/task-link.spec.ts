@@ -301,6 +301,14 @@ test.describe('a task link in a chat reply', () => {
     await expect(page.locator(EDITOR)).toBeHidden()
   })
 
+  test('a widget task opens its workspace on a cold start', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-active-workspace', 'beta'))
+    await boot(page, `/widget/tasks/${TASK_ID}?workspace=alpha`, '.task-detail-page')
+    await expect(page).toHaveURL(new RegExp(`/tasks/${TASK_ID}$`))
+    await expect(page.locator('#ciao-app')).toHaveAttribute('data-workspace-name', 'alpha')
+    await expect(page.locator('.task-detail-page #task-detail-name')).toHaveValue(TITLE)
+  })
+
   test('a direct /tasks/<id> opens the task as the board route\'s page', async ({ page }) => {
     await boot(page, `/tasks/${TASK_ID}`, '.task-detail-page')
 
