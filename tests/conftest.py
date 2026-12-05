@@ -120,6 +120,12 @@ def home_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An engine under test must not publish a listener on the developer's tailnet."""
+    monkeypatch.setattr("ciao.network_addresses._tailscale_cli", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_installed_opencode(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the developer's own ``opencode`` on ``PATH``.
 

@@ -97,9 +97,7 @@
       <p>Nothing to install besides Tailscale. Open the host's address in the browser, log in with your Ciaobot password, and you're in, with all your workspaces, chats and memory.</p>
       <p><strong>Make it feel like an app:</strong> on iPhone or iPad, get the <a href="ios.html">Ciaobot iPhone app</a> and scan the QR code in Settings → Devices; on Android, use <em>Install app</em> in the browser menu.</p>
       <div class="note">
-        <p><strong>Optional: a secure https address.</strong> The iPhone app, installing to the home screen and notifications work only over <code>https</code>. Tailscale can provide one. On the host, run:</p>
-        <pre><code>tailscale serve --bg 8443</code></pre>
-        <p>Then use the <code>https://&lt;host-name&gt;.&lt;your-tailnet&gt;.ts.net</code> address it prints. The first time, Tailscale may ask you to enable HTTPS for your network in its admin page.</p>
+        <p>Ciaobot sets up a private HTTPS address after Tailscale connects. No terminal command is needed. If your network has never used HTTPS, a tailnet administrator may first need to <a href="https://tailscale.com/kb/1153/enabling-https">enable HTTPS certificates in Tailscale</a>. On Linux, the account running Ciaobot must have permission to manage Tailscale Serve.</p>
       </div>
     </section>
 

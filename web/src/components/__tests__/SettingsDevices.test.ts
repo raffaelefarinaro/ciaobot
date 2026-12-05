@@ -114,14 +114,14 @@ describe('SettingsDevices without an HTTPS address', () => {
     vi.mocked(api.get).mockResolvedValue(listing([lan, loopback]) as never)
   })
 
-  it('shows the three steps with this engine\'s port, the guide and Check again', async () => {
+  it('shows the three steps for automatic HTTPS, the guide and Check again', async () => {
     const wrapper = await mountPanel()
     const card = wrapper.get('#other-devices')
 
     expect(card.get('h2').text()).toBe('Connect your iPhone in three steps')
     expect(card.findAll('.devices-steps li')).toHaveLength(3)
-    expect(card.text()).toContain('tailscale serve --bg 9443')
-    expect(card.text()).toContain('Ciaobot finds the address on its own, and the QR appears here.')
+    expect(card.text()).toContain('sets up private HTTPS automatically')
+    expect(card.text()).toContain('Scan the QR code here when it appears.')
     expect(card.find('.devices-qr-code').exists()).toBe(false)
     const guide = card.get('a.btn-primary')
     expect(guide.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/remote.html')
