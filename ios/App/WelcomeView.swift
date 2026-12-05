@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// First launch: the mark, one line, and two equal ways in. The how-to is a
-/// single hint, because the QR is one tap away on the computer.
+/// single hint, because the QR is one tap away on the computer; without a
+/// Ciaobot yet, a link to the website's setup guide.
 struct WelcomeView: View {
     @EnvironmentObject private var model: AppModel
 
@@ -49,6 +50,15 @@ struct WelcomeView: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 6)
                     .padding(.horizontal, 12)
+
+                // No Ciaobot running yet: the website walks through the Mac app
+                // or a Linux server, and connecting this phone to it.
+                Link(destination: URL(string: "https://www.raffaelefarinaro.com/ciaobot/ios.html#start")!) {
+                    Text("No Ciaobot yet? **Set it up on your Mac or a server**")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                .tint(Color.accentColor)
             }
             .controlSize(.large)
         }
@@ -63,9 +73,6 @@ struct WelcomeView: View {
 /// The app icon's mark on a soft amber glow; it breathes while `pulsing`.
 struct BrandMark: View {
     var size: CGFloat
-    var pulsing = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var breathe = false
 
     var body: some View {
         Image("Mark")
@@ -74,18 +81,13 @@ struct BrandMark: View {
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
             .shadow(color: Color.accentColor.opacity(0.28), radius: 24, y: 12)
-            .scaleEffect(breathe ? 1.04 : 1)
             .background {
                 Circle()
-                    .fill(RadialGradient(colors: [Color.accentColor.opacity(breathe ? 0.22 : 0.14), .clear],
+                    .fill(RadialGradient(colors: [Color.accentColor.opacity(0.14), .clear],
                                          center: .center, startRadius: 0, endRadius: size * 1.7))
                     .frame(width: size * 3.4, height: size * 3.4)
                     .allowsHitTesting(false)
             }
             .accessibilityHidden(true)
-            .onAppear {
-                guard pulsing, !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { breathe = true }
-            }
     }
 }

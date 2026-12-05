@@ -263,6 +263,11 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // iOS reclaimed the page's process (common after time in the
+        // background). The view stays blank until a reload commits, so cover it
+        // again: if the server is down, the reload's failure shows the reason
+        // and Try Again instead of an empty screen.
+        Task { @MainActor in AppModel.shared.pageLost(serverID) }
         webView.reload()
     }
 

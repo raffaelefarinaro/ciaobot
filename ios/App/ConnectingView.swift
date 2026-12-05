@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Covers a server's page until it has loaded once: the mark breathing while
-/// it connects, then a plain reason and a way out if it can't.
+/// Covers a server's page until it has loaded once: the mark closing into a
+/// ring and opening again while it connects, then a plain reason and a way out
+/// if it can't.
 struct ConnectingView: View {
     @EnvironmentObject private var model: AppModel
     let server: Server
@@ -12,7 +13,8 @@ struct ConnectingView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 24)
             VStack(spacing: 8) {
-                BrandMark(size: 96, pulsing: !failed)
+                RingMark(size: 112, animating: !failed)
+                    .accessibilityLabel(failed ? "" : "Connecting")
                 Text(title)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Color("InkColor"))
@@ -47,9 +49,6 @@ struct ConnectingView: View {
                     .buttonStyle(.bordered)
                     .tint(Color("InkColor"))
                 } else {
-                    ProgressLine()
-                        .frame(width: 180)
-                        .padding(.bottom, 4)
                     Text(slow ? hint : " ")
                         .font(.footnote)
                         .foregroundStyle(Color("MutedInkColor"))
@@ -79,29 +78,5 @@ struct ConnectingView: View {
     private var hint: String {
         server.origin.isSecure ? "Taking a while? Check that Tailscale is on and the computer is awake."
             : "Taking a while? Check that this phone is on the same network as the computer."
-    }
-}
-
-/// An indeterminate progress line: a short amber segment gliding along a track.
-private struct ProgressLine: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = false
-
-    var body: some View {
-        GeometryReader { geo in
-            Capsule().fill(Color("InkColor").opacity(0.08))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: geo.size.width * 0.4)
-                        .offset(x: reduceMotion ? geo.size.width * 0.3 : (phase ? geo.size.width * 0.6 : 0))
-                }
-                .clipShape(Capsule())
-        }
-        .frame(height: 4)
-        .accessibilityLabel("Connecting")
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { phase = true }
-        }
     }
 }
