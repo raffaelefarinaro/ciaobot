@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import WebKit
 import WidgetKit
 
 /// The app's state: saved servers, which one is on screen, and one event
@@ -30,7 +31,6 @@ final class AppModel: ObservableObject {
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
     @Published private(set) var working: [UUID: Set<String>] = [:]
-    private var titles: [UUID: [String: String]] = [:]
     private var isActive = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     let webViews = WebViewPool()
@@ -40,21 +40,50 @@ final class AppModel: ObservableObject {
         NewChatIntent.handler = { [weak self] in self?.handle(DeepLink.newChat(server: nil).url) }
         #if DEBUG
         // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
-        // server and `-CiaobotDebugPath /path` opens a page on it first.
+        // server, `-CiaobotDebugLabel name` names it, and
+        // `-CiaobotDebugPath /path` opens a page on it first;
+        // `-CiaobotDebugPassword pw` signs it in.
         if UserDefaults.standard.bool(forKey: "CiaobotDebugShowServers") {
             Task { @MainActor in self.showingServers = true }
         }
         if let raw = UserDefaults.standard.string(forKey: "CiaobotDebugServer"), let origin = ServerOrigin(raw) {
             let server = store.add(origin)
+            if let label = UserDefaults.standard.string(forKey: "CiaobotDebugLabel") {
+                store.rename(server.id, to: label)
+            }
             reload()
             selectedID = server.id
-            if let path = UserDefaults.standard.string(forKey: "CiaobotDebugPath") {
+            let path = UserDefaults.standard.string(forKey: "CiaobotDebugPath")
+            let password = UserDefaults.standard.string(forKey: "CiaobotDebugPassword")
+            if path != nil || password != nil {
                 // After init: the web view asks AppModel.shared for its state.
-                Task { @MainActor in self.webViews.navigate(server.id, path: path) }
+                Task { @MainActor in
+                    if let password { await Self.debugSignIn(server, password: password) }
+                    self.webViews.navigate(server.id, path: path ?? "/")
+                }
             }
         }
         #endif
     }
+
+    #if DEBUG
+    /// `-CiaobotDebugPassword`: sign the server's web view in with the
+    /// dashboard password, so simulator runs skip the login page.
+    private static func debugSignIn(_ server: Server, password: String) async {
+        var request = URLRequest(url: server.origin.url.appending(path: "api/auth"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(server.origin.description, forHTTPHeaderField: "Origin")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["token": password])
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, let url = http.url else { return }
+        let headers = http.allHeaderFields.reduce(into: [String: String]()) { $0["\($1.key)"] = "\($1.value)" }
+        let store = WKWebsiteDataStore(forIdentifier: server.id).httpCookieStore
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: headers, for: url) {
+            await store.setCookie(cookie)
+        }
+    }
+    #endif
 
     var selected: Server? { servers.first { $0.id == selectedID } ?? servers.first }
 
@@ -265,9 +294,6 @@ final class AppModel: ObservableObject {
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
             working[server.id, default: []].insert(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
-            if isActive, server.id == selected?.id, chatID == visibleChatID {
-                LiveActivities.start(server: server, chatID: chatID, title: titles[server.id]?[chatID] ?? "Chat")
-            }
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
         case .streamingDone(let chatID):
             working[server.id]?.remove(chatID)
@@ -278,7 +304,6 @@ final class AppModel: ObservableObject {
             Task {
                 let feed = await refreshFeed(server.id)
                 let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
-                LiveActivities.finish(chatID: chatID, needsYou: needsYou, detail: snippet)
                 guard !memoryPass, !quietLoopRun else { return }
                 let watching = isActive && server.id == selected?.id && chatID == visibleChatID
                 if watching {
@@ -301,7 +326,6 @@ final class AppModel: ObservableObject {
         do {
             let feed = try await CiaoClient(server: server).chatFeed()
             feeds[id] = feed
-            titles[id] = Dictionary(feed.chats.map { ($0.chatID, $0.title) }, uniquingKeysWith: { a, _ in a })
             WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }

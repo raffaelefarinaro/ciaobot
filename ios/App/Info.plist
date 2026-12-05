@@ -44,8 +44,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Ciaobot uses the camera to scan the QR code shown in Settings → Access &amp; devices on your Ciaobot server.</string>
-	<key>NSSupportsLiveActivities</key>
-	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

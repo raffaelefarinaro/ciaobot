@@ -147,6 +147,31 @@ describe('PaneHeader page tag, title and controls', () => {
     wrapper.unmount()
   })
 
+  it('keeps the iOS app server chip in a header row, except in side panels', () => {
+    const g = globalThis as { ciaobotNative?: unknown, __ciaobotServer?: unknown }
+    g.ciaobotNative = { platform: 'ios' }
+    g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'live' }
+    try {
+      const home = mount(PaneHeader, { props: { pageTag: 'Home', compactDesktop: true } })
+      expect(home.classes()).toContain('pane-header--native')
+      expect(home.find('.header-center .server-chip').exists()).toBe(true)
+      home.unmount()
+
+      const titled = mount(PaneHeader, { slots: { title: '<span>Chat</span>' } })
+      expect(titled.get('.header-center .server-chip').classes()).toContain('header-native-chip--titled')
+      expect(titled.find('.header-center .server-name').exists()).toBe(false)
+      titled.unmount()
+
+      const panel = mount(PaneHeader, { props: { noServerChip: true }, slots: { title: '<span>notes.md</span>' } })
+      expect(panel.classes()).not.toContain('pane-header--native')
+      expect(panel.find('.server-chip').exists()).toBe(false)
+      panel.unmount()
+    } finally {
+      delete g.ciaobotNative
+      delete g.__ciaobotServer
+    }
+  })
+
   it('keeps the page tag without owning a brand image or prop', () => {
     const wrapper = mount(PaneHeader, { props: { pageTag: 'home' } })
 

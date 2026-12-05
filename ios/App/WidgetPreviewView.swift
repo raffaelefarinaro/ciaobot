@@ -5,7 +5,7 @@ import WidgetKit
 /// Debug only (`-CiaobotDebugWidgets YES`): every widget family at its
 /// iPhone size on one screen, from sample data, for design checks.
 struct WidgetPreviewView: View {
-    private let entry = ChatsEntry.sample(server: Server(origin: ServerOrigin("https://raffaeles-mac-mini.tail3f.ts.net")!, label: "raffaeles-mac-mini"))
+    private let entry = ChatsEntry.sample(server: Server(origin: ServerOrigin("https://mac-mini.example.ts.net")!, label: "Mac mini"))
 
     var body: some View {
         ScrollView {

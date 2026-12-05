@@ -17,11 +17,11 @@ struct ChatsEntry: TimelineEntry {
         func ago(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutes * 60)) }
         let chats = [
             ChatSummary(chatID: "a", title: "Approve the Q1 planning note", workspace: "Work", lastActivityAt: ago(4), unread: false, needsInput: true, project: "Planning", workspaceColor: "amber"),
-            ChatSummary(chatID: "b", title: "Upwordo weekly analytics", workspace: "Work", lastActivityAt: ago(1), unread: false, needsInput: false, project: "Upwordo", workspaceColor: "amber"),
+            ChatSummary(chatID: "b", title: "Weekly sales report", workspace: "Work", lastActivityAt: ago(1), unread: false, needsInput: false, project: "Reports", workspaceColor: "amber"),
             ChatSummary(chatID: "c", title: "Summarise this week's inbox", workspace: "Personal", lastActivityAt: ago(52), unread: true, needsInput: false, project: "Inbox", workspaceColor: "cyan"),
             ChatSummary(chatID: "d", title: "Daily Turkish practice - Nov 13", workspace: "Personal", lastActivityAt: ago(60 * 9), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
             ChatSummary(chatID: "e", title: "Daily Turkish practice - Nov 12", workspace: "Personal", lastActivityAt: ago(60 * 33), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
-            ChatSummary(chatID: "f", title: "Refactor the sync worker", workspace: "Work", lastActivityAt: ago(60 * 50), unread: false, needsInput: false, project: "Ciaobot app", workspaceColor: "amber"),
+            ChatSummary(chatID: "f", title: "Draft the launch email", workspace: "Work", lastActivityAt: ago(60 * 50), unread: false, needsInput: false, project: "Launch", workspaceColor: "amber"),
             ChatSummary(chatID: "g", title: "Daily Turkish practice - Nov 11", workspace: "Personal", lastActivityAt: ago(60 * 57), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
             ChatSummary(chatID: "h", title: "Book the Lisbon flights", workspace: "Personal", lastActivityAt: ago(60 * 80), unread: false, needsInput: false, project: "Travel", workspaceColor: "cyan"),
         ]

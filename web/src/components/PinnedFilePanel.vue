@@ -1,7 +1,7 @@
 <template>
   <div class="pinned-file-panel" ref="rootEl">
     <!-- No page tag: the filename is the title. -->
-    <PaneHeader @open-sidebar="$emit('close')">
+    <PaneHeader no-server-chip @open-sidebar="$emit('close')">
       <template #title>
         <div class="header-left">
           <button

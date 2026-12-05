@@ -2,7 +2,7 @@
 
 A native companion for a Ciaobot engine running on your computer. The app is the
 existing PWA in a `WKWebView`, with native code only where the web can't reach:
-pairing, several servers, notifications, widgets, a Live Activity, the share
+pairing, several servers, notifications, widgets, the share
 sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
@@ -40,9 +40,6 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
-- **Live Activity.** A turn that starts in the chat on screen gets a Lock Screen /
-  Dynamic Island activity with a system-drawn timer. Without push it can only be
-  ended while the app runs, so it goes stale after 30 min.
 - **Widgets.** Home Screen (small/medium/large) and Lock Screen (inline,
   circular, rectangular): Needs you → Working → New result → Recent, from
   `GET /api/menubar-chats` with the shared session. They show the age of the
@@ -56,7 +53,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## Not yet
 
-- **Push (APNs).** Banners and Live Activity updates while the app is suspended
+- **Push (APNs).** Banners while the app is suspended
   need the engine to send APNs pushes: your own key in the engine for now, a relay
   for a public release.
 - **Apple Watch.** Notifications mirror to the Watch already; a complication

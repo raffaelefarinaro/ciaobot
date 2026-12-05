@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ciaobot for iPhone and iPad · Ciaobot</title>
+  <meta name="description" content="The Ciaobot app for iPhone and iPad: what it does, how to get help, and its privacy policy.">
+  <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/ios.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ciaobot">
+  <meta property="og:title" content="Ciaobot for iPhone and iPad · Ciaobot">
+  <meta property="og:description" content="The Ciaobot app for iPhone and iPad: what it does, how to get help, and its privacy policy.">
+  <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/ios.html">
+  <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Ciaobot for iPhone and iPad · Ciaobot">
+  <meta name="twitter:description" content="The Ciaobot app for iPhone and iPad: what it does, how to get help, and its privacy policy.">
+  <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <link rel="icon" href="assets/img/favicon.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
+        <a href="memory.html">Memory</a>
+        <a href="features.html">Features</a>
+        <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
+      </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+    </div>
+  </header>
+
+  <main class="narrow">
+    <section>
+      <h1>Ciaobot for iPhone and iPad</h1>
+      <p class="lead">The Ciaobot app puts the Ciaobot you already run on your Mac or Linux server in your pocket. It connects to your own server; it is not a service of its own and has no account with us.</p>
+      <ul class="toc" aria-label="On this page">
+        <li><a href="#start">Getting started</a></li>
+        <li><a href="#support">Support</a></li>
+        <li><a href="#privacy">Privacy policy</a></li>
+      </ul>
+    </section>
+
+    <section id="start">
+      <h2>Getting started</h2>
+      <ol>
+        <li><strong>Run Ciaobot on a computer.</strong> Install it on a Mac or Linux machine first (see the <a href="./">home page</a>). The app is a front end for that engine and does nothing without one.</li>
+        <li><strong>Make it reachable over HTTPS.</strong> iPhone and iPad only connect to plain HTTP on your local network. To use the app anywhere, put HTTPS in front of the engine, for example with Tailscale; <a href="remote.html">Reach Ciaobot from another device</a> walks through it.</li>
+        <li><strong>Pair.</strong> On the computer open Settings → Access &amp; devices and scan the QR code with the app, or type the address. Sign in with your Ciaobot password.</li>
+      </ol>
+      <p>You can add several servers and switch between them from the chip in the page header. The app adds notifications when a chat finishes, Home Screen and Lock Screen widgets, a share sheet target, and a Control Center button for a new chat.</p>
+    </section>
+
+    <section id="support">
+      <h2>Support</h2>
+      <p>Questions, bugs and ideas go to <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub issues</a>, which the maintainer reads. Please say which iPhone or iPad and iOS version you use, and which Ciaobot version your server runs (Settings → About).</p>
+      <p>If the app cannot connect, check that the server is running, that the address opens in Safari on the same device, and that it uses HTTPS when you are away from your home network.</p>
+    </section>
+
+    <section id="privacy">
+      <h2>Privacy policy</h2>
+      <p>Effective 5 December 2026. This policy covers the Ciaobot app for iPhone and iPad, published by Raffaele Farinaro.</p>
+      <ul>
+        <li><strong>We collect nothing.</strong> The app has no analytics, no advertising, no tracking and no crash reporting, and it sends nothing to the developer or to any third party.</li>
+        <li><strong>Your data goes only to your server.</strong> Everything you type, share or attach is sent directly to the Ciaobot server whose address you entered. That server is yours: what it stores and which AI providers it forwards your messages to is set up by you on that machine, under those providers' own terms.</li>
+        <li><strong>What stays on the device.</strong> The server addresses and names you added, your sign-in session cookie for each, and a cached list of recent chat titles for the widgets. They stay in the app's storage on your device and are removed when you delete the server or the app.</li>
+        <li><strong>Camera.</strong> Used only to scan the pairing QR code when you choose to. Images are not stored or sent anywhere.</li>
+        <li><strong>Notifications.</strong> Generated on your device from your server's updates. No push service of ours is involved.</li>
+        <li><strong>Children.</strong> The app is not directed at children.</li>
+      </ul>
+      <p>If this policy changes, this page will show the new version and its date. Questions: open an issue on <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="inner">
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span>Last updated 5 December 2026</span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+    </div>
+  </footer>
+  <script src="assets/site.js" defer></script>
+</body>
+</html>

@@ -5,7 +5,6 @@ import WidgetKit
 struct CiaobotWidgetBundle: WidgetBundle {
     var body: some Widget {
         ChatsWidget()
-        ChatLiveActivity()
         NewChatControl()
     }
 }
