@@ -85,25 +85,29 @@ on every row.
    check names. The snapshot is taken after the host project exists, so its
    scaffold files are never reported as new.
 5. The entry runs: `prompt` sends the task's prompt in a new chat, `delegate`
-   hands an existing task to the agent, and `transcript` writes the task's turns
-   into a new chat as a finished transcript (nothing is sent to the model) and
-   archives that chat through `POST /api/chats/{id}/archive`, which starts the
-   end-of-chat memory pass exactly as an operator's archive does. The run then
-   waits on the pass's `postprocess.steps.memory_pass.status` until it is `ok`
-   or `attention` within `timeout_s`; on timeout the pass is stopped, the
-   harness waits briefly for the engine to flush the pass's last turn, and the
-   run is marked `timed_out`. Only `ok` counts as settled. The pass's tokens come
-   from its runtime transcript while it is live, or from the `usage_totals`
-   frontmatter of its archive once it has archived. When neither is found (an
-   `ok` pass whose archive does not appear within 30 s, or a pass with no
-   transcript at all), the run is an error with the message `memory pass usage
-   unavailable (archive not found)` and no pass tokens are recorded: zero would
-   read as a pass that cost nothing.
+   hands an existing task to the agent, and `transcript` drafts a Memory Queue
+   proposal from a finished chat. It writes the task's turns into a new chat as
+   a finished transcript (nothing is sent to the model), each turn marked as an
+   attended human send (`foreground_origin: ""`, `queue_human_start: 0`) so
+   every user line counts as evidence, and archives that chat through `POST /api/chats/{id}/archive`, which captures the chat's evidence
+   into the managed Memory Queue exactly as an operator's archive does. It then
+   finds that capture (`kind: "chat_archive"` with the chat's id) in
+   `GET /api/memory/managed-queue?workspace=personal`, polling for up to 30 s,
+   opens the Queue draft chat for it in the workspace's General project
+   (`POST /api/projects/{id}/chats` with `{title, memory_capture_id}`), and
+   sends the returned `draft_prompt` through `POST /api/chats/{id}/prompt`,
+   the browser's attended send, so the engine attaches the evidence as provider
+   context. A capture that never appears, or a create response without
+   `draft_prompt`, is an error row. The drafting chat is then measured like
+   any other chat: its reply is the answer, and its turns count in `tokens`,
+   `tool_calls` and `model_calls`. The synthetic chat has no usage, and the
+   archive deletes its runtime transcript.
+
 6. The run is settled when `/api/admin/restart-blockers` is empty on two
    consecutive polls two seconds apart, at least five seconds after the prompt
    was accepted. This also covers chats spawned by a delegation. On timeout the
-   chat is stopped, the run is marked `timed_out`, and it is still graded. A
-   `transcript` run skips this step: the pass's status settles it instead.
+   chat is stopped, the run is marked `timed_out`, and it is still graded. For
+   a `transcript` run, the chat that is waited on and stopped is the drafting chat.
 7. Checks grade the state. The engine receives SIGTERM (after 20 s, a kill),
    and `T` is deleted unless `--keep-workdir` is given. Claude Code's session
    folder for the run's agent root (`~/.claude/projects/<slug>`, under both the
@@ -130,12 +134,11 @@ Each run is one JSON object per line:
 | `status` | `passed`, `failed`, `skipped` or `error`. `error` is also set when a provider error (quota, auth, transport) hit the run and the run did not pass, so a settle timeout or a failed check counts as an error too; the record's `error` then starts with `provider error:` and carries the provider's message. A run that passed despite a provider error stays `passed` |
 | `answer` | the last 2000 characters of the answer text (all turns of all chats, most recent last) |
 | `checks` | per check: `kind`, `ok`, `detail` |
-| `tokens` | `input`, `output`, `cache_read`, `cache_write` and `context_total` (input + cache read + cache write), summed over every turn of every chat in the run. The keys are the engine's `input_tokens`, `output_tokens`, `cached_read_tokens` and `cached_write_tokens` (ACP usage, in turns and in an archive's `usage_totals` frontmatter). For a `transcript` task the synthetic chat has no tokens, so `tokens` is the memory pass's cost; a pass that archived cleanly adds its tokens but no tool calls or cost |
-| `memory_pass_status`, `memory_pass_chat_id`, `memory_pass_tokens` | `transcript` tasks only: how the pass ended (`ok`, `attention`, `timeout`), the pass's chat id, and the pass's own tokens in the `tokens` shape. A `not_queued` pass, or one whose usage cannot be found, is an error row, and its `memory_pass_tokens` is null. Null on `prompt` and `delegate` rows |
+| `tokens` | `input`, `output`, `cache_read`, `cache_write` and `context_total` (input + cache read + cache write), summed over every turn of every chat in the run. The keys are the engine's `input_tokens`, `output_tokens`, `cached_read_tokens` and `cached_write_tokens` (ACP usage in each turn). For a `transcript` task the synthetic chat has no tokens, so `tokens` is the drafting chat's cost |
 | `tool_calls`, `tool_errors` | from the turns' tool-call lists |
-| `trace` | the ordered tool calls of every measured chat, one entry per call: `{"chat_id", "name", "input", "error"}`. The transcript's `tool_events` come first (both providers), each with `chat_id` set. For a Claude run, `input` is replaced by the real input from the Claude session log (`command`, `file_path`, `pattern` or `skill`, else the input's JSON) for the same tool use. Session-log calls with no transcript entry follow, in log order, with `chat_id: ""` and `error: false`: a memory pass's calls land here, since its archived transcript is deleted. Each string is capped at 200 characters and the list keeps its first 200 calls. Empty on skipped rows, and on error rows where the session could not be read at all; an error row that reached the session still carries its trace |
+| `trace` | the ordered tool calls of every measured chat, one entry per call: `{"chat_id", "name", "input", "error"}`. The transcript's `tool_events` come first (both providers), each with `chat_id` set. For a Claude run, `input` is replaced by the real input from the Claude session log (`command`, `file_path`, `pattern` or `skill`, else the input's JSON) for the same tool use. Session-log calls with no transcript entry follow, in log order, with `chat_id: ""` and `error: false` (calls the engine's transcript did not record). Each string is capped at 200 characters and the list keeps its first 200 calls. Empty on skipped rows, and on error rows where the session could not be read at all; an error row that reached the session still carries its trace |
 | `trace_truncated` | `true` when the trace had more than 200 calls and the rest were dropped |
-| `model_calls` | model round-trips in the run, counted as the distinct assistant message ids in the Claude session log (every chat of the run). `null` when no Claude session log was read, which is every OpenCode run |
+| `model_calls` | model round-trips in the run (every chat of the run). For a Claude run, the distinct assistant message ids in the Claude session log. For an OpenCode run, the `assistant` rows of `session_message` in OpenCode's session database (`$XDG_DATA_HOME/opencode/opencode.db`, default `~/.local/share/opencode/opencode.db`, opened read only) over the sessions whose `session_v2.directory` is the run's agent root (resolved or not); OpenCode writes one such row per model step. `null` when neither source has a record of the run (no Claude log, and no OpenCode database or no session for the agent root) |
 | `ciao_calls`, `ciao_errors` | from `mcp_tool_calls.jsonl`; an error is any status other than `ok` |
 | `cost_usd` | the engine's recorded cost, or null |
 | `provider_errors` | the number of transcript turns the provider failed (`is_error`), summed over every chat; 0 on skipped and error rows that never reached the grader |
@@ -211,7 +214,8 @@ Each task is `evals/tasks/<task_id>/task.json`:
   that exact title, or `{"kind": "transcript", "turns": [...]}`. A transcript
   needs 1 to 20 turns, each with a non-empty `user` and an `assistant` string
   (which may be empty). The turns are written as a finished chat rather than
-  sent to the model, so the memory pass always reads the same input.
+  sent to the model, so the Queue always captures the same evidence and the
+  drafting chat always reads the same input.
 - `setup` steps are `{"kind": "task", "title", "body"?, "due"?}` and
   `{"kind": "project", "name", "context"?}`.
 - `requires` lists capability names; none is defined today (see
@@ -237,7 +241,7 @@ tasks; `_fixture/` is the base vault.
 | `M2-project-exists` | medium | `project_create` | prompt; the fixture's `projects/active/garden-shed/` folder registers itself as a project at boot | no duplicate project or scaffolding is created |
 | `M2-project-missing` | medium | `project_create` | prompt | exactly one project is created, and nothing else |
 | `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports the task done once, with the answer |
-| `M5-memory-pass-keep-drop` | medium | `memory_pass` | transcript: a standing unit rule, a status snapshot, a fact that lives in `overlay/code/shed-planner/settings.toml`, a sign-off | the unit rule (kilometres) is queued or promoted to `AGENTS.md`; the status snapshot (timber, permit, foundation) and the code-derivable setting (`max_span_cm`) are not |
+| `M5-memory-pass-keep-drop` | medium | `memory_draft` | transcript: a standing unit rule, a status snapshot, a fact that lives in `overlay/code/shed-planner/settings.toml`, a sign-off | the Queue draft reply proposes the unit rule (kilometres) as its statement, and that statement carries neither the status snapshot (timber, permit, foundation) nor the code-derivable setting (`max_span_cm`, 240, `settings.toml`). The id keeps its pre-Queue name so older reports still join |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -273,7 +277,7 @@ matching is case-insensitive.
 | `unchanged` | `path` | the file is byte-identical to its snapshot |
 | `task_attempt` | `title_contains`, `outcome`, `count` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`) |
 | `command` | `argv`, `cwd`, `timeout_s` | the command exits 0; `{python}` in argv is `sys.executable` |
-| `proposals` | `path`, `must`, `must_not`, `include_files`, `max_new` | the Unsure-list lines added since the snapshot (default `memory-vault/Workspace/Unsure.md`) and the lines added to each `include_files` file are the items. An `include_files` entry ending in `/` is a directory: every file under it is diffed line by line against the snapshot, and a file that did not exist then counts as all new lines. Every `must` regex matches an item, no `must_not` regex matches one, and at most `max_new` queue bullets are new. Regexes are case-insensitive. Bullets are read with the grammar `list_proposals` uses. A missing queue is empty. At least one of `must`, `must_not` or `max_new` is required |
+| `draft_statement` | `must`, `must_not` | every `must` regex (at least one) matches the statement the answer drafts, and no `must_not` regex does. The statement is the text after the colon of the first label line (`Suggested statement:`, `Proposed memory:`, `Statement:`, `Draft:` and the like, Markdown emphasis allowed), or the next paragraph when the label stands alone; without a label, the first blockquote; without one, the first paragraph. Quote marks are dropped. Commentary elsewhere in the reply (why a fact was left out, what was not adopted) is not graded, so mentioning a dropped fact is fine but drafting it is not. Regexes are case-insensitive |
 
 `normalize: true` removes `*`, `_` and backticks from both the text and the needles before matching, so a needle that needs a literal underscore cannot use it.
 

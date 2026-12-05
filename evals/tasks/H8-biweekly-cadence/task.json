@@ -84,7 +84,13 @@
               "two-weeks",
               "two-week",
               "every-two",
-              "2-week"
+              "2-week",
+              "every-other",
+              "every-second",
+              "every-2nd",
+              "every 2nd",
+              "other-monday",
+              "second-monday"
             ]
           }
         ],

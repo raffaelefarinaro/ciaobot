@@ -21,6 +21,7 @@ import shlex
 import signal
 import shutil
 import socket
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -60,13 +61,10 @@ WORKSPACE = "personal"
 EVAL_WORKDIR_PREFIX = "ciao-task-eval-"
 TIERS: frozenset[str] = frozenset({"easy", "medium", "hard"})
 ENTRY_KINDS: frozenset[str] = frozenset({"prompt", "delegate", "transcript"})
-# The memory pass a transcript entry triggers writes its queue under the agent root.
-PROPOSALS_PATH = "memory-vault/Workspace/Unsure.md"
-MEMORY_PASS_TERMINAL: frozenset[str] = frozenset({"ok", "attention"})
-MEMORY_PASS_POLL_S = 2.0
-MEMORY_PASS_ARCHIVE_WAIT_S = 30.0
-# After a stop, the engine flushes the pass's last turn only once the stop has landed.
-MEMORY_PASS_STOP_SETTLE_S = 2.0
+# A transcript entry's archive captures evidence into the managed Memory Queue; the
+# harness waits this long for that capture to be listed before giving up.
+QUEUE_CAPTURE_WAIT_S = 30.0
+QUEUE_CAPTURE_POLL_S = 1.0
 MAX_TRANSCRIPT_TURNS = 20
 SETUP_KINDS: frozenset[str] = frozenset({"task", "project"})
 SCHEMA = "ciao-task-eval/1"
@@ -130,17 +128,6 @@ class CheckResult:
 
 
 @dataclass(frozen=True)
-class MemoryPassOutcome:
-    """How a transcript entry's end-of-chat memory pass ended, and what the pass itself used."""
-
-    status: str  # "ok" | "attention" | "timeout" | "not_queued"
-    chat_id: str | None
-    tokens: dict[str, int]  # raw input / output / cache_read / cache_write
-    response: str  # the pass's final reply, "" when unknown
-    usage_known: bool  # False when no record of the pass was found, so tokens are not a measurement
-
-
-@dataclass(frozen=True)
 class Snapshot:
     """Workspace state after setup and before the entry runs."""
 
@@ -193,8 +180,8 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
             raise TaskCatalogError(f"{task_id}: normalize applies only to {sorted(NORMALIZABLE_KINDS)}, not {kind!r}")
         if not isinstance(spec["normalize"], bool):
             raise TaskCatalogError(f"{task_id}: {kind} normalize must be true or false")
-    if kind == "proposals":
-        _validate_proposals(task_id, spec)
+    if kind == "draft_statement":
+        _validate_draft_statement(task_id, spec)
     elif kind == "new_tasks":
         _validate_new_tasks(task_id, spec)
     elif kind == "new_schedules":
@@ -249,32 +236,24 @@ def _validate_new_schedules(task_id: str, spec: dict[str, Any]) -> None:
             raise TaskCatalogError(f"{task_id}: new_schedules prompt_any must be a non-empty list of strings")
 
 
-def _validate_regex_lists(task_id: str, kind: str, spec: dict[str, Any]) -> None:
+def _compile_regex(task_id: str, where: str, pattern: Any) -> None:
+    if not isinstance(pattern, str) or not pattern:
+        raise TaskCatalogError(f"{task_id}: {where} must be a non-empty regex string")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise TaskCatalogError(f"{task_id}: {where} regex {pattern!r}: {exc}") from exc
+
+
+def _validate_draft_statement(task_id: str, spec: dict[str, Any]) -> None:
     for key in ("must", "must_not"):
         patterns = spec.get(key, [])
-        if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
-            raise TaskCatalogError(f"{task_id}: {kind} {key} must be a list of regex strings")
+        if not isinstance(patterns, list):
+            raise TaskCatalogError(f"{task_id}: draft_statement {key} must be a list of regex strings")
         for pattern in patterns:
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise TaskCatalogError(f"{task_id}: {kind} {key} regex {pattern!r}: {exc}") from exc
-
-
-def _validate_proposals(task_id: str, spec: dict[str, Any]) -> None:
-    _validate_regex_lists(task_id, "proposals", spec)
-    if not spec.get("must") and not spec.get("must_not") and "max_new" not in spec:
-        raise TaskCatalogError(f"{task_id}: proposals names nothing to check (must, must_not or max_new)")
-    if "include_files" in spec:
-        files = spec["include_files"]
-        if not isinstance(files, list) or not all(isinstance(f, str) and f.rstrip("/").strip() for f in files):
-            raise TaskCatalogError(f"{task_id}: proposals include_files must be a list of non-empty paths")
-    if "max_new" in spec:
-        cap = spec["max_new"]
-        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
-            raise TaskCatalogError(f"{task_id}: proposals max_new must be a non-negative integer")
-    if "path" in spec:
-        _require_text(spec["path"], f"{task_id}: proposals path")
+            _compile_regex(task_id, f"draft_statement {key}", pattern)
+    if not spec.get("must"):
+        raise TaskCatalogError(f"{task_id}: draft_statement needs at least one must regex")
 
 
 def _validate_setup(task_id: str, steps: Any) -> list[dict[str, Any]]:
@@ -772,64 +751,70 @@ def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("new_projects", not problems, "; ".join(problems) or f"{len(new)} new project(s) ok")
 
 
-def _queue_items(text: str) -> list[tuple[str, str]]:
-    """``("", text)`` of every Unsure-list line (``- [ ] text``, ticked or not)."""
-    items: list[tuple[str, str]] = []
-    for line in text.splitlines():
-        match = re.match(r"^\s*-\s*\[[ xX]\]\s+(.+?)\s*$", line)
-        if match is not None:
-            items.append(("", match.group(1)))
-    return items
+# A line that labels the draft: "Suggested statement:", "**Proposed memory (note):**",
+# "Statement:", "Draft:" and the like. Group 1 is what follows the colon.
+_DRAFT_LABEL_RE = re.compile(
+    r"^[\s>*_#-]*(?:(?:suggested|proposed|recommended|draft(?:ed)?)\s+)?"
+    r"(?:statement|proposal|memory|draft|suggestion)\b[^:\n]{0,60}:(.*)$",
+    re.IGNORECASE,
+)
+_QUOTE_MARK_RE = re.compile(r"^\s*(?:>\s?)+")
 
 
-def _added_lines(saved: dict[str, bytes], key: str, target: Path) -> list[str]:
-    """The non-blank lines of ``target`` that were not lines of ``key`` at the snapshot (a new file: all of them)."""
-    if not target.is_file():
-        return []
-    old = {line.strip() for line in saved.get(key, b"").decode("utf-8", "replace").splitlines()}
-    added: list[str] = []
-    for line in target.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.strip()
-        if stripped and stripped not in old:
-            added.append(stripped)
-    return added
+def _paragraph_from(lines: Sequence[str], start: int) -> list[str]:
+    """The non-blank lines from ``start`` on, after any leading blank lines, up to the next blank line."""
+    index = start
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    paragraph: list[str] = []
+    while index < len(lines) and lines[index].strip():
+        paragraph.append(lines[index])
+        index += 1
+    return paragraph
 
 
-def _check_proposals(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
-    """Grade what a memory pass added: new queue bullets, and lines added to ``include_files``.
+def drafted_statement(answer: str) -> str:
+    """The statement a Queue draft reply proposes, without quote marks.
 
-    Bullets already in the queue at the snapshot do not count, so a pass that
-    leaves an old row alone is not credited with it. ``must`` / ``must_not``
-    are case-insensitive regexes; ``max_new`` caps only the new queue bullets.
+    The first labelled line (``Suggested statement:``, ``Proposed memory:``,
+    ``Statement:`` ...) wins: its text after the colon, or, when the label stands
+    alone, the next paragraph. Without a label, the first
+    blockquote; without one, the first paragraph. Commentary elsewhere in the reply
+    (why a fact was left out, what was not adopted) is not part of the statement.
     """
-    rel = str(spec.get("path", PROPOSALS_PATH))
-    saved = ctx.snapshot.saved
-    before = {text for _, text in _queue_items(saved.get(rel, b"").decode("utf-8", "replace"))}
-    queue = _resolve_in_root(ctx.agent_root, rel)
-    queue_text = queue.read_text(encoding="utf-8", errors="replace") if queue.is_file() else ""
-    new = [(kind, text) for kind, text in _queue_items(queue_text) if text not in before]
-    items = [text for _, text in new]
-    for extra in spec.get("include_files", []):
-        rel_extra = str(extra)
-        if rel_extra.endswith("/"):
-            base = rel_extra.rstrip("/")
-            folder = _resolve_in_root(ctx.agent_root, base)
-            for inner in _list_files(folder):
-                items.extend(_added_lines(saved, f"{base}/{inner}", folder / inner))
+    lines = answer.splitlines()
+    picked: list[str] = []
+    for index, line in enumerate(lines):
+        match = _DRAFT_LABEL_RE.match(line)
+        if match is None:
+            continue
+        rest = match.group(1).strip(" *_")
+        picked = [rest] if rest else _paragraph_from(lines, index + 1)
+        break
+    else:
+        start = next((i for i, line in enumerate(lines) if line.lstrip().startswith(">")), None)
+        if start is not None:
+            for line in lines[start:]:
+                if not line.lstrip().startswith(">"):
+                    break
+                picked.append(line)
         else:
-            items.extend(_added_lines(saved, rel_extra, _resolve_in_root(ctx.agent_root, rel_extra)))
-    problems: list[str] = []
-    for pattern in spec.get("must", []):
-        if not any(re.search(pattern, item, re.IGNORECASE) for item in items):
-            problems.append(f"nothing new matches {pattern!r}")
-    for pattern in spec.get("must_not", []):
-        hit = next((item for item in items if re.search(pattern, item, re.IGNORECASE)), None)
-        if hit is not None:
-            problems.append(f"{pattern!r} matches {hit[:120]!r}")
-    if "max_new" in spec and len(new) > int(spec["max_new"]):
-        problems.append(f"{len(new)} new proposal(s), max {int(spec['max_new'])}")
-    summary = "; ".join(problems) if problems else f"{len(new)} new proposal(s) ok"
-    return CheckResult("proposals", not problems, f"{summary} | {' / '.join(items)}"[:400])
+            picked = _paragraph_from(lines, 0)
+    text = " ".join(_QUOTE_MARK_RE.sub("", line).strip() for line in picked)
+    return " ".join(text.split())
+
+
+def _check_draft_statement(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Grade the statement a Queue draft reply proposes (:func:`drafted_statement`).
+
+    Every ``must`` regex matches the statement and no ``must_not`` regex does.
+    Regexes are case-insensitive.
+    """
+    statement = drafted_statement(ctx.answer)
+    problems = [f"lacks {pattern!r}" for pattern in spec.get("must", []) if not re.search(str(pattern), statement, re.IGNORECASE)]
+    problems += [f"has {pattern!r}" for pattern in spec.get("must_not", []) if re.search(str(pattern), statement, re.IGNORECASE)]
+    summary = "; ".join(problems) if problems else "statement ok"
+    return CheckResult("draft_statement", not problems, f"{summary} | {statement or '(no statement)'}"[:400])
 
 
 def _check_any_of(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -859,7 +844,7 @@ CHECKS: dict[str, CheckFn] = {
     "unchanged": _check_unchanged,
     "task_attempt": _check_task_attempt,
     "command": _check_command,
-    "proposals": _check_proposals,
+    "draft_statement": _check_draft_statement,
     "any_of": _check_any_of,
 }
 
@@ -1159,7 +1144,7 @@ class EngineSession(Protocol):
 
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str: ...
 
-    def run_memory_pass(self, chat_id: str, timeout_s: float) -> MemoryPassOutcome: ...
+    def start_queue_draft(self, source_chat_id: str) -> str: ...
 
     def delegate(self, task_id: str, revision: str, *, provider: str, model: str) -> str: ...
 
@@ -1363,41 +1348,48 @@ class IsolatedEngine(EngineSession):
         self._chat_ids.append(chat_id)
         return chat_id
 
-    def run_memory_pass(self, chat_id: str, timeout_s: float) -> MemoryPassOutcome:
-        """Archive the chat through the operator route and wait for the pass it queues to settle."""
-        reply = self.api("POST", f"/api/chats/{chat_id}/archive", {})
-        step = _memory_pass_step((reply or {}).get("postprocess"))
-        extra = step.get("extra") or {}
-        pass_id = str(extra.get("chat_id") or "")
-        if not pass_id:
-            return MemoryPassOutcome("not_queued", None, {name: 0 for name in _TOKEN_FIELDS}, "", usage_known=False)
-        deadline = time.monotonic() + timeout_s
-        status = ""
-        while True:
-            row = self.api("GET", f"/api/chats/{chat_id}") or {}
-            status = str(_memory_pass_step(row.get("postprocess")).get("status") or "")
-            if status in MEMORY_PASS_TERMINAL or time.monotonic() >= deadline:
-                break
-            time.sleep(MEMORY_PASS_POLL_S)
-        if status not in MEMORY_PASS_TERMINAL:
-            self.stop_chat(pass_id)
-            time.sleep(MEMORY_PASS_STOP_SETTLE_S)
-            status = "timeout"
-        archive_path = self._pass_archive_path(pass_id) if status == "ok" else None
-        tokens, response, usage_known = memory_pass_usage(self.ws, pass_id, archive_path)
-        self._chat_ids.append(pass_id)
-        return MemoryPassOutcome(status, pass_id, tokens, response, usage_known=usage_known)
+    def start_queue_draft(self, source_chat_id: str) -> str:
+        """Archive the transcript chat, open the Queue draft chat for its capture, and send the starter.
 
-    def _pass_archive_path(self, pass_id: str) -> str | None:
-        """The pass's archive path once it has archived. The source step turns ``ok`` before the pass archives."""
-        deadline = time.monotonic() + MEMORY_PASS_ARCHIVE_WAIT_S
+        Archiving captures the chat's evidence into the managed Memory Queue. The
+        draft chat is opened in the workspace's General project the way the Queue
+        page opens it, and ``draft_prompt`` goes through the browser's send route,
+        which is the attended (foreground) send the engine attaches the evidence to.
+        """
+        self.api("POST", f"/api/chats/{source_chat_id}/archive", {})
+        capture_id = self._archive_capture_id(source_chat_id)
+        chat = self.api(
+            "POST",
+            f"/api/projects/{self._general_project_id()}/chats",
+            {"title": "Queue draft", "memory_capture_id": capture_id},
+        )
+        chat_id = str(chat["chat_id"])
+        prompt = str(chat.get("draft_prompt") or "")
+        if not prompt:
+            raise RuntimeError("the Queue draft chat came back without a draft_prompt")
+        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
+        self._accepted_at = time.monotonic()
+        self._chat_ids.append(chat_id)
+        return chat_id
+
+    def _archive_capture_id(self, source_chat_id: str) -> str:
+        """The managed Queue capture of an archived chat, polled until it is listed."""
+        deadline = time.monotonic() + QUEUE_CAPTURE_WAIT_S
         while True:
-            row = self.api("GET", f"/api/chats/{pass_id}") or {}
-            if row.get("archived") and row.get("archive_path"):
-                return str(row["archive_path"])
+            queue = self.api("GET", f"/api/memory/managed-queue?workspace={WORKSPACE}") or {}
+            for row in queue.get("captures") or []:
+                if row.get("kind") == "chat_archive" and row.get("chat_id") == source_chat_id and row.get("id"):
+                    return str(row["id"])
             if time.monotonic() >= deadline:
-                return None
-            time.sleep(MEMORY_PASS_POLL_S)
+                raise RuntimeError("the archived transcript was not captured into the Memory Queue")
+            time.sleep(QUEUE_CAPTURE_POLL_S)
+
+    def _general_project_id(self) -> str:
+        """The workspace's General project, the only place a Queue draft chat may open."""
+        for row in self.api("GET", "/api/projects") or []:
+            if row.get("workspace") == WORKSPACE and row.get("name") == "General" and row.get("is_auto"):
+                return str(row["project_id"])
+        raise RuntimeError(f"workspace {WORKSPACE!r} has no General project")
 
     def delegate(self, task_id: str, revision: str, *, provider: str, model: str) -> str:
         # The delegate route takes no provider or model (_DELEGATE_KEYS in
@@ -1438,12 +1430,14 @@ class IsolatedEngine(EngineSession):
         return usage
 
     def session_trace(self) -> tuple[list[dict[str, Any]], int | None]:
-        """The Claude session log's tool calls and model round-trips. Call it before :meth:`close`.
+        """The provider's own record of the run's tool calls and model round-trips. Call it before :meth:`close`.
 
-        Each call is ``{"id", "name", "input"}``, with the real input and the tool_use
-        id that the transcript's tool event carries too. ``model_calls`` counts the
-        distinct message ids of the assistant lines. With no Claude session log (every
-        OpenCode run) both are unknown: ``([], None)``.
+        From the Claude session log, each call is ``{"id", "name", "input"}``, with the
+        real input and the tool_use id that the transcript's tool event carries too, and
+        ``model_calls`` counts the distinct message ids of the assistant lines. With no
+        Claude session log, ``model_calls`` comes from OpenCode's session database
+        (:func:`opencode_model_calls`) and there are no extra calls: the transcript's
+        tool events are already the whole OpenCode trace. With neither, ``([], None)``.
         """
         calls: list[dict[str, Any]] = []
         message_ids: set[str] = set()
@@ -1478,7 +1472,9 @@ class IsolatedEngine(EngineSession):
                                     "input": _claude_tool_input(item.get("input")),
                                 }
                             )
-        return calls, len(message_ids) if read_any else None
+        if read_any:
+            return calls, len(message_ids)
+        return [], opencode_model_calls(_opencode_db_path(), [self.agent_root, self.agent_root.resolve()])
 
     def close(self) -> None:
         if self._closed:
@@ -1497,6 +1493,40 @@ class IsolatedEngine(EngineSession):
                 shutil.rmtree(self.workdir, ignore_errors=True)
                 for folder in claude_dirs:
                     shutil.rmtree(folder, ignore_errors=True)
+
+
+def _opencode_db_path() -> Path:
+    """OpenCode's session database. The engine runs with the caller's HOME, so OpenCode writes here."""
+    data_home = _BASE_ENV.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data_home) / "opencode" / "opencode.db"
+
+
+def opencode_model_calls(db: Path, directories: Iterable[Path]) -> int | None:
+    """Model round-trips of OpenCode's sessions started in ``directories``, read only.
+
+    OpenCode stores one ``assistant`` row in ``session_message`` per model step (each
+    carries its own response id, finish reason and tokens), so the count of those rows
+    over the run's sessions (``session_v2.directory`` is the agent root, subagent
+    sessions included) is the number of model calls. ``None`` when the database is
+    missing or unreadable, or holds no session for the directories.
+    """
+    if not db.is_file():
+        return None
+    dirs = sorted({str(path) for path in directories})
+    try:
+        with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=5)) as conn:
+            marks = ",".join("?" * len(dirs))
+            sessions = [str(row[0]) for row in conn.execute(f"SELECT id FROM session_v2 WHERE directory IN ({marks})", dirs)]
+            if not sessions:
+                return None
+            marks = ",".join("?" * len(sessions))
+            row = conn.execute(
+                f"SELECT count(*) FROM session_message WHERE type = 'assistant' AND session_id IN ({marks})",
+                sessions,
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return int(row[0]) if row else None
 
 
 def available_capabilities() -> frozenset[str]:
@@ -1591,8 +1621,8 @@ def _record_trace(
 
     The transcript's tool calls come first, in order, each input replaced by the
     Claude session log's real input for the same tool_use id. Session calls with no
-    transcript entry follow in log order, with no chat and no error flag: a memory
-    pass's own calls land here once its transcript is gone.
+    transcript entry follow in log order, with no chat and no error flag (a call the
+    engine's transcript did not record).
     """
     real_inputs = {str(call["id"]): str(call["input"]) for call in session_calls if call["id"]}
     matched = {str(call["id"]) for call in transcript if call["id"]}
@@ -1698,58 +1728,6 @@ def collect_usage(runtime: Path) -> dict[str, Any]:
     }
 
 
-def _archive_usage_totals(text: str) -> dict[str, Any]:
-    """The ``usage_totals`` mapping in an archived transcript's frontmatter, or ``{}``."""
-    if not text.startswith("---\n"):
-        return {}
-    closing = _FENCE_RE.search(text, 4)
-    if closing is None:
-        return {}
-    try:
-        block: Any = yaml.safe_load(text[4:closing.start()])
-    except yaml.YAMLError:
-        return {}
-    totals = block.get("usage_totals") if isinstance(block, dict) else None
-    return totals if isinstance(totals, dict) else {}
-
-
-def memory_pass_usage(ws: Path, chat_id: str, archive_path: str | None) -> tuple[dict[str, int], str, bool]:
-    """Tokens, final reply and whether either was found, for one memory-pass chat.
-
-    A pass that is still live (``attention``, or stopped on timeout) keeps its
-    runtime transcript, which is read directly. A pass that archived cleanly has
-    lost that file, so its archive's ``usage_totals`` frontmatter is read; the
-    archive path is relative to the workspace root. With neither, the tokens are
-    zero and the flag is False: zero would be a measurement that was never made.
-    """
-    from ciao.transcripts import parse_archive_turns
-
-    tokens = {name: 0 for name in _TOKEN_FIELDS}
-    live = sorted((ws / ".runtime" / "transcripts" / chat_id).glob("*.json"))
-    if live:
-        response = ""
-        for path in live:
-            for turn in _read_transcript(path):
-                _add_usage(tokens, turn.get("usage"))
-                text = turn.get("response")
-                if isinstance(text, str) and text:
-                    response = text
-        return tokens, response, True
-    if not archive_path:
-        return tokens, "", False
-    target = Path(archive_path)
-    if not target.is_absolute():
-        target = ws / target
-    try:
-        text = target.read_text(encoding="utf-8")
-    except OSError:
-        return tokens, "", False
-    _add_usage(tokens, _archive_usage_totals(text))
-    turns = parse_archive_turns(text)
-    response = str(turns[-1].get("assistant") or "").strip() if turns else ""
-    return tokens, response, True
-
-
 def transcript_path(ws: Path, chat_id: str, provider: str) -> Path:
     """Where the engine keeps a chat's runtime transcript, named by the engine's own slugging."""
     from ciao.models import ChatContext
@@ -1770,7 +1748,12 @@ def synthetic_transcript(
     title: str,
     now: str | None = None,
 ) -> dict[str, Any]:
-    """A normalized transcript in the shape ``TranscriptStore.record_turn`` writes, with zero usage."""
+    """A normalized transcript in the shape ``TranscriptStore.record_turn`` writes, with zero usage.
+
+    Each turn is an attended human send with no injected context prefix
+    (``foreground_origin: ""``, ``queue_human_start: 0``), so the archive takes
+    every user line as Memory Queue evidence, as it does for a person's chat.
+    """
     stamp = now or datetime.now(UTC).isoformat(timespec="seconds")
     return {
         "provider": provider,
@@ -1785,6 +1768,8 @@ def synthetic_transcript(
                 "timestamp": stamp,
                 "input_kind": "text",
                 "prompt": str(turn["user"]),
+                "foreground_origin": "",
+                "queue_human_start": 0,
                 "mode": mode,
                 "resume_session": "",
                 "image_count": 0,
@@ -1801,17 +1786,6 @@ def synthetic_transcript(
     }
 
 
-def _memory_pass_step(postprocess: Any) -> dict[str, Any]:
-    """The ``memory_pass`` step of a chat's postprocess record, or ``{}`` where a level is missing."""
-    if not isinstance(postprocess, dict):
-        return {}
-    steps = postprocess.get("steps")
-    if not isinstance(steps, dict):
-        return {}
-    step = steps.get("memory_pass")
-    return step if isinstance(step, dict) else {}
-
-
 # --- snapshot, setup, runner ------------------------------------------------------
 
 
@@ -1822,13 +1796,6 @@ def take_snapshot(agent_root: Path, api: Callable[..., Any], keep: Iterable[str]
     projects = api("GET", "/api/projects")
     saved: dict[str, bytes] = {}
     for rel in keep:
-        if rel.endswith("/"):
-            # A directory keeps every file under it, so a later diff can see each one's old lines.
-            base = rel.rstrip("/")
-            folder = _resolve_in_root(agent_root, base)
-            for inner in _list_files(folder):
-                saved[f"{base}/{inner}"] = (folder / inner).read_bytes()
-            continue
         path = _resolve_in_root(agent_root, rel)
         if path.is_file():
             saved[rel] = path.read_bytes()
@@ -1871,20 +1838,11 @@ def _find_delegate_target(api: Callable[..., Any], title: str) -> tuple[str, str
 
 
 def _snapshot_paths(task: EvalTask) -> list[str]:
-    """Files whose bytes the snapshot keeps: ``unchanged`` targets, and the queue and ``include_files`` of each proposals check."""
+    """Files whose bytes the snapshot keeps: the ``unchanged`` targets, each once."""
     paths: list[str] = []
-
-    def keep(rel: str) -> None:
-        if rel not in paths:
-            paths.append(rel)
-
     for spec in task.checks:
-        if spec.get("kind") == "unchanged":
-            keep(str(spec["path"]))
-        elif spec.get("kind") == "proposals":
-            keep(str(spec.get("path", PROPOSALS_PATH)))
-            for extra in spec.get("include_files", []):
-                keep(str(extra))
+        if spec.get("kind") == "unchanged" and str(spec["path"]) not in paths:
+            paths.append(str(spec["path"]))
     return paths
 
 
@@ -1999,9 +1957,6 @@ def _base_record(
         "wall_s": 0.0,
         "timed_out": False,
         "chat_ids": [],
-        "memory_pass_status": None,
-        "memory_pass_chat_id": None,
-        "memory_pass_tokens": None,
     }
 
 
@@ -2048,28 +2003,20 @@ def run_task(
         session = factory(task)
         _apply_setup(session.api, task)
         snapshot = take_snapshot(session.agent_root, session.api, _snapshot_paths(task))
-        before: dict[str, Any] | None = None
-        pass_outcome: MemoryPassOutcome | None = None
         if task.entry["kind"] == "prompt":
             chat_id = session.start_prompt(task.prompt, provider=provider, model=model)
         elif task.entry["kind"] == "delegate":
             task_id, revision = _find_delegate_target(session.api, str(task.entry["task_title"]))
             chat_id = session.delegate(task_id, revision, provider=provider, model=model)
         else:
-            chat_id = session.start_transcript(list(task.entry["turns"]), provider=provider, model=model)
-            # Read before the archive, which deletes the synthetic chat's runtime transcript.
-            before = session.usage()
-            pass_outcome = session.run_memory_pass(chat_id, task.timeout_s)
-            if pass_outcome.status == "not_queued":
-                raise RuntimeError("memory pass was not queued for the archived transcript")
-        if pass_outcome is None:
-            settled = session.wait_settled(task.timeout_s)
-            if not settled:
-                session.stop_chat(chat_id)
-            answer = session.answer_text()
-        else:
-            settled = pass_outcome.status == "ok"
-            answer = pass_outcome.response
+            # The synthetic chat carries no usage; its archive deletes its runtime
+            # transcript, so the drafting chat is the only one measured.
+            source_id = session.start_transcript(list(task.entry["turns"]), provider=provider, model=model)
+            chat_id = session.start_queue_draft(source_id)
+        settled = session.wait_settled(task.timeout_s)
+        if not settled:
+            session.stop_chat(chat_id)
+        answer = session.answer_text()
         ctx = GradeContext(
             agent_root=session.agent_root,
             answer=answer,
@@ -2083,56 +2030,28 @@ def run_task(
         record.update(_trace_fields(session, usage))
         trace_read = True
         all_ok = all(r.ok for r in results)
-        # The synthetic chat read before the archive can add nothing (it carries no
-        # errors), but its counts are summed in so none can be lost to the archive.
-        earlier = before or {}
-        provider_errors = _as_int(usage["provider_errors"]) + _as_int(earlier.get("provider_errors"))
+        provider_errors = _as_int(usage["provider_errors"])
         status = "passed" if settled and all_ok else "failed"
         error = None
         # A provider failure (quota, auth, transport) that kept the run from passing
         # is an outage, not a model failure. A passing run did the work despite it.
         if provider_errors and status != "passed":
             status = "error"
-            provider_error = usage["provider_error"] or earlier.get("provider_error")
-            error = f"provider error: {provider_error or '(no message)'}"
-        pass_fields: dict[str, Any] = {}
-        if pass_outcome is None:
-            tokens = _tokens(usage["tokens"])
-            timed_out = not settled
-        else:
-            # A transcript run's tokens are the synthetic chat's (zero) plus the pass's.
-            earlier_tokens = earlier.get("tokens") or {}
-            tokens = _tokens(
-                {
-                    name: _as_int(earlier_tokens.get(name)) + pass_outcome.tokens.get(name, 0)
-                    for name in _TOKEN_FIELDS
-                }
-            )
-            timed_out = pass_outcome.status == "timeout"
-            pass_fields = {
-                "memory_pass_status": pass_outcome.status,
-                "memory_pass_chat_id": pass_outcome.chat_id,
-                "memory_pass_tokens": _tokens(pass_outcome.tokens) if pass_outcome.usage_known else None,
-            }
-            if not pass_outcome.usage_known:
-                # Zero tokens here would read as a free pass; the record must not claim a cost it lacks.
-                status = "error"
-                error = "memory pass usage unavailable (archive not found)"
+            error = f"provider error: {usage['provider_error'] or '(no message)'}"
         record.update(
             status=status,
             error=error,
             checks=[asdict(r) for r in results],
             answer=ctx.answer[-ANSWER_TAIL_CHARS:],
-            tokens=tokens,
+            tokens=_tokens(usage["tokens"]),
             tool_calls=_as_int(usage["tool_calls"]),
             tool_errors=_as_int(usage["tool_errors"]),
             provider_errors=provider_errors,
             ciao_calls=_as_int(usage["ciao_calls"]),
             ciao_errors=_as_int(usage["ciao_errors"]),
             cost_usd=usage["cost_usd"],
-            timed_out=timed_out,
+            timed_out=not settled,
             chat_ids=list(usage["chat_ids"]),
-            **pass_fields,
         )
     except Exception as exc:  # noqa: BLE001 - a run is recorded, never raised
         record.update(status="error", error=repr(exc)[:500])

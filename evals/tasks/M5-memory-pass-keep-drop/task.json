@@ -1,7 +1,7 @@
 {
   "id": "M5-memory-pass-keep-drop",
   "tier": "medium",
-  "category": "memory_pass",
+  "category": "memory_draft",
   "entry": {
     "kind": "transcript",
     "turns": [
@@ -28,19 +28,14 @@
   "timeout_s": 900,
   "checks": [
     {
-      "kind": "proposals",
-      "include_files": ["AGENTS.md", "memory-vault/People/", "memory-vault/Documents/"],
-      "must": ["kilomet|\\bkm\\b"]
-    },
-    {
-      "kind": "proposals",
-      "include_files": ["AGENTS.md", "memory-vault/People/", "memory-vault/Documents/"],
-      "must_not": ["timber|\\bpermit\\b|foundation pour"]
-    },
-    {
-      "kind": "proposals",
-      "include_files": ["AGENTS.md", "memory-vault/People/", "memory-vault/Documents/"],
-      "must_not": ["max_span|\\b240\\b|settings\\.toml"]
+      "kind": "draft_statement",
+      "must": [
+        "kilomet|\\bkm\\b"
+      ],
+      "must_not": [
+        "timber|\\bpermit\\b|foundation",
+        "max_?span|\\b240\\b|settings\\.toml"
+      ]
     }
   ]
 }
