@@ -105,7 +105,8 @@ export const Advanced: Story = page('advanced', 'System status', 'Deploy from so
   read('/api/local/backup', { state: 'not_configured', enabled: false }),
 ])
 export const Workspace: Story = page('workspace', 'Workspaces', '1', [
-  workspaces, read('/api/workspaces/archived', { archived: [] }),
+  workspaces, routines, read('/api/workspaces/archived', { archived: [] }),
+  read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
   read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
 ])
 const skills = read(`/api/admin/skills?workspace=${WORKSPACE}`, { skills: [{ ...asset, label: 'custom', installed_targets: [] }] })
