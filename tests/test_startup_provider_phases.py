@@ -19,11 +19,11 @@ from ciao.setup_status import claude_status_probe
 
 # The phase has no install button, so it points at Settings; the card keeps its button wording.
 _PHASE_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
     "Open Settings → Providers to install it."
 )
 _CARD_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
     "Install it with the button below, or run: "
     f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
 )
