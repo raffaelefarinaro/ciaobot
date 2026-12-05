@@ -128,8 +128,11 @@
         <p v-else class="rq-state rq-state-text" tabindex="-1" data-unsure-done>
           Nothing else is waiting.
         </p>
-        <div v-if="approved.length" class="mu-approved-note">
-          <p class="mu-approved-text">{{ approved.length }} previously checked. Care may still act on checked lines.</p>
+        <details v-if="approved.length" class="mu-history">
+          <summary>
+            Previously checked <span class="mu-group-count">{{ approved.length }}</span>
+          </summary>
+          <p class="mu-approved-text">Workspace Care may still act on checked items.</p>
           <ul class="mu-sublist">
             <li v-for="item in approved" :key="item.id">
               <span>{{ item.title }}</span>
@@ -143,7 +146,7 @@
             :disabled="care.starting || careRunning"
             @click="applyNow"
           >{{ careRunning ? 'Care is running' : care.starting ? 'Starting…' : 'Apply now' }}</button>
-        </div>
+        </details>
       </div>
 
       <!-- Desktop: the queue on the left, the open item in full on the right. -->
@@ -825,6 +828,23 @@ watch(() => store.activeWorkspace, () => {
 .mu-group-count { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .mu-discuss { align-self: flex-start; }
 .mu-approved-text { flex: 1 1 100%; margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.45; }
-.mu-approved-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.mu-approved-note .mu-approved-text { flex: 1 1 200px; }
+.mu-history { border-block-start: 1px solid var(--border); }
+.mu-history summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+.mu-history summary::marker { color: var(--fg3); }
+.mu-history .mu-group-count { margin-inline-start: var(--space-2); color: var(--fg2); }
+.mu-history li {
+  display: grid;
+  justify-items: start;
+  padding-block-start: var(--space-3);
+  border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.mu-history li:last-child { border-block-end: 0; }
+.mu-history .rq-link { min-height: 44px; }
 </style>

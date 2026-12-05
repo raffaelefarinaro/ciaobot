@@ -254,6 +254,20 @@ test.describe('Memory › Unsure on a phone', () => {
     await page.screenshot({ path: 'test-results/memory-unsure-phone.png' })
   })
 
+  test('checked history starts collapsed and opens to undo an individual approval', async ({ page }) => {
+    const state = await answerList(page, [FIRST, { ...SECOND, checked: true }])
+    await boot(page, '/memory/unsure', '[data-review-card]')
+    const summary = page.locator('summary').filter({ hasText: 'Previously checked' })
+    const undo = page.getByRole('button', { name: `Undo approval: ${SECOND.title}`, includeHidden: true })
+    await expect(summary).toContainText('1')
+    await expect(undo).toBeHidden()
+    await summary.click()
+    await expect(undo).toBeVisible()
+    await undo.click()
+    await expect(summary).toHaveCount(0)
+    expect(state.posts.at(-1)).toMatchObject({ op: 'untick', id: SECOND.id })
+  })
+
   test('a discussion-only conflict has a touch-sized Discuss action', async ({ page }) => {
     const title = 'Which release rule applies?'
     await markGeneralProject(page)
