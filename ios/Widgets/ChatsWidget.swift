@@ -42,7 +42,7 @@ struct ChatsWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: WidgetSnapshot.kind, intent: ChatsWidgetIntent.self, provider: ChatsProvider()) { entry in
             ChatsWidgetView(entry: entry)
-                .containerBackground(Color("CanvasColor"), for: .widget)
+                .containerBackground(for: .widget) { Color.primary.opacity(0.035) }
         }
         .configurationDisplayName("Ciaobot Chats")
         .description("What needs you, what's in progress, and where you left off, with each chat's project.")

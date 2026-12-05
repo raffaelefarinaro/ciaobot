@@ -17,6 +17,7 @@ public struct TaskGlance: Codable, Equatable {
             }
         }
     }
+    public var workspaceColor: String?
     public let workspace: String
     public let cards: [Card]
     public let working: Int
@@ -49,8 +50,15 @@ public struct TaskGlance: Codable, Equatable {
         }
         cards = selected
     }
+    /// A compose link opens a blank editor; only an explicit save creates a task.
+    public static let compose = "new"
+    public static func validDestination(_ value: String) -> Bool { value == compose || validID(value) }
+    public func containsDestination(_ id: String?) -> Bool {
+        guard let id else { return true }
+        return id == Self.compose || cards.contains { $0.id == id }
+    }
     public static func path(workspace: String, task: String?) -> String? {
-        guard !workspace.isEmpty, task.map(validID) ?? true else { return nil }
+        guard !workspace.isEmpty, task.map(validDestination) ?? true else { return nil }
         var parts = URLComponents()
         // A pre-widget PWA must not interpret this as an unscoped task route.
         parts.path = task.map { "/widget/tasks/\($0)" } ?? "/widget/tasks"

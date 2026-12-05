@@ -42,7 +42,7 @@ private struct ChatTimeline: AppIntentTimelineProvider {
             snapshot = WidgetSnapshot.file().flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
         }
         let content = snapshot?.visibleContent(at: now) ?? .init(status: .stale)
-        let entry = ChatEntry(date: now, content: content, routeKey: snapshot?.routeKey, source: configuration.server?.label)
+        let entry = ChatEntry(date: now, content: content, routeKey: snapshot?.routeKey, source: configuration.server?.label ?? content.serverLabel)
         return (entry, content.status == .stale || content.status == .closed ? nil : snapshot?.expiresAt)
     }
 
@@ -63,25 +63,22 @@ private struct ChatWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
     let entry: ChatEntry
 
-    private static let brand: NSImage? = Bundle.main.url(forResource: "mark_template", withExtension: "png")
-        .flatMap { NSImage(contentsOf: $0) }
-    // The dark/light --accent pairs from web/src/styles/app.css.
-    private static let workspaceAccents: [String: (dark: UInt32, light: UInt32)] = [
-        "amber": (0xfb923c, 0xc2410c), "pink": (0xff4d6d, 0xd81b60),
-        "cyan": (0x38bdf8, 0x0369a1), "emerald": (0x34d399, 0x047857),
-        "violet": (0xa78bfa, 0x7c3aed), "blue": (0x60a5fa, 0x1d4ed8),
-        "teal": (0x2dd4bf, 0x0f766e), "lime": (0xa3e635, 0x4d7c0f),
-        "fuchsia": (0xe879f9, 0xa21caf),
-    ]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
+            GlanceHeader("Chats", source: entry.source ?? "", accent: accent)
             if entry.content.status == .ready {
                 switch family {
                 case .systemSmall: small
                 case .systemMedium: medium
                 default: large
+                }
+                if family != .systemSmall {
+                    Divider()
+                    HStack {
+                        if let count = entry.content.attention { Text("\(count) need you").font(.caption2).foregroundStyle(.secondary) }
+                        Spacer(minLength: 3)
+                        if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)) }
+                    }
                 }
             } else {
                 Spacer(minLength: 0)
@@ -93,46 +90,13 @@ private struct ChatWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .widgetURL(primaryLink.url)
         .containerBackground(for: .widget) {
-            if colorScheme == .dark {
-                Color(red: 0.126, green: 0.129, blue: 0.215)
-            } else {
-                Color(nsColor: .windowBackgroundColor)
-            }
+            Color.primary.opacity(0.035)
         }
     }
 
     private var accent: Color {
         guard rendering == .fullColor else { return .primary }
-        let palette = Self.workspaceAccents[entry.content.color ?? ""] ?? (0xfb923c, 0xc2410c)
-        let value = colorScheme == .dark ? palette.dark : palette.light
-        return Color(red: Double((value >> 16) & 255) / 255,
-                     green: Double((value >> 8) & 255) / 255,
-                     blue: Double(value & 255) / 255)
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            if let mark = Self.brand {
-                Image(nsImage: mark)
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 22, height: 22)
-                    .foregroundStyle(accent)
-                    .accessibilityLabel("Ciaobot")
-            }
-            Text("Chats").font(.caption.weight(.semibold))
-            if let workspace = entry.source ?? entry.content.workspace {
-                Text(workspace).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
-            }
-            Spacer(minLength: 0)
-            if family != .systemSmall, entry.content.status == .ready, let key = entry.routeKey {
-                Link(destination: WidgetLink.newChat(key).url) {
-                    Label("New chat", systemImage: "plus").font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(accent)
-            }
-        }
+        return GlancePalette.color(entry.content.color, scheme: colorScheme)
     }
 
     @ViewBuilder private var small: some View {
@@ -150,14 +114,21 @@ private struct ChatWidgetView: View {
     private var medium: some View {
         VStack(alignment: .leading, spacing: 7) {
             if let first = entry.content.rows.first {
-                heading(first.section)
-                chatLink(first)
+                mediumRow(first)
                 if let next = entry.content.rows.dropFirst().first {
                     Divider()
-                    chatLink(next)
+                    mediumRow(next)
                 }
             } else { Text("No open chats").foregroundStyle(.secondary) }
             Spacer(minLength: 0)
+        }
+    }
+
+    private func mediumRow(_ row: WidgetChat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: row.section == .needsYou ? "exclamationmark.circle" : row.section == .working ? "clock" : "bubble.left")
+                .foregroundStyle(accent).frame(width: 16)
+            chatLink(row)
         }
     }
 
@@ -219,7 +190,10 @@ private struct ChatWidgetView: View {
 
     @ViewBuilder private func projectLabel(_ row: WidgetChat) -> some View {
         if let project = row.project, !project.isEmpty {
-            Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+            HStack(spacing: 4) {
+                Circle().fill(accent).frame(width: 6, height: 6)
+                Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+            }
         }
     }
 
@@ -252,7 +226,7 @@ private struct CiaobotTaskWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: TaskGlance.kind, intent: WidgetServerIntent.self, provider: ChatTimeline(taskPreview: true)) { entry in
             let tasks = entry.content.tasks
-            TaskGlanceView(tasks, source: entry.source ?? entry.content.workspace ?? "", message: entry.content.status == .signedOut ? "Sign in to see tasks" : "Open Ciaobot to see tasks") { id in
+            TaskGlanceView(tasks, source: entry.source ?? "", message: entry.content.status == .signedOut ? "Sign in to see tasks" : "Open Ciaobot to see tasks", workspaceColor: entry.content.color) { id in
                 guard tasks != nil, let key = entry.routeKey else { return WidgetLink.open.url }
                 return WidgetLink.tasks(id, key).url
             }

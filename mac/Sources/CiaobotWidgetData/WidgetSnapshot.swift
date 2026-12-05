@@ -26,6 +26,8 @@ public struct WidgetContent: Codable, Equatable {
     public let status: Status
     public let workspace: String?
     public let rows: [WidgetChat]
+    public var serverLabel: String?
+    public var attention: Int?
     public var tasks: TaskGlance?
     public let workingKnown: Bool
     public let color: String?
@@ -100,7 +102,7 @@ public enum WidgetLink: Equatable {
             guard let key = UUID(uuidString: path[1]) else { return nil }
             self = .newChat(key)
         case ("tasks", 2), ("tasks", 3):
-            guard let key = UUID(uuidString: path[1]), path.count == 2 || TaskGlance.validID(path[2]) else { return nil }
+            guard let key = UUID(uuidString: path[1]), path.count == 2 || TaskGlance.validDestination(path[2]) else { return nil }
             self = .tasks(path.count == 3 ? path[2] : nil, key)
         case ("chat", 3):
             guard let key = UUID(uuidString: path[1]), Self.isValidChatID(path[2]) else { return nil }
@@ -114,7 +116,7 @@ public enum WidgetLink: Equatable {
         switch self {
         case .open: return URL(string: "\(Self.scheme)://open")!
         case .tasks(let id, let key):
-            guard id.map(TaskGlance.validID) ?? true else { return Self.open.url }
+            guard id.map(TaskGlance.validDestination) ?? true else { return Self.open.url }
             return URL(string: "ciaobot-widget://tasks/\(key)" + (id.map { "/" + $0 } ?? ""))!
         case .newChat(let key): return URL(string: "\(Self.scheme)://new/\(key)")!
         case .chat(let id, let key):

@@ -16,7 +16,7 @@ struct PinnedWidgetDestination: Equatable {
         case .chat(let id, let key) where key == snapshot.routeKey && content.rows.contains(where: { $0.id == id }):
             action = .chat(id)
         case .tasks(let id, let key) where key == snapshot.routeKey:
-            guard let tasks = content.tasks, id.map({ wanted in tasks.cards.contains { $0.id == wanted } }) ?? true else { return nil }
+            guard let tasks = content.tasks, tasks.containsDestination(id) else { return nil }
             action = .task(tasks.workspace, id)
         case .newChat(let key) where key == snapshot.routeKey: action = .newChat(content.workspace)
         default: return nil
@@ -181,7 +181,7 @@ final class WidgetFeed {
 
     func workspaceForTask(_ id: String?, key: UUID, origin: Origin?) -> String? {
         guard accepts(key, origin: origin), let tasks = published?.content.tasks,
-              id.map({ wanted in tasks.cards.contains { $0.id == wanted } }) ?? true else { return nil }
+              tasks.containsDestination(id) else { return nil }
         return tasks.workspace
     }
 
@@ -246,7 +246,12 @@ final class WidgetFeed {
         return WidgetSnapshot(content: content, routeKey: key, updatedAt: .now)
     }
 
-    private func publish(_ content: WidgetContent) {
+    private func publish(_ value: WidgetContent) {
+        var content = value
+        if let currentOrigin, let origin = Origin(currentOrigin) {
+            content.serverLabel = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+                ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+        }
         let snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
         do {
             if let hosts {
@@ -315,11 +320,13 @@ final class WidgetFeed {
         }
         let label = workspace?.name ?? (list.multipleWorkspaces || TrayChatList.servesMultipleWorkspaces(list)
             ? nil : chats.first?.workspace)
-        return WidgetContent(
+        var content = WidgetContent(
             status: .ready, workspace: label.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "Workspace") },
             rows: rows(needsYou, section: .needsYou) + rows(working, section: .working) + rows(recent, section: .recent),
             workingKnown: activity?.isLive(for: list.origin) == true,
             color: workspace?.color
         )
+        content.attention = needsYou.count
+        return content
     }
 }

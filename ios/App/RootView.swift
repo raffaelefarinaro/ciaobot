@@ -30,25 +30,27 @@ struct RootView: View {
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    HStack {
-                        Button { model.showingServers = true } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "square.stack.3d.up")
-                                Text(server.label).lineLimit(1)
-                                Image(systemName: "chevron.down").font(.caption2)
+                    if !model.sidebarServers.contains(server.id) {
+                        HStack {
+                            Button { model.showingServers = true } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "square.stack.3d.up")
+                                    Text(server.label).lineLimit(1)
+                                    Image(systemName: "chevron.down").font(.caption2)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .accessibilityLabel("Servers, current server: \(server.label)")
+                            Spacer()
                         }
-                        .accessibilityLabel("Servers, current server: \(server.label)")
-                        Spacer()
+                        .padding(.horizontal, 16)
+                        .background(Color("CanvasColor"))
                     }
-                    .padding(.horizontal, 16)
-                    .background(Color("CanvasColor"))
                 }
                 .animation(.easeOut(duration: 0.35), value: model.pageState[server.id])
                 .background(Color("CanvasColor").ignoresSafeArea())

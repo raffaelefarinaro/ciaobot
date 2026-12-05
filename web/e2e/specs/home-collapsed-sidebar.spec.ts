@@ -26,3 +26,26 @@ test('Home keeps its mobile drawer toggle', async ({ page }) => {
   await close.click()
   await expect(open).toBeVisible()
 })
+
+test('iOS server button opens its popover from the expanded sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, 'ios-sidebar-server')
+  await boot(page)
+  let switches = 0
+  await page.exposeFunction('switchServerForTest', () => { switches++ })
+  await page.evaluate(() => {
+    Object.assign(window, {
+      ciaobotNative: { platform: 'ios', switchServer: Reflect.get(window, 'switchServerForTest') },
+      ciaobotSidebarLabel: 'Studio', webkit: { messageHandlers: { ciaobot: { postMessage() {} } } },
+    })
+  })
+  await page.addScriptTag({ path: '../ios/App/SidebarServer.js' })
+  await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
+  const slot = page.locator('[data-ios-server-slot]')
+  await expect(slot).toBeVisible()
+  await slot.click()
+  // Tab from the popover trigger to its single action, including across the native script's shadow root.
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => switches).toBe(1)
+})
