@@ -1693,7 +1693,6 @@ def _setup_selected_workspace(
     from ciao.sync_skills import (
         _ensure_workspace_guide,
         _install_stock_agents,
-        _seed_stock_commands,
         sync_workspace_skills,
     )
 
@@ -1705,7 +1704,6 @@ def _setup_selected_workspace(
             (asset_root / asset_dir).mkdir(parents=True, exist_ok=True)
         _install_stock_agents(asset_root)
         written.append(asset_root / ".claude" / "agents")
-        _seed_stock_commands(asset_root)
         written.append(asset_root / "commands")
         written.extend(_copy_tree_if_missing(stock_workspace, asset_root))
         _ensure_workspace_guide(asset_root)
