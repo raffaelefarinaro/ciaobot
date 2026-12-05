@@ -43,6 +43,7 @@
       <h1>Moving from 1.x to 2.0</h1>
       <p class="lead">Ciaobot 2.0 is one app on the Mac and a one-line install on Linux, and it talks to Claude, Codex and OpenCode the same way. Your workspace folder, notes, vault and chats come along unchanged. This page covers how to get there and what is different once you have.</p>
       <ul class="toc" aria-label="On this page">
+        <li><a href="#bridge">Start with engine 1.10.0</a></li>
         <li><a href="#mac">On a Mac</a></li>
         <li><a href="#linux">On Linux</a></li>
         <li><a href="#windows">On Windows</a></li>
@@ -53,11 +54,22 @@
       </ul>
     </section>
 
+    <section id="bridge">
+      <h2>Start with engine 1.10.0</h2>
+      <p>If your engine already runs 1.10.0, go straight to your platform below. If it runs an earlier version, first update that installation to <a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.10.0">1.10.0</a>. Keep the same workspace and verify that it opens with your chats and notes before starting the second upgrade. This is the engine version, not the version of the Mac companion app.</p>
+      <p>On a Mac or Windows install with the <code>ciao update stage</code> command, request the exact release, even after 2.0 becomes latest:</p>
+      <pre><code>ciao update stage --version 1.10.0
+ciao update apply
+ciao update status</code></pre>
+      <p>Wait for the update to finish and confirm the running engine reports 1.10.0 in Settings. If your Mac engine predates this updater, use the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/download/v1.10.0/install.sh">1.10.0 Mac installer</a> with <code>--version 1.10.0</code>; for an older app-managed engine follow its <code>--migrate</code> instructions. On Windows use the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/download/v1.10.0/install.ps1">1.10.0 Windows installer</a> with <code>-Version 1.10.0</code>. Windows stops at this step.</p>
+      <p>For an existing Linux source install, use tag <code>v1.10.0</code> in your source deployment and rebuild the engine and web app using the <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v1.10.0/docs/LINUX.md">1.10 Linux instructions</a>. The 1.10 shell installer is Mac-only. New installs on Mac and Linux can start directly on 2.0.</p>
+    </section>
+
     <section id="mac">
       <h2>On a Mac</h2>
       <p>2.0 runs on Apple silicon Macs with macOS 14 or newer. An Intel Mac can still use Ciaobot by connecting to a server running elsewhere.</p>
       <ol>
-        <li><strong>Update the engine once more from Settings.</strong> A 1.x engine finds 2.0.0 in Settings → Update, as usual. This works while 2.0.0 is the latest release; an install that is still on 1.x after 2.0.1 ships has to be reinstalled by hand.</li>
+        <li><strong>Update the engine once more from Settings.</strong> The 1.10.0 engine finds 2.0.0 in Settings → Update, as usual. This works while 2.0.0 is the latest release; an install that is still on 1.x after 2.0.1 ships has to be reinstalled by hand.</li>
         <li><strong>Download the Ciaobot app.</strong> After the update, Home shows where to get it, or take the DMG from the <a href="https://github.com/raffaelefarinaro/ciaobot/releases/latest">latest release</a>. From then on the app updates itself.</li>
         <li><strong>Open it.</strong> On first launch the app finds your 1.x engine and offers to move it. If chats are still running it asks first, and you can choose <em>Later</em>. It then stops the old background service, starts its own engine on the same workspace and port, and moves the old engine's files to the Trash. If anything fails it puts the old engine back.</li>
       </ol>
@@ -86,7 +98,7 @@
         <li><strong>Codex:</strong> new in 2.0. Install the Codex CLI and run <code>codex login</code>.</li>
         <li><strong>OpenCode:</strong> needs 2.3.2 or newer. Older versions are refused with a message that says so.</li>
       </ul>
-      <p>One gap to know about: when the agent wants to ask you a multiple-choice question, 2.0 does not show the question card; the agent asks in plain text instead.</p>
+      <p>When the agent asks a scoped question, you can answer it in a chat card.</p>
     </section>
 
     <section id="removed">
