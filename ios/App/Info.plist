@@ -37,8 +37,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CiaobotAppGroup</key>
 	<string>$(CIAOBOT_APP_GROUP)</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
