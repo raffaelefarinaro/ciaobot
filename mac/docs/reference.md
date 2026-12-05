@@ -696,8 +696,10 @@ The Developer ID package signs the sandboxed extension and the main app with
 one macOS App Group. That group contains only the bounded display snapshot
 and its in-process routing key; it never contains cookies or host URLs. A
 widget link cannot switch servers, and a link from a previous connection or
-app launch only opens the app. The ad-hoc package has no authorized App Group
-and cannot display live chats in the widget.
+app launch only opens the app. The ad-hoc package (`scripts/package-app.sh`)
+has no authorized App Group, so it leaves the widget extension out: installing
+it over a Developer ID build removes **Ciaobot Chats** from the desktop
+instead of leaving the old install's last status on screen.
 
 ## Tray settings
 

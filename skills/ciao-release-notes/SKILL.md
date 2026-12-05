@@ -86,6 +86,7 @@ the bullets after it. Any later release follows the rules above.
 
 ```markdown
 **Heads up:**
+- **On an engine older than 1.10.0?** Install [1.10.0](https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.10.0) first, reopen your workspace, then follow the [2.0 migration guide](https://www.raffaelefarinaro.com/ciaobot/migrate.html#bridge). Windows stays on 1.10.0; new Mac and Linux installs can start directly on 2.0.
 - **Windows is no longer supported.** Ciaobot 2.0 runs on macOS (the Ciaobot app) and on Linux servers (the one-line installer). Windows installs stay on 1.10 and do not update; move your workspace folder to a Mac or Linux machine to keep using it. **Mac:** Ciaobot is now one app download that includes the engine; after this update, Home shows where to get it. **Linux:** `curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh`; existing source installs keep working (docs/LINUX.md).
 - **OpenCode needs 2.3.2 or newer.** Older versions are refused with a message that says so.
 - **Restarts and updates no longer wait for background work.** Programmatic restarts and updates start without waiting for background agents or shells to finish.
@@ -96,7 +97,6 @@ the bullets after it. Any later release follows the rules above.
 - **Ciaobot no longer limits what the agent can touch.** "File access: Workspace only" is gone. Every workspace has the same file access as your user account, within the agent's permission mode, and bypass means full access, including for schedules and webhook runs. The agent CLI's own permission settings (Claude Code `permissions`, OpenCode `permission`) are the only limit. Ciaobot no longer blocks agent file tools from `.env`, `.runtime/` and `secrets/`.
 - **MCP is managed in each agent's CLI.** Settings → Extensions → MCP servers opens `claude mcp` or `opencode mcp`. There are no Ciaobot sign-in cards, on/off toggles or automatic reloads; servers you turned off stay off. A running chat picks up changes after `ciao chat reload` or in a new chat.
 - **Google Workspace is no longer built in.** The Google account card, `ciao gws` and the Google skills are gone. Connect Google through your agent instead: Claude's and Codex's own Google connectors, or the Google Workspace MCP server (see https://www.raffaelefarinaro.com/ciaobot/companions.html#google). Existing `secrets/gws*` folders are left in place.
-- **Question cards are not shown.** When the agent asks a multiple-choice question, it asks in plain text; 2.0 has no question card yet.
 - **Mac: install the 2.0 app once by hand.** Download `Ciaobot-<version>.dmg` from this release, open it and drag Ciaobot to Applications. A 1.x install does not update itself to the 2.0 app; after this one manual install, the app updates itself.
 - **Moving from 1.x:** https://www.raffaelefarinaro.com/ciaobot/migrate.html
 ```
