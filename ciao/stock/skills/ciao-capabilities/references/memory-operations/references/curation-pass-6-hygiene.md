@@ -10,7 +10,7 @@ In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` wi
 - The **Categories** section of `<V>/VOCABULARY.md`: each category's folder and canonical `type:`.
 
 ## Procedure
-1. Run `ciao vault-index --write`; if it fails, the step is blocked with its error. Run the audit and keep its JSON as the before list. With exit 2, block the step with the scan errors and make no claim.
+1. Run `ciao vault-index --write` and capture its exit status and output, including stderr; if it fails, the step is blocked with its error. Run the audit and keep its JSON as the before list. With exit 2, block the step with the scan errors and make no claim.
 2. Fix, in this order, until 25 notes are fixed. Re-read a note after every write. Before replacing or removing any existing line, log it in the undo log with `by: care hygiene`; an added line needs no entry.
 
 | Finding | Fix it yourself when | The fix |
@@ -24,7 +24,7 @@ In Managed MCP Care, for missing-target search use ciaobot MCP `vault_search` wi
 | two notes in `duplicates`, one an empty stub (front matter and a title only) | no `note-retire` proposal for the stub exists | write a `note-retire` proposal for the stub; never merge or delete |
 
 Files under `Workspace/` are the run's own paperwork (the report, the Unsure list, proposals, the undo log): never fix one. The audit already skips the engine's own files there (Care-Report, Memory-Consolidations, Unsure, Learnings, Observations, Memory-Review-Rules, Task-Rules, Import-Report, `.care-*`), so a finding for one of them is a bug to note, not something to list or ignore. Never fix anything else unattended: never delete, move, rename or trim a note, never change a person's own wording, never edit a skill or the AGENTS.md body. `malformed_frontmatter`, `outside_vault` links, other duplicates, a dead link with no single match, an orphan with no related note and `missing_skill_md` are left as they are. Any other `missing_frontmatter` file (outside a category folder, deeper inside one, or not reading like a note) is something a script or schedule writes, not a note: when `<V>/.ciaoignore` has no pattern for it, suggest one.
-3. Run `ciao vault-index --write` and the audit again: this is the after list.
+3. Run `ciao vault-index --write` again, capturing its exit status and output including stderr, and run the audit again: this is the after list.
 4. Write the `## Hygiene` section of `Care-Report.md` (this step's one exception to leaving the report alone; never touch a line above it). When the report already has one (a retried run), replace it; there is only ever one: `- index rebuilt; audit exit N, F findings before, G after; fixed X`, then one plain `- ` bullet per finding left, with its kind in everyday words and the note's path, and never a `- [ ]` checkbox. This list is where every finding stays; the needs-you items above only point at one note each.
 
 ## Done when
@@ -37,4 +37,4 @@ Every finding was fixed or deliberately left, within the caps. Finish with `done
 - A suggested `.ciaoignore` pattern: fold it into the missing-header item above (its sentence names the folder and asks whether to ignore it), pointing at the first such file; the exact pattern is listed in `## Hygiene`.
 - What the caps left: a `note:`, never a `needs you` item.
 
-Verify: `find <INDEX.md> -newermt <today>` lists INDEX.md at the vault root (`<V>/../INDEX.md` when V is a workspace folder under `memory-vault/`, else `<V>/INDEX.md`); in a fresh `ciao os-audit --json --scope workspace`, none of the X fixed findings (same source and kind) is listed and the vault finding count fell by at least X from the before list; `ciao proposal-check` prints `ok` for each proposal named; the `## Hygiene` section shows the before and after counts.
+Verify: the final `ciao vault-index --write` exited 0 and its captured output confirms the actual refresh: `wrote` the vault's `INDEX.md`, `updated private index`, or `Updated local index`. The latter two intentionally preserve any existing `INDEX.md`; do not require its timestamp to change, touch it, or change its ownership. Missing confirmation or a nonzero exit blocks the step. In a fresh `ciao os-audit --json --scope workspace`, none of the X fixed findings (same source and kind) is listed and the vault finding count fell by at least X from the before list; `ciao proposal-check` prints `ok` for each proposal named; the `## Hygiene` section shows the before and after counts.

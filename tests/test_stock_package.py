@@ -1198,7 +1198,12 @@ def test_the_stale_step_maps_audit_paths_to_this_workspace() -> None:
 
 def test_hygiene_and_proposal_verifies_do_not_rest_on_the_orchestrators_own_text() -> None:
     hygiene = _reference("curation-pass-6-hygiene.md")
-    assert "INDEX.md" in hygiene and "-newermt" in hygiene and "audit exit N" in hygiene
+    assert "audit exit N" in hygiene
+    assert "capture its exit status and output" in hygiene
+    assert "updated private index" in hygiene
+    assert "Updated local index" in hygiene
+    assert "wrote" in hygiene and "INDEX.md" in hygiene
+    assert "-newermt" not in hygiene
     for name in ("curation-pass-4-learnings.md", "curation-pass-7-guide-body.md"):
         text = _reference(name)
         assert "no proposals routed" in text and "created: <today>" in text, name
