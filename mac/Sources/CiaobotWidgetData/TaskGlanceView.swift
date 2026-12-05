@@ -33,7 +33,11 @@ public struct TaskGlanceView: View {
             if let glance {
                 if family != .systemSmall { Divider() }
                 HStack {
-                    Text("\(glance.working) in progress").font(.caption2).foregroundStyle(.secondary)
+                    let count = Text("\(glance.working) in progress").font(.caption2).foregroundStyle(.secondary)
+                    if family != .systemSmall, let board = destination(nil) {
+                        Link(destination: board) { count }
+                            .accessibilityLabel("Task board, \(glance.working) in progress")
+                    } else { count }
                     Spacer(minLength: 0)
                     if family != .systemSmall, let url = destination(TaskGlance.compose) {
                         Link("New task", destination: url).font(.caption.weight(.semibold))
