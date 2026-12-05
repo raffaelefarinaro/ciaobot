@@ -31,6 +31,7 @@
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
+        <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -86,21 +87,17 @@
         </li>
         <li>
           <h3>Find the host's address</h3>
-          <p>In Ciaobot on the host, open <strong>Settings → Access &amp; devices → Other devices</strong>. The card lists the addresses where Ciaobot can be reached, each with a <strong>Copy</strong> and a <strong>QR</strong> button. The Tailscale address starts with <code>100.</code>.</p>
-          <figure>
-            <a href="assets/img/device.webp"><img src="assets/img/device.webp" width="1600" height="1000" alt="Settings → Access &amp; devices, showing the Other devices section with example host addresses redacted and Copy and QR buttons" loading="lazy"></a>
-            <figcaption>Settings → Access &amp; devices → Other devices. The host lists its addresses; scan the QR code with your phone.</figcaption>
-          </figure>
+          <p>In Ciaobot on the host, open <strong>Settings → Devices</strong>. Once the host has an HTTPS address (see the note below), the page shows a QR code for the <a href="ios.html">Ciaobot iPhone app</a> and the address with a <strong>Copy</strong> button; <strong>Other ways in</strong> lists the addresses any browser can open. Without one, the page walks you through the setup in three steps. The Tailscale address starts with <code>100.</code>.</p>
         </li>
       </ol>
     </section>
 
     <section id="browser">
       <h2>Step 2: use it from a phone, tablet or any browser</h2>
-      <p>Nothing to install besides Tailscale. Open the host's address in the browser (or scan the QR code), log in with your Ciaobot password, and you're in, with all your workspaces, chats and memory.</p>
-      <p><strong>Make it feel like an app:</strong> on iPhone or iPad, tap <em>Share → Add to Home Screen</em>; on Android, use <em>Install app</em> in the browser menu.</p>
+      <p>Nothing to install besides Tailscale. Open the host's address in the browser, log in with your Ciaobot password, and you're in, with all your workspaces, chats and memory.</p>
+      <p><strong>Make it feel like an app:</strong> on iPhone or iPad, get the <a href="ios.html">Ciaobot iPhone app</a> and scan the QR code in Settings → Devices; on Android, use <em>Install app</em> in the browser menu.</p>
       <div class="note">
-        <p><strong>Optional: a secure https address.</strong> Browsers enable some app features (installing to the home screen, notifications) only over <code>https</code>. Tailscale can provide one. On the host, run:</p>
+        <p><strong>Optional: a secure https address.</strong> The iPhone app, installing to the home screen and notifications work only over <code>https</code>. Tailscale can provide one. On the host, run:</p>
         <pre><code>tailscale serve --bg 8443</code></pre>
         <p>Then use the <code>https://&lt;host-name&gt;.&lt;your-tailnet&gt;.ts.net</code> address it prints. The first time, Tailscale may ask you to enable HTTPS for your network in its admin page.</p>
       </div>

@@ -35,7 +35,16 @@ const PAGES = [
   '/settings',
   '/settings/home',
   '/settings/workspace',
+  '/settings/devices',
   '/settings/providers',
+  '/settings/extensions',
+  '/settings/extensions#skills',
+  '/settings/extensions#subagents',
+  '/settings/extensions#commands',
+  '/settings/extensions#mcp',
+  // Retired pages: the router redirects them, and older chats link to them.
+  '/settings/appearance',
+  '/settings/access',
   '/settings/skills',
   '/settings/subagents',
   '/settings/commands',
@@ -116,7 +125,7 @@ describe('isAppRouteHref', () => {
     }
   })
 
-  it('recognises workspace management and its new-workspace link', () => {
+  it('recognises the retired workspace registry address and its new-workspace link', () => {
     expect(isAppRouteHref('/settings/workspaces')).toBe(true)
     expect(isAppRouteHref('/settings/workspaces#new-workspace')).toBe(true)
   })

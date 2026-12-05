@@ -10,4 +10,4 @@ Password: {{REVIEW_PASSWORD}}
 
 The demo server answers with a free AI model, so a reply can take up to a minute. You can open the existing chats, start a new chat from Home, browse Memory and switch servers from the chip at the top.
 
-The camera is used only to scan the pairing QR code that a Ciaobot server shows in Settings > Access & devices. The app collects no data.
+The camera is used only to scan the pairing QR code that a Ciaobot server shows in Settings > Devices. The app collects no data.

@@ -53,7 +53,7 @@ function registry(names: string[]): WorkspacesResponse {
   } as WorkspacesResponse
 }
 
-async function mountManage(path = '/settings/workspaces') {
+async function mountManage(path = '/settings/workspace') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -107,7 +107,7 @@ describe('Settings > All workspaces', () => {
     const { wrapper, router, store } = await mountManage('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await router.push('/settings/workspaces')
+      await router.push('/settings/workspace')
       await flushPromises()
       vi.mocked(api.post).mockImplementation((path: string) => {
         if (path === '/api/workspaces') state.workspaces = registry(['personal', 'work', 'side'])
@@ -137,7 +137,7 @@ describe('Settings > All workspaces', () => {
     const { wrapper, router } = await mountManage('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await router.push('/settings/workspaces')
+      await router.push('/settings/workspace')
       await flushPromises()
       vi.mocked(api.post).mockImplementation((path: string) => {
         if (path === '/api/workspaces/work/archive') {
@@ -261,7 +261,7 @@ describe('Settings > All workspaces', () => {
   })
 
   it.each(['#new-workspace', '#workspace-name'])('Settings \u2191 scrolls to the top even when the page carries %s', async (hash) => {
-    const { wrapper } = await mountManage(`/settings/workspaces${hash}`)
+    const { wrapper } = await mountManage(`/settings/workspace${hash}`)
     try {
       const scrollTo = vi.fn()
       ;(wrapper.get('.pane-body').element as HTMLElement).scrollTo = scrollTo as never
@@ -273,11 +273,11 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it("keeps active workspace cards out of the registry page", async () => {
+  it('shows the active workspace first and every workspace last, on one page', async () => {
     const { wrapper } = await mountManage()
     try {
       const titles = wrapper.findAll('.card .section-title').map(t => t.text())
-      expect(titles).not.toContain('Workspace')
+      expect(titles[0]).toBe('Workspace')
       expect(titles[titles.length - 1]).toBe('All workspaces')
     } finally {
       wrapper.unmount()
@@ -290,7 +290,7 @@ describe('Settings > All workspaces', () => {
       vi.spyOn(store, 'switchWorkspace').mockResolvedValue(false)
       await wrapper.get('[aria-label="Settings for workspace work"]').trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
+      expect(router.currentRoute.value.path).toBe('/settings/workspace')
       expect(store.activeWorkspace).toBe('personal')
     } finally {
       wrapper.unmount()
@@ -389,10 +389,13 @@ describe('Settings > All workspaces', () => {
       await panel.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
       await flushPromises()
 
-      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
+      expect(router.currentRoute.value.path).toBe('/settings/workspace')
       expect(wrapper.get('.workspace-link-status').text())
         .toBe('Created "side"; your unsaved changes to "personal" were kept.')
-      expect(wrapper.find('.action-result--error').exists()).toBe(false)
+      // The active workspace's cards share this page; only the registry's own
+      // errors count here (this test's engine stub has no shared brains).
+      const registryCard = wrapper.findAll('.card').find(card => card.find('.section-title').exists() && card.get('.section-title').text() === 'All workspaces')!
+      expect(registryCard.find('.action-result--error').exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }
@@ -411,7 +414,7 @@ describe('Settings > All workspaces', () => {
       await panel.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
       await flushPromises()
 
-      expect(router.currentRoute.value.path).toBe('/settings/workspaces')
+      expect(router.currentRoute.value.path).toBe('/settings/workspace')
       expect(wrapper.get('.action-result--error').text()).toContain('name taken')
       expect(store.activeWorkspace).toBe(before)
     } finally {
@@ -451,7 +454,7 @@ describe('Settings > All workspaces', () => {
   })
 
   it('#new-workspace opens and focuses the form', async () => {
-    const { wrapper } = await mountManage('/settings/workspaces#new-workspace')
+    const { wrapper } = await mountManage('/settings/workspace#new-workspace')
     try {
       await flushPromises()
       await nextTick()
@@ -462,10 +465,10 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it('opens an old new-workspace deep link on the registry page', async () => {
+  it('opens the new-workspace form from its deep link', async () => {
     const { wrapper, router } = await mountManage('/settings/workspace#new-workspace')
     try {
-      expect(router.currentRoute.value.fullPath).toBe('/settings/workspaces#new-workspace')
+      expect(router.currentRoute.value.fullPath).toBe('/settings/workspace#new-workspace')
       expect(document.activeElement).toBe(wrapper.get('.workspace-card--new input').element)
     } finally {
       wrapper.unmount()

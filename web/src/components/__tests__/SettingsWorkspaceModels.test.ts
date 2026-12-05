@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Workspace > Overview > "Chats and models", mounted on its own with the real
+// Workspace > "Chats and models", mounted on its own with the real
 // useWorkspaceAdmin provided under WORKSPACE_ADMIN_KEY. Pinned: the first option
 // of every field names the engine default, an empty choice removes the override,
 // each provider keeps its own overrides, and edits ride the page's dirty tracking.

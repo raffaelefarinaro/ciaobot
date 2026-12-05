@@ -63,7 +63,7 @@ struct ServerOrigin: Hashable, Codable, CustomStringConvertible {
     }
 }
 
-/// What a scanned QR code can carry. Settings → Access & devices encodes the
+/// What a scanned QR code can carry. Settings → Devices encodes the
 /// bare server address; anything else in the code is ignored.
 enum PairingCode {
     static func origin(from payload: String) -> ServerOrigin? {

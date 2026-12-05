@@ -13,7 +13,7 @@ export function archiveConfirmMessage(name: string): string {
     + 'Its chats are archived and its automations are set aside. '
     + 'A restore brings back its files, settings and automations (paused until you re-enable them), but not its chat list. '
     + 'Files are kept in .archived-workspaces/ in your Ciaobot folder, '
-    + 'and you can restore it under Settings, Workspaces.'
+    + 'and you can restore it under Settings, Workspace.'
   )
 }
 

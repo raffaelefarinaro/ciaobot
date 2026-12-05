@@ -122,7 +122,7 @@ def _inventory_command_names(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     Taken from the backend constants the buttons use, so a command the
     buttons start typing has to be documented.
     """
-    # Settings -> MCP servers and Chat details render one button per agent that
+    # Settings -> Extensions -> MCP servers and Chat details render one button per agent that
     # types the agent's launch command (`mcp_command` in /api/settings/providers)
     # and then the follow-up input `mcp_slash`.
     from ciao import setup_status
@@ -323,7 +323,7 @@ def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
     row = next(line for line in cli.splitlines() if line.startswith("| `chat needs-action KIND"))
     intro = row.split(" `command --command-file", 1)[0]
     for text in (index, settings_mcp, reload):
-        assert "Settings → MCP" in text
+        assert "Settings → Extensions → MCP servers" in text
     for text in (index, settings_mcp, reload, intro):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"
@@ -360,7 +360,7 @@ def test_guidance_places_mcp_signin_in_chat_details_not_inline_cards() -> None:
     (0, "whose button runs", "whose button; MCP authentication card above the composer, runs"),
     (1, "A server that still needs a sign-in is signed in with the CLI's own MCP command.", "A server that still needs a sign-in is signed in with the CLI's own MCP command. Sign-in requests fold under one row."),
     (2, " `permission_mode --mode", " `mcp_auth --server NAME`: ask the user to sign in to an MCP server. `permission_mode --mode"),
-    (2, "direct the user to Settings → MCP, whose button runs the agent's own MCP command", "direct the user to the MCP authentication card above the composer, which runs the agent's own MCP command"),
+    (2, "direct the user to Settings → Extensions → MCP servers, whose button runs the agent's own MCP command", "direct the user to the MCP authentication card above the composer, which runs the agent's own MCP command"),
 ])
 def test_mcp_location_contract_rejects_inline_mutations(source: int, old: str, new: str) -> None:
     texts = list(_mcp_sources())

@@ -7,8 +7,9 @@ import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR }
  * that changes what the page shows. jsdom has no layout, so only a real engine
  * can say whether the cards fit at phone width and the keys reach the control.
  */
+// The active workspace and the registry of every workspace share one page.
 const OVERVIEW = '/settings/workspace'
-const WORKSPACES = '/settings/workspaces'
+const WORKSPACES = OVERVIEW
 const READY = '.settings-main .section-title'
 
 test.describe('workspace overview', () => {
@@ -20,14 +21,14 @@ test.describe('workspace overview', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await boot(page, OVERVIEW, READY)
 
-    await expect(page.locator('.page-tag')).toContainText('Overview')
+    await expect(page.locator('.page-tag')).toContainText('· Workspace')
     const rail = page.locator('.settings-toc-item')
     await expect(rail.first()).toBeVisible()
     const labels = await rail.allTextContents()
     for (const title of ['Workspace', 'Shared brains']) {
       expect(labels).toContain(title)
     }
-    expect(labels).not.toContain('All workspaces')
+    expect(labels).toContain('All workspaces')
     expect(labels).not.toContain('Google account')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
@@ -38,11 +39,11 @@ test.describe('workspace overview', () => {
     await expect(name).not.toHaveValue(first)
   })
 
-  test('the switcher lists the settings entries and Workspace settings opens Overview', async ({ page }) => {
+  test('the switcher lists the settings entries and Workspace settings opens the Workspace page', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await boot(page, OVERVIEW, READY)
-    await expect(page.locator('.page-tag')).toContainText('Overview')
-    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'Workspaces', exact: true })).toBeVisible()
+    await expect(page.locator('.page-tag')).toContainText('· Workspace')
+    await expect(page.locator('nav[aria-label="Settings sections"]').getByRole('link', { name: 'Workspace', exact: true })).toBeVisible()
 
     await activeWorkspaceButton(page).click()
     const items = page.locator('#workspace-scope-menu [role="menuitem"]')
@@ -51,16 +52,16 @@ test.describe('workspace overview', () => {
     expect(texts).not.toContain('Manage workspaces')
     await page.locator('#workspace-scope-menu').getByRole('menuitem', { name: 'Workspace settings' }).click()
     await expect(page).toHaveURL(/\/settings\/workspace$/)
-    await expect(page.locator('.page-tag')).toContainText('Overview')
+    await expect(page.locator('.page-tag')).toContainText('· Workspace')
   })
 
-  test('Workspace settings in the switcher opens Overview from another settings page', async ({ page }) => {
+  test('Workspace settings in the switcher opens the Workspace page from another settings page', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
-    await boot(page, '/settings/skills', READY)
+    await boot(page, '/settings/extensions', READY)
     await activeWorkspaceButton(page).click()
     await page.locator('#workspace-scope-menu').getByRole('menuitem', { name: 'Workspace settings' }).click()
     await expect(page).toHaveURL(/\/settings\/workspace$/)
-    await expect(page.locator('.page-tag')).toContainText('Overview')
+    await expect(page.locator('.page-tag')).toContainText('· Workspace')
   })
 
   test('Rename in All workspaces focuses the name field', async ({ page }) => {
@@ -85,9 +86,9 @@ test.describe('workspace overview', () => {
     await expect.poll(() => body.evaluate(el => el.scrollTop)).toBe(0)
   })
 
-  test('the old new-workspace link opens the registry form', async ({ page }) => {
+  test('the new-workspace link opens the registry form', async ({ page }) => {
     await boot(page, '/settings/workspace#new-workspace', '.workspace-card--new')
-    await expect(page).toHaveURL(/\/settings\/workspaces#new-workspace$/)
+    await expect(page).toHaveURL(/\/settings\/workspace#new-workspace$/)
     await expect(page.locator('.workspace-card--new input')).toBeFocused()
   })
 
@@ -97,11 +98,11 @@ test.describe('workspace overview', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await boot(page, WORKSPACES, '.workspace-row')
     await page.getByRole('button', { name: 'Open sidebar' }).click()
-    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workspaces', exact: true })
+    const registry = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workspace', exact: true })
     await expect.poll(async () => (await registry.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0)
     await registry.focus()
     await page.keyboard.press('Tab')
-    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Overview', exact: true })
+    const overview = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Extensions', exact: true })
     await expect(overview).toBeFocused()
     expect(await overview.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe('none')
     expect((await overview.boundingBox())!.x).toBeGreaterThanOrEqual(0)

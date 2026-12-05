@@ -32,7 +32,7 @@ values the tokens already define. Measured on 2026-08-11:
 Two of those rows are functional bugs, not taste:
 
 - **Hardcoded `font-size` breaks the font-scale setting.** The type tokens are
-  `calc(11px * var(--font-scale))`, driven by Settings → Appearance. A hardcoded
+  `calc(11px * var(--font-scale))`, driven by Settings → General → Appearance. A hardcoded
   `font-size: 12px` does not scale, so a user who raises the scale gets a UI that
   grows unevenly. 191 places currently behave that way.
 - **Hardcoded hex breaks the light theme and the workspace hue.** `:root.theme-light`

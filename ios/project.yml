@@ -35,7 +35,7 @@ targets:
         CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
-        NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Access & devices on your Ciaobot server.
+        NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.raffaelefarinaro.ciaobot.refresh]

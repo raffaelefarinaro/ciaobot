@@ -898,7 +898,7 @@
           <span class="workspace-scope-name">Workspace settings</span>
         </router-link>
         <router-link
-          to="/settings/workspaces#new-workspace"
+          to="/settings/workspace#new-workspace"
           role="menuitem"
           class="workspace-scope-option workspace-scope-new"
           @click="closeWorkspaceMenu(false)"

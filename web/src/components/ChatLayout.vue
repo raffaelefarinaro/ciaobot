@@ -417,7 +417,7 @@ const taskBoardRef = ref<{
 
 // Reactive handle on the global font scale. Used by the Cmd/Ctrl+Shift+= and
 // Cmd/Ctrl+Shift+- shortcuts (below); the same composable is consumed by
-// Settings → Appearance so the +/- buttons and the shortcuts stay in sync.
+// Settings → General → Appearance so the +/- buttons and the shortcuts stay in sync.
 const fontScale = useFontScale()
 const keyboard = useKeyboardSettings()
 void keyboard.load().catch(() => {})

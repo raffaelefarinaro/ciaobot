@@ -132,36 +132,9 @@
              optional app window SettingsAppInstall owns. -->
         <SettingsEngineLogin :app-managed="packageStatus?.mode === 'bundled_app'" />
 
-        <!-- Open source. The Ciaobot mark on the right appears only while the
-             GitHub-star ask is still live (housekeeping detects it via the
-             `starred` / snoozed receipt): once the user has starred or
-             dismissed, the card quiets back to prose. -->
-        <div class="card open-source-card" :class="{ 'open-source-card--with-mark': showStarNudge }">
-          <div class="settings-card-header">
-            <p class="section-title">Open source</p>
-            <p class="hint">
-              Ciaobot is an open-source project. Support and contributions are welcome:
-              report issues, suggest features, or open a pull request on
-              <a href="https://github.com/raffaelefarinaro/ciaobot" target="_blank" rel="noopener">GitHub</a>.
-              You can browse without an account; submitting an issue or pull request requires a free GitHub account, and GitHub will prompt you to sign in or create one.
-            </p>
-            <div v-if="showStarNudge" class="open-source-actions">
-              <button
-                class="btn-primary btn-small"
-                :disabled="starPending"
-                @click="starOnGitHub"
-              >{{ starPending ? 'Starring…' : '★ Star on GitHub' }}</button>
-              <button class="btn-small" @click="dismissStarNudge">Later</button>
-            </div>
-          </div>
-          <span v-if="showStarNudge" class="open-source-mark" aria-hidden="true"><CiaoMark /></span>
-        </div>
-      </template>
-
-      <!-- APPEARANCE TAB -->
-      <template v-if="currentTab === 'appearance'">
-        <!-- Appearance -->
-        <div class="card">
+        <!-- Appearance: theme, type and colours, shared by every device. Its id is
+             where /settings/appearance lands (router.ts). -->
+        <div id="appearance" class="card">
           <div class="settings-card-header">
             <p class="section-title">Appearance</p>
             <p class="hint">Control the visual theme, text and type used across Ciaobot.</p>
@@ -197,18 +170,45 @@
           <SettingsAppearance />
           <p v-if="appearanceError" class="action-result" role="alert">{{ appearanceError }}</p>
         </div>
+
+        <!-- Open source. The Ciaobot mark on the right appears only while the
+             GitHub-star ask is still live (housekeeping detects it via the
+             `starred` / snoozed receipt): once the user has starred or
+             dismissed, the card quiets back to prose. -->
+        <div class="card open-source-card" :class="{ 'open-source-card--with-mark': showStarNudge }">
+          <div class="settings-card-header">
+            <p class="section-title">Open source</p>
+            <p class="hint">
+              Ciaobot is an open-source project. Support and contributions are welcome:
+              report issues, suggest features, or open a pull request on
+              <a href="https://github.com/raffaelefarinaro/ciaobot" target="_blank" rel="noopener">GitHub</a>.
+              You can browse without an account; submitting an issue or pull request requires a free GitHub account, and GitHub will prompt you to sign in or create one.
+            </p>
+            <div v-if="showStarNudge" class="open-source-actions">
+              <button
+                class="btn-primary btn-small"
+                :disabled="starPending"
+                @click="starOnGitHub"
+              >{{ starPending ? 'Starring…' : '★ Star on GitHub' }}</button>
+              <button class="btn-small" @click="dismissStarNudge">Later</button>
+            </div>
+          </div>
+          <span v-if="showStarNudge" class="open-source-mark" aria-hidden="true"><CiaoMark /></span>
+        </div>
       </template>
 
-      <!-- ACCESS & DEVICES TAB -->
-      <template v-if="currentTab === 'access'">
-        <!-- PWA password -->
-        <div class="card">
+      <!-- DEVICES TAB: pair the iPhone app, the other ways in, and the password
+           every device signs in with. SettingsDevices owns its address reads. -->
+      <template v-if="currentTab === 'devices'">
+        <SettingsDevices />
+
+        <div id="password" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">PWA password</p>
+              <p class="section-title">Password</p>
               <p class="hint">
-                Ciaobot is always password-protected — this is the password you type to open it,
-                and the one another device needs to sign in.
+                Every device signs in with it, the iPhone app included. Ciaobot is always
+                password-protected; the addresses and QR codes above never include it.
                 <a
                   class="settings-help-link"
                   href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
@@ -262,11 +262,8 @@
             </div>
           </template>
         </div>
-
-        <!-- Other devices — where to open Ciaobot from a phone or another
-             computer. The one place to set the trusted HTTPS address. -->
-        <SettingsDevices />
       </template>
+
 
       <!-- ADVANCED TAB -->
       <template v-if="currentTab === 'advanced'">
@@ -337,7 +334,7 @@
             <p class="section-title">Ciaobot folder</p>
             <p class="hint">
               The folder Ciaobot runs from: routines, skills, scripts, runtime state and the <code>.env</code> file.
-              Chat workspaces (the sidebar switcher) are managed in Settings, Workspaces.
+              Chat workspaces (the sidebar switcher) are managed in Settings, Workspace.
             </p>
           </div>
           <code class="workspace-root-path">{{ routines.workspace_context.workspace_root }}</code>
@@ -724,19 +721,29 @@
         <SettingsClaudeTrim />
       </template>
 
-      <!-- The active workspace and the workspace registry are separate pages. -->
+      <!-- The active workspace first, then the registry of every workspace. -->
       <template v-if="currentTab === 'workspace'">
         <SettingsWorkspaceOverview />
-      </template>
-      <template v-if="currentTab === 'workspaces'">
         <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
       </template>
 
+      <!-- EXTENSIONS TAB: what the agent can use in this workspace, one section
+           per kind. Each section's id is its anchor; /settings/skills and the
+           other old per-kind addresses redirect to it (router.ts). -->
+      <template v-if="currentTab === 'extensions'">
+        <nav class="extensions-jump" aria-label="Extensions on this page">
+          <a
+            v-for="section in extensionJump"
+            :key="section.id"
+            class="extensions-jump-link"
+            :href="`#${section.id}`"
+            :aria-current="activeTocId === section.id ? 'location' : undefined"
+            @click.prevent="openExtensionSection(section.id)"
+          >{{ section.label }}<span v-if="section.count !== null" class="extensions-jump-count">{{ section.count }}</span></a>
+        </nav>
 
-      <!-- SKILLS TAB -->
-      <template v-if="currentTab === 'skills'">
-        <div class="card">
+        <div id="skills" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">Skills</p>
@@ -867,11 +874,8 @@
             </div>
           </template>
         </div>
-      </template>
 
-      <!-- SUBAGENTS TAB -->
-      <template v-if="currentTab === 'subagents'">
-        <div class="card">
+        <div id="subagents" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">Subagents</p>
@@ -981,11 +985,8 @@
             </div>
           </template>
         </div>
-      </template>
 
-      <!-- COMMANDS TAB -->
-      <template v-if="currentTab === 'commands'">
-        <div class="card">
+        <div id="commands" class="card">
           <div class="settings-card-header settings-card-header--split">
             <div>
               <p class="section-title">Commands</p>
@@ -1113,12 +1114,12 @@
             </div>
           </template>
         </div>
-      </template>
 
-      <!-- One button per installed agent. The command comes from the provider row. -->
-      <template v-if="currentTab === 'mcp'">
-        <div class="card">
-          <p class="hint">Each agent manages its own MCP servers and sign-ins.</p>
+        <div id="mcp" class="card">
+          <div class="settings-card-header">
+            <p class="section-title">MCP servers</p>
+            <p class="hint">Each agent manages its own MCP servers and sign-ins. A button opens that agent's own MCP command in the terminal.</p>
+          </div>
           <SettingsListSkeleton v-if="!providerKeysLoaded" label="Loading MCP servers" variant="mcp" :count="3" />
           <template v-else>
             <template v-for="(conn, id) in providerKeys?.connections" :key="id">
@@ -1128,6 +1129,7 @@
           </template>
         </div>
       </template>
+
       </div>
 
       <!-- The rail repeats no task controls: actual section navigation, facts
@@ -1163,23 +1165,15 @@
           <p class="docked-window-note">Settings on this page apply to the whole install unless a row names a device.</p>
         </DockedWindow>
 
-        <DockedWindow v-if="currentTab === 'appearance'" id="settings-appearance-title" title="Current appearance">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Theme</dt><dd>{{ appearanceThemeLabel }}</dd></div>
-            <div class="docked-fact"><dt>Font size</dt><dd>{{ fontScalePercent }}%</dd></div>
-            <div class="docked-fact"><dt>Contrast</dt><dd>{{ appearanceContrastLabel }}</dd></div>
-            <div class="docked-fact"><dt>Body font</dt><dd>{{ appearanceBodyFontLabel }}</dd></div>
-          </dl>
-          <p class="docked-window-note">Changes apply immediately across chats, Memory and Settings. Browser zoom remains available.</p>
-        </DockedWindow>
 
-        <DockedWindow v-if="currentTab === 'access'" id="settings-access-title" title="Access">
+        <DockedWindow v-if="currentTab === 'devices'" id="settings-access-title" title="Access">
           <dl class="docked-facts">
             <div class="docked-fact"><dt>Password</dt><dd>Always required</dd></div>
             <div class="docked-fact"><dt>This browser</dt><dd>{{ authSettings?.on_host === true ? 'On this host' : authSettings?.on_host === false ? 'Another device' : 'Not reported' }}</dd></div>
           </dl>
-          <p class="docked-window-note">Only a secure origin can install the app or receive push notifications.</p>
+          <p class="docked-window-note">Only an HTTPS address can pair the iPhone app, install the web app or receive push notifications.</p>
         </DockedWindow>
+
 
         <DockedWindow v-if="currentTab === 'providers'" id="settings-rail-status-title" title="Provider status" class="settings-rail-status">
           <SkeletonLoader v-if="!providerKeysLoaded" label="Checking provider status" variant="custom" aria-hidden="true">
@@ -1210,65 +1204,35 @@
           <p class="docked-window-note">Program updates and memory backup remain separate operations.</p>
         </DockedWindow>
 
-        <DockedWindow v-if="currentTab === 'workspaces'" id="settings-workspace-registry-title" title="Workspace registry">
+
+        <DockedWindow v-if="currentTab === 'workspace'" id="settings-workspace-registry-title" title="Workspaces">
           <dl class="docked-facts">
             <div class="docked-fact"><dt>Active</dt><dd>{{ workspaceActiveCount }}</dd></div>
             <div class="docked-fact"><dt>Archived</dt><dd>{{ workspaceArchivedCount }}</dd></div>
             <div class="docked-fact"><dt>Current</dt><dd>{{ currentWorkspaceLabel }}</dd></div>
           </dl>
+          <div class="docked-list docked-list--end">
+            <RouterLink class="docked-row" to="/settings/extensions"><span class="docked-row-title">Extensions</span><span class="docked-row-detail">Skills, subagents, commands and MCP servers</span></RouterLink>
+          </div>
           <p class="docked-window-note">List order sets the sidebar order and the default 1–9 workspace shortcuts.</p>
         </DockedWindow>
 
-        <DockedWindow v-if="currentTab === 'workspace'" id="settings-workspace-tools-title" title="Workspace tools">
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/skills"><span class="docked-row-title">Skills</span><span class="docked-row-detail">Repeatable guidance</span></RouterLink>
-            <RouterLink class="docked-row" to="/settings/subagents"><span class="docked-row-title">Subagents</span><span class="docked-row-detail">Delegation specialists</span></RouterLink>
-            <RouterLink class="docked-row" to="/settings/commands"><span class="docked-row-title">Commands</span><span class="docked-row-detail">Saved slash prompts</span></RouterLink>
-            <RouterLink class="docked-row" to="/settings/mcp"><span class="docked-row-title">MCP servers</span><span class="docked-row-detail">Managed in each agent CLI</span></RouterLink>
-          </div>
-          <p class="docked-window-note">Manage the tools available in {{ currentWorkspaceLabel }}.</p>
-        </DockedWindow>
-
-        <DockedWindow v-if="assetRailTitle" id="settings-rail-assets-title" :title="assetRailTitle" class="settings-rail-assets">
-          <SkeletonLoader v-if="assetRailLoading" :label="`Loading ${assetRailTitle.toLowerCase()}`" variant="custom" aria-hidden="true">
-            <dl class="docked-facts">
-              <div v-for="row in 2" :key="row" class="docked-fact">
-                <dt><span class="sk-line sk-line--sub" style="width: 64px"></span></dt>
-                <dd><span class="sk-line" style="width: 22px"></span></dd>
-              </div>
-            </dl>
-          </SkeletonLoader>
-          <dl v-else-if="assetRail" class="docked-facts">
-            <div class="docked-fact"><dt>Custom</dt><dd>{{ assetRail.custom }}</dd></div>
-            <div class="docked-fact"><dt>Built in</dt><dd>{{ assetRail.builtin }}</dd></div>
-            <div v-if="assetRail.global" class="docked-fact"><dt>Global</dt><dd>{{ assetRail.global }}</dd></div>
-            <div v-if="assetRail.installed" class="docked-fact"><dt>Installed</dt><dd>{{ assetRail.installed }}</dd></div>
-            <div v-if="assetRail.other" class="docked-fact"><dt>Other</dt><dd>{{ assetRail.other }}</dd></div>
+        <DockedWindow v-if="currentTab === 'extensions'" id="settings-extensions-rail-title" title="Where they live" class="settings-rail-extensions">
+          <dl class="docked-facts">
+            <div class="docked-fact"><dt>Skills</dt><dd><code>skills/</code></dd></div>
+            <div class="docked-fact"><dt>Subagents</dt><dd><code>subagents/</code></dd></div>
+            <div class="docked-fact"><dt>Commands</dt><dd><code>commands/</code></dd></div>
+            <div class="docked-fact"><dt>MCP servers</dt><dd>In each CLI</dd></div>
           </dl>
-          <p v-else class="docked-window-empty">Could not read {{ assetRailTitle.toLowerCase() }}.</p>
           <div class="docked-list docked-list--end">
             <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
               <span class="docked-row-title">Review provider status</span>
               <span class="docked-row-detail">CLI-provided assets and sign-in</span>
             </RouterLink>
           </div>
-          <p v-if="assetRail" class="docked-window-note">Custom assets are saved in <code>{{ assetRail.folder }}</code> for {{ assetWorkspaceLabel }}. Provider-installed assets remain separate.</p>
+          <p class="docked-window-note">Custom extensions are saved in {{ assetWorkspaceLabel }}'s own folders. Provider-installed ones stay with each CLI; Ciaobot does not infer MCP server health or credentials.</p>
         </DockedWindow>
 
-        <DockedWindow v-if="currentTab === 'mcp'" id="settings-mcp-rail-title" title="Managed by each CLI">
-          <dl class="docked-facts">
-            <div class="docked-fact"><dt>Inventory</dt><dd>Read in the CLI</dd></div>
-            <div class="docked-fact"><dt>Running chats</dt><dd>Unchanged</dd></div>
-            <div class="docked-fact"><dt>New chats</dt><dd>Use saved changes</dd></div>
-          </dl>
-          <div class="docked-list docked-list--end">
-            <RouterLink class="docked-row" to="/settings/providers#chat-providers" @click.capture="rememberProviderLinkFocus">
-              <span class="docked-row-title">Review provider status</span>
-              <span class="docked-row-detail">Connection and CLI inventory</span>
-            </RouterLink>
-          </div>
-          <p class="docked-window-note">Ciaobot opens the provider’s own MCP command. It does not infer server health or credentials.</p>
-        </DockedWindow>
       </aside>
       </div>
     </div>
@@ -1371,7 +1335,7 @@ import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { settingsTabLabel } from '../lib/settingsNav'
+import { EXTENSION_SECTIONS, settingsTabLabel, type ExtensionSectionId } from '../lib/settingsNav'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
 import { assetOriginClass, assetOriginLabel, commandOrigin, subagentOrigin } from '../lib/assetOrigin'
@@ -1393,10 +1357,10 @@ const currentTab = computed(() => {
   const tab = (route.params.tab as string) || 'home'
   return tab
 })
-// The Overview page is about one workspace, so its header names it.
+// The Workspace page is about one workspace first, so its header names it.
 const pageTag = computed(() => (
   currentTab.value === 'workspace'
-    ? `${workspaceLabel(projectStore.activeWorkspace)} · Overview`
+    ? `${workspaceLabel(projectStore.activeWorkspace)} · Workspace`
     : settingsTabLabel(route.path)
 ))
 
@@ -1544,9 +1508,6 @@ const activeTheme = ref<Theme>('system')
 const { fontScale, adjust: adjustFontScale, reset: resetFontScale } = useFontScale()
 const appearance = useAppearanceSettings()
 const fontScalePercent = computed(() => Math.round((fontScale.value / DEFAULT_FONT_SCALE) * 100))
-const appearanceThemeLabel = computed(() => THEME_OPTIONS.find(option => option.value === activeTheme.value)?.label)
-const appearanceContrastLabel = computed(() => appearance.settings.value.text_contrast === 'soft' ? 'Soft' : 'Normal')
-const appearanceBodyFontLabel = computed(() => ({ system: 'System', serif: 'Serif', mono: 'Mono' })[appearance.settings.value.body_font])
 
 function loadAppearanceSettings() {
   activeTheme.value = appearance.settings.value.theme ?? readLocalTheme()
@@ -1905,24 +1866,40 @@ watch(() => route.fullPath, () => {
 watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 
 // Home links land on these cards (#install-app on General from the setup
-// card's "How to install", #other-devices on Access & devices from "Phone
-// setup"). A link mounts the tab and sets the hash in one navigation and the
-// cards mount after the tab flips, so the scroll re-runs on either change.
-// A restart card's button lands on #updates (General) or #restart-host (Advanced).
+// card's "How to install", #other-devices on Devices from "Phone setup").
+// A link mounts the tab and sets the hash in one navigation and the cards
+// mount after the tab flips, so the scroll re-runs on either change. A
+// restart card's button lands on #updates (General) or #restart-host
+// (Advanced); the pages that became sections land on theirs (router.ts).
 const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates'],
-  access: ['#other-devices'],
+  home: ['#install-app', '#updates', '#appearance'],
+  devices: ['#other-devices', '#password'],
   advanced: ['#restart-host'],
+  extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
 }
+// The jump bar scrolls its own section; its hash change must not scroll again.
+let jumpHash = ''
 watch(
   [() => route.hash, currentTab],
   ([hash, tab]) => {
+    if (hash === jumpHash) { jumpHash = ''; return }
     if (!TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
       document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' })
     })
   },
   { immediate: true },
+)
+// The Extensions sections grow as their lists load, which moves a linked
+// section down the page; land on it again once every list is in.
+watch(
+  () => currentTab.value === 'extensions' && skillsLoaded.value && agentAssetsLoaded.value && providerKeysLoaded.value,
+  ready => {
+    if (!ready || !TAB_ANCHORS.extensions.includes(route.hash)) return
+    void nextTick(() => {
+      document.getElementById(route.hash.slice(1))?.scrollIntoView?.({ block: 'start' })
+    })
+  },
 )
 
 // The Ciaobot folder card, and so #settings-ciaobot-folder, mounts only after
@@ -2171,47 +2148,29 @@ function agentAssetListError(field: AgentAssetList): string {
   return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
 }
 
-type AssetRail = { custom: number; builtin: number; global: number; installed: number; other: number; folder: string }
-const assetRailTitle = computed(() => {
-  if (currentTab.value === 'skills') return 'Skills'
-  if (currentTab.value === 'subagents') return 'Subagents'
-  if (currentTab.value === 'commands') return 'Commands'
-  return ''
-})
-const assetRailLoading = computed(() => currentTab.value === 'skills' ? !skillsLoaded.value : !agentAssetsLoaded.value)
-
-function originCounts(items: { editable?: boolean; scope?: string }[]): Pick<AssetRail, 'custom' | 'builtin' | 'global' | 'installed' | 'other'> {
-  const counts = { custom: 0, builtin: 0, global: 0, installed: 0, other: 0 }
-  for (const item of items) {
-    if (item.scope && !['custom', 'built-in', 'global', 'installed'].includes(item.scope)) {
-      counts.other += 1
-      continue
-    }
-    const origin = commandOrigin(item)
-    if (origin === 'custom') counts.custom += 1
-    else if (origin === 'builtin') counts.builtin += 1
-    else if (origin === 'global') counts.global += 1
-    else if (origin === 'installed' && (item.scope === undefined || item.scope === 'installed')) counts.installed += 1
-    else counts.other += 1
+// The Extensions page's jump bar: one pill per section, with its count once
+// that section's list has loaded (null while loading or after a failed read).
+const extensionJump = computed(() => {
+  const counts: Record<ExtensionSectionId, number | null> = {
+    skills: skillsLoaded.value && !skillsError.value ? customSkills.value.length + stockSkills.value.length : null,
+    subagents: agentAssetsLoaded.value && !agentAssetListError('subagents') ? subagentAssets.value.length : null,
+    commands: agentAssetsLoaded.value && !agentAssetListError('commands') ? commandAssets.value.length : null,
+    mcp: providerKeysLoaded.value && providerKeys.value?.connections
+      ? Object.values(providerKeys.value.connections).filter(conn => conn.mcp_command).length
+      : null,
   }
-  return counts
+  return EXTENSION_SECTIONS.map(section => ({ ...section, count: counts[section.id] }))
+})
+
+function openExtensionSection(id: ExtensionSectionId): void {
+  const hash = `#${id}`
+  if (route.hash !== hash) {
+    jumpHash = hash
+    void router.replace({ path: route.path, query: route.query, hash })
+  }
+  scrollToSection(id)
 }
 
-// Rail content for the asset list tabs; null elsewhere or while loading.
-const assetRail = computed<AssetRail | null>(() => {
-  if (currentTab.value === 'skills') {
-    if (!skillsLoaded.value || skillsError.value) return null
-    return { custom: customSkills.value.length, builtin: stockSkills.value.length, global: 0, installed: 0, other: 0, folder: 'skills/' }
-  }
-  if (!agentAssetsLoaded.value) return null
-  if (currentTab.value === 'subagents' && !agentAssetListError('subagents')) {
-    return { ...originCounts(subagentAssets.value), folder: 'subagents/' }
-  }
-  if (currentTab.value === 'commands' && !agentAssetListError('commands')) {
-    return { ...originCounts(commandAssets.value), folder: 'commands/' }
-  }
-  return null
-})
 const workspaceHealth = computed<WorkspaceHealthResponse | null>(() => agentAssets.value?.health || null)
 const advancedHealthAttention = computed(() => ['warn', 'error'].includes(workspaceHealth.value?.status ?? ''))
 const advancedHealthLabel = computed(() => {
@@ -2639,16 +2598,11 @@ const workspaceArchivedCount = computed(() => {
   if (workspaceAdmin.archivedLoadError.value) return 'Unavailable'
   return workspaceAdmin.archivedLoading.value ? 'Checking…' : workspaceAdmin.archivedWorkspaces.value.length
 })
-// Keep the previously shared new-workspace address working after moving the list.
+// #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
   () => [route.hash, currentTab.value, workspacesLoaded.value] as const,
   ([hash, tab, loaded]) => {
-    if (hash !== '#new-workspace') return
-    if (tab === 'workspace') {
-      void router.replace({ path: '/settings/workspaces', query: route.query, hash })
-      return
-    }
-    if (tab !== 'workspaces') return
+    if (hash !== '#new-workspace' || tab !== 'workspace') return
     showNewWorkspace.value = true
     // The form renders once the list has loaded, so wait for that to focus it.
     if (!loaded) return
@@ -2744,11 +2698,11 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
 // in-flight load is reused while this view stays mounted; workspace-scoped
 // tabs get a separate load after switching roots.
 const tabLoads = new Map<string, Promise<void>>()
-const WORKSPACE_SCOPED_TABS = ['providers', 'skills', 'subagents', 'commands', 'mcp', 'advanced']
+const WORKSPACE_SCOPED_TABS = ['providers', 'extensions', 'advanced']
 let advancedHostLoad: Promise<unknown[]> | undefined
-// The workspace list feeds both workspace pages. It loads once per registry
-// revision, not once per page: a second load would rebuild the forms and drop
-// the unsaved edits a user left on Overview when they open Workspaces.
+// The workspace list feeds the Workspace page and Providers. It loads once per
+// registry revision, not once per page: a second load would rebuild the forms
+// and drop the unsaved edits a user left on the Workspace page.
 let workspaceListLoad: Promise<void> | null = null
 function ensureWorkspaceList(): Promise<void> {
   workspaceListLoad ??= fetchWorkspacesList()
@@ -2768,12 +2722,8 @@ function loadSettingsTab(tab: string): Promise<void> {
     case 'home':
       reads = [fetchPackageStatus()]
       break
-    case 'appearance':
-      // The card is local: loadAppearanceSettings() runs on mount.
-      reads = []
-      break
-    case 'access':
-      // PWA password. SettingsDevices owns its own loads.
+    case 'devices':
+      // The password. SettingsDevices owns its own loads.
       reads = [fetchAuthSettings()]
       break
     case 'advanced':
@@ -2784,22 +2734,10 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
-      reads = [ensureWorkspaceList()]
-      break
-    case 'workspaces':
       reads = [ensureWorkspaceList(), fetchArchivedWorkspaces()]
       break
-    case 'skills':
-      reads = [fetchSkills()]
-      break
-    case 'commands':
-      reads = [fetchCommands(), fetchAgentAssets()]
-      break
-    case 'subagents':
-      reads = [fetchAgentAssets()]
-      break
-    case 'mcp':
-      reads = [fetchProviderKeys()]
+    case 'extensions':
+      reads = [fetchSkills(), fetchCommands(), fetchAgentAssets(), fetchProviderKeys()]
       break
     default:
       reads = []
@@ -2825,12 +2763,11 @@ watch(currentTab, tab => {
 watch(() => projectStore.workspaceRegistryRevision, () => {
   workspaceAdmin.invalidateWorkspaceDraft()
   tabLoads.delete('workspace')
-  tabLoads.delete('workspaces')
   for (const key of tabLoads.keys()) {
     if (key.startsWith('providers:')) tabLoads.delete(key)
   }
   workspaceListLoad = null
-  if (['workspace', 'workspaces', 'providers'].includes(currentTab.value)) {
+  if (['workspace', 'providers'].includes(currentTab.value)) {
     void loadSettingsTab(currentTab.value)
   }
 }, { flush: 'sync' })
@@ -4117,7 +4054,38 @@ a.btn-secondary {
   .provider-brings > summary::before { transition: none; }
 }
 /* /settings/providers scrolls here; keep the card clear of the pane header. */
-#chat-providers, #install-app, #other-devices { scroll-margin-top: var(--space-4); }
+#chat-providers, #install-app, #other-devices, #appearance, #password,
+#skills, #subagents, #commands, #mcp { scroll-margin-top: var(--space-4); }
+/* The Extensions jump bar: a pill per section with its count. Each is a real
+   link to the section's anchor, with the 44px touch height. */
+.extensions-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+}
+.extensions-jump-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+.extensions-jump-link:hover { color: var(--fg); background: var(--bg3); }
+.extensions-jump-link[aria-current="location"] {
+  border-color: var(--border-strong);
+  background: var(--bg3);
+  color: var(--fg);
+}
+.extensions-jump-count {
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+}
 .provider-brings > summary:hover { color: var(--fg); }
 .provider-brings > summary:focus-visible {
   outline: 2px solid var(--accent);

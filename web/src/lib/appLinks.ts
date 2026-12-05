@@ -1,4 +1,4 @@
-import { SETTINGS_NAV } from './settingsNav'
+import { EXTENSION_SECTIONS, SETTINGS_NAV } from './settingsNav'
 
 /**
  * Links that point into the app itself rather than out of it.
@@ -46,7 +46,13 @@ const SETTINGS_HREFS = [
   '/settings#install-app',
   '/settings/providers#chat-providers',
   '/settings/workspace#new-workspace',
+  ...EXTENSION_SECTIONS.map(section => `/settings/extensions#${section.id}`),
+  // Pages that became sections (router.ts redirects them). Older chats link to them.
+  '/settings/appearance',
+  '/settings/access',
+  '/settings/workspaces',
   '/settings/workspaces#new-workspace',
+  ...EXTENSION_SECTIONS.map(section => `/settings/${section.id}`),
 ]
 
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])

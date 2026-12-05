@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, quiesce } from '../support/app'
 
 /**
- * Settings > Workspace > Overview's "Shared brains" card (#3008), on a phone.
+ * Settings > Workspace's "Shared brains" card (#3008), on a phone.
  * A real browser verifies whether the folder picker fits the width,
  * whether the buttons reach 44px on a coarse pointer, and whether the keyboard
  * reaches Remove and its confirm. The fixture keeps the list per session.

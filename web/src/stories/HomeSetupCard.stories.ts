@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import HomeSetupCard from '../components/HomeSetupCard.vue'
 import { SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../lib/nativeApps'
 import { listenForInstallPrompt, probeInstalledApp } from '../lib/installPrompt'
 import type { FixtureRoute } from './fixtureBoundary'
 import { assertFenceQuiet, json, renderHome } from './homeWindowsFixture'
@@ -14,6 +15,7 @@ type SetupFixture = {
   denyOnRequest?: boolean
   relatedApps?: boolean
   iphone?: boolean
+  mac?: boolean
   dismissed?: boolean
   installPrompt?: boolean
   pushKeyHeld?: boolean
@@ -27,7 +29,8 @@ type Environment = {
 }
 
 const defaultEnvironment: Environment = {
-  ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
+  // Windows: a Mac or an iPhone is offered its native app (NativeApp stories).
+  ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
   maxTouchPoints: 0,
   secure: true,
 }
@@ -64,7 +67,9 @@ function stubEnvironment(fixture: SetupFixture): () => void {
   define(window, 'isSecureContext', defaultEnvironment.secure, restores)
   define(navigator, 'userAgent', fixture.iphone
     ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1'
-    : defaultEnvironment.ua, restores)
+    : fixture.mac
+      ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+      : defaultEnvironment.ua, restores)
   define(navigator, 'maxTouchPoints', defaultEnvironment.maxTouchPoints, restores)
 
   const hadDismissal = localStorage.getItem(SETUP_CARD_DISMISSED_KEY)
@@ -247,15 +252,30 @@ export const PushDenied: Story = {
   },
 }
 
-export const NeedsInstallFirst: Story = {
+export const NativeAppIphone: Story = {
   parameters: { fixture: { routes: setupRoutes({ push: true, iphone: true }) } },
   render: () => render({ push: true, iphone: true }),
   play: async ({ canvas }) => {
     const card = await cardOf(canvas)
     await assertFenceQuiet(canvas, 0)
-    expect(card.textContent).toContain('Install the app first; iPhone and iPad only notify from the Home Screen app.')
+    expect(card.textContent).toContain('Get the iPhone app')
+    expect(canvas.getByRole('link', { name: 'App Store' }).getAttribute('href')).toBe(IOS_APP_STORE_URL)
+    // The iPhone app notifies, so a Safari tab has no notification step.
+    expect(card.textContent).not.toContain('Turn on notifications')
     expect(canvas.queryByRole('button', { name: 'Enable' })).toBeNull()
     expect(canvas.queryByText('Use on your phone')).toBeNull()
+  },
+}
+
+export const NativeAppMac: Story = {
+  parameters: { fixture: { routes: setupRoutes({ mac: true }) } },
+  render: () => render({ mac: true }),
+  play: async ({ canvas }) => {
+    const card = await cardOf(canvas)
+    await assertFenceQuiet(canvas, 0)
+    expect(card.textContent).toContain('Get Ciaobot for Mac')
+    expect(canvas.getByRole('link', { name: 'Download' }).getAttribute('href')).toBe(MAC_DOWNLOAD_URL)
+    expect(canvas.queryByRole('button', { name: 'Install' })).toBeNull()
   },
 }
 

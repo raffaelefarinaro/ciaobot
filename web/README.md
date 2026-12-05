@@ -267,10 +267,16 @@ After changes that touch running static assets (anything that lands in `ciao/web
 
 ## Layout
 
-Settings lists **Workspaces** independently of the active workspace heading. The
-registry page (`/settings/workspaces`) owns creation, ordering, archiving and
-restoration; `/settings/workspace` remains the selected workspace's Overview.
-The old `/settings/workspace#new-workspace` link redirects to the registry form.
+Settings has six pages in two rail groups: Ciaobot (General, Devices, Providers,
+Advanced) and the active workspace (Workspace, Extensions). The Workspace page
+(`/settings/workspace`) is the selected workspace's Overview followed by the
+registry of all workspaces, which owns creation, ordering, archiving and
+restoration; `/settings/workspace#new-workspace` opens the registry form.
+Extensions holds Skills, Subagents, Commands and MCP servers as sections
+(`#skills`, `#subagents`, `#commands`, `#mcp`) under a jump bar of pills with
+counts. The router redirects the retired paths (`/settings/appearance`,
+`/settings/access`, `/settings/workspaces`, `/settings/skills` and its siblings)
+so links in older chats keep working.
 The Settings sidebar navigation loads on first entry to Settings rather than
 adding its code and styles to Home's initial shell. A slow load shows a status;
 if the chunk fails, the rail offers a browser reload after warning that unsaved
@@ -315,10 +321,10 @@ web/
                            `<style scoped src>` (overviewSections.css, chatTrace.css,
                            titleShimmer.css)
     components/settings/  panels split out of SettingsView.vue (the host's start-at-sign-in row is
-                           SettingsEngineLogin.vue; SettingsWorkspaceOverview.vue is the Workspace > Overview page;
+                           SettingsEngineLogin.vue; SettingsWorkspaceOverview.vue opens the Workspace page;
                            SettingsWorkspaceModels.vue is its Chats and models card;
                            SettingsClaudeTrim.vue is the Providers page’s workspace-scoped Claude context trimming card (catalog from the engine, pure helpers in lib/claudeTrim.ts; edits the shared workspace draft with its own Save changes / Discard controls);
-                           SettingsAllWorkspaces.vue is Overview's last card: boxed
+                           SettingsAllWorkspaces.vue is the Workspace page's last card: boxed
                            rows, the short New workspace form and Archived; rows reorder by
                            drag, Alt/Option+Up/Down on the handle, or Move up / Move down in
                            the row menu, through `store.reorderWorkspaces`, with the polite
@@ -400,9 +406,13 @@ Permanent install guidance lives in Settings → General → **Use Ciaobot as an
 that reminder can be closed for good, and its X is the only dismissal control
 it has. The card keeps the general facts — installing is optional, the browser
 already works, the host engine has to stay running, only a secure origin can
-install or get push — and puts the per-platform steps (Safari on Mac, Chrome on
-Mac/Windows, Edge on Windows, Safari on iPhone/iPad, Chrome on Android) behind
-one disclosure, each row linking the vendor's own guide. It reports the reader's
+install or get push — and puts the per-platform routes (Ciaobot for Mac, Chrome
+on Windows, Edge on Windows, the Ciaobot iPhone app, Chrome on Android) behind
+one disclosure, each row linking the vendor's own guide or the download. On an
+iPhone or iPad the card is *Get the iPhone app* with the App Store link, and on a
+Mac browser it is *Get Ciaobot for Mac* with the releases link (`lib/nativeApps.ts`
+holds both URLs and `nativeAppForDevice()`); the Home setup card and the
+notifications card follow the same rule. It reports the reader's
 current platform as a highlight, never a filter: all five rows are always on the
 page, and it only claims what this window can see (`isStandalone`), because a
 browser tab cannot know whether the app is installed on the device. Inside Ciaobot for Mac, which sets `window.__CIAOBOT_DESKTOP__` (`isDesktopClient()` in `lib/pwaPlatform.ts`), the install card is not shown, the Home setup reminder is not shown, and the notifications card mirrors the menu bar's Settings → Chat Notifications row through the `ciaobotAppSettings` bridge (`lib/macAppSettings.ts`, the only reader of that handler): a switch drives the same row, or a button opens System Settings when macOS blocks it, and the card re-reads on the app's `ciaobot-app-settings-changed` event. A Mac app without the bridge keeps the static "Handled by the Mac app" text. The Updates card leads with a **Ciaobot for Mac** row (`components/settings/SettingsMacUpdates.vue`): the app's status, a switch for Install Updates Automatically and a Check for Updates… button, the same actions as the tray. When updates are unavailable the native reason is shown as text and both controls are disabled. A Mac app without the Updates block shows no such row and keeps the engine's own text.
@@ -425,8 +435,16 @@ snoozes it engine-wide through `/api/housekeeping/mac-app-switch/dismiss` for 30
 days, and the *Download for Mac* link is `MAC_APP_DOWNLOAD_URL` in
 `ciao/package_version.py`.
 
-Phone setup lives permanently in Settings → Access & devices → Other devices
-(`settings/SettingsDevices.vue`, anchor `#other-devices` on `/settings/access`); on the computer running
+Phone setup lives permanently in Settings → Devices
+(`settings/SettingsDevices.vue`, anchor `#other-devices` on `/settings/devices`).
+With an HTTPS address the page leads with a pairing card: the QR code (Ciaobot
+mark in the centre, error correction H) the Ciaobot iPhone app scans, the
+address it encodes (a `*.ts.net` address is preferred) with Copy, and the App
+Store link; an *Other ways in* card follows, with the same-Wi-Fi browser
+addresses inside a closed disclosure. Without one it shows *Connect your iPhone
+in three steps* (Tailscale, then `tailscale serve`) with the public remote guide
+and Check again, then the same-Wi-Fi browser addresses. The password is its own
+card below. On the computer running
 Ciaobot, the Home setup card keeps its three phone instructions and that link
 inside a closed native disclosure. Setup task labels stay quiet, help links use
 neutral bordered actions aligned with the row buttons, and narrow panes make
@@ -468,7 +486,7 @@ Browser pinch zoom remains enabled for accessibility in both Safari tabs and
 standalone PWA mode. Do not add `user-scalable=no`, `maximum-scale=1`, or
 WebKit gesture-event blockers. Individual controls may use
 `touch-action: manipulation` to avoid delayed/double activation without
-disabling page zoom. The in-app font scale under Settings > Appearance is an
+disabling page zoom. The in-app font scale under Settings > General > Appearance is an
 additional convenience, not a replacement for browser zoom.
 
 iOS Safari auto-zooms the viewport when an input/textarea/select gets focus
@@ -930,7 +948,7 @@ heading bars and project indentation as the loaded sidebar.
   closes that preview — a separately opened viewer or a dirty edit is left
   untouched. Closing that preview with its × is an unpin (#1119), the same as the
   opener's own ×; Back only leaves it.
-- **Workspace > Overview (`/settings/workspace`).** The first item of the
+- **Workspace (`/settings/workspace`).** The first item of the
   workspace rail group is the page for `projectStore.activeWorkspace`:
   `SettingsWorkspaceOverview.vue` draws the Workspace and Chats and models cards (one editor, one Save changes /
   Discard row, in the last form card, Chats and models), then Shared brains, Update
@@ -938,7 +956,7 @@ heading bars and project indentation as the loaded sidebar.
   editor state is not in the component: `composables/useWorkspaceAdmin.ts` owns
   the registry forms, drafts, save, archive and restore, `SettingsView.vue` calls
   it once and `provide`s it (`WORKSPACE_ADMIN_KEY`), and the Overview `inject`s
-  it, so the Overview cards, Providers trim card and the separate Workspaces page share one load. `SettingsAllWorkspaces.vue` renders the saved registry at `/settings/workspaces`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
+  it, so the Overview cards, Providers trim card and the All workspaces card share one load. `SettingsAllWorkspaces.vue` renders the saved registry after the Overview cards on `/settings/workspace`, independent of the active draft. Registry changes refresh a clean draft; a dirty draft is kept and may be saved after a successful refresh confirms its baseline is unchanged. A changed baseline requires discard and refresh; pending or failed reads keep saving blocked. Providers and Overview report workspace load failures with a retry action while keeping any draft visible. If the active workspace disappears from the registry, its unsaved draft is shown separately for copying, never applied to the replacement workspace; it remains in memory only while Settings stays open. A workspace switch
   drops the previous draft; one started from the UI while the draft is dirty
   asks first through `projectStore.setWorkspaceSwitchGuard`.
   `SettingsWorkspaceModels.vue` (Chats and models) edits the same form: the
@@ -953,28 +971,27 @@ heading bars and project indentation as the loaded sidebar.
   `JSON.stringify(form)` stays a stable dirty check;
   `effectiveWorkspaceDefaultModel` feeds the schedule forms' "Inherit" label.
 - **`SettingsView.vue` ownership boundary.** Settings is being split the same
-  way, one tab at a time, into `components/settings/`. General is split
-  into four pages. General begins with the Updates section (compact to a title
+  way, one tab at a time, into `components/settings/`. General begins with the Updates section (compact to a title
   and an "Up to date" status when nothing is in progress), then the
   capability-help section linking to the public feature guide, then Use Ciaobot
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
-  by default), Start at sign-in and Open source. For Ciaobot for Mac without
+  by default), Start at sign-in, Appearance (`#appearance`) and Open source.
+  For Ciaobot for Mac without
   a standalone service, Start at sign-in points to the app's menu bar setting.
-  Appearance is
-  the Appearance card alone: Theme and Font size rows in `SettingsView.vue`, and
+  The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
   it through `lib/appearance.ts`, and keeps `ciao-theme`, `ciao-font-scale` and
-  `ciao-appearance` as paint caches only. Access & devices holds the PWA password and Other
-  devices (`#other-devices` lives on `/settings/access`); there is no
+  `ciao-appearance` as paint caches only. Devices holds phone pairing
+  (`#other-devices`) and the Password card (`#password`); there is no
   bind-address card, because the engine always listens on every interface.
   Advanced holds This host, Memory backup, the Ciaobot folder, Workspace health,
   and the Developer switches (source checkout, log level) in `SettingsServer`.
   The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
-  Ciaobot (General, Appearance, Access & devices, Providers, Advanced) and the
-  active workspace, headed by its name and tinted initial tile. The
+  Ciaobot (General, Devices, Providers, Advanced) and the active workspace
+  (Workspace, Extensions), headed by its name and tinted initial tile. The
   workspace switcher menu ends with Workspace settings and New workspace. The workspace
-  order is the server registry's list order: Settings → Workspaces reorders it with
+  order is the server registry's list order: Settings → Workspace reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and
   `moveAnnouncement` in `lib/workspaceOrder.ts`; with no workspace named `personal` the main workspace is pinned first), and every list, the switcher and the
   1-9 shortcuts read `store.workspaceOptions` in that order. Providers includes both
@@ -1033,7 +1050,7 @@ establish:
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands. The `1`-`9` shortcuts must follow the visible sidebar order and stay inert while a text field is focused; jsdom reports a focused textarea that no keystroke is routed to. Also walks Tab through the primary nav, which is how a click-only control gets caught. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
-| `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace › Overview: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
+| `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
 | `settings-rail.spec.ts` | Every Settings tab and Schedule detail use the shared grid at desktop and reflow at 200% zoom. Settings' section index underlines the current section, moves focus from the keyboard and hides when the pane narrows. The provider link hands focus to its card after the read settles. Workspace-tool and schedule-result links still work from stacked touch layouts. |
 
 | `project-decisions.spec.ts` | Project-side decision entry at 390px, with isolated permissions and save responses: shows the standing disclosure and records the decision for the owning project. |
@@ -1045,7 +1062,7 @@ establish:
 | `task-board-lanes.spec.ts` | That every board lane is 310px wide at 1440, 1100, 900 and iPhone widths (computed flex included), that a review card's state word and action share one line, and that Done sits collapsed behind a 44px tab that expands, hides, persists across a reload, scrolls the Done lane into view and focuses its Hide button when the tab opens it, and accepts a dropped card (opening the completion sheet). The status filter still lists done tasks at full width. Widths and line boxes only exist in a real layout engine. |
 | `task-card-alignment.spec.ts` | That every text block under a task card's title (meta line, agent note, archived caption, the band's state word) starts at the title's text column, and the band's dot centres under the Done ring, at 1280px and under iPhone touch emulation where the checkbox box is 44px instead of 28px. The hanging indent leans on both netting 20px, which only layout can confirm. |
 | `webhook-actions.spec.ts` | Every trigger control and its delete menu stays within the viewport and passes corner hit-tests at desktop, 390px touch width and 200% page-zoom reflow, with History closed and open. Ancestor clipping can hide controls without causing document overflow. |
-| `appearance-settings.spec.ts` | Settings › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
+| `appearance-settings.spec.ts` | Settings › General › Appearance is engine-wide. Body font swaps the prose face while code stays monospace. Soft text contrast resolves `--fg` to `#d2d2de` / `#2e2f46` in dark and light, text contrast and theme survive a reload with the local caches cleared (only the engine can restore them), a refused custom pair keeps Apply disabled and says why while a passing one applies live and Reset clears it, and under Pixel 5 touch emulation every control in the card and in the Custom colours dialog is at least 44×44px with no sideways scroll at 390px. |
 | `touch-targets.spec.ts` | Home, chat, tasks, automations, every Memory section, the project, schedule and task detail pages and every Settings tab under iPhone touch emulation: every control at least 44×44px. It also clicks each menu, popover and dialog trigger and measures what opens (model pickers, the workspace form, chat details), and checks `.field-info` panels stay inside the viewport and beside their glyph. Measures buttons, links, ARIA widgets, inputs (checkboxes and radios through their label), `summary` and opened `<details>`; inline prose links and visually hidden keyboard controls are exempt. jsdom applies no CSS, so only a real engine under `(pointer: coarse)` can measure it. |
 | `events-reconnect.spec.ts` | That the *browser* notices a severed `/ws/events` socket, re-dials, and applies the snapshot the new socket carries. A vitest fake can only close itself. |
 | `chat-shells-mark.spec.ts` | That a chat that is not open shows its running background shells on its sidebar row and its Home row (run glyph, *N shells running*, Home's Working tier) from `chat_shells` frames, and that a reconnect snapshot without the chat (an engine restart) clears both. |

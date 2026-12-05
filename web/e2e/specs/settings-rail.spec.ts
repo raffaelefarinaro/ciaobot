@@ -3,16 +3,11 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 const pages = [
   ['/settings', 'This install'],
-  ['/settings/appearance', 'Current appearance'],
-  ['/settings/access', 'Access'],
+  ['/settings/devices', 'Access'],
   ['/settings/providers', 'Provider status'],
   ['/settings/advanced', 'System status'],
-  ['/settings/workspaces', 'Workspace registry'],
-  ['/settings/workspace', 'Workspace tools'],
-  ['/settings/skills', 'Skills'],
-  ['/settings/subagents', 'Subagents'],
-  ['/settings/commands', 'Commands'],
-  ['/settings/mcp', 'Managed by each CLI'],
+  ['/settings/workspace', 'Workspaces'],
+  ['/settings/extensions', 'Where they live'],
   ['/schedules/alpha-daily-brief', 'Status'],
 ] as const
 
@@ -85,7 +80,7 @@ test('a keyboard-activated provider link focuses the card after it loads', async
     await held
     await route.continue()
   })
-  await boot(page, '/settings/skills', '.settings-rail-assets')
+  await boot(page, '/settings/extensions', '.settings-rail-extensions')
   const link = page.getByRole('link', { name: /Review provider status/ })
   await link.focus()
   await page.keyboard.press('Enter')
@@ -106,13 +101,13 @@ test.describe('touch layout', () => {
     await expectReflow(pane(page), 'stacked')
     const rail = page.locator('.settings-rail')
     await expect(rail.getByRole('navigation', { name: 'Sections on this page' })).toBeHidden()
-    const skills = rail.getByRole('region', { name: 'Workspace tools' }).getByRole('link', { name: /^Skills/ })
-    await expect(skills).toBeVisible()
-    const box = await skills.boundingBox()
+    const extensions = rail.getByRole('region', { name: 'Workspaces' }).getByRole('link', { name: /^Extensions/ })
+    await expect(extensions).toBeVisible()
+    const box = await extensions.boundingBox()
     expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
-    await skills.tap()
-    await expect(page).toHaveURL(/\/settings\/skills$/)
+    await extensions.tap()
+    await expect(page).toHaveURL(/\/settings\/extensions$/)
 
     await page.route('**/api/schedules', async route => {
       const response = await route.fetch()

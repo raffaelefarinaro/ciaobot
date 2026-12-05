@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > Workspace > Overview: the page for the active workspace. It draws
+// Settings > Workspace: the page for the active workspace. It draws
 // the editor useWorkspaceAdmin owns, follows the sidebar's active workspace and
 // drops a draft when the workspace changes.
 
@@ -90,7 +90,7 @@ describe('Settings > Workspace Overview', () => {
     vi.mocked(api.patch).mockClear()
   })
 
-  it('shows the active workspace and its cards in order', async () => {
+  it('shows the active workspace and its cards in order, then every workspace', async () => {
     const { wrapper } = await mountOverview('work')
     try {
       const titles = wrapper.findAll('.section-title').map(el => el.text())
@@ -99,6 +99,7 @@ describe('Settings > Workspace Overview', () => {
         'Chats and models',
         'Shared brains',
         'Archive this workspace',
+        'All workspaces',
       ])
       expect(nameValue(wrapper)).toBe('work')
       expect(wrapper.find('.workspace-tile').exists()).toBe(true)
@@ -199,10 +200,10 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
-  it('pane header reads "<Workspace> · Overview"', async () => {
+  it('pane header reads "<Workspace> · Workspace"', async () => {
     const { wrapper } = await mountOverview('work')
     try {
-      expect(wrapper.get('.page-tag').text()).toBe(`${workspaceLabel('work')} · Overview`)
+      expect(wrapper.get('.page-tag').text()).toBe(`${workspaceLabel('work')} · Workspace`)
     } finally {
       wrapper.unmount()
     }

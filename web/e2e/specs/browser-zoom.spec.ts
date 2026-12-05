@@ -117,7 +117,7 @@ test.describe('zoom and text scaling', () => {
     const appearance = await page.request.patch('/api/settings/appearance', { data: { font_scale: 1.5 } })
     expect(appearance.ok()).toBe(true)
     await page.setViewportSize({ width: 640, height: 450 })
-    await boot(page, '/settings/appearance', '.settings-main')
+    await boot(page, '/settings', '.settings-main')
     await page.getByRole('button', { name: 'Customise…' }).click()
     const dialog = page.getByRole('dialog', { name: 'Custom colours' })
     await expect(dialog).toBeVisible()

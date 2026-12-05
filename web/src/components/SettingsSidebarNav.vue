@@ -1,14 +1,6 @@
 <template>
   <nav class="settings-nav-list" aria-label="Settings sections">
     <template v-for="group in SETTINGS_NAV_GROUPS" :key="group.id">
-      <SidebarRow
-        v-if="group.id === 'workspace'"
-        :to="WORKSPACES_NAV.to"
-        class="settings-workspaces-link"
-        :text="WORKSPACES_NAV.label"
-        :active="route.path === WORKSPACES_NAV.to"
-        :aria-current="route.path === WORKSPACES_NAV.to ? 'page' : undefined"
-      />
       <div class="settings-nav-group" role="group" :aria-labelledby="`settings-nav-heading-${group.id}`">
         <h2
           :id="`settings-nav-heading-${group.id}`"
@@ -40,7 +32,7 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
 import SidebarRow from './SidebarRow.vue'
-import { SETTINGS_NAV_GROUPS, WORKSPACES_NAV } from '../lib/settingsNav'
+import { SETTINGS_NAV_GROUPS } from '../lib/settingsNav'
 
 defineProps<{ label: string; mark: string; color?: string }>()
 const route = useRoute()
@@ -49,7 +41,7 @@ const route = useRoute()
 <style scoped>
 .settings-nav-list { display: flex; flex-direction: column; padding: 4px 12px 12px; gap: 2px; }
 .settings-nav-group, .settings-nav-engine-items, .settings-nav-workspace-items { display: flex; flex-direction: column; gap: 2px; }
-.settings-workspaces-link { margin-top: 12px; }
+.settings-nav-group + .settings-nav-group { margin-top: 12px; }
 .settings-nav-workspace-items { margin-left: var(--space-4); }
 .settings-nav-heading { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 10px 5px; color: var(--fg3); font: 600 var(--text-xs)/1.2 var(--font); }
 .settings-nav-heading-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

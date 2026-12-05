@@ -28,11 +28,28 @@ describe('router', () => {
     expect(route.name).toBe('settings-tab')
   })
 
-  it('leaves the other settings tabs on the generic tab route', async () => {
+  it.each(['devices', 'providers', 'advanced', 'workspace', 'extensions'])('leaves the %s tab on the generic tab route', async tab => {
     const router = makeRouter()
-    await router.push('/settings/skills')
+    await router.push(`/settings/${tab}`)
     expect(router.currentRoute.value.name).toBe('settings-tab')
-    expect(router.currentRoute.value.params.tab).toBe('skills')
+    expect(router.currentRoute.value.params.tab).toBe(tab)
+  })
+
+  it.each([
+    ['/settings/appearance?x=1', '/settings', '#appearance'],
+    ['/settings/access?x=1#other-devices', '/settings/devices', '#other-devices'],
+    ['/settings/workspaces?x=1#new-workspace', '/settings/workspace', '#new-workspace'],
+    ['/settings/skills?x=1', '/settings/extensions', '#skills'],
+    ['/settings/subagents?x=1', '/settings/extensions', '#subagents'],
+    ['/settings/commands?x=1', '/settings/extensions', '#commands'],
+    ['/settings/mcp?x=1', '/settings/extensions', '#mcp'],
+  ])('redirects the retired page %s to its new page and section', async (from, path, hash) => {
+    const router = makeRouter()
+    await router.push(from)
+    const route = router.currentRoute.value
+    expect(route.path).toBe(path)
+    expect(route.hash).toBe(hash)
+    expect(route.query).toEqual({ x: '1' })
   })
   it('routes each memory section', async () => {
     const router = makeRouter()

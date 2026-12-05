@@ -5,7 +5,7 @@ import { held, json, ownerPanel, route, settled } from './settingsAccessFixture'
 
 /**
  * SettingsDevices (the `components-settings-settings-devices` inventory row,
- * #3307): the "Other devices" card. It reads `/api/addresses` once on mount
+ * #3307): the Devices page: one pairing card when an HTTPS address exists, the three Tailscale steps when none does. It reads `/api/addresses` once on mount
  * through the #3267 boundary, so every story declares that one read and
  * nothing else. Addresses are synthetic (documentation and reserved ranges).
  */
@@ -43,37 +43,39 @@ export const Default: Story = {
   render: panel,
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelectorAll('.device-row').length).toBe(3))
-    expect(canvasElement.querySelector('.device-row[data-kind="trusted"]')).toBeTruthy()
-    expect(canvasElement.querySelector('.device-row[data-kind="loopback"] .device-qr')).toBeNull()
-    expect(canvasElement.textContent).toContain('via Tailscale Serve')
-    expect(canvasElement.textContent).not.toContain('For the full app on other devices')
+    await waitFor(() => expect(canvasElement.querySelector('.devices-pair')).toBeTruthy())
+    expect(canvasElement.querySelector('.devices-qr-code svg')).toBeTruthy()
+    expect(canvasElement.querySelector('.devices-qr-mark .ciao-mark')).toBeTruthy()
+    expect(canvasElement.textContent).toContain('Scan with the Ciaobot iPhone app')
+    expect(canvasElement.textContent).toContain('Any browser on your Tailscale network')
+    expect((canvasElement.querySelector('details.devices-local') as HTMLDetailsElement).open).toBe(false)
+    expect(canvasElement.textContent).not.toContain('tailscale serve --bg')
   },
 }
 
-export const NoTailscale: Story = {
+export const NoHttps: Story = {
   parameters: { fixture: { routes: addresses(() => json(listing([lan, loopback]))) } },
   render: panel,
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelectorAll('.device-row').length).toBe(2))
-    expect(canvasElement.textContent).toContain('For the full app on other devices')
-    expect(canvasElement.textContent).toContain('tailscale serve --bg')
+    await waitFor(() => expect(canvasElement.textContent).toContain('Connect your iPhone in three steps'))
+    expect(canvasElement.textContent).toContain('tailscale serve --bg 8443')
+    expect(canvasElement.textContent).toContain('Same Wi-Fi, in a browser')
+    expect(canvasElement.querySelectorAll('.device-row[data-kind="lan"]').length).toBe(1)
+    expect(canvasElement.querySelector('.devices-qr-code')).toBeNull()
   },
 }
 
-export const QrOpen: Story = {
+export const WifiAddressesOpen: Story = {
   parameters: { fixture: { routes: addresses(() => json(listing([trusted, lan, loopback]))) } },
   render: panel,
   play: async ({ canvasElement, userEvent }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelectorAll('.device-row').length).toBe(3))
-    const qr = canvasElement.querySelector('.device-row[data-kind="trusted"] .device-actions button:nth-child(2)') as HTMLButtonElement
-    expect(qr.getAttribute('aria-expanded')).toBe('false')
-    await userEvent.click(qr)
-    expect(qr.getAttribute('aria-expanded')).toBe('true')
-    expect(qr.textContent?.trim()).toBe('Hide QR')
-    expect(canvasElement.querySelector('.device-qr-code svg')).toBeTruthy()
+    await waitFor(() => expect(canvasElement.querySelector('.devices-pair')).toBeTruthy())
+    const summary = canvasElement.querySelector('.devices-summary') as HTMLElement
+    await userEvent.click(summary)
+    expect((summary.closest('details') as HTMLDetailsElement).open).toBe(true)
+    expect(canvasElement.querySelectorAll('.devices-local .device-row').length).toBe(2)
   },
 }
 
@@ -82,8 +84,8 @@ export const Copied: Story = {
   render: panel,
   play: async ({ canvasElement, userEvent }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelectorAll('.device-row').length).toBe(3))
-    const copy = canvasElement.querySelector('.device-row[data-kind="lan"] .device-actions button') as HTMLButtonElement
+    await waitFor(() => expect(canvasElement.querySelector('.devices-pair')).toBeTruthy())
+    const copy = canvasElement.querySelector('.devices-address button') as HTMLButtonElement
     expect(copy.textContent?.trim()).toBe('Copy')
     await userEvent.click(copy)
     await waitFor(() => expect(copy.textContent?.trim()).toBe('Copied'))
@@ -96,7 +98,7 @@ export const Loading: Story = {
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
     await waitFor(() => expect(canvasElement.textContent).toContain('Looking up addresses'))
-    expect(canvasElement.querySelector('.device-list')).toBeNull()
+    expect(canvasElement.querySelector('.devices-pair')).toBeNull()
     expect(canvasElement.querySelector('[role="alert"]')).toBeNull()
   },
 }
@@ -110,7 +112,7 @@ export const Failed: Story = {
     await settled(canvasElement)
     await waitFor(() => expect(canvasElement.querySelector('[role="alert"]')?.textContent)
       .toContain('Could not read addresses: Synthetic address lookup refused'))
-    expect(canvasElement.querySelector('.device-list')).toBeNull()
+    expect(canvasElement.querySelector('.devices-pair')).toBeNull()
   },
 }
 
@@ -119,8 +121,7 @@ export const Empty: Story = {
   render: panel,
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelector('.device-list')).toBeTruthy())
-    expect(canvasElement.querySelectorAll('.device-row').length).toBe(0)
-    expect(canvasElement.textContent).toContain('For the full app on other devices')
+    await waitFor(() => expect(canvasElement.textContent).toContain('Connect your iPhone in three steps'))
+    expect(canvasElement.textContent).toContain('No network address found.')
   },
 }

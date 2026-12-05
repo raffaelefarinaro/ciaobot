@@ -174,17 +174,3 @@ export function setDesktopClientForStory(on: boolean): void {
   if (on) g.__CIAOBOT_DESKTOP__ = true
   else delete g.__CIAOBOT_DESKTOP__
 }
-
-/** Safari (desktop or iOS), excluding Chromium-based browsers that also say
- *  "Safari" in their user agent. */
-export function isSafari(): boolean {
-  const ua = navigator.userAgent
-  return /safari/i.test(ua) && !/chrome|chromium|crios|edg|opr|fxios/i.test(ua)
-}
-
-/** Manual install instructions for browsers without a programmatic prompt. */
-export function installInstructions(): string {
-  if (isIos()) return 'Tap Share, then "Add to Home Screen".'
-  if (isMacDesktop() && isSafari()) return 'In Safari, choose File → "Add to Dock".'
-  return 'Use your browser\'s Install option in the address bar or menu.'
-}
