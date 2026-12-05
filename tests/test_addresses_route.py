@@ -181,7 +181,7 @@ def test_addresses_include_tailscale_serve_origin(monkeypatch) -> None:
 def test_parse_tailscale_serve_keeps_only_root_proxies_to_our_port() -> None:
     # Shape of `tailscale serve status --json` (1.98): Web keys are host:port.
     status = {
-        "TCP": {"443": {"HTTPS": True}, "8444": {"HTTPS": True}},
+        "TCP": {"443": {"HTTPS": True}, "8444": {"HTTPS": True}, "8445": {"HTTPS": True}},
         "Web": {
             "Mini.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://localhost:8443"}}},
             "mini.tail1.ts.net:8444": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8443"}}},
@@ -237,9 +237,52 @@ def test_tailscale_serve_urls_survives_a_failing_cli(monkeypatch) -> None:
         monkeypatch.setattr(network_addresses.subprocess, "run", fake)
         assert network_addresses.tailscale_serve_urls(8443) == []
 
-    ok = '{"Web": {"mini.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8443"}}}}}'
+    ok = '{"TCP":{"443":{"HTTPS":true}},"Web": {"mini.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8443"}}}}}'
     monkeypatch.setattr(network_addresses.subprocess, "run", run(stdout=ok))
     assert network_addresses.tailscale_serve_urls(8443) == ["https://mini.ts.net/"]
 
     monkeypatch.setattr(network_addresses, "_tailscale_cli", lambda: None)
     assert network_addresses.tailscale_serve_urls(8443) == []
+
+
+def test_automatic_serve_respects_existing_and_public_listeners() -> None:
+    from ciao.network_addresses import automatic_serve_port
+
+    status = {"TCP": {"443": {"HTTPS": True}}, "Foreground": {
+        "other": {"TCP": {"18443": {"HTTPS": True}}}},
+        "AllowFunnel": {"mini.ts.net:18444": True}}
+    assert automatic_serve_port(status, 8443) == 18445
+    status["Foreground"] = {"our-session": {"TCP": {"9443": {"HTTPS": True}}, "Web": {
+        "mini.ts.net:9443": {"Handlers": {"/": {"Proxy": "http://localhost:8443"}}}}}}
+    assert parse_tailscale_serve(status, 8443) == ["https://mini.ts.net:9443/"]
+    assert automatic_serve_port(status, 8443) is None
+    status["AllowFunnel"] = {"mini.ts.net:9443": True}
+    assert parse_tailscale_serve(status, 8443) == []
+    status["AllowFunnel"] = {}
+    status["Foreground"]["our-session"]["TCP"] = {"9443": {"HTTP": True}}
+    assert parse_tailscale_serve(status, 8443) == []
+
+
+@pytest.mark.asyncio
+async def test_serve_worker_stops_child_when_engine_pipe_closes(tmp_path) -> None:
+    import asyncio
+    import sys
+    import subprocess
+    from ciao import network_addresses
+
+    # Exercise the same pipe an exec or engine crash closes without running
+    # a real Tailscale command. The child signals when it is actually running.
+    ready = tmp_path / "started"
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", network_addresses.__file__, sys.executable, "-c",
+        "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)", str(ready),
+        stdin=subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(15):
+            while not ready.exists():
+                await asyncio.sleep(0.02)
+    finally:
+        assert proc.stdin is not None
+        proc.stdin.close()
+        await asyncio.wait_for(proc.wait(), timeout=10)

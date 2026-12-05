@@ -1520,7 +1520,14 @@ async def _run_server_locked(
         _shutdown_backup,
     ]
 
-    bind_watch = asyncio.create_task(_mark_bound_when_serving(server, tracker))
+    async def on_bound() -> None:
+        await _mark_bound_when_serving(server, tracker)
+        if not config.bootstrap_mode and config.pwa_auth_token and config.pwa_host == "0.0.0.0":
+            from ciao.network_addresses import maintain_tailnet_https
+
+            await maintain_tailnet_https(config.pwa_port)
+
+    bind_watch = asyncio.create_task(on_bound())
     try:
         from ciao.memory_queue_maintenance import queue_maintenance
 
@@ -1541,6 +1548,7 @@ async def _run_server_locked(
         return TLS_PORT_IN_USE_EXIT_CODE
     finally:
         bind_watch.cancel()
+        await asyncio.gather(bind_watch, return_exceptions=True)
     if restart_flag[0] is not None:
         return restart_flag[0]
     return 0

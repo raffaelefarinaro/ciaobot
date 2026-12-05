@@ -76,8 +76,8 @@
         <p class="hint">The iPhone app needs a secure (HTTPS) address. Tailscale gives you one for free, and it works from anywhere.</p>
         <ol class="devices-steps">
           <li>Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.</li>
-          <li>On this computer, run <code>tailscale serve --bg {{ port }}</code></li>
-          <li>Ciaobot finds the address on its own, and the QR appears here.</li>
+          <li>Ciaobot sets up private HTTPS automatically. If your tailnet requires approval, follow the guide to enable HTTPS.</li>
+          <li>Scan the QR code here when it appears.</li>
         </ol>
         <div class="action-row devices-actions">
           <a class="btn-primary btn-small" :href="REMOTE_GUIDE_URL" target="_blank" rel="noopener noreferrer">Open the step-by-step guide</a>
@@ -110,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import qrcode from 'qrcode-generator'
 import CiaoMark from '../CiaoMark.vue'
 import { api } from '../../lib/api'
@@ -128,7 +128,6 @@ interface DeviceAddress {
 }
 
 const addresses = ref<DeviceAddress[]>([])
-const port = ref(8443)
 const loading = ref(true)
 const loaded = ref(false)
 const error = ref('')
@@ -181,7 +180,6 @@ async function load() {
       addresses: DeviceAddress[]
     }>('/api/addresses')
     addresses.value = res.addresses || []
-    if (typeof res.port === 'number') port.value = res.port
     loaded.value = true
   } catch (e) {
     error.value = 'Could not read addresses: ' + errorMessage(e)
@@ -202,7 +200,14 @@ async function copy(url: string) {
 // A list that changed under a "Copied" label must not keep it.
 watch(addresses, () => { copied.value = null })
 
-onMounted(load)
+let refresh: ReturnType<typeof setInterval>
+onMounted(() => {
+  void load()
+  refresh = setInterval(() => {
+    if (!primary.value && !loading.value && !document.hidden) void load()
+  }, 10000)
+})
+onBeforeUnmount(() => clearInterval(refresh))
 </script>
 
 <!-- The card scaffolding (`.card`, `.section-title`, `.settings-card-header`,

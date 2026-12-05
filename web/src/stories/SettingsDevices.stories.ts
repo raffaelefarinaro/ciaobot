@@ -59,7 +59,7 @@ export const NoHttps: Story = {
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
     await waitFor(() => expect(canvasElement.textContent).toContain('Connect your iPhone in three steps'))
-    expect(canvasElement.textContent).toContain('tailscale serve --bg 8443')
+    expect(canvasElement.textContent).toContain('sets up private HTTPS automatically')
     expect(canvasElement.textContent).toContain('Same Wi-Fi, in a browser')
     expect(canvasElement.querySelectorAll('.device-row[data-kind="lan"]').length).toBe(1)
     expect(canvasElement.querySelector('.devices-qr-code')).toBeNull()

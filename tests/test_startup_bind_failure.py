@@ -110,7 +110,9 @@ def test_the_bind_phase_is_only_done_once_the_port_is_bound(
     assert source.count("tracker.done(BIND_PHASE)") == 1
     watcher_at = source.index("def _mark_bound_when_serving")
     done_at = source.index("tracker.done(BIND_PHASE)")
-    watch_started_at = source.index("create_task(_mark_bound_when_serving")
+    watch_callback_at = source.index("async def on_bound()")
+    mark_ready_at = source.index("await _mark_bound_when_serving(server, tracker)", watch_callback_at)
+    watch_started_at = source.index("create_task(on_bound())", mark_ready_at)
     serve_at = source.index("await server.serve(")
     assert watch_started_at < serve_at, (
         "the bind watcher must be running before serve() starts, or the phase "

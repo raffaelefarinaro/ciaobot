@@ -21,6 +21,7 @@ own origin or it does not. There is no relay, no mirrored bundle, and no
 capability header; the origin boundary that the relay used to need is now
 carried by the session.
 
+- After a configured, password-protected engine binds its network listener, it can serve its existing origin privately over Tailscale HTTPS. It reuses a private root proxy or starts a foreground Serve session on an unused port. It never enables Funnel. Bootstrap and loopback-only engines do not provision routes. Proxy requests still pass the session and actual-peer guards below.
 - `ciao/web/auth.py` is the whole boundary. `/api/*` requires the signed
   `ciao_session` cookie, minus a small public allowlist (`/api/auth`,
   `/api/auth/check`, `/api/startup-status`,
