@@ -32,6 +32,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
@@ -64,6 +66,8 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
@@ -86,6 +90,8 @@ targets:
       path: Share/Info.plist
       properties:
         CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services

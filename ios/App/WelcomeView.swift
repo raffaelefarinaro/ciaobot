@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// First launch: the mark, one line, and two equal ways in. The how-to is a
-/// single hint, because the QR is one tap away on the computer.
+/// single hint, because the QR is one tap away on the computer; without a
+/// Ciaobot yet, a link to the website's setup guide.
 struct WelcomeView: View {
     @EnvironmentObject private var model: AppModel
 
@@ -49,6 +50,15 @@ struct WelcomeView: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 6)
                     .padding(.horizontal, 12)
+
+                // No Ciaobot running yet: the website walks through the Mac app
+                // or a Linux server, and connecting this phone to it.
+                Link(destination: URL(string: "https://www.raffaelefarinaro.com/ciaobot/ios.html")!) {
+                    Text("No Ciaobot yet? **Set it up on your Mac or a server**")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                .tint(Color.accentColor)
             }
             .controlSize(.large)
         }
