@@ -233,11 +233,11 @@ async def _dispatch(host: _ScheduleHost, schedule_id: str = CARE_ID) -> dict[str
     )
 
 
-def _wake_then_finish(host: _ScheduleHost, *, report: bool = True):
+def _wake_then_finish(host: _ScheduleHost, *, report: str = REPORT):
     async def wake() -> None:
         await asyncio.sleep(0.05)
         if report:
-            _write_report(host)
+            _write_report(host, report)
         chat = host._chats["chat-1"]
         chat.user_turn_origin[str(chat.user_turn_count)] = "background_run"
         chat.user_turn_count += 1
@@ -263,10 +263,22 @@ async def test_a_finished_care_run_notifies_once_with_its_step_count(
     result = await _dispatch(host)
     await task
 
-    assert result["status"] == "ok" and host.archives == ["chat-1"]
+    assert result["status"] == "ok" and not host.archives
     assert host.run_end_notices == [
         ("chat-1", "Workspace care finished: 2 of 3 steps done, 1 item needs you.")
     ]
+
+
+@pytest.mark.usefixtures("fast_poll")
+async def test_clean_report_archives_quietly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _archiving_host(tmp_path, _LAUNCH_TURN)
+    host.follow_up_pending = True
+    _capture_run_records(monkeypatch)
+    task = _wake_then_finish(host, report="# Workspace care\n- [x] inbox: Inbox triaged\n")
+    result = await _dispatch(host)
+    await task
+    assert result["status"] == "ok" and host.archives == ["chat-1"]
+    assert not host.run_end_notices
 
 
 @pytest.mark.usefixtures("fast_poll")
@@ -278,12 +290,13 @@ async def test_a_report_from_an_earlier_run_gives_no_step_count(
     _capture_run_records(monkeypatch)
     old = _write_report(host)
     os.utime(old, (1_000_000_000, 1_000_000_000))
-    task = _wake_then_finish(host, report=False)
+    task = _wake_then_finish(host, report="")
 
     await _dispatch(host)
     await task
 
-    assert host.run_end_notices == [("chat-1", "Workspace care finished.")]
+    assert host.run_end_notices == []
+    assert host.archives == ["chat-1"]
 
 
 @pytest.mark.usefixtures("fast_poll")

@@ -1209,6 +1209,11 @@ class ScheduleDispatcher:
                         cancelled.set()
                         raise
 
+            counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
+            if needs or (counts and (counts.get("blocked") or counts.get("open"))):
+                needs_user = True
+            archive_failed = False
+
             # Classification and Queue review both await work. A retry may
             # have been armed without a new turn; do not archive it or report
             # that the run completed while the retry is pending.
@@ -1229,6 +1234,7 @@ class ScheduleDispatcher:
                             target_id, archive_outcome, chat_meta, project_meta
                         )
                     except Exception:  # noqa: BLE001
+                        archive_failed = True
                         logger.exception(
                             "Auto-archive postprocess failed for schedule chat %s",
                             target_id,
@@ -1236,6 +1242,7 @@ class ScheduleDispatcher:
                     outcome.archived_to = str(archive_outcome.path)
                     result["archived_to"] = str(archive_outcome.path)
                 else:
+                    archive_failed = True
                     logger.warning(
                         "Auto-archive requested but archive_chat returned None for %s",
                         target_id,
@@ -1277,9 +1284,12 @@ class ScheduleDispatcher:
             # either way (issue #490).
             self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
             if care_run:
-                await self._announce_care_run_end(
-                    target_id, outcome, _sched_status, _sched_exec_workspace, _sched_started, _sched_error
+                text = care_run_end_text(
+                    outcome, _sched_status, counts=counts, needs=needs, error=_sched_error,
+                    needs_user=needs_user, archive_failed=archive_failed,
                 )
+                if text:
+                    self._host.announce_schedule_run_end(target_id, text)
         finally:
             if watch is not None:
                 self._host._broker.release_dispatch_watch(target_id, watch)
@@ -1341,21 +1351,10 @@ class ScheduleDispatcher:
             # on the user) stays invisible until an unrelated refetch or reload.
             schedule_support.publish_automations_changed(self._host)
 
-    async def _announce_care_run_end(
-        self,
-        chat_id: str,
-        outcome: chat_service.ScheduleRunOutcome,
-        status: str,
-        workspace: str,
-        started: datetime,
-        error: str | None,
-    ) -> None:
-        """Raise the Workspace care run's one notification, with its outcome.
-
-        The run's own turns announce nothing (``ProjectChatManager._care_run_turn``),
-        so this is the notification for the whole run. The step count comes from
-        the care report, and only when this run wrote it.
-        """
+    async def _care_report_progress(
+        self, workspace: str, started: datetime,
+    ) -> tuple[dict[str, int] | None, int]:
+        """Only this run's report can keep its chat open or raise a notice."""
         counts: dict[str, int] | None = None
         needs = 0
         if workspace:
@@ -1368,9 +1367,7 @@ class ScheduleDispatcher:
             if report.get("status") == "ok" and _written_since(str(report.get("modified_at") or ""), started):
                 counts = report.get("counts") or None
                 needs = len(report.get("needs_you") or [])
-        text = care_run_end_text(outcome, status, counts=counts, needs=needs, error=error)
-        if text:
-            self._host.announce_schedule_run_end(chat_id, text)
+        return counts, needs
 
     def _chat_workspace(self, chat_id: str) -> str:
         """Read-only owner lookup. Unknown ids/projects are empty, never guessed."""
@@ -1434,6 +1431,8 @@ def care_run_end_text(
     *,
     counts: dict[str, int] | None = None,
     needs: int = 0,
+    needs_user: bool = False,
+    archive_failed: bool = False,
     error: str | None = None,
 ) -> str:
     """The Workspace care run's end notice, or "" when it raises none.
@@ -1461,10 +1460,16 @@ def care_run_end_text(
         return f"Workspace care was stopped: {progress}." if progress else "Workspace care was stopped."
     if status != "ok":
         return ""
+    if archive_failed:
+        return "Workspace care finished, but archiving the chat did not complete."
+    if not needs and not needs_user:
+        return ""
     parts = [progress] if progress else []
     if needs:
         parts.append(f"{needs} {'item needs' if needs == 1 else 'items need'} you")
-    return f"Workspace care finished: {', '.join(parts)}." if parts else "Workspace care finished."
+    else:
+        parts.append("open the chat to review")
+    return f"Workspace care finished: {', '.join(parts)}."
 
 
 # Keep the shorter name available to callers that describe the lifecycle by
