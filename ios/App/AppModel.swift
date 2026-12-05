@@ -106,6 +106,12 @@ final class AppModel: ObservableObject {
         pageState[serverID] = state
     }
 
+    /// The loaded page is gone (its web content process ended): cover it until
+    /// a reload finishes or fails.
+    func pageLost(_ serverID: UUID) {
+        pageState[serverID] = .loading
+    }
+
     func retryPage(_ serverID: UUID) {
         pageState[serverID] = .loading
         webViews.reloadFromOrigin(serverID)
