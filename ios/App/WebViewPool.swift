@@ -226,11 +226,32 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
         return nil
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        // A gateway error for the page itself (Tailscale serve with Ciaobot
+        // off answers 502) is a server that's down, not a page to show.
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse,
+           http.statusCode >= 500 {
+            let (serverID, origin) = (serverID, origin)
+            await MainActor.run { AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID) }
+            return .cancel
+        }
+        return .allow
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // The cookie observer can miss a cookie set by a redirect, so the
         // sign-in is re-read whenever a page finishes loading.
         onFinish?()
-        Task { @MainActor in AppModel.shared.pageChanged(.ready, for: serverID) }
+        let (serverID, origin) = (serverID, origin)
+        Task { @MainActor in
+            // A cached shell can finish loading with Ciaobot off, leaving an
+            // empty page: only call it ready once the server answers.
+            if await ServerProbe.isUp(origin) {
+                AppModel.shared.pageChanged(.ready, for: serverID)
+            } else {
+                AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID)
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
