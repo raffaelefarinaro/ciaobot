@@ -44,7 +44,7 @@ test.describe('Claude context trimming card', () => {
     await boot(page, '/settings/workspace', '[data-testid="retry-overview-workspaces"]')
     await page.locator('[data-testid="retry-overview-workspaces"]').locator('..').screenshot({ path: testInfo.outputPath('overview-error.png') })
     failing = false
-    await page.getByRole('button', { name: 'Retry workspaces' }).click()
+    await page.getByTestId('retry-overview-workspaces').click()
     await expect(page.locator('#workspace-name-input')).toBeVisible()
   })
 
