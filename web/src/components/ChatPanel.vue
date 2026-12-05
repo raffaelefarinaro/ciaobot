@@ -1196,7 +1196,7 @@
                     </p>
                   </div>
                 </template>
-                <template #footer>
+                <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
                   <div class="picker-footer-groups">
                     <div v-if="showThinkingLevels" class="thinking-levels">
                       <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>

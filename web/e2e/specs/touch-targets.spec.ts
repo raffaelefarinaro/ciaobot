@@ -543,6 +543,8 @@ test.describe('touch targets', () => {
     for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport)
       await expect(popup).toBeVisible()
+      const options = popup.getByRole('button', { name: 'Model options' })
+      if (await options.getAttribute('aria-expanded') === 'false') await options.tap()
       const listbox = popup.locator('.model-selector__listbox')
       const list = popup.locator('.model-selector__list')
       const footer = popup.locator('.model-selector__footer')
