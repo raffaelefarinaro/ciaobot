@@ -1120,7 +1120,7 @@ describe('component mount smoke', () => {
       const row = wrapper.findAll('.provider-connections .credential-row').find(el => el.text().includes('Codex'))!
       const verify = row.findAll('button').find(button => button.text() === 'Verify')!
       expect(verify.attributes('aria-describedby')).toBe('provider-verify-note')
-      expect(wrapper.get('#provider-verify-note').text()).toContain('re-reads each CLI')
+      expect(wrapper.get('#provider-verify-note').text()).toContain('re-reads an enabled CLI')
       const connect = row.get('button.provider-disclosure')
       expect(connect.text()).toBe('Connect')
       expect(connect.attributes('aria-label')).toBe('Connect Codex')
@@ -1964,7 +1964,7 @@ describe('component mount smoke', () => {
     const opencodeRow = rows[1]!
     expect(opencodeRow.text()).toContain('CLI not ready')
     const actions = opencodeRow.findAll('.provider-connection-actions button').map((b) => b.text())
-    expect(actions).toEqual(['Verify'])
+    expect(actions).toEqual(['Disable', 'Verify'])
     wrapper.unmount()
   })
 

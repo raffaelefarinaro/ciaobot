@@ -200,6 +200,15 @@ describe('OnboardingRuntimeStage registry runtimes', () => {
   }
   const codexModels = { provider_models: { claude: ['alias'], codex: ['gpt-5.5'] }, provider_catalog_evidence: {} }
 
+  it('offers the enabled runtime when the initial runtime is disabled', async () => {
+    const wrapper = mountStage({
+      status: { connections: { ...withCodex.connections, claude: { state: 'disabled', ok: false } } },
+      models: codexModels,
+    })
+    await vi.waitFor(() => expect(wrapper.text()).toContain('gpt-5.5'))
+    expect(wrapper.find('input[name="runtime"][value="claude"]').exists()).toBe(false)
+  })
+
   it('accepts codex as a runtime', async () => {
     const wrapper = mountStage({ status: withCodex, models: codexModels })
     await vi.waitFor(() => expect(wrapper.find('input[name="runtime"][value="codex"]').exists()).toBe(true))

@@ -12,6 +12,7 @@ import OnboardingChoiceGroup from './OnboardingChoiceGroup.vue'
 import OnboardingChoice from './OnboardingChoice.vue'
 
 interface ProviderStatus {
+  state?: string
   ok?: boolean
   auth?: string
   command?: string
@@ -92,7 +93,16 @@ async function loadStatus(): Promise<boolean> {
   statusError.value = ''
   try {
     const payload = await api.get<{ connections: Record<string, ProviderStatus> }>('/api/settings/providers')
-    connections.value = payload.connections ?? {}
+    const rows = Object.entries(payload.connections ?? {})
+    connections.value = Object.fromEntries(rows.filter(([, row]) => row.state !== 'disabled'))
+    if (payload.connections?.[provider.value]?.state === 'disabled') {
+      provider.value = providers.value[0]?.id ?? ''
+      selection.value = ''
+      current.value = null
+      deferred.value = false
+      savedKey.value = ''
+      editing.value = true
+    }
     return true
   } catch {
     statusError.value = 'Could not read the provider status. Retry, or continue later with a deferred choice.'

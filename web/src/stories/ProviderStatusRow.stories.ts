@@ -34,6 +34,7 @@ const CLAUDE_GUIDE = 'https://code.claude.com/docs/en/quickstart#step-1-install-
 
 function connection(state: ProviderState, overrides: Partial<ProviderConnection> = {}): ProviderConnection {
   const base: Record<ProviderState, Partial<ProviderConnection>> = {
+    disabled: { ok: false, auth: 'unknown', command: '' },
     not_installed: {
       ok: false, auth: 'not_installed', version: 'not installed',
       detail: 'Claude Code is not installed on this machine.',
@@ -94,6 +95,14 @@ const badgeOf = (state: ProviderState) => ({
   args: { connKey: 'claude', conn: connection(state) },
   render: (args: { connKey: string, conn: ProviderConnection }) => h(ProviderStateBadge, { connKey: args.connKey, state: args.conn.state }),
 })
+
+export const BadgeDisabled: Story = {
+  ...badgeOf('disabled'),
+  play: async ({ canvasElement }) => {
+    expect(badge(canvasElement)?.textContent).toBe('Disabled')
+    expect(badge(canvasElement)?.classList.contains('provider-state--neutral')).toBe(true)
+  },
+}
 
 export const BadgeNotInstalled: Story = {
   ...badgeOf('not_installed'),

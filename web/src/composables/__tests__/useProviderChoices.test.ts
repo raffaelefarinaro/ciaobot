@@ -8,6 +8,11 @@ import {
 } from '../useProviderChoices'
 
 describe('useProviderChoices', () => {
+  it('omits the Claude section when its backend is disabled', () => {
+    const routines = ref<RoutineSettings>({ backends: { anthropic: false }, model_options: { anthropic: [] } })
+    const { aliasProviderSections } = useProviderChoices({ routines, workspaceModels: ref(null) })
+    expect(aliasProviderSections.value).toEqual([])
+  })
   it('builds a Default section naming the engine default', () => {
     const routines = ref({
       model_options: { anthropic: ['opus'] },

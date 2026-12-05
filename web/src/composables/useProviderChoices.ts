@@ -60,8 +60,9 @@ export function useProviderChoices(deps: {
     if (!settings) return []
     // Claude's list rides on the settings payload, so its defaults block stays
     // usable (with its own retry) when /api/models cannot be read.
-    const sections: AliasProviderSection[] = [
-      {
+    const sections: AliasProviderSection[] = []
+    if ((workspaceModels.value?.backends?.anthropic ?? settings.backends?.anthropic) !== false) {
+      sections.push({
         key: 'claude',
         // The CLI's short name, as every picker heading shows it.
         label: providerShortLabel(workspaceModels.value, 'claude'),
@@ -71,8 +72,8 @@ export function useProviderChoices(deps: {
         options: settings.model_options.anthropic || [],
         configurable: true,
         available: true,
-      },
-    ]
+      })
+    }
     // Every other registry provider joins once its catalog reports models.
     const models = workspaceModels.value
     for (const descriptor of models?.providers ?? []) {

@@ -527,6 +527,10 @@ the [keyboard test requirements](../docs/DEVELOPMENT.md#change-guidelines).
 
 ### Provider verification
 
+**Disable** in Settings → Providers stops checking that CLI and listing its
+models across workspaces. The row stays visible with an **Enable** action;
+neither action changes the CLI's own login.
+
 **Verify** rereads the CLI's status and models. It does not test upstream
 credentials, refresh an active provider session, or prove that a configured
 model is available. Describe the action visibly and link that description to
