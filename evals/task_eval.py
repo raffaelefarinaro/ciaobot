@@ -971,7 +971,6 @@ def engine_env(
             "CIAO_NO_BROWSER": "1",
             "CIAO_MEMORY_DIR": str(workdir / "dotciao"),
             "CIAO_LAUNCH_AGENTS_DIR": str(workdir / "LA"),
-            "PWA_HOST": "127.0.0.1",
         }
     )
     if path_prefix is not None:

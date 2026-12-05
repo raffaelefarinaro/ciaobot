@@ -1159,14 +1159,15 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/
 # thinking / Session insights maps. provider_insights_models is keyed by the chat's provider; a missing
 # entry means that provider's default chat model reads the session.
 # Also the server settings that used to be .env variables, as stored ("" =
-# default): pwa_host (bind address), log_level, app_repo (source
-# checkout), with server_defaults and server_running (what the running engine
-# bound and logs at; pwa_host and log_level change only at the next start).
+# default): log_level and app_repo (source checkout), with server_defaults
+# and server_running (what the running engine logs at; log_level changes only
+# at the next start). There is no bind-address setting: the engine always
+# listens on every interface.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routines"
 
 # PATCH accepts only provider_default_models, provider_default_modes,
-# provider_default_thinking, provider_insights_models, pwa_host, log_level,
-# and app_repo.
+# provider_default_thinking, provider_insights_models, log_level and
+# app_repo.
 # The retired insights_enabled and verify_vault_answers keys are still accepted but
 # ignored; any other key (including response-only fields) returns 400. Updates
 # are persisted in .runtime/app_settings.json and applied to the
@@ -1175,9 +1176,8 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routi
 # retired on-device option) reads as Automatic rather than reaching a provider
 # as a literal model id. Per-provider defaults use the nested maps:
 # provider_default_models, provider_default_thinking, provider_insights_models.
-# pwa_host must be an IP address or host name ("127.0.0.1" = this computer
-# only), log_level one of debug/info/warning/error, app_repo an absolute path;
-# anything else is a 400.
+# log_level must be one of debug/info/warning/error and app_repo an absolute
+# path; anything else is a 400.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/routines" \
   -H 'content-type: application/json' \
   -d '{"provider_insights_models":{"claude":"haiku"},"provider_default_models":{"opencode":"provider/model"}}'

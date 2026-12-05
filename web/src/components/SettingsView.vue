@@ -266,14 +266,6 @@
         <!-- Other devices — where to open Ciaobot from a phone or another
              computer. The one place to set the trusted HTTPS address. -->
         <SettingsDevices />
-
-        <!-- Network access: server settings that used to live in the workspace .env. -->
-        <SettingsServer
-          section="network"
-          :routines="routines"
-          :routines-saving="routinesSaving"
-          :save-routines="saveRoutines"
-        />
       </template>
 
       <!-- ADVANCED TAB -->
@@ -420,7 +412,6 @@
 
         <!-- Developer switches: server settings that used to live in the workspace .env. -->
         <SettingsServer
-          section="developer"
           :routines="routines"
           :routines-saving="routinesSaving"
           :save-routines="saveRoutines"
@@ -999,7 +990,7 @@
             <div>
               <p class="section-title">Commands</p>
               <p class="hint">
-                These are the slash commands of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>commands/</code> folder and shared with Claude Code and opencode. Type <code>/name</code> in a chat to run one, for example <code>/interrogation</code>.
+                These are the slash commands of the <strong>{{ assetWorkspaceLabel }}</strong> workspace, saved in its own <code>commands/</code> folder and shared with Claude Code and opencode. Type <code>/name</code> in a chat to run one.
               </p>
               <p class="hint">Commands installed directly in a provider can also work in its chats, even if they are not shown here. <a class="settings-help-link" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html#commands" target="_blank" rel="noopener noreferrer">How commands work</a></p>
             </div>
@@ -1186,7 +1177,6 @@
           <dl class="docked-facts">
             <div class="docked-fact"><dt>Password</dt><dd>Always required</dd></div>
             <div class="docked-fact"><dt>This browser</dt><dd>{{ authSettings?.on_host === true ? 'On this host' : authSettings?.on_host === false ? 'Another device' : 'Not reported' }}</dd></div>
-            <div class="docked-fact"><dt>Network</dt><dd>{{ networkAccessLabel }}</dd></div>
           </dl>
           <p class="docked-window-note">Only a secure origin can install the app or receive push notifications.</p>
         </DockedWindow>
@@ -2783,9 +2773,8 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = []
       break
     case 'access':
-      // PWA password; Network access reads the routines. SettingsDevices
-      // owns its own loads.
-      reads = [fetchAuthSettings(), fetchRoutines()]
+      // PWA password. SettingsDevices owns its own loads.
+      reads = [fetchAuthSettings()]
       break
     case 'advanced':
       advancedHostLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
@@ -3043,12 +3032,6 @@ const advancedHostUpdateLabel = computed(() => {
   if (localStatus.value?.restart_only === true) return 'Restart only'
   if (localStatus.value?.restart_only === false) return 'Deploy from source'
   return 'Not reported'
-})
-const networkAccessLabel = computed(() => {
-  const host = routines.value?.server_running?.pwa_host
-  if (host === '127.0.0.1' || host === '::1' || host === 'localhost') return 'This host only'
-  if (host === '0.0.0.0' || host === '::') return 'All interfaces'
-  return host || 'Not reported'
 })
 
 async function fetchLocalStatus() {

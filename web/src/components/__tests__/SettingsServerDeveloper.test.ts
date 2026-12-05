@@ -10,10 +10,10 @@ function mountDeveloper(saveRoutines = vi.fn(async () => {})) {
   const routines = {
     app_repo: '',
     log_level: '',
-    server_defaults: { pwa_host: '0.0.0.0', log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
+    server_defaults: { log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
   } as unknown as RoutineSettings
   const wrapper = mount(SettingsServer, {
-    props: { section: 'developer', routines, routinesSaving: false, saveRoutines },
+    props: { routines, routinesSaving: false, saveRoutines },
     attachTo: document.body,
   })
   return { wrapper, saveRoutines }

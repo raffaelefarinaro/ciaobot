@@ -10,11 +10,13 @@ config object so call sites keep reading ``config.*`` and PATCHes take
 effect without a restart. Empty string means "no override, use the
 config/env default".
 
-The server fields (bind address, log level and the source checkout) used to be workspace `.env` variables. `CiaoConfig.from_env` reads
-them from this file at startup with :func:`read_app_settings`, because the bind
-address and the log level are needed before the server exists; a value found
-in an older `.env` is imported once (:meth:`AppSettingsStore.import_legacy_env`)
-and ignored after that.
+The server fields (log level and the source checkout) used to be workspace `.env` variables. `CiaoConfig.from_env` reads
+them from this file at startup with :func:`read_app_settings`, because the log
+level is needed before the server exists; a value found in an older `.env` is
+imported once (:meth:`AppSettingsStore.import_legacy_env`) and ignored after
+that. The server always listens on every interface, so there is no bind-address
+setting: a stored `pwa_host` key from an older install is ignored on load and
+dropped on the next save.
 
 The backup fields are the one part of this file that no env var and no
 `CiaoConfig` attribute backs: the cadence is a named constant, and
@@ -28,7 +30,6 @@ effect on the next tick.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import math
 import logging
@@ -102,32 +103,15 @@ _INTERNAL_FIELDS = {"font_scale_migrated", "legacy_env_imported"}
 # file never grows keys that say nothing.
 _SPARSE_BOOLEANS = {"font_scale_migrated", "legacy_env_imported"}
 
-# The server's bind address when none is set: every interface, so the PWA is
-# reachable over LAN and Tailscale. The password and the login rate limit are
-# the access control. Loopback-only is "127.0.0.1".
-DEFAULT_PWA_HOST = "0.0.0.0"
 LOG_LEVELS = ("debug", "info", "warning", "error")
 DEFAULT_LOG_LEVEL = "info"
 
 # Retired workspace `.env` variables and the setting each one became. Imported
 # once by `import_legacy_env`, then no longer read.
 LEGACY_ENV_SETTINGS: dict[str, str] = {
-    "PWA_HOST": "pwa_host",
     "CIAO_LOG_LEVEL": "log_level",
     "CIAO_APP_REPO": "app_repo",
 }
-_HOSTNAME_RE = re.compile(
-    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
-)
-
-
-def _valid_host(value: str) -> bool:
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return bool(_HOSTNAME_RE.match(value))
-    return True
 
 
 def _normalize_log_level(raw: str) -> str:
@@ -242,9 +226,6 @@ class AppSettings:
     # (WCAG AA) check lives in the PWA's lib/contrast.ts.
     custom_colors: dict[str, dict[str, str]] | None = None
 
-    # The server's bind address; "" = DEFAULT_PWA_HOST. Read at startup only,
-    # so a change takes effect after a restart. Was PWA_HOST.
-    pwa_host: str = ""
     # Root log level name; "" = DEFAULT_LOG_LEVEL. "debug" also writes
     # .runtime/server_debug.log. Read at startup. Was CIAO_LOG_LEVEL.
     log_level: str = ""
@@ -356,10 +337,7 @@ def _parse_settings(raw: object) -> AppSettings:
     raw_scale = raw.get("font_scale")
     if _valid_font_scale(raw_scale):
         settings.font_scale = round(float(raw_scale), 2)
-    # A hand-edited file must not hand uvicorn or the root logger garbage.
-    if settings.pwa_host and not _valid_host(settings.pwa_host):
-        logger.warning("Ignoring invalid pwa_host %r in app settings", settings.pwa_host)
-        settings.pwa_host = ""
+    # A hand-edited file must not hand the root logger garbage.
     settings.log_level = _normalize_log_level(settings.log_level)
     _drop_retired_models(settings)
     return settings
@@ -590,8 +568,6 @@ class AppSettingsStore:
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
             value = value.strip()
-            if key == "pwa_host" and value and not _valid_host(value):
-                raise ValueError("pwa_host must be an IP address or a host name")
             if key == "log_level" and value:
                 if _normalize_log_level(value) != value.lower():
                     raise ValueError(f"log_level must be one of {', '.join(LOG_LEVELS)}")
@@ -666,11 +642,6 @@ class AppSettingsStore:
                     logger.warning("Not importing unrecognized CIAO_LOG_LEVEL %r", raw)
                     continue
                 self.settings.log_level = level
-            elif key == "pwa_host":
-                if not _valid_host(raw):
-                    logger.warning("Not importing invalid PWA_HOST %r", raw)
-                    continue
-                self.settings.pwa_host = raw
             else:
                 # Resolved now, as the retired variable was at startup: the
                 # setting only accepts an absolute path.
@@ -695,11 +666,10 @@ class AppSettingsStore:
         instead of keeping a stale override.
         """
         if self._defaults is None:
-            # The bind address and the log level are startup-only: overlaid on
-            # the first call (server startup, after any legacy import), and
-            # left alone by later PATCHes so the config keeps saying what the
-            # running server actually uses.
-            config.pwa_host = self.settings.pwa_host or DEFAULT_PWA_HOST
+            # The log level is startup-only: overlaid on the first call
+            # (server startup, after any legacy import), and left alone by
+            # later PATCHes so the config keeps saying what the running server
+            # actually uses.
             config.log_level = self.settings.log_level or DEFAULT_LOG_LEVEL
             self._defaults = {}
             for descriptor in provider_registry.descriptors():

@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>What's Built In · Ciaobot</title>
-  <meta name="description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="What&#x27;s Built In · Ciaobot">
-  <meta property="og:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta property="og:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="What&#x27;s Built In · Ciaobot">
-  <meta name="twitter:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="twitter:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -41,7 +41,7 @@
   <main class="narrow">
     <section>
       <h1>What's built in, and how to add more</h1>
-      <p class="lead">Ciaobot includes skills that teach it how to do things, a few slash commands, and a command-line tool it uses to run the app. You can add your own subagents and skills too.</p>
+      <p class="lead">Ciaobot includes skills that teach it how to do things and a command-line tool it uses to run the app. You can add your own subagents, skills and slash commands too.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#cli">The ciao tool</a></li>
         <li><a href="#subagents">Subagents</a></li>
@@ -56,7 +56,7 @@
       <p>Ciaobot includes a command-line tool, <code>ciao</code>, that the AI uses to act on the app itself: search memory, create a project, archive a chat, schedule a task. That's why <strong>anything you can click, you can also ask for</strong>. You never need to type it yourself.</p>
     </section>
 
-    <p class="note">Every skill and command below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
+    <p class="note">Every skill below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
 
     <section id="subagents">
       <h2>Subagents <span class="tag">Add your own</span></h2>
@@ -82,17 +82,8 @@
     </section>
 
     <section id="commands">
-      <h2>Slash commands <span class="tag">1 included</span></h2>
-      <p>Type <code>/</code> in the message box to pick one.</p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Command</th><th>What it does</th></tr></thead>
-          <tbody>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/commands/interrogation.md"><code>/interrogation</code></a></td><td>Interviews you about a vague project or person and turns the answers into a useful note.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>Type a command in a chat to run it. Your own commands work the same way: a name, a short description and the prompt they send. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>.</p>
+      <h2>Slash commands <span class="tag">Add your own</span></h2>
+      <p>Ciaobot ships no slash commands of its own. Type <code>/</code> in the message box to pick one of yours or one your provider offers. A command is a name, a short description and the prompt it sends. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>. Create one in Settings → Commands.</p>
     </section>
 
     <section id="extend">

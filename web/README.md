@@ -965,12 +965,11 @@ heading bars and project indentation as the loaded sidebar.
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
   it through `lib/appearance.ts`, and keeps `ciao-theme`, `ciao-font-scale` and
-  `ciao-appearance` as paint caches only. Access & devices holds the PWA password, Other
-  devices (`#other-devices` lives on `/settings/access`) and Network access.
+  `ciao-appearance` as paint caches only. Access & devices holds the PWA password and Other
+  devices (`#other-devices` lives on `/settings/access`); there is no
+  bind-address card, because the engine always listens on every interface.
   Advanced holds This host, Memory backup, the Ciaobot folder, Workspace health,
-  and the Developer switches (source checkout, log level). `SettingsServer` takes a
-  `section` prop (`network` or `developer`) so its two cards render on
-  different pages.
+  and the Developer switches (source checkout, log level) in `SettingsServer`.
   The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
   Ciaobot (General, Appearance, Access & devices, Providers, Advanced) and the
   active workspace, headed by its name and tinted initial tile. The

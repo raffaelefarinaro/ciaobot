@@ -148,9 +148,6 @@ def test_untrusted_content_rule_covers_every_outside_source() -> None:
 
 
 def test_category_fallback_is_one_rule_everywhere() -> None:
-    interrogation = _stock("commands", "interrogation.md")
-    assert "use the closest listed value" not in interrogation
-    assert "new-category question" in interrogation
     assert "read `" in _system_instructions() and "memory-operations/guide.md`" in _system_instructions()
     assert "new-category question" in _stock("skills", "ciao-capabilities", "references", "memory-operations", "guide.md")
 

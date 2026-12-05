@@ -23,8 +23,8 @@ const workspace = { name: WORKSPACE, vault_root: '/storybook/alpha', default_pro
 const workspaces = read('/api/workspaces', { workspaces: [workspace], primary: WORKSPACE })
 const routines = read('/api/settings/routines', {
   model_options: { anthropic: [] },
-  server_defaults: { pwa_host: '127.0.0.1', log_level: 'info', log_levels: ['info', 'debug'] },
-  server_running: { pwa_host: '0.0.0.0', log_level: 'info' },
+  server_defaults: { log_level: 'info', log_levels: ['info', 'debug'] },
+  server_running: { log_level: 'info' },
   workspace_context: { workspace_root: '/storybook', vault_root: workspace.vault_root },
 })
 const providers = read('/api/settings/providers', { connections: {
@@ -90,8 +90,7 @@ const generalRoutes = [
 export const General: Story = page('', 'This install', 'Update available', generalRoutes)
 export const GeneralNarrow: Story = page('', 'This install', 'Update available', generalRoutes, 390)
 export const Appearance: Story = page('appearance', 'Current appearance', 'Serif', [read('/api/settings/appearance', appearance)])
-export const AccessAndDevices: Story = page('access', 'Access', 'All interfaces', [
-  routines,
+export const AccessAndDevices: Story = page('access', 'Access', 'Another device', [
   read('/api/auth/settings', { password_configured: true, on_host: false }),
   read('/api/addresses', { port: 8443, addresses: [{ kind: 'trusted', url: 'https://storybook-alpha.example.invalid', secure: true, loopback: false }] }),
 ])

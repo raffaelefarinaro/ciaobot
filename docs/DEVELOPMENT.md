@@ -786,10 +786,12 @@ exit code). Exit 0 clean, 1 findings, 2 a region could not be read.
 
 ## Skills, subagents, and slash commands
 
-`/remember` is no longer bundled. Stock command sync seeds and refreshes
-commands still shipped with Ciaobot. Commands removed from the bundle and
-their stock markers remain in the workspace, where ordinary command sync
-and discovery still apply. See the upgrade guide for manual removal.
+No slash commands are bundled. `/remember` was removed first: its installed
+copies and stock markers remain in the workspace, where ordinary command sync
+and discovery still apply (see the upgrade guide for manual removal).
+`/interrogation` is listed in `RETIRED_STOCK_COMMAND_DIGESTS`, so sync removes
+an installed copy, and its marker, while its bytes still match the marker or
+a shipped revision; an edited copy stays as a workspace command.
 
 Packaged generic skills live in `ciao/stock/skills/` and are installed into every workspace's `.claude/skills/` by `ciao sync-skills` on startup. This includes Ciaobot-specific skills (`ciao-capabilities`, `workspace-authoring`, …); Ciaobot troubleshooting is a reference under `ciao-capabilities`. In a **workspace**, user-owned skills live in `skills/`, project agents in `subagents/`, and slash commands in `commands/`; `ciao sync-skills` mirrors them into the generated `.claude/` directories. A workspace skill with the same name as a packaged one overrides it. A workspace-owned `ciao-capabilities` override replaces the installed skill and its references. Durable-memory procedures are loaded separately from the engine-managed package, so the override does not need to copy them.
 
@@ -1060,13 +1062,13 @@ export CIAO_LAUNCH_AGENTS_DIR="$TEST_ROOT/LaunchAgents"
   --workspace "$TEST_ROOT/workspace" --port 18543 \
   --launch-agents-dir "$CIAO_LAUNCH_AGENTS_DIR"
 cd "$TEST_ROOT/workspace"
-"$TEST_ROOT/venv/bin/python" -c 'import json; from pathlib import Path; p = Path(".runtime/app_settings.json"); settings = json.loads(p.read_text()); settings["pwa_host"] = "127.0.0.1"; p.write_text(json.dumps(settings))'
 "$TEST_ROOT/venv/bin/ciao" run
 ```
 
 Confirm the selected port is free first; substitute it in setup and use only
-the matching loopback URL. The app setting is required because the engine
-defaults to listening on every interface. `ciao setup` generates the separate
+the matching loopback URL. The engine listens on every interface, so run this
+on a trusted network or behind a firewall that does not open the port.
+`ciao setup` generates the separate
 PWA password; use it only for this session. Do not pass `--load-launchd`. Keep the provider
 CLIs' normal user authentication in place; do not copy credentials into the
 test workspace or its environment. Record the candidate SHA and host, and

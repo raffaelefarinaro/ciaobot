@@ -115,13 +115,9 @@ def test_stock_prompts_route_categories_to_the_vocabulary_block() -> None:
     the note is filed in the folder it names, and route the no-fit case to the
     owner instead of a coined `type:`.
     """
-    for relative in (
-        "skills/ciao-capabilities/references/memory-operations/guide.md",
-        "commands/interrogation.md",
-    ):
-        asset = _stock(relative)
-        assert "**Categories** section" in asset, relative
-        assert "new-category" in asset, relative
+    asset = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
+    assert "**Categories** section" in asset
+    assert "new-category" in asset
 
 
 def test_the_memory_skill_says_where_a_note_goes_and_who_adds_a_category() -> None:
