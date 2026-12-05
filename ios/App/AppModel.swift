@@ -112,6 +112,12 @@ final class AppModel: ObservableObject {
         pageState[serverID] = .loading
     }
 
+    /// The server can't show its page (down, or a gateway error): cover the
+    /// web view with the reason and Try Again, even if it had loaded before.
+    func pageFailed(_ reason: String, for serverID: UUID) {
+        pageState[serverID] = .failed(reason)
+    }
+
     func retryPage(_ serverID: UUID) {
         pageState[serverID] = .loading
         webViews.reloadFromOrigin(serverID)
@@ -247,6 +253,13 @@ final class AppModel: ObservableObject {
             endBackgroundTask()
             servers.forEach { startStream($0.id) }
             Task { for server in servers { await refreshFeed(server.id) } }
+            // Coming back to a page whose server went away meanwhile: show why,
+            // rather than a page that no longer answers.
+            if let server = selected, pageState[server.id] == .ready {
+                Task {
+                    if await !ServerProbe.isUp(server.origin) { pageFailed(ServerProbe.downReason(server.origin), for: server.id) }
+                }
+            }
         case .background:
             isActive = false
             // Keep the sockets for the short grace iOS gives, so a turn that
