@@ -124,13 +124,18 @@
 
         <!-- Notifications. -->
         <SettingsNotifications />
+        <section v-if="desktopClient" class="card" aria-labelledby="mac-preferences-title">
+          <h2 id="mac-preferences-title" class="section-title">This Mac</h2>
+          <SettingsMacDevice @summary="macDeviceSummary = $event" />
+          <p class="hint">These preferences also apply in the Mac app’s menu-bar Settings.</p>
+        </section>
 
-        <SettingsKeyboardShortcuts />
+        <SettingsKeyboardShortcuts id="settings-keyboard-shortcuts" />
 
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin :app-managed="packageStatus?.mode === 'bundled_app'" />
+        <SettingsEngineLogin v-if="!desktopClient || (packageStatus && packageStatus.mode !== 'bundled_app')" :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Appearance: theme, type and colours, shared by every device. Its id is
              where /settings/appearance lands (router.ts). -->
@@ -325,7 +330,7 @@
              read together and never confused. The panel owns its data and its
              actions; the only thing it cannot do alone is navigate to a chat,
              so it emits the setup chat's id for this view to open. -->
-        <SettingsMemoryBackup @open-chat="openBackupSetupChat" />
+
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
@@ -363,48 +368,6 @@
             @close="workspaceMoveOpen = false"
             @started="onWorkspaceMoveStarted"
           />
-        </div>
-
-        <!-- Workspace health -->
-        <div class="card">
-          <div class="settings-card-header settings-card-header--split">
-            <div>
-              <p class="section-title">Workspace health</p>
-              <p class="hint">Checks Claude Code discovery files, vault writability, and generated asset links.</p>
-            </div>
-            <span class="badge" :class="healthBadgeClass(workspaceHealth?.status || '')">
-              {{ workspaceHealth?.status || (agentAssetsLoaded ? 'unknown' : 'loading') }}
-            </span>
-          </div>
-          <SettingsListSkeleton v-if="!agentAssetsLoaded" label="Scanning workspace health" variant="health" :count="3" />
-          <p v-else-if="agentAssetsError" class="hint hint--warn">{{ agentAssetsError }}</p>
-          <div v-else-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
-            <div
-              v-for="check in prioritizedHealthChecks"
-              :key="check.id"
-              class="health-row"
-              :class="`health-row--${check.status}`"
-            >
-              <span class="health-dot" aria-hidden="true"></span>
-              <div class="health-main">
-                <div class="health-title-row">
-                  <span class="health-title">{{ check.title }}</span>
-                  <span v-if="check.path" class="health-path">{{ check.path }}</span>
-                </div>
-                <p class="hint hint--compact">{{ check.detail }}</p>
-                <p v-if="check.action" class="hint hint--compact hint--warn">{{ check.action }}</p>
-              </div>
-            </div>
-            <div v-if="workspaceHealth.status !== 'ok'" class="action-row action-row--spaced">
-              <button
-                id="workspace-health-fix"
-                class="btn-primary btn-small"
-                :disabled="healthFixPending"
-                @click="fixWorkspaceHealth"
-              >{{ healthFixPending ? 'Fixing…' : 'Fix issues' }}</button>
-              <span v-if="healthFixError" class="hint hint--warn">{{ healthFixError }}</span>
-            </div>
-          </div>
         </div>
 
         <!-- Developer switches: server settings that used to live in the workspace .env. -->
@@ -724,6 +687,50 @@
       <!-- The active workspace first, then the registry of every workspace. -->
       <template v-if="currentTab === 'workspace'">
         <SettingsWorkspaceOverview />
+        <section id="workspace-health" tabindex="-1" class="card" aria-labelledby="workspace-health-title">
+          <div class="settings-card-header settings-card-header--split">
+            <div>
+              <h2 id="workspace-health-title" class="section-title">Workspace health</h2>
+              <p class="hint">Checks discovery files, vault writability, and generated asset links across this engine’s workspaces.</p>
+            </div>
+            <span class="badge" :class="healthBadgeClass(housekeeping.healthReport.status === 'ready' ? workspaceHealth?.status || '' : '')">
+              {{ workspaceHealthLabel }}
+            </span>
+          </div>
+          <SettingsListSkeleton v-if="housekeeping.healthReport.status === 'checking'" label="Scanning workspace health" variant="health" :count="3" />
+          <div v-if="housekeeping.healthReport.error" class="action-row">
+            <p class="hint hint--warn" role="status">{{ housekeeping.healthReport.error }}</p>
+            <button type="button" class="btn-small" @click="housekeeping.refreshHealth()">Check again</button>
+          </div>
+          <div v-if="workspaceHealth && prioritizedHealthChecks.length" class="health-list">
+            <div
+              v-for="check in prioritizedHealthChecks"
+              :key="check.id"
+              class="health-row"
+              :class="`health-row--${check.status}`"
+            >
+              <span class="health-dot" aria-hidden="true"></span>
+              <div class="health-main">
+                <div class="health-title-row">
+                  <span class="health-title">{{ check.title }}</span>
+                  <span v-if="check.path" class="health-path">{{ check.path }}</span>
+                </div>
+                <p class="hint hint--compact">{{ check.detail }}</p>
+                <p v-if="check.action" class="hint hint--compact hint--warn">{{ check.action }}</p>
+              </div>
+            </div>
+            <div v-if="workspaceHealth.status !== 'ok'" class="action-row action-row--spaced">
+              <button
+                id="workspace-health-fix"
+                class="btn-primary btn-small"
+                :disabled="housekeeping.healthFixing"
+                @click="housekeeping.fixHealth()"
+              >{{ housekeeping.healthFixing ? 'Fixing…' : 'Fix issues' }}</button>
+              <span v-if="housekeeping.healthFixError" class="hint hint--warn" role="alert">{{ housekeeping.healthFixError }}</span>
+            </div>
+          </div>
+        </section>
+        <SettingsMemoryBackup id="settings-memory-backup" @open-chat="openBackupSetupChat" />
         <p v-if="workspaceLinkStatus" class="hint hint--warn workspace-link-status" role="status">{{ workspaceLinkStatus }}</p>
         <SettingsAllWorkspaces />
       </template>
@@ -1158,6 +1165,8 @@
             </dl>
           </SkeletonLoader>
           <dl v-else-if="packageStatus" class="docked-facts">
+            <div v-if="desktopClient" class="docked-fact"><dt>Start at sign-in</dt><dd>{{ macDeviceSummary.login }}</dd></div>
+            <div v-if="desktopClient" class="docked-fact"><dt>Menu bar</dt><dd>{{ macDeviceSummary.menuBar }}</dd></div>
             <div class="docked-fact"><dt>Version</dt><dd>{{ packageStatus.current_version || 'Not reported' }}</dd></div>
             <div class="docked-fact"><dt>Updates</dt><dd :class="{ 'docked-attention': !!packageStatus.error }">{{ installUpdateLabel }}</dd></div>
           </dl>
@@ -1199,7 +1208,7 @@
           <dl class="docked-facts">
             <div class="docked-fact"><dt>Program</dt><dd>{{ advancedProgramLabel }}</dd></div>
             <div class="docked-fact"><dt>Host update</dt><dd>{{ advancedHostUpdateLabel }}</dd></div>
-            <div class="docked-fact"><dt>Workspace health</dt><dd :class="{ 'docked-attention': advancedHealthAttention }">{{ advancedHealthLabel }}</dd></div>
+            <div class="docked-fact"><dt>Workspace health</dt><dd :class="{ 'docked-attention': housekeeping.healthIssueCount > 0 }">{{ workspaceHealthLabel }}</dd></div>
           </dl>
           <p class="docked-window-note">Program updates and memory backup remain separate operations.</p>
         </DockedWindow>
@@ -1326,6 +1335,7 @@ import SettingsServer from './settings/SettingsServer.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
+import SettingsMacDevice from './settings/SettingsMacDevice.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
@@ -1353,6 +1363,7 @@ const projectStore = useProjectStore()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 
+const macDeviceSummary = ref({ login: 'Checking…', menuBar: 'Checking…' })
 const currentTab = computed(() => {
   const tab = (route.params.tab as string) || 'home'
   return tab
@@ -1872,9 +1883,10 @@ watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 // restart card's button lands on #updates (General) or #restart-host
 // (Advanced); the pages that became sections land on theirs (router.ts).
 const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#install-app', '#updates', '#appearance'],
+  home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
-  advanced: ['#restart-host'],
+  advanced: ['#restart-host', '#settings-source-checkout'],
+  workspace: ['#workspace-health', '#settings-memory-backup'],
   extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
 }
 // The jump bar scrolls its own section; its hash change must not scroll again.
@@ -1885,7 +1897,9 @@ watch(
     if (hash === jumpHash) { jumpHash = ''; return }
     if (!TAB_ANCHORS[tab]?.includes(hash)) return
     void nextTick(() => {
-      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' })
+      const section = document.getElementById(hash.slice(1))
+      section?.scrollIntoView?.({ block: 'start' })
+      if (hash === '#workspace-health') section?.focus({ preventScroll: true })
     })
   },
   { immediate: true },
@@ -2118,25 +2132,6 @@ async function fetchAgentAssets() {
   }
 }
 
-const healthFixPending = ref(false)
-const healthFixError = ref('')
-
-async function fixWorkspaceHealth() {
-  healthFixPending.value = true
-  healthFixError.value = ''
-  try {
-    // Applies the checks' automatic remedies server-side (create missing
-    // scaffold files, re-link skills), then refresh so the card reflects
-    // the fresh report.
-    await api.post('/api/workspace-health/fix', {})
-    await fetchAgentAssets()
-  } catch (e) {
-    healthFixError.value = errorMessage(e, 'fix failed')
-  } finally {
-    healthFixPending.value = false
-  }
-}
-
 const stockSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'stock'))
 const customSkills = computed(() => skillsInventory.value.filter(skill => skill.label === 'custom'))
 
@@ -2171,11 +2166,11 @@ function openExtensionSection(id: ExtensionSectionId): void {
   scrollToSection(id)
 }
 
-const workspaceHealth = computed<WorkspaceHealthResponse | null>(() => agentAssets.value?.health || null)
-const advancedHealthAttention = computed(() => ['warn', 'error'].includes(workspaceHealth.value?.status ?? ''))
-const advancedHealthLabel = computed(() => {
-  if (!agentAssetsLoaded.value) return 'Checking…'
-  if (agentAssetsError.value || !workspaceHealth.value) return 'Unavailable'
+const workspaceHealth = computed(() => housekeeping.health)
+const workspaceHealthLabel = computed(() => {
+  if (housekeeping.healthReport.status === 'checking') return 'Checking…'
+  if (housekeeping.healthReport.status === 'stale') return 'Last known report'
+  if (!workspaceHealth.value) return 'Unavailable'
   if (workspaceHealth.value.status === 'ok') return 'Healthy'
   if (workspaceHealth.value.status === 'error') return 'Issues found'
   return workspaceHealth.value.status === 'warn' ? 'Needs attention' : 'Not reported'
@@ -2698,8 +2693,7 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
 // in-flight load is reused while this view stays mounted; workspace-scoped
 // tabs get a separate load after switching roots.
 const tabLoads = new Map<string, Promise<void>>()
-const WORKSPACE_SCOPED_TABS = ['providers', 'extensions', 'advanced']
-let advancedHostLoad: Promise<unknown[]> | undefined
+const WORKSPACE_SCOPED_TABS = ['providers', 'extensions']
 // The workspace list feeds the Workspace page and Providers. It loads once per
 // registry revision, not once per page: a second load would rebuild the forms
 // and drop the unsaved edits a user left on the Workspace page.
@@ -2727,13 +2721,14 @@ function loadSettingsTab(tab: string): Promise<void> {
       reads = [fetchAuthSettings()]
       break
     case 'advanced':
-      advancedHostLoad ??= Promise.all([fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()])
-      reads = [advancedHostLoad, fetchAgentAssets()]
+      housekeeping.init()
+      reads = [fetchLocalStatus(), fetchRoutines(), fetchWorkspaceMove()]
       break
     case 'providers':
       reads = [fetchRoutines(), fetchProviderKeys(), fetchWorkspaceModels(), ensureWorkspaceList()]
       break
     case 'workspace':
+      housekeeping.init()
       reads = [ensureWorkspaceList(), fetchArchivedWorkspaces()]
       break
     case 'extensions':

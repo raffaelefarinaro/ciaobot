@@ -113,6 +113,8 @@ it('lists the Workspace page cards on the rail, the registry last', async () => 
       'Chats and models',
       'Shared brains',
       'Archive this workspace',
+      'Workspace health',
+      'Memory backup',
       'All workspaces',
     ])
   } finally {
@@ -131,8 +133,8 @@ it('lists Ciaobot folder on the rail, in page order, once its routines load', as
     const at = labels.indexOf('Ciaobot folder')
     expect(at).toBeGreaterThan(-1)
     expect(labels).not.toContain('Session insights')
-    expect(labels[at - 1]).toBe('Memory backup')
-    expect(labels[at + 1]).toBe('Workspace health')
+    expect(labels).not.toContain('Memory backup')
+    expect(labels).not.toContain('Workspace health')
     expect(wrapper.find('#settings-ciaobot-folder').exists()).toBe(true)
   } finally {
     wrapper.unmount()

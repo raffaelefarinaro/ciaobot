@@ -587,7 +587,7 @@ describe('workspace health', () => {
     await nextTick()
     await pick(rows(wrapper)[0], 'Open in Settings')
     await flushPromises()
-    expect(routerPush).toHaveBeenCalledWith('/settings/advanced')
+    expect(routerPush).toHaveBeenCalledWith('/settings/workspace#workspace-health')
     wrapper.unmount()
   })
 })

@@ -370,7 +370,7 @@ Watch for at least a minute. Issues to flag to the user:
   and count boots rather than trusting a single healthy-looking process:
 
   ```bash
-  grep -c "Starting Ciaobot server" "$workspace/.runtime/server_debug.log"
+  grep -c "Starting Ciaobot server" "$workspace/.runtime/ciao.stderr.log"
   ```
 
   One boot for this restart is the pass; the count climbing across a minute is
@@ -439,14 +439,12 @@ noise against a working engine.
   Section 1's chat check and the user's explicit yes come before every swap and
   every service restart.
 - **A running process is not a working engine.** Confirm the PWA answers and
-  that the boot count in `server_debug.log` is not climbing. An auth-required
+  that the boot count in `ciao.stderr.log` is not climbing. An auth-required
   install returns `unauthorized` from `/api/startup` — that is a pass, not a
   failure.
-- **Don't diff this boot's log by line offset.** Startup runs
-  `startup_triage: Capped oversized service logs`, which truncates and rewrites
-  `ciao.stderr.log` *during* the very boot you are trying to measure, so an
-  offset you captured in preflight silently points at the wrong region. Filter
-  `server_debug.log` by timestamp instead — it is not capped.
+- **Don't diff this boot's log by line offset.** Startup caps oversized service
+  logs, so a preflight offset can point to the wrong region. Use timestamps
+  and the latest `Started server process [pid]` marker.
 - **`Uvicorn running on` goes to stderr, not stdout.** Grepping only
   `ciao.stdout.log` for it returns 0 and reads like a failed boot. The
   app's own markers are `Starting Ciaobot server on 0.0.0.0:8443` and
@@ -466,11 +464,7 @@ noise against a working engine.
   version and path. Every import check here must run from a neutral directory
   (`(cd ~ && …)`), and the answer to give is the path — not the version, which
   will look right either way.
-- **Two log lines are by design, not defects.** Do not file a GitHub issue for
-  either without first reading its source:
-  - `startup_triage: Startup found runtime errors but a triage chat ran at …;
-    waiting out the cooldown` — `TRIAGE_COOLDOWN_S` is 12h
-    (`ciao/startup_triage.py`). The suppression is working.
+- **This log line is by design.** Read its source before filing an issue:
   - `backup_service: Memory backup failed: … N tracked path(s) outside the
     backup scope would not be backed up` — by design; its own docstring says
     "a developer checkout reports its whole application source"

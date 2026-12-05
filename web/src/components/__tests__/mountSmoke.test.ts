@@ -478,9 +478,9 @@ describe('component mount smoke', () => {
     expect(errors).toEqual([])
   })
 
-  it('SettingsView shows the memory backup section on /settings/advanced', async () => {
+  it('SettingsView shows the memory backup section on /settings/workspace', async () => {
     const router = makeRouter()
-    await router.push('/settings/advanced')
+    await router.push('/settings/workspace')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -489,8 +489,7 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    // The section reads the same page as the program's own repository
-    // controls, and is its own section in the On this page rail.
+    // Memory backup is also discoverable in the workspace page rail.
     const backup = wrapper.findAll('.card').find(c => c.text().startsWith('Memory backup'))
     expect(backup).toBeTruthy()
     expect(backup!.text()).toContain('github.com/person/memory.git')

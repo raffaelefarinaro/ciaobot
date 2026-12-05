@@ -154,6 +154,7 @@ it.each([
   }
   vi.mocked(api.get).mockImplementation(async (raw: string) => {
     const path = raw.split('?')[0]
+    if (path === '/api/workspace-health') return mixed.health as never
     return (path === '/api/agent-assets' ? mixed : (responses[path] ?? {})) as never
   })
   const { app, router, host } = await mountSettings(validTab)
@@ -163,10 +164,10 @@ it.each([
     expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
     expect(host.querySelector(`.extensions-jump-link[href="#${invalidTab}"] .extensions-jump-count`)).toBeNull()
 
-    await router.push('/settings/advanced')
+    await router.push('/settings/workspace')
     await vi.waitFor(() => {
       expect(host.querySelector('.health-title')?.textContent).toBe('Asset links need repair')
-      expect(host.querySelector('.settings-rail')?.textContent).toContain('Needs attention')
+      expect(host.querySelector('#workspace-health .badge')?.textContent).toContain('Needs attention')
     })
   } finally {
     app.unmount()

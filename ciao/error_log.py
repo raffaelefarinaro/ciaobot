@@ -1,15 +1,4 @@
-"""Dedicated error and debug log files for the server.
-
-Two RotatingFileHandlers are wired into the root logger:
-
-- ``server_errors.log`` always receives every ERROR+ record. A schedule can
-  tail the file, feed it to an error-triage automation, and clear it after a
-  successful run.
-- ``server_debug.log`` receives everything DEBUG+ when the log level setting
-  (Settings → Advanced → Developer) is ``debug``, giving verbose runtime detail (provider stderr noise, lifecycle
-  events) that survives console rotation and is surfaced through the debug
-  issue report so the agent can inspect its own behavior.
-"""
+"""Rotating engine error log and launchd service log maintenance."""
 
 from __future__ import annotations
 
@@ -27,44 +16,32 @@ ERROR_LOG_NAME = "server_errors.log"
 ERROR_LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
 ERROR_LOG_BACKUP_COUNT = 3
 
-DEBUG_LOG_NAME = "server_debug.log"
-DEBUG_LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
-DEBUG_LOG_BACKUP_COUNT = 2
-
-# Third-party loggers pinned to INFO even when the log level is DEBUG.
-# httpcore: connection-pool traces that drown Ciaobot's own debug records
-# (noise only, it logs no header values). websockets: at DEBUG it logs every
-# handshake header line, including the session cookie. uvicorn already hands
-# its own logger to websockets, which main.py keeps at INFO; the pin guards
-# against a future uvicorn that stops doing so.
-QUIET_AT_DEBUG = ("httpcore", "websockets")
+SERVICE_STDERR_LOG_NAME = "ciao.stderr.log"
+SERVICE_LOG_NAMES = ("ciao.stdout.log", SERVICE_STDERR_LOG_NAME, "ciao.menubar.stdout.log", "ciao.menubar.stderr.log")
+SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024
+SERVICE_LOG_KEEP_BYTES = 1024 * 1024
 
 
-def quiet_third_party_debug_loggers() -> None:
-    """Pin the QUIET_AT_DEBUG logger families to INFO."""
-    for name in QUIET_AT_DEBUG:
-        logging.getLogger(name).setLevel(logging.INFO)
-
-
-def resolve_log_level(raw: str) -> int:
-    """Resolve the effective root-logger level from the log level setting.
-
-    Accepts standard level names (case-insensitive) or numeric values;
-    anything unrecognized falls back to INFO with a warning so a typo can
-    never silence or flood logging by accident.
-    """
-    raw = (raw or "").strip()
-    if not raw:
-        return logging.INFO
-    if raw.isdigit():
-        return int(raw)
-    resolved = logging.getLevelName(raw.upper())
-    if isinstance(resolved, int):
-        return resolved
-    logger.warning(
-        "Unrecognized log level %r; falling back to INFO", raw
-    )
-    return logging.INFO
+def cap_service_logs(runtime_dir: Path, *, max_bytes: int = SERVICE_LOG_MAX_BYTES, keep_bytes: int = SERVICE_LOG_KEEP_BYTES) -> list[str]:
+    """Bound append-only launchd logs without moving their open files."""
+    capped = []
+    for name in SERVICE_LOG_NAMES:
+        path = runtime_dir / name
+        try:
+            if not path.is_file() or path.stat().st_size <= max_bytes:
+                continue
+            with path.open("rb") as log:
+                log.seek(-keep_bytes, 2)
+                data = log.read(keep_bytes)
+            newline = data.find(b"\n")
+            if 0 <= newline < len(data) - 1:
+                data = data[newline + 1:]
+            header = f"[log truncated by ciaobot: kept the most recent {len(data)} bytes]\n".encode()
+            path.write_bytes(header + data)
+            capped.append(name)
+        except OSError:
+            logger.warning("Could not cap service log %s", path, exc_info=True)
+    return capped
 
 
 def setup_error_logging(workspace_root: Path) -> None:
@@ -89,40 +66,6 @@ def setup_error_logging(workspace_root: Path) -> None:
         logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     )
     root.addHandler(handler)
-
-
-def setup_debug_logging(workspace_root: Path, level: int) -> None:
-    """Attach a rotating DEBUG file handler when verbose logging is enabled.
-
-    A no-op unless ``level`` (the resolved log level setting, default INFO) is
-    DEBUG or finer, so default installs keep exactly today's behavior.
-    """
-    effective = level
-    if effective > logging.DEBUG:
-        return
-
-    root = logging.getLogger()
-    if root.level > effective:
-        root.setLevel(effective)
-
-    log_dir = workspace_root / ".runtime"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / DEBUG_LOG_NAME
-    for h in root.handlers:
-        if isinstance(h, logging.handlers.RotatingFileHandler) and getattr(h, "baseFilename", "") == str(log_path):
-            return
-
-    handler = logging.handlers.RotatingFileHandler(
-        log_path,
-        maxBytes=DEBUG_LOG_MAX_BYTES,
-        backupCount=DEBUG_LOG_BACKUP_COUNT,
-    )
-    handler.setLevel(logging.DEBUG)
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
-    root.addHandler(handler)
-    logger.info("Debug logging enabled (%s)", log_path)
 
 
 def _is_benign_sdk_write_error(exc: BaseException | None) -> bool:
@@ -240,17 +183,6 @@ def tail_error_records(
         floor = since.astimezone().replace(tzinfo=None)
         kept = [r for r in kept if (when := record_time(r)) is not None and when >= floor]
     return "".join(kept[-max(1, records):])
-
-
-def tail_debug_log(workspace_root: Path, lines: int = 200) -> str:
-    """Return the last *lines* of the debug log, or an empty string.
-
-    Empty unless the debug log level produced a log this session.
-    """
-    return _tail_log(workspace_root / ".runtime" / DEBUG_LOG_NAME, lines)
-
-
-SERVICE_STDERR_LOG_NAME = "ciao.stderr.log"
 
 
 def tail_service_log(workspace_root: Path, lines: int = 200) -> str:

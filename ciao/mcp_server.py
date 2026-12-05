@@ -1801,7 +1801,7 @@ async def _op_file_surface(service: CiaoMcpService, path: str) -> dict[str, Any]
     them to notice it. Ordinary Write/Edit calls no longer auto-open the
     panel; call this when a file is worth surfacing.
 
-    The pin happens in the browser: this call only validates the path and
+    The engine records the chat pin during an active attended turn and
     reports two independent signals. ``viewers`` is how many open chat
     sockets are watching this chat right now; it can be 0 right after a
     successful pin, and nonzero even when the panel did not open.
@@ -1815,7 +1815,9 @@ async def _op_file_surface(service: CiaoMcpService, path: str) -> dict[str, Any]
     ``dismissed: true`` means the user closed this file's panel earlier, so
     the surface was skipped: tell the user it did not open and that they can
     pin it from the file viewer's ⋯ menu."""
-    return await service._invoke("file_surface", lambda cp, p: cp.file_surface(p, path))
+    return await service._invoke(
+        "file_surface", lambda cp, p: cp.file_surface(p, path), requires_input_execution=True,
+    )
 
 
 #: Every operation, one entry per operation, keyed by the MCP-era tool name.

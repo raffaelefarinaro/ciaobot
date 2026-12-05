@@ -18,7 +18,7 @@ from ciao.debug_report import (
     recent_job_failures,
 )
 from ciao.job_runs import JobRun
-from ciao.startup_triage import TRIAGE_SCHEDULE_ID
+TRIAGE_SCHEDULE_ID = "startup-error-triage"
 
 
 def _ago(**delta: float) -> str:
@@ -231,7 +231,7 @@ def test_format_report_only_errors_no_jobs(tmp_path: Path) -> None:
     assert "Failed background jobs" not in text
 
 
-def test_debug_log_included_when_present(tmp_path: Path) -> None:
+def test_legacy_debug_log_is_not_in_the_report(tmp_path: Path) -> None:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     (runtime / "server_debug.log").write_text(
@@ -241,42 +241,12 @@ def test_debug_log_included_when_present(tmp_path: Path) -> None:
 
     report = build_issue_report(tmp_path)
 
-    # Ambient verbose output is never an issue by itself...
     assert report["has_issues"] is False
     assert report["report_text"] == "(no runtime issues logged)"
-    # ...but the raw tail is always in the payload for inspection.
-    assert report["debug_log_lines"] == 1
-    assert Path(report["debug_log_path"]).as_posix().endswith(".runtime/server_debug.log")
-    assert "stderr noise" in report["debug_log"]
-
-
-def test_debug_log_rendered_alongside_real_issues(tmp_path: Path) -> None:
     _write_error_log(tmp_path, "ERROR boom\n")
-    job_runs.record_run(JobRun(
-        job="schedule_dispatch", label="Scheduled dispatch",
-        started_at=_ago(hours=1),
-        ended_at=_ago(hours=1),
-        status="error", error="stream exploded",
-    ))
-    runtime = tmp_path / ".runtime"
-    (runtime / "server_debug.log").write_text(
-        "DEBUG provider handshake failed\n", encoding="utf-8"
-    )
-
     report = build_issue_report(tmp_path)
-
     assert report["has_issues"] is True
-    text = report["report_text"]
-    assert "stream exploded" in text
-    assert "Debug log tail" in text
-    assert "provider handshake failed" in text
-
-
-def test_debug_log_absent_is_empty(tmp_path: Path) -> None:
-    report = build_issue_report(tmp_path)
-    assert report["debug_log"] == ""
-    assert report["debug_log_lines"] == 0
-    assert "Debug log tail" not in report["report_text"]
+    assert "stderr noise" not in str(report)
 
 
 def test_recent_job_failures_require_exact_recorded_workspace() -> None:
@@ -362,7 +332,6 @@ def test_workspace_report_never_reads_engine_logs(
     for target in (
         "ciao.debug_report.build_issue_report",
         "ciao.debug_report.tail_error_records",
-        "ciao.debug_report.tail_debug_log",
     ):
         monkeypatch.setattr(target, _refuse)
 

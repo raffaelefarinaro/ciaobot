@@ -6,13 +6,14 @@ import type { Schedule } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import { statsRoutes } from './homeTodayStatsFixture'
 import { glanceRoutes } from './homeMemoryGlanceFixture'
-import { assertFenceQuiet } from './homeWindowsFixture'
+import { assertFenceQuiet, json } from './homeWindowsFixture'
 import { renderSeeded } from './homeIntakeFixture'
 import type { CareReport } from '../lib/careReport'
 import { careReports, careRoute } from './careFixture'
 
 /** Synthetic workspace only: no real names, paths or tokens. */
 const WORKSPACE = 'storybook-alpha'
+const noEngineErrors = { method: 'GET' as const, path: '/api/runtime-issues', respond: () => json({ count: 0, workspace: WORKSPACE }) }
 
 function failingSchedule(): Schedule {
   return {
@@ -59,7 +60,7 @@ type Story = StoryObj<typeof meta>
 // for the synthetic workspace. Every play asserts the fence stays quiet.
 
 export const Checking: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary while checking',
     seed: seedReview({}),
@@ -71,7 +72,7 @@ export const Checking: Story = {
 }
 
 export const Current: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary with nothing to review',
     seed: seedReview({
@@ -87,7 +88,7 @@ export const Current: Story = {
 
 // A refresh failed after a successful load: the last rows stay, marked stale.
 export const Stale: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary with a failed refresh',
     seed: seedReview({
@@ -104,7 +105,7 @@ export const Stale: Story = {
 
 // The first load failed with nothing to show: the row carries the error.
 export const Failed: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary with a failed first load',
     seed: seedReview({
@@ -118,7 +119,7 @@ export const Failed: Story = {
 }
 
 export const AutomationAttention: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.complete)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary with a failed automation',
     seed: seedReview({
@@ -137,7 +138,7 @@ export const AutomationAttention: Story = {
 
 function careStory(report: CareReport, detail: RegExp, glyph: string, title = 'Workspace care'): Story {
   return {
-    parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(report)] } },
+    parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(report)] } },
     render: () => renderSeeded(HomeReviewSummary, {
       label: 'Synthetic review summary with a Workspace care line',
       seed: seedReview({ automations: { loaded: true } }),
@@ -163,7 +164,7 @@ export const CareRunningStale: Story = careStory(careReports.runningStale, /Runn
 export const CareNeverRun: Story = careStory(careReports.never, /Not run yet\. It runs every day\./, 'open')
 
 export const CareWithQueue: Story = {
-  parameters: { fixture: { routes: [...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.blocked)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('waiting'), careRoute(careReports.blocked)] } },
   render: () => renderSeeded(HomeReviewSummary, {
     label: 'Synthetic review summary with Workspace Care and Memory Queue',
     seed: seedReview({ automations: { loaded: true } }),

@@ -151,6 +151,10 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/extensions', query: to.query, hash: `#${String(to.params.section)}` }),
   },
   {
+    path: '/settings/keyboard',
+    redirect: to => ({ path: '/settings', query: to.query, hash: '#settings-keyboard-shortcuts' }),
+  },
+  {
     path: '/settings/:tab',
     name: 'settings-tab',
     component: () => import('./components/ChatLayout.vue'),

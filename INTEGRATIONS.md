@@ -115,7 +115,8 @@ Retired variables: when one of these is still in `.env`, the `legacy-env-ignored
 tile asks you to remove it.
 
 - `PWA_HOST`: ignored; Ciaobot always listens on every network interface (the password protects it).
-- `CIAO_LOG_LEVEL` and `CIAO_APP_REPO`: imported once into Settings → Advanced → Developer.
+- `CIAO_LOG_LEVEL`: ignored; logging is no longer configurable.
+- `CIAO_APP_REPO`: imported once into Settings → Advanced → Developer.
 - `CIAO_WORKSPACES`: its workspaces were imported once into `.runtime/workspaces.json`; workspaces are managed in Settings.
 - `PWA_AUTH_REQUIRED`: ignored; password protection is always on (the `true` that setup used to write raises no tile).
 - `CIAO_DEV_MODE`: ignored; developer mode no longer exists.

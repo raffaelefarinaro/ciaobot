@@ -5,20 +5,14 @@ import type { RoutineSettings } from '../lib/types'
 
 /**
  * SettingsServer (the `components-settings-settings-server` inventory row,
- * #3307): the Developer card (source checkout and log level). It
+ * #3307): the Developer card (source checkout). It
  * takes props only, so these stories render the production component with
  * synthetic routine settings and a spy in place of persistence.
  */
 
 const baseRoutines: RoutineSettings = {
   model_options: { anthropic: [] },
-  log_level: '',
   app_repo: '',
-  server_defaults: {
-    log_level: 'info',
-    log_levels: ['debug', 'info', 'warning', 'error'],
-  },
-  server_running: { log_level: 'info' },
 }
 
 const meta = {
@@ -42,7 +36,7 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-const cardSelect = (canvasElement: HTMLElement) => canvasElement.querySelector('select') as HTMLSelectElement
+const checkoutField = (canvasElement: HTMLElement) => canvasElement.querySelector('input') as HTMLInputElement
 
 const developerToggle = (canvasElement: HTMLElement) =>
   canvasElement.querySelector('.developer-toggle') as HTMLButtonElement
@@ -73,18 +67,6 @@ export const DeveloperOpen: Story = {
   },
 }
 
-export const DeveloperLogLevelPending: Story = {
-  args: {
-    saveRoutines: fn(),
-    routines: { ...baseRoutines, log_level: 'debug' },
-  },
-  play: async ({ canvasElement, userEvent }) => {
-    await userEvent.click(developerToggle(canvasElement))
-    await waitFor(() => expect(canvasElement.querySelector('[role="status"]')?.textContent)
-      .toContain('Restart Ciaobot to log at debug'))
-  },
-}
-
 export const DeveloperSaving: Story = {
   args: { saveRoutines: fn(), routinesSaving: true },
   play: async ({ args, canvasElement }) => {
@@ -93,8 +75,7 @@ export const DeveloperSaving: Story = {
     const panelToggle = developerToggle(canvasElement)
     panelToggle.click()
     await waitFor(() => expect(canvasElement.querySelector('#developer-panel')).toBeTruthy())
-    const select = cardSelect(canvasElement)
-    expect(select.disabled).toBe(true)
+    expect(checkoutField(canvasElement).disabled).toBe(true)
     const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
     expect(save.disabled).toBe(true)
     save.click()

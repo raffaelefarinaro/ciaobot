@@ -95,8 +95,9 @@ final class AppSettingsBridge {
             return ["enabled": NSNull(), "detail": "macOS needs your approval in Login Items.", "retry": true] as [String: Any]
         case .unavailable(let unavailable):
             return ["enabled": NSNull(), "detail": unavailable.reason, "retry": NSNull()] as [String: Any]
-        case .failed(let operation, let reason):
-            return ["enabled": NSNull(), "detail": reason, "retry": operation == .register] as [String: Any]
+        case .failed(let operation, _):
+            let detail = operation == .register ? "Could not enable Start at Sign In." : "Could not disable Start at Sign In."
+            return ["enabled": NSNull(), "detail": detail, "retry": operation == .register] as [String: Any]
         }
     }
 

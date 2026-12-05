@@ -1,5 +1,6 @@
 <template>
   <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
+    <HomeRuntimeErrors />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
          out instead of holding a row that says "nothing here". -->
@@ -51,6 +52,7 @@ import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import HomeTodayStats from './HomeTodayStats.vue'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
+import HomeRuntimeErrors from './HomeRuntimeErrors.vue'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'

@@ -2920,7 +2920,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean; manualApproval?: boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -2975,8 +2975,11 @@ export const useProjectStore = defineStore('projects', () => {
         }
         const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string }>(
           `/api/projects/${projectId}/chats`,
-          runtime ? { title, model: runtime.model, provider: runtime.provider }
-            : options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : { title },
+          !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
+            title,
+            ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
+            ...(options?.manualApproval ? { mode: 'manual' } : {}),
+          },
         )
         const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
         if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')
