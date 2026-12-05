@@ -574,10 +574,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func refreshServerOverview() { widgetFeed?.refreshPinned(forOverview: true) }
+
     func openWidgetURL(_ url: URL) {
         guard let link = WidgetLink(url: url) else { return }
         presenter.present()
         if let destination = widgetFeed?.pinnedDestination(for: link) {
+            if destination.origin == session.currentOrigin {
+                if case .newChat(let workspace) = destination.action { session.openNewChat(workspace: workspace) }
+                else { session.openPinnedDestination(destination) }
+                return
+            }
             ServerSwitchQueue.shared.enqueue(.pinnedWidget(destination))
             NotificationCenter.default.post(name: .ciaobotSwitchServer, object: nil)
             return

@@ -21,6 +21,7 @@ struct CiaobotMacApp: App {
                 lastServer: appDelegate.lastServer,
                 hostStore: appDelegate.hostStore,
                 overviewFeed: { appDelegate.serverOverviewFeed },
+                refreshOverview: { appDelegate.refreshServerOverview() },
                 appSettings: appDelegate.appSettings,
                 supervisor: appDelegate.supervisor,
                 takeover: appDelegate.takeover,
@@ -515,6 +516,7 @@ struct ConnectionView: View {
     private let lastServer: LastServerStoring
     @State private var showingOverview = false
     @State private var overviewHosts: [HostRecord] = []
+    private let refreshOverview: () -> Void
     private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
     /// Presents the mode-switch confirmation (S6). The real one is the AppKit
@@ -545,6 +547,7 @@ struct ConnectionView: View {
         lastServer: LastServerStoring = UserDefaultsLastServerStore(),
         hostStore: HostListStoring = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore()),
         overviewFeed: @escaping () -> ChatListProviding? = { nil },
+        refreshOverview: @escaping () -> Void = {},
         appSettings: AppSettingsBridge? = nil,
         supervisor: EngineSupervisor? = nil,
         takeover: EngineTakeover? = nil,
@@ -565,6 +568,7 @@ struct ConnectionView: View {
         self.appSettings = appSettings
         self.lastServer = lastServer
         self.hostStore = hostStore
+        self.refreshOverview = refreshOverview
         self.overviewFeed = overviewFeed
         self.presentModeSwitchDialog = modeSwitchDialog ?? { dialog in
             EngineLifecycle.presentConfirmation(
@@ -745,7 +749,7 @@ struct ConnectionView: View {
             }
         }
         .sheet(isPresented: $showingOverview) {
-            ServerOverview(rows: overviewRows, connected: origin?.canonicalKey, feed: overviewFeed(), select: switchServer,
+            ServerOverview(rows: overviewRows, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
                            rename: { target, name in
                                hostStore.rename(target, label: name)
                                overviewHosts = hostStore.hosts

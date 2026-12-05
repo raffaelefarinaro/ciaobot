@@ -186,22 +186,29 @@ final class WidgetFeed {
     }
 
     func pinnedDestination(for link: WidgetLink) -> PinnedWidgetDestination? {
-        for host in hosts?.hosts ?? [] where host.origin != currentOrigin {
-            guard let origin = Origin(host.origin), let snapshot = routedSnapshots[host.origin],
+        var origins = Set((hosts?.hosts ?? []).map(\.origin))
+        if let currentOrigin { origins.insert(currentOrigin) }
+        for name in origins {
+            guard let origin = Origin(name), let snapshot = routedSnapshots[name],
                   let target = PinnedWidgetDestination(origin: origin, link: link, snapshot: snapshot) else { continue }
             return target
         }
         return nil
     }
 
-    private func refreshPinned() {
+    static let overviewUpdated = Notification.Name("CiaobotServerOverviewUpdated")
+
+    func refreshPinned(forOverview: Bool = false) {
         guard let hosts else { return }
         let resolver = HostChatStoreResolver(hosts: hosts, signIn: .live)
         for host in hosts.hosts where host.origin != currentOrigin {
             let choice = WidgetServerChoice(origin: host.origin, label: host.label)
-            guard let file = WidgetServerShelf.demandFile(for: choice.id),
-                  let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                  Date().timeIntervalSince(date) < 1800, let origin = Origin(host.origin),
+            if !forOverview {
+                guard let file = WidgetServerShelf.demandFile(for: choice.id),
+                      let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                      Date().timeIntervalSince(date) < 1800 else { continue }
+            }
+            guard let origin = Origin(host.origin),
                   !pinnedReads.contains(choice.id) else { continue }
             let preference = defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String
             let binding = resolver.binding(for: origin)
@@ -220,14 +227,23 @@ final class WidgetFeed {
                       resolver.binding(for: origin) == binding, let url = WidgetServerShelf.file() else { return }
                 var shelf = WidgetServerShelf.read()
                 let previous = routedSnapshots[host.origin]
-                shelf.snapshots[choice.id] = WidgetSnapshot(content: content, routeKey: content.status == .ready ? (previous?.content.workspace == content.workspace ? previous?.routeKey : nil) ?? UUID() : nil, updatedAt: Date())
+                shelf.snapshots[choice.id] = Self.pinnedSnapshot(content, previous: previous)
                 do {
                     try JSONEncoder().encode(shelf).write(to: url, options: .atomic)
                     routedSnapshots[host.origin] = shelf.snapshots[choice.id]
-                    if previous?.content != content { reload() }
+                    if previous?.content != content {
+                        NotificationCenter.default.post(name: Self.overviewUpdated, object: self)
+                        reload()
+                    }
                 } catch { return }
             }
         }
+    }
+
+    static func pinnedSnapshot(_ content: WidgetContent, previous: WidgetSnapshot?) -> WidgetSnapshot {
+        let reusable = previous?.content.workspace == content.workspace ? previous?.routeKey : nil
+        let key = content.status == .ready ? reusable ?? UUID() : nil
+        return WidgetSnapshot(content: content, routeKey: key, updatedAt: .now)
     }
 
     private func publish(_ content: WidgetContent) {
@@ -251,7 +267,11 @@ final class WidgetFeed {
                 if currentOrigin.map(isLocal) != true { shelf.snapshots.removeValue(forKey: WidgetServerChoice.thisMac.id) }
                 if let currentOrigin {
                     let id = isLocal(currentOrigin) ? WidgetServerChoice.thisMac.id : WidgetServerChoice(origin: currentOrigin, label: "").id
-                    if saved.contains(id) { shelf.snapshots[id] = snapshot; routedSnapshots[currentOrigin] = snapshot }
+                    if saved.contains(id) {
+                        let pinned = Self.pinnedSnapshot(content, previous: routedSnapshots[currentOrigin])
+                        shelf.snapshots[id] = pinned
+                        routedSnapshots[currentOrigin] = pinned
+                    }
                 }
                 if content.status == .closed { shelf.snapshots.removeAll() }
                 try JSONEncoder().encode(shelf).write(to: shelfFile, options: .atomic)

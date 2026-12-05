@@ -29,6 +29,7 @@ struct ServerOverview: View {
     let rows: [ServerSwitchChoices.Row]
     let connected: String?
     let feed: ChatListProviding?
+    let refresh: () -> Void
     let select: (ServerSwitchRequest) -> Void
     let rename: (Origin, String) -> Void
     let forget: (Origin) -> Void
@@ -74,7 +75,8 @@ struct ServerOverview: View {
         .padding(20)
         .frame(minWidth: 400, idealWidth: 470, minHeight: 320, idealHeight: 440)
         .onReceive(feed?.statePublisher ?? Just(ChatListState.disconnected).eraseToAnyPublisher()) { feedState = $0 }
-        .onAppear { shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded() }
+        .onAppear { shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: WidgetFeed.overviewUpdated)) { _ in shelf = WidgetServerShelf.read() }
         .alert("Rename Server", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
