@@ -74,4 +74,33 @@ final class ChatTierTests: XCTestCase {
         XCTAssertEqual(ShareTitle.make(from: "Summarise this\nmore"), "Summarise this")
         XCTAssertEqual(ShareTitle.make(from: String(repeating: "a", count: 80)).count, 60)
     }
+
+    func testFeedFoldsWidgetProjectsAndColors() throws {
+        let json = """
+        {"chats":[{"chat_id":"a1","title":"T","workspace":"Personal","last_activity_at":"2026-12-04T10:00:00.123456+00:00","unread":false,"needs_input":false},
+                  {"chat_id":"b2","title":"U","workspace":"Gone","last_activity_at":"","unread":true,"needs_input":false}],
+         "attention_count":1,
+         "widget_workspaces":[{"name":"Personal","color":"cyan","chats":[{"chat_id":"a1","project_name":"Turkish"}]}]}
+        """
+        let feed = try JSONDecoder().decode(ChatFeed.self, from: Data(json.utf8))
+        XCTAssertEqual(feed.chats[0].project, "Turkish")
+        XCTAssertEqual(feed.chats[0].workspaceColor, "cyan")
+        XCTAssertNil(feed.chats[1].project)
+        XCTAssertNil(feed.chats[1].workspaceColor)
+        let expected = ISO8601DateFormatter().date(from: "2026-12-04T10:00:00Z")!.timeIntervalSince1970 + 0.123
+        XCTAssertEqual(try XCTUnwrap(feed.chats[0].lastActivity).timeIntervalSince1970, expected, accuracy: 0.001)
+        XCTAssertNil(feed.chats[1].lastActivity)
+        // The snapshot round trip keeps the folded fields.
+        let again = try JSONDecoder().decode(ChatFeed.self, from: JSONEncoder().encode(feed))
+        XCTAssertEqual(again, feed)
+        // Older engines: no widget page, no projects, still decodes.
+        let old = try JSONDecoder().decode(ChatFeed.self, from: Data(#"{"chats":[],"attention_count":0}"#.utf8))
+        XCTAssertEqual(old.chats, [])
+    }
+
+    func testTimestampsWithoutOffsetOrTime() {
+        XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04T10:00:00"), ISO8601DateFormatter().date(from: "2026-12-04T10:00:00Z"))
+        XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04"), ISO8601DateFormatter().date(from: "2026-12-04T00:00:00Z"))
+        XCTAssertNil(ChatSummary.parseTimestamp("soon"))
+    }
 }
