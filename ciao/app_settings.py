@@ -208,6 +208,7 @@ class AppSettings:
     # registry entry instead of a field threaded through the settings route and
     # the PWA.
     provider_default_models: dict[str, str] | None = None
+    disabled_providers: tuple[str, ...] = ()
 
     # Per-provider default execution (permission) mode for new chats. Missing
     # entry = the env-backed ``claude_mode`` (auto), for every provider. Same
@@ -318,7 +319,7 @@ def _parse_settings(raw: object) -> AppSettings:
         for field in fields(AppSettings)
         if field.name not in _NESTED_CLEANERS
         and field.name not in _BOOLEAN_FIELDS
-        and field.name not in {"font_scale", "custom_colors"}
+        and field.name not in {"font_scale", "custom_colors", "disabled_providers"}
     }
     for key, value in raw.items():
         if key in string_fields and isinstance(value, str):
@@ -326,6 +327,9 @@ def _parse_settings(raw: object) -> AppSettings:
     for key in _BOOLEAN_FIELDS:
         if isinstance(raw.get(key), bool):
             setattr(settings, key, raw[key])
+    disabled = raw.get("disabled_providers")
+    if isinstance(disabled, list):
+        settings.disabled_providers = tuple(p for p in provider_registry.provider_ids() if p in disabled)
     for key, cleaner in _NESTED_CLEANERS.items():
         cleaned = cleaner(raw.get(key))
         if cleaned:
@@ -493,6 +497,13 @@ class AppSettingsStore:
         explicit: set[str] = set()
         for key, value in changes.items():
             if key not in known:
+                continue
+            if key == "disabled_providers":
+                if not isinstance(value, list) or any(
+                    not isinstance(p, str) or not provider_registry.is_provider(p) for p in value
+                ):
+                    raise ValueError("disabled_providers must be a list of provider ids")
+                updated.disabled_providers = tuple(p for p in provider_registry.provider_ids() if p in value)
                 continue
             if key in _BOOLEAN_FIELDS:
                 if not isinstance(value, bool):
@@ -706,6 +717,7 @@ class AppSettingsStore:
         # Per-provider default models / thinking / routine models have no
         # env-backed default; absence means "use the provider's own default".
         config.provider_default_models = dict(s.provider_default_models or {})
+        config.disabled_providers = s.disabled_providers
         config.provider_default_thinking = dict(s.provider_default_thinking or {})
         config.provider_insights_models = dict(s.provider_insights_models or {})
         # Modes carry the PWA-facing "manual" through as the BridgeMode

@@ -62,6 +62,7 @@ class ProviderService:
 
     def _ensure_provider(self, provider: str) -> ProviderImpl:
         """Create the provider instance on first use based on provider name."""
+        provider_registry.require_enabled(self._config, provider)
         if self._provider is None:
             factory = provider_registry.require(provider).factory()
             # The agent root is data threaded from the caller, not re-derived

@@ -204,6 +204,15 @@ def provider_ids() -> tuple[str, ...]:
     return tuple(_BY_ID)
 
 
+def is_enabled(config: object, provider: str) -> bool:
+    return provider not in getattr(config, "disabled_providers", ())
+
+
+def require_enabled(config: object, provider: str) -> None:
+    if not is_enabled(config, provider):
+        raise ValueError(f"{label(provider, short=True)} is disabled in Settings → Providers.")
+
+
 def get(provider: str) -> ProviderDescriptor | None:
     """Look up a descriptor, or ``None`` for an unknown id."""
     return _BY_ID.get(provider)

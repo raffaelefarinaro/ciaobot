@@ -129,7 +129,7 @@ from ciao.schedules import (
     normalize_system_schedule_update,
     was_dispatched_since,
 )
-from ciao.setup_status import setup_status
+from ciao.setup_status import provider_connection_status, setup_status
 from ciao.cli import _auth_command_for_provider
 from ciao.skills_inventory import build_skill_inventory
 from ciao.vault_index import (
@@ -1155,6 +1155,10 @@ def _write_env_values(path: Path, updates: dict[str, str]) -> None:
     write_private_text(path, "\n".join(out).rstrip() + "\n")
 
 
+def _labeled_connection(descriptor: provider_registry.ProviderDescriptor, row: dict) -> dict:
+    return {**row, "label": descriptor.cli_label, "short_label": descriptor.short_label}
+
+
 def _provider_config_payload(config) -> dict:
     providers = setup_status(config, env=os.environ).get("providers", {})
 
@@ -1163,24 +1167,22 @@ def _provider_config_payload(config) -> dict:
         # map provider ids to names; a new provider gets a correct card for
         # free instead of falling through to another provider's label.
         "connections": {
-            descriptor.id: {
-                **providers[descriptor.id],
-                "label": descriptor.cli_label,
-                "short_label": descriptor.short_label,
-            }
+            descriptor.id: _labeled_connection(descriptor, providers[descriptor.id])
             for descriptor in provider_registry.descriptors()
             if descriptor.id in providers
         },
     }
 
 
-def _provider_config_payload_with_inventory(config) -> dict:
+def _add_opencode_inventory(config, row: dict | None) -> None:
     from ciao.opencode_cli import opencode_credential_inventory
-
-    payload = _provider_config_payload(config)
-    row = payload["connections"].get("opencode")
-    if row is not None:
+    if row is not None and provider_registry.is_enabled(config, "opencode"):
         row["credential_inventory"] = opencode_credential_inventory()
+
+
+def _provider_config_payload_with_inventory(config) -> dict:
+    payload = _provider_config_payload(config)
+    _add_opencode_inventory(config, payload["connections"].get("opencode"))
     return payload
 
 
@@ -1200,6 +1202,28 @@ async def provider_connection_action(request: Request) -> JSONResponse:
     config = request.app.state.config
     if not provider_registry.is_provider(provider):
         return JSONResponse({"error": "unsupported provider"}, status_code=404)
+    if action in {"enable", "disable"}:
+        store = request.app.state.app_settings
+        if store is None:
+            return JSONResponse({"error": "Settings are unavailable"}, status_code=503)
+        disabled = set(store.settings.disabled_providers)
+        if action == "disable":
+            disabled.add(provider)
+        else:
+            disabled.discard(provider)
+        store.update({"disabled_providers": sorted(disabled)})
+        store.apply_to_config(config)
+        descriptor = provider_registry.require(provider)
+        descriptor.factory().invalidate_model_catalog()
+        row = await asyncio.to_thread(
+            provider_connection_status, descriptor, config, os.environ,
+            workspace_root=Path(config.workspace_root),
+        )
+        if provider == "opencode":
+            await asyncio.to_thread(_add_opencode_inventory, config, row)
+        return JSONResponse(_labeled_connection(descriptor, row), headers={"Cache-Control": "no-store"})
+    if not provider_registry.is_enabled(config, provider):
+        return JSONResponse({"error": "Provider is disabled", "reason": "disabled"}, status_code=409)
     if action == "connect":
         login_action = f"{provider}-login"
         if login_action not in host_terminal.ACTION_IDS:
@@ -6478,7 +6502,10 @@ async def list_models(request: Request) -> JSONResponse:
     }
     # Every descriptor that runs over ACP reports its own catalog, opencode included. A probe
     # that raises leaves that provider with an empty catalog; the exception is logged by type only.
-    catalog_descriptors = [item for item in provider_registry.descriptors() if item.acp_spec_path]
+    catalog_descriptors = [
+        item for item in provider_registry.descriptors()
+        if item.acp_spec_path and provider_registry.is_enabled(config, item.id)
+    ]
 
     # Another provider probe can keep this aggregation open after a cached
     # result was read. Recheck the epoch immediately before the response and
@@ -6499,6 +6526,7 @@ async def list_models(request: Request) -> JSONResponse:
         stale = [
             item for item in catalog_descriptors
             if item.id in epochs_by_provider
+            and provider_registry.is_enabled(config, item.id)
             and epochs_by_provider[item.id] != item.factory().model_catalog_epoch()
         ]
         if not stale:
@@ -6515,6 +6543,8 @@ async def list_models(request: Request) -> JSONResponse:
     acp_evidence: dict[str, dict[str, Any]] = {}
     acp_levels: dict[str, list[str]] = {}
     for item, result in zip(catalog_descriptors, acp_results, strict=True):
+        if not provider_registry.is_enabled(config, item.id):
+            continue
         if isinstance(result, BaseException):
             logger.warning("%s model catalog failed (%s).", item.id, type(result).__name__)
         rows = result if isinstance(result, list) else []
@@ -6549,14 +6579,15 @@ async def list_models(request: Request) -> JSONResponse:
         or config.default_model_for_provider("claude")
         or config.claude_default_model
     )
+    claude_enabled = provider_registry.is_enabled(config, "claude")
     opencode_models = acp_models.get("opencode", [])
     return JSONResponse({
-        "models": list(CLAUDE_MODELS),
-        "default": claude_default,
+        "models": list(CLAUDE_MODELS) if claude_enabled else [],
+        "default": claude_default if claude_enabled else "",
         "provider_models": acp_models,
         "provider_defaults": acp_defaults,
         "backends": {
-            "anthropic": True,
+            "anthropic": claude_enabled,
             "opencode": bool(opencode_models),
         },
         "opencode_models": opencode_models,
@@ -6570,9 +6601,10 @@ async def list_models(request: Request) -> JSONResponse:
                 "capabilities": asdict(capabilities_for(item.id)),
             }
             for item in provider_registry.descriptors()
+            if provider_registry.is_enabled(config, item.id)
         ],
         "model_reasoning_levels": acp_levels,
-        "thinking_levels": {k: list(v) for k, v in THINKING_LEVELS.items()},
+        "thinking_levels": {k: list(v) for k, v in THINKING_LEVELS.items() if provider_registry.is_enabled(config, k)},
         "provider_catalog_evidence": acp_evidence,
     })
 
@@ -6630,10 +6662,10 @@ def _routines_payload(config, app_settings) -> dict:
         },
         # Grouped options for the routine model selectors.
         "model_options": {
-            "anthropic": list(CLAUDE_MODELS),
+            "anthropic": list(CLAUDE_MODELS) if provider_registry.is_enabled(config, "claude") else [],
         },
         "backends": {
-            "anthropic": True,
+            "anthropic": provider_registry.is_enabled(config, "claude"),
         },
         "workspace_context": {
             "workspace_root": str(config.workspace_root),

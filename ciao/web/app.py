@@ -745,7 +745,10 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
 
         # Warm the Claude skill discovery cache at startup so the first
         # Settings -> Models & providers visit does not block on it.
-        warm_claude_discovery_cache()
+        from ciao import provider_registry
+
+        if provider_registry.is_enabled(config, "claude"):
+            warm_claude_discovery_cache()
         # The first login-shell probe can take seconds; every chat start reads
         # this cached value, so pay for it here, off the event loop.
         from ciao.tool_path import login_shell_path
@@ -816,7 +819,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     # exhaust the API rate limit (especially on shared/NAT egress IPs).
     app.state.package_status_fetcher = make_cached_package_status()
     # Offline provider-CLI check, cached for 10 min (Check again invalidates); backs the Home provider tile.
-    app.state.provider_checks_fetcher = make_cached_checks(ttl=600.0)
+    app.state.provider_checks_fetcher = make_cached_checks(ttl=600.0, config=config)
     # Filled in off the request path by /api/startup-status so the menu bar can
     # show an available release without that endpoint ever waiting on GitHub.
     app.state.update_hint = ("", False)

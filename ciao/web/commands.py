@@ -231,6 +231,8 @@ async def list_commands_endpoint(request: Request) -> JSONResponse:
     try:
         workspace_root = _workspace_root(request)
         provider = request.query_params.get("provider", "")
+        if not provider_registry.is_enabled(request.app.state.config, provider):
+            provider = ""
         commands, skills = await asyncio.to_thread(
             list_picker_entries, workspace_root, provider
         )

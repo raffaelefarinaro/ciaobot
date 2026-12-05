@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -365,6 +365,50 @@ async def test_catalog_keeps_the_description_that_names_the_default_entry(
         {"id": "m-c", "label": "Model C", "description": "Sonnet 4.5"},
         {"id": "m-d", "label": "Model D", "description": "x" * 80},
     ]
+
+
+def test_disabled_providers_are_not_probed_or_advertised(monkeypatch, tmp_path: Path) -> None:
+    from ciao.app_settings import AppSettingsStore
+    from ciao.provider_service import ProviderService
+    from ciao.web.routes_api import provider_connection_action, _provider_config_payload_with_inventory
+
+    config = _route_config(tmp_path)
+    store = AppSettingsStore(tmp_path / "settings.json")
+    request = _models_request(config)
+    request.app.state.app_settings = store
+    existing_chat = ProviderService(config, provider="codex")
+    probes = []
+
+    def probe(self, env, **context):
+        probes.append(self.id)
+        return {"name": self.id, "ok": False, "state": "not_installed"}
+
+    monkeypatch.setattr(provider_registry.ProviderDescriptor, "status_probe", probe)
+    inventory = Mock(return_value={})
+    monkeypatch.setattr("ciao.opencode_cli.opencode_credential_inventory", inventory)
+    for provider in provider_registry.provider_ids():
+        request.scope["path_params"] = {"provider": provider, "action": "disable"}
+        assert json.loads(asyncio.run(provider_connection_action(request)).body)["state"] == "disabled"
+        assert probes == []
+
+    AppSettingsStore(tmp_path / "settings.json").apply_to_config(config)
+    inventory.reset_mock()
+    assert all(row["state"] == "disabled" for row in _provider_config_payload_with_inventory(config)["connections"].values())
+    assert not probes
+    inventory.assert_not_called()
+    catalog = AsyncMock(return_value=[])
+    monkeypatch.setattr("ciao.web.routes_api._acp_catalog", catalog)
+    body = json.loads(asyncio.run(list_models(request)).body)
+    catalog.assert_not_awaited()
+    assert body["providers"] == body["models"] == []
+    assert body["provider_models"] == body["thinking_levels"] == {}
+    with pytest.raises(ValueError, match="Codex is disabled"):
+        existing_chat.ensure_provider("codex")
+    request.scope["path_params"] = {"provider": "codex", "action": "verify"}
+    assert asyncio.run(provider_connection_action(request)).status_code == 409
+    request.scope["path_params"] = {"provider": "codex", "action": "enable"}
+    assert json.loads(asyncio.run(provider_connection_action(request)).body)["state"] == "not_installed"
+    assert probes == ["codex"]
 
 
 def test_list_models_includes_acp_provider_catalog(monkeypatch, tmp_path: Path) -> None:
