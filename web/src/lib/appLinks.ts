@@ -42,6 +42,8 @@ const PAGE_HREFS = [
 const SETTINGS_HREFS = [
   ...SETTINGS_NAV.map(item => item.to),
   '/settings/home',
+  '/settings/keyboard',
+  '/settings#settings-keyboard-shortcuts',
   '/settings/home#install-app',
   '/settings#install-app',
   '/settings/providers#chat-providers',

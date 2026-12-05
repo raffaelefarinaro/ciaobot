@@ -68,7 +68,7 @@ describe('Settings pages', () => {
     const general = await mountSettings('/settings')
     try {
       const t = titles(general.wrapper)
-      for (const title of ['Updates', 'Notifications', 'Keyboard shortcuts', 'Start at sign-in']) {
+      for (const title of ['Updates', 'Notifications', 'Keyboard shortcuts', 'This Mac']) {
         expect(t).toContain(title)
       }
       expect(t).not.toContain('Use Ciaobot as an app')
@@ -111,7 +111,7 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const t = titles(advanced.wrapper)
-      for (const title of ['This host', 'Memory backup', 'Workspace health', 'Developer']) expect(t).toContain(title)
+      for (const title of ['This host', 'Developer']) expect(t).toContain(title)
       expect(t).not.toContain('Ciaobot folder')
     } finally {
       advanced.wrapper.unmount()
@@ -216,7 +216,7 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const urls = calledUrls(advanced.get)
-      for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/agent-assets']) {
+      for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/workspace-health']) {
         expect(urls).toContain(url)
       }
       expect(urls).not.toContain('/api/auth/settings')
@@ -256,16 +256,11 @@ describe('Settings pages', () => {
     }
   })
 
-  it('reads the new workspace health when returning to Advanced and keeps its host reads cached', async () => {
+  it('retains engine health and host settings when switching workspaces', async () => {
     const { wrapper, router, get } = await mountSettings('/settings')
     try {
       get.mockImplementation(async (url: string) => {
-        if (url === '/api/agent-assets?workspace=alpha') {
-          return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
-        }
-        if (url === '/api/agent-assets?workspace=beta') {
-          return { subagents: [], commands: [], health: { status: 'error', checks: [] } } as never
-        }
+        if (url === '/api/workspace-health') return { status: 'ok', checks: [] } as never
         return {} as never
       })
       const projects = useProjectStore()
@@ -280,9 +275,8 @@ describe('Settings pages', () => {
       expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
       await router.push('/settings/advanced')
       await flushPromises()
-      expect(health()).toBe('Issues found')
-      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=alpha')
-      expect(get).toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
+      expect(health()).toBe('Healthy')
+      expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
       for (const path of ['/api/local/status', '/api/settings/routines', '/api/workspace-move']) {
         expect(calledUrls(get).filter(url => url === path), path).toHaveLength(1)
       }

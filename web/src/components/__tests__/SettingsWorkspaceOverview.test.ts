@@ -99,6 +99,8 @@ describe('Settings > Workspace Overview', () => {
         'Chats and models',
         'Shared brains',
         'Archive this workspace',
+        'Workspace health',
+        'Memory backup',
         'All workspaces',
       ])
       expect(nameValue(wrapper)).toBe('work')

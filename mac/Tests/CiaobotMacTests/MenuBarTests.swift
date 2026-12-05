@@ -24,7 +24,7 @@ private extension NSMenu {
 /// so they do not add an icon to the operator's menu bar. One adapter test at
 /// the end creates and immediately removes a real item to prove that surface.
 @MainActor
-private final class FakeStatusItem: MenuBarStatusItem {
+final class FakeStatusItem: MenuBarStatusItem {
     var title: String?
     var image: NSImage?
     var toolTip: String?
@@ -38,7 +38,7 @@ private final class FakeStatusItem: MenuBarStatusItem {
 }
 
 @MainActor
-private final class FakeStatusItemFactory: StatusItemFactory {
+final class FakeStatusItemFactory: StatusItemFactory {
     private(set) var requestedLengths: [CGFloat] = []
     private(set) var items: [FakeStatusItem] = []
 
@@ -154,8 +154,8 @@ private final class FakeLoginItem: LoginItemControlling {
     }
 
     func refresh() { refreshCount += 1 }
-    func register() throws { registerCount += 1 }
-    func unregister() throws { unregisterCount += 1 }
+    func register() throws { registerCount += 1; state = .enabled }
+    func unregister() throws { unregisterCount += 1; state = .notRegistered }
 }
 
 /// Records every Dock label the menu bar applies. The real `NSApp.dockTile` is
@@ -279,6 +279,34 @@ private final class RecordingMarkImages: TrayMarkImageProviding {
 
 @MainActor
 final class MenuBarTests: XCTestCase {
+    @MainActor
+    func testWindowAndTrayShareReversibleDeviceSettings() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let factory = FakeStatusItemFactory()
+        let login = FakeLoginItem()
+        let bridge = AppSettingsBridge()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: factory, image: nil,
+            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults
+        )
+        controller.start()
+        defer { controller.stop() }
+        bridge.bindDeviceSettings(controller)
+
+        XCTAssertTrue(bridge.setDevicePreference("setStartAtSignIn", on: true))
+        XCTAssertEqual(login.state, .enabled)
+        controller.toggleLoginItem(nil)
+        XCTAssertEqual((bridge.snapshot()["startAtSignIn"] as? [String: Any])?["enabled"] as? Bool, false)
+
+        controller.toggleMenuBarVisibility(nil)
+        XCTAssertFalse(try XCTUnwrap(factory.items.first).isVisible)
+        XCTAssertEqual(bridge.snapshot()["showInMenuBar"] as? Bool, false)
+        controller.stop()
+        controller.start()
+        XCTAssertFalse(try XCTUnwrap(factory.items.last).isVisible)
+        XCTAssertTrue(bridge.setDevicePreference("setShowInMenuBar", on: true))
+        XCTAssertTrue(try XCTUnwrap(factory.items.last).isVisible)
+    }
     private let origin = Origin("http://127.0.0.1:8443")!
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 

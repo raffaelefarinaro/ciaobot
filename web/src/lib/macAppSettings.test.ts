@@ -5,6 +5,7 @@ import {
   readMacAppSettings,
   requestMacAutomaticUpdates,
   requestMacCheckForUpdates,
+  requestMacDevicePreference,
   requestMacNotificationAction,
 } from './macAppSettings'
 
@@ -37,13 +38,15 @@ describe('macAppSettings', () => {
   it('parses a valid snapshot and sends op get', async () => {
     const post = install(async () => ({ v: 1, notifications: note }))
     expect(hasMacAppSettings()).toBe(true)
-    expect(await readMacAppSettings()).toEqual({ v: 1, notifications: note, updates: null })
+    expect(await readMacAppSettings()).toEqual({
+      v: 1, notifications: note, updates: null, startAtSignIn: null, showInMenuBar: null,
+    })
     expect(post).toHaveBeenCalledWith({ op: 'get' })
   })
 
   it('accepts a null notifications block', async () => {
     install(async () => ({ v: 1, notifications: null }))
-    expect(await readMacAppSettings()).toEqual({ v: 1, notifications: null, updates: null })
+    expect(await readMacAppSettings()).toMatchObject({ v: 1, notifications: null, updates: null })
   })
 
   it.each([
@@ -122,6 +125,27 @@ describe('macAppSettings', () => {
     await requestMacNotificationAction()
     expect(post).toHaveBeenCalledTimes(1)
     expect(post.mock.calls[0]![0]).toEqual({ op: 'notifications' })
+  })
+
+  it('keeps native login and menu visibility independent', async () => {
+    const login = { enabled: true, detail: '', retry: null }
+    const post = install(async () => ({ v: 1, notifications: note, startAtSignIn: login, showInMenuBar: false }))
+    expect(await requestMacDevicePreference('setShowInMenuBar', false)).toMatchObject({
+      startAtSignIn: login, showInMenuBar: false, notifications: note,
+    })
+    expect(post).toHaveBeenCalledWith({ op: 'setShowInMenuBar', on: false })
+  })
+
+  it('never treats an unknown native position as off', async () => {
+    install(async () => ({
+      v: 1, notifications: null,
+      startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
+      showInMenuBar: 'false',
+    }))
+    expect(await readMacAppSettings()).toMatchObject({
+      startAtSignIn: { enabled: null, detail: 'Approval needed', retry: true },
+      showInMenuBar: null,
+    })
   })
 })
 

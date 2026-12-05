@@ -23,8 +23,6 @@ const workspace = { name: WORKSPACE, vault_root: '/storybook/alpha', default_pro
 const workspaces = read('/api/workspaces', { workspaces: [workspace], primary: WORKSPACE })
 const routines = read('/api/settings/routines', {
   model_options: { anthropic: [] },
-  server_defaults: { log_level: 'info', log_levels: ['info', 'debug'] },
-  server_running: { log_level: 'info' },
   workspace_context: { workspace_root: '/storybook', vault_root: workspace.vault_root },
 })
 const providers = read('/api/settings/providers', { connections: {
@@ -82,6 +80,10 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
   }
 }
 
+const healthRoutes = [
+  read('/api/workspace-health', { status: 'ok', checks: [] }),
+  read('/api/housekeeping', { actions: [] }),
+]
 const generalRoutes = [
   read('/api/package/status', { mode: 'dev', current_version: '2.0.0', latest_version: '2.0.1', update_available: true }),
   read('/api/service/login', { supported: true, installed: true, enabled: true, can_change: true }),
@@ -99,12 +101,12 @@ export const Providers: Story = page('providers', 'Provider status', 'Claude Cod
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
 export const Advanced: Story = page('advanced', 'System status', 'Deploy from source', [
-  routines, assets,
+  routines, assets, ...healthRoutes,
   read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
-  read('/api/local/backup', { state: 'not_configured', enabled: false }),
 ])
 export const Workspace: Story = page('workspace', 'Workspaces', '1', [
+  ...healthRoutes, read('/api/local/backup', { state: 'not_configured', enabled: false }),
   workspaces, routines, read('/api/workspaces/archived', { archived: [] }),
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
   read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),

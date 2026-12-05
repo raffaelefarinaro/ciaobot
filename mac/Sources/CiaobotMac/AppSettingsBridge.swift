@@ -12,16 +12,26 @@ import Foundation
 ///
 /// Created before any window so the connected main window can be handed it;
 /// `bind` supplies the providers once the menu-bar controller exists. Until
-/// then the snapshot reports `notifications: null` and `updates: null`.
+/// then the snapshot reports its settings as null. Login and menu-bar
+/// visibility both read their live values from the menu controller.
 @MainActor
 final class AppSettingsBridge {
     private var notifications: NotificationMenuProviding?
     private var systemSettings: SystemSettingsOpening?
     private var updates: ClientUpdateControlling?
+    private weak var deviceSettings: MenuBarController?
+    private var deviceSettingsBinding: AnyCancellable?
     private let changeSubject = PassthroughSubject<Void, Never>()
     private var bindings: [AnyCancellable] = []
 
     init() {}
+
+    func bindDeviceSettings(_ deviceSettings: MenuBarController) {
+        self.deviceSettings = deviceSettings
+        deviceSettingsBinding = deviceSettings.deviceSettingsChanges.sink { [changeSubject] in
+            changeSubject.send()
+        }
+    }
 
     func bind(
         notifications: NotificationMenuProviding,
@@ -42,8 +52,7 @@ final class AppSettingsBridge {
         bindings = subscriptions
     }
 
-    /// Fires on every notification state or stream-status change after bind,
-    /// and on every updater change.
+    /// Fires when there is a new native settings snapshot to read.
     var changes: AnyPublisher<Void, Never> { changeSubject.eraseToAnyPublisher() }
 
     /// The v1 contract. Every string is native-authored. `updates` was added
@@ -70,7 +79,34 @@ final class AppSettingsBridge {
                 "reason": updates.unavailableReason ?? "",
             ] as [String: Any]
         }
-        return ["v": 1, "notifications": notificationsValue, "updates": updatesValue]
+        return [
+            "v": 1, "notifications": notificationsValue, "updates": updatesValue,
+            "startAtSignIn": loginSnapshot(),
+            "showInMenuBar": deviceSettings?.showInMenuBar as Any? ?? NSNull(),
+        ]
+    }
+
+    private func loginSnapshot() -> Any {
+        guard let state = deviceSettings?.loginItemState else { return NSNull() }
+        switch state {
+        case .enabled: return ["enabled": true, "detail": "", "retry": NSNull()] as [String: Any]
+        case .notRegistered: return ["enabled": false, "detail": "", "retry": NSNull()] as [String: Any]
+        case .requiresApproval:
+            return ["enabled": NSNull(), "detail": "macOS needs your approval in Login Items.", "retry": true] as [String: Any]
+        case .unavailable(let unavailable):
+            return ["enabled": NSNull(), "detail": unavailable.reason, "retry": NSNull()] as [String: Any]
+        case .failed(let operation, _):
+            let detail = operation == .register ? "Could not enable Start at Sign In." : "Could not disable Start at Sign In."
+            return ["enabled": NSNull(), "detail": detail, "retry": operation == .register] as [String: Any]
+        }
+    }
+
+    func setDevicePreference(_ op: String, on: Bool) -> Bool {
+        switch op {
+        case "setStartAtSignIn": return deviceSettings?.setStartAtSignIn(on) ?? false
+        case "setShowInMenuBar": return deviceSettings?.setShowInMenuBar(on) ?? false
+        default: return false
+        }
     }
 
     /// Runs one gesture-gated op. Returns false for an unknown op, an unbound

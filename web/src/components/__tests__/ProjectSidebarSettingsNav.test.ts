@@ -8,7 +8,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ProjectSidebar from '../ProjectSidebar.vue'
 import { useProjectStore } from '../../stores/projects'
 import { workspaceLabel } from '../../lib/workspaceLabel'
-import { SETTINGS_NAV_GROUPS } from '../../lib/settingsNav'
+import { SETTINGS_NAV_GROUPS, SETTINGS_RESOURCES } from '../../lib/settingsNav'
 
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn().mockResolvedValue({ rows: [] }), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
@@ -47,10 +47,10 @@ describe('ProjectSidebar settings nav', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders two labelled groups', async () => {
+  it('renders labelled engine, workspace and resource groups', async () => {
     const wrapper = await mountSettingsSidebar('/settings/providers')
     const groups = wrapper.findAll('.settings-nav-list [role="group"]')
-    expect(groups).toHaveLength(2)
+    expect(groups).toHaveLength(3)
 
     const headings = groups.map(g => g.find('h2'))
     expect(headings[0].text()).toBe('Ciaobot')
@@ -64,7 +64,7 @@ describe('ProjectSidebar settings nav', () => {
     groups.forEach((group, i) => {
       expect(group.attributes('aria-labelledby')).toBe(headings[i].attributes('id'))
       const hrefs = group.findAll('a').map(a => a.attributes('href'))
-      expect(hrefs).toEqual(SETTINGS_NAV_GROUPS[i].items.map(item => item.to))
+      expect(hrefs).toEqual(i < 2 ? SETTINGS_NAV_GROUPS[i].items.map(item => item.to) : SETTINGS_RESOURCES.map(item => item.href))
     })
 
     const active = wrapper.findAll('a.settings-nav-item.active')
@@ -77,7 +77,7 @@ describe('ProjectSidebar settings nav', () => {
   it('draws each section as a sidebar row, the same row as a chat', async () => {
     const wrapper = await mountSettingsSidebar('/settings/general')
     const links = wrapper.findAll('.settings-nav-list a')
-    expect(links.length).toBe(SETTINGS_NAV_GROUPS.flatMap(g => g.items).length)
+    expect(links.length).toBe(SETTINGS_NAV_GROUPS.flatMap(g => g.items).length + SETTINGS_RESOURCES.length)
     for (const link of links) {
       expect(link.classes()).toContain('sidebar-row')
       expect(link.find('.sidebar-row-title').text()).toBeTruthy()

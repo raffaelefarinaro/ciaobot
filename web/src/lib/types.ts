@@ -976,20 +976,8 @@ export interface RoutineSettings {
   // Per-provider Session insights models; missing = the source chat's model.
   provider_insights_models?: Record<string, string>
 
-  // Server settings that used to be workspace .env variables, as stored
-  // ("" = default). The log level applies at the next start.
-  log_level?: string
+  // Absolute checkout path for source deployments. Empty uses the default.
   app_repo?: string
-  // Settings → General: a chat whose turn a restart or crash cut off gets one
-  // "Continue after restart" turn at the next start. Missing = on.
-  server_defaults?: {
-    log_level: string
-    log_levels: string[]
-  }
-  // What the running engine logs at.
-  server_running?: {
-    log_level: string
-  }
   model_options: {
     anthropic: string[]
   }

@@ -210,8 +210,11 @@ carried by the session.
   retarget during the report build withholds it rather than hand workspace A's
   failures to workspace B. A user schedule's `{{ERROR_LOG}}` becomes an
   omission notice, and a clean user run never clears the engine error log.
-  The trusted exceptions are startup triage and packaged `scope=system` routines: they may read engine-wide
-  evidence and clear the consumed error log after a clean run. An
+  Packaged `scope=system` routines may read engine-wide evidence and clear
+  the consumed error log after a clean run. Home’s `/api/runtime-issues` uses the
+  signed session plus the host-browser check, and returns only an error count
+  unless the host operator asks for the bounded, redacted draft. Home opens that
+  draft in the primary workspace and does not send it. An
   agent-created schedule is always `scope=user`; the control plane exposes no
   field that creates a system one.
 - The welcome card's `GET /api/welcome/password` and `POST /api/welcome/open-folder`
@@ -229,9 +232,9 @@ carried by the session.
 - Native Finder drops still send only a short-lived grant id, bounded display
   names, and opaque file references; the absolute path list stays in the
   server-side grant and is expanded only in the provider prompt.
-- There is no native capability of any kind left: the macOS app and its shell
-  are retired (`#579`), so a remote browser gets nothing a local one does not,
-  and `trigger_app_update` does not exist. A browser is a local control path only
+- An ordinary browser has no Mac bridge. Only the selected origin's committed
+  main frame in Ciaobot for Mac can request native device preferences (see
+  [Mac bridge boundaries](../mac/docs/reference.md)). A browser is a local control path only
   through session routes that also require the host: `/api/workspace-move/dirs`,
   `/api/workspace-move/plan`, `POST /api/workspace-move`,
   `/api/host/terminal`, `GET /api/welcome/password`, `POST /api/welcome/open-folder`,

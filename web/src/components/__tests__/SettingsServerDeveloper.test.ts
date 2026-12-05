@@ -9,8 +9,6 @@ import type { RoutineSettings } from '../../lib/types'
 function mountDeveloper(saveRoutines = vi.fn(async () => {})) {
   const routines = {
     app_repo: '',
-    log_level: '',
-    server_defaults: { log_level: 'info', log_levels: ['debug', 'info', 'warning', 'error'] },
   } as unknown as RoutineSettings
   const wrapper = mount(SettingsServer, {
     props: { routines, routinesSaving: false, saveRoutines },
@@ -33,7 +31,7 @@ describe('Settings → Advanced → Developer', () => {
     wrapper.unmount()
   })
 
-  it('reveals Source checkout and Log level when expanded', async () => {
+  it('reveals only Source checkout when expanded', async () => {
     const { wrapper } = mountDeveloper()
     const toggle = wrapper.get('button.developer-toggle')
     await toggle.trigger('click')
@@ -42,7 +40,7 @@ describe('Settings → Advanced → Developer', () => {
     expect(wrapper.find('#developer-panel').exists()).toBe(true)
     expect(wrapper.find('[role="switch"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Source checkout')
-    expect(wrapper.text()).toContain('Log level')
+    expect(wrapper.text()).not.toContain('Log level')
     wrapper.unmount()
   })
 

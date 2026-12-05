@@ -228,24 +228,13 @@ def test_routines_no_longer_reports_the_on_device_model(tmp_path):
 
 
 def test_server_settings_patch_keeps_the_running_values(monkeypatch, tmp_path):
-    """The log level is saved now and used at the next start."""
+    """Retired logging keys cannot be set via the API."""
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, config = _make_client(tmp_path)
 
     before = client.get("/api/settings/routines").json()
-    assert before["log_level"] == ""
-    assert before["server_running"] == {"log_level": "info"}
-    assert before["server_defaults"] == {
-        "log_level": "info", "log_levels": ["debug", "info", "warning", "error"],
-    }
-
-    res = client.patch("/api/settings/routines", json={"log_level": "debug"})
-
-    assert res.status_code == 200
-    data = res.json()
-    assert data["log_level"] == "debug"
-    assert "dev_mode" not in data
-    assert data["server_running"] == {"log_level": "info"}
+    assert "log_level" not in before
+    assert client.patch("/api/settings/routines", json={"log_level": "debug"}).status_code == 400
 
 
 def test_the_bind_address_is_not_a_setting(monkeypatch, tmp_path):

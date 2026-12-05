@@ -24,7 +24,6 @@ async function shortcutLabels(platform: string): Promise<string[]> {
   const wrapper = mount(SettingsView, { global: { plugins: [router], stubs: { Teleport: true } } })
   try {
     await flushPromises()
-    // The less common shortcuts sit behind "Show all"; open it to read them.
     return wrapper.findAll('.shortcut-setting-row kbd').map(k => k.text())
   } finally {
     wrapper.unmount()
@@ -43,7 +42,7 @@ it.each(['Win32', 'Linux x86_64'])('shows Alt labels for browser shortcuts on %s
   expect(labels.some(l => l.includes('⌥'))).toBe(false)
 })
 
-it('shows the common shortcuts and discloses the rest', async () => {
+it('groups all bindings on General', async () => {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
@@ -56,7 +55,8 @@ it('shows the common shortcuts and discloses the rest', async () => {
     await flushPromises()
     expect(wrapper.findAll('.shortcut-setting-row')).toHaveLength(21)
     expect(wrapper.get('.shortcut-send-setting').text()).toContain('Send a message with')
-    expect(wrapper.get('.settings-disclosure').text()).toBe('Restore all defaults')
+    expect(wrapper.findAll('.shortcut-disclosure').map(group => group.attributes('open'))).toEqual(Array(4).fill(undefined))
+    expect(wrapper.findAll('button').map(button => button.text())).toContain('Restore all defaults')
   } finally {
     wrapper.unmount()
   }
@@ -95,7 +95,7 @@ it('restore defaults sends only shortcuts and send mode', async () => {
   try {
     await flushPromises()
     expect(wrapper.text()).not.toContain('While a reply is running')
-    await wrapper.get('.settings-disclosure').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === 'Restore all defaults')!.trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledTimes(1)
     const body = save.mock.calls[0][1] as Record<string, unknown>

@@ -36,7 +36,8 @@ afterEach(() => {
 describe('ComposerAttachButton', () => {
   it('opens one Attach control with a copy and a path choice in the app', async () => {
     const w = mountButton(true)
-    await vi.waitFor(() => expect(trigger().getAttribute('aria-haspopup')).toBe('menu'))
+    await vi.dynamicImportSettled()
+    expect(trigger().getAttribute('aria-haspopup')).toBe('menu')
     expect(trigger().getAttribute('aria-label')).toBe('Attach')
 
     await openMenu()
@@ -70,7 +71,8 @@ describe('ComposerAttachButton', () => {
 
   it('closes on Escape', async () => {
     mountButton(true)
-    await vi.waitFor(() => expect(trigger().getAttribute('aria-haspopup')).toBe('menu'))
+    await vi.dynamicImportSettled()
+    expect(trigger().getAttribute('aria-haspopup')).toBe('menu')
     await openMenu()
     expect(items()).toHaveLength(2)
 

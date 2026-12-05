@@ -10,13 +10,7 @@ config object so call sites keep reading ``config.*`` and PATCHes take
 effect without a restart. Empty string means "no override, use the
 config/env default".
 
-The server fields (log level and the source checkout) used to be workspace `.env` variables. `CiaoConfig.from_env` reads
-them from this file at startup with :func:`read_app_settings`, because the log
-level is needed before the server exists; a value found in an older `.env` is
-imported once (:meth:`AppSettingsStore.import_legacy_env`) and ignored after
-that. The server always listens on every interface, so there is no bind-address
-setting: a stored `pwa_host` key from an older install is ignored on load and
-dropped on the next save.
+The source checkout is imported once from older workspace `.env` files.
 
 The backup fields are the one part of this file that no env var and no
 `CiaoConfig` attribute backs: the cadence is a named constant, and
@@ -103,29 +97,13 @@ _INTERNAL_FIELDS = {"font_scale_migrated", "legacy_env_imported"}
 # file never grows keys that say nothing.
 _SPARSE_BOOLEANS = {"font_scale_migrated", "legacy_env_imported"}
 
-LOG_LEVELS = ("debug", "info", "warning", "error")
-DEFAULT_LOG_LEVEL = "info"
 
 # Retired workspace `.env` variables and the setting each one became. Imported
 # once by `import_legacy_env`, then no longer read.
 LEGACY_ENV_SETTINGS: dict[str, str] = {
-    "CIAO_LOG_LEVEL": "log_level",
     "CIAO_APP_REPO": "app_repo",
 }
 
-
-def _normalize_log_level(raw: str) -> str:
-    """A stored log level name, or "" when ``raw`` names none we accept.
-
-    Numeric values are accepted for the standard levels, because the retired
-    ``CIAO_LOG_LEVEL`` accepted them too.
-    """
-    value = raw.strip().lower()
-    if value.isdigit():
-        value = str(logging.getLevelName(int(value))).lower()
-    if value == "warn":
-        value = "warning"
-    return value if value in LOG_LEVELS else ""
 
 # Apple's on-device model used to be an insights option. It is gone, so a
 # stored sentinel reads as Automatic instead of reaching a provider as a
@@ -226,9 +204,6 @@ class AppSettings:
     # (WCAG AA) check lives in the PWA's lib/contrast.ts.
     custom_colors: dict[str, dict[str, str]] | None = None
 
-    # Root log level name; "" = DEFAULT_LOG_LEVEL. "debug" also writes
-    # .runtime/server_debug.log. Read at startup. Was CIAO_LOG_LEVEL.
-    log_level: str = ""
     # Absolute path of the Ciaobot source checkout that Restart redeploys from; "" = the checkout the running engine lives in, if any. Was
     # CIAO_APP_REPO.
     app_repo: str = ""
@@ -337,8 +312,6 @@ def _parse_settings(raw: object) -> AppSettings:
     raw_scale = raw.get("font_scale")
     if _valid_font_scale(raw_scale):
         settings.font_scale = round(float(raw_scale), 2)
-    # A hand-edited file must not hand the root logger garbage.
-    settings.log_level = _normalize_log_level(settings.log_level)
     _drop_retired_models(settings)
     return settings
 
@@ -568,10 +541,6 @@ class AppSettingsStore:
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
             value = value.strip()
-            if key == "log_level" and value:
-                if _normalize_log_level(value) != value.lower():
-                    raise ValueError(f"log_level must be one of {', '.join(LOG_LEVELS)}")
-                value = value.lower()
             if key == "app_repo" and value and not Path(value).expanduser().is_absolute():
                 raise ValueError("app_repo must be an absolute path")
             setattr(updated, key, value)
@@ -632,20 +601,11 @@ class AppSettingsStore:
         if self.settings.legacy_env_imported:
             return []
         imported: list[str] = []
-        for name, key in LEGACY_ENV_SETTINGS.items():
+        for name in LEGACY_ENV_SETTINGS:
             raw = str(legacy.get(name, "") or "").strip()
             if not raw:
                 continue
-            if key == "log_level":
-                level = _normalize_log_level(raw)
-                if not level:
-                    logger.warning("Not importing unrecognized CIAO_LOG_LEVEL %r", raw)
-                    continue
-                self.settings.log_level = level
-            else:
-                # Resolved now, as the retired variable was at startup: the
-                # setting only accepts an absolute path.
-                self.settings.app_repo = str(Path(raw).expanduser().resolve())
+            self.settings.app_repo = str(Path(raw).expanduser().resolve())
             imported.append(name)
         self.settings.legacy_env_imported = True
         self._explicit_fields.add("legacy_env_imported")
@@ -666,11 +626,6 @@ class AppSettingsStore:
         instead of keeping a stale override.
         """
         if self._defaults is None:
-            # The log level is startup-only: overlaid on the first call
-            # (server startup, after any legacy import), and left alone by
-            # later PATCHes so the config keeps saying what the running server
-            # actually uses.
-            config.log_level = self.settings.log_level or DEFAULT_LOG_LEVEL
             self._defaults = {}
             for descriptor in provider_registry.descriptors():
                 # A config object that predates this provider (or a duck-typed

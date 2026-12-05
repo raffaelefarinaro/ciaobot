@@ -70,7 +70,6 @@ from ciao.web.auth import (
 )
 from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.app_settings import DEFAULT_LOG_LEVEL, LOG_LEVELS
 from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
@@ -6616,7 +6615,6 @@ _ROUTINES_SETTINGS_KEYS = frozenset({
     "provider_default_modes",
     "provider_default_thinking",
     "provider_insights_models",
-    "log_level",
     "app_repo",
 })
 
@@ -6641,20 +6639,8 @@ def _routines_payload(config, app_settings) -> dict:
         # source chat's model).
         "provider_insights_models": s.provider_insights_models or {},
         # Server settings that used to be workspace `.env` variables, as
-        # stored ("" = default). The log level is read at startup, so a
-        # change takes effect after a restart; the source checkout applies at
-        # once.
-        "log_level": s.log_level,
+        # stored in app settings; changes apply immediately.
         "app_repo": s.app_repo,
-        "server_defaults": {
-            "log_level": DEFAULT_LOG_LEVEL,
-            "log_levels": list(LOG_LEVELS),
-        },
-        # What the running server logs at (the config keeps its startup
-        # value), so the page can say a saved change is waiting for a restart.
-        "server_running": {
-            "log_level": config.log_level,
-        },
         # Grouped options for the routine model selectors.
         "model_options": {
             "anthropic": list(CLAUDE_MODELS) if provider_registry.is_enabled(config, "claude") else [],
@@ -7451,6 +7437,22 @@ def _workspace_move_local(request: Request) -> bool:
     return host_browser_request(request)
 
 
+async def runtime_issues_endpoint(request: Request) -> JSONResponse:
+    """The host operator's Home notice and explicitly requested chat draft."""
+    if not host_browser_request(request):
+        return JSONResponse({"error": "Open Home on the computer running Ciaobot."}, status_code=403)
+
+    from ciao.debug_report import home_error_records, runtime_issue_draft
+
+    config = request.app.state.config
+    workspace = config.primary_workspace()
+    records = await asyncio.to_thread(home_error_records, config.workspace_root) if workspace else []
+    payload = {"workspace": workspace, "count": len(records)}
+    if request.query_params.get("report") == "1" and records:
+        payload["draft"] = runtime_issue_draft(records)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 def _workspace_move_guard(request: Request) -> JSONResponse | None:
     if _workspace_move_local(request):
         return None
@@ -7784,7 +7786,7 @@ def _pip_install_hint(output: str) -> str:
 def _resolve_codebase_root(config) -> Path:
     """Where the deploy steps run git, pip, and npm.
 
-    The source checkout setting (Settings → Advanced → Developer) wins over the
+    The source checkout setting (Settings → Advanced → Source checkout) wins over the
     module path for source-checkout deploys. A
     packaged app does not resolve a checkout for production updates.
     """
@@ -8048,7 +8050,7 @@ async def admin_deploy(request: Request) -> JSONResponse:
     problem = _checkout_problem(codebase_root)
     if problem:
         hint = (
-            f"{problem}. Set the source checkout in Settings → Advanced → Developer "
+            f"{problem}. Set the source checkout in Settings → Advanced → Source checkout "
             "to the ciaobot checkout so Restart can "
             "pull, reinstall, and rebuild from source."
         )

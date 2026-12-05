@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import { defineComponent } from 'vue'
-import { authGuard, routes } from './router'
+import { authGuard, routes, settingsSectionGuard } from './router'
 
 const Stub = defineComponent({ render: () => null })
 
@@ -12,7 +12,9 @@ const Stub = defineComponent({ render: () => null })
 // resolves without importing the whole app.
 function makeRouter() {
   const stubbed = routes.map((r) => ('component' in r && r.component ? { ...r, component: Stub } : r)) as RouteRecordRaw[]
-  return createRouter({ history: createMemoryHistory(), routes: stubbed })
+  const router = createRouter({ history: createMemoryHistory(), routes: stubbed })
+  router.beforeEach(settingsSectionGuard)
+  return router
 }
 
 describe('router', () => {
@@ -36,6 +38,10 @@ describe('router', () => {
   })
 
   it.each([
+    ['/settings?x=1#restart-host', '/settings/advanced', '#restart-host'],
+    ['/settings?x=1#settings-ciaobot-folder', '/settings/advanced', '#settings-ciaobot-folder'],
+    ['/settings/advanced?x=1#settings-workspace-health', '/settings/workspace', '#workspace-health'],
+    ['/settings/advanced?x=1#settings-memory-backup', '/settings/workspace', '#settings-memory-backup'],
     ['/settings/appearance?x=1', '/settings', '#appearance'],
     ['/settings/access?x=1#other-devices', '/settings/devices', '#other-devices'],
     ['/settings/workspaces?x=1#new-workspace', '/settings/workspace', '#new-workspace'],

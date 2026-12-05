@@ -132,6 +132,7 @@ edited text or sends mail.
 | DELETE | `/api/terminal/sessions/{session_id}` | End a session: the shell is closed and the record removed; 200 {ok:true}. 400 bad_request (not a session id), 404 not_found, 409 closed. |
 | POST | `/api/host/terminal` | Open a terminal on the engine's machine: {"action": <id>} runs one allowlisted command, {"open":"folder", chat_id?\|project_id?} opens the chat's code-mode worktree, the project repo or the workspace agent root; 200 {ok, platform, launched}; 403 not_on_host; 409 unavailable_headless / no_terminal_found / unsupported_platform / folder_missing / not_applicable (an update action when the provider is not older than the tested version); 400 unknown_action |
 | GET | `/api/welcome` | Is the one-time welcome card pending: {pending:false}, or {pending:true, workspace_root, provider, provider_label, on_host, platform}; never carries the password; `Cache-Control: no-store` |
+| GET | `/api/runtime-issues` | Home’s engine error notice: `{workspace, count}` for recent errors, capped at 200 records. `?report=1` adds a bounded, redacted, unsent chat draft when errors are present. Signed session and host-browser check required; 403 otherwise. `Cache-Control: no-store`. |
 | GET | `/api/welcome/password` | {password} while the welcome marker exists and this is a host browser (loopback peer, local `Host`, exact same-origin `Origin`); 403 {reason:"not_on_host"} otherwise, 404 when nothing is pending; `Cache-Control: no-store` |
 | POST | `/api/welcome/open-folder` | Open the workspace root in Finder/Explorer on the engine's machine; takes no body path; 200 {ok}; 403 not_on_host; 404 folder not found; 500 opener failed |
 | POST | `/api/welcome/dismiss` | Delete the welcome marker for every device; idempotent; 200 {ok} |
@@ -1145,7 +1146,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/sched
 
 # Deploy: snapshot, pull, build, restart. Don't call from inside the live PWA session
 # (AGENTS.md "Never restart the ciao service yourself"); ask the operator to hit Deploy.
-# Steps run against the source checkout setting (Settings → Advanced → Developer)
+# Steps run against the source checkout setting (Settings → Advanced → Source checkout)
 # when set, else the directory holding the running
 # ciao package; a non-checkout returns 400 with a "locate checkout" step. An
 # installer-managed engine is refused up front: re-run install.sh to update it.
@@ -1159,15 +1160,11 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/
 # thinking / Session insights maps. provider_insights_models is keyed by the chat's provider; a missing
 # entry means that provider's default chat model reads the session.
 # Also the server settings that used to be .env variables, as stored ("" =
-# default): log_level and app_repo (source checkout), with server_defaults
-# and server_running (what the running engine logs at; log_level changes only
-# at the next start). There is no bind-address setting: the engine always
-# listens on every interface.
+# default): app_repo (source checkout).
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routines"
 
-# PATCH accepts only provider_default_models, provider_default_modes,
-# provider_default_thinking, provider_insights_models, log_level and
-# app_repo.
+# PATCH accepts provider_default_models, provider_default_modes,
+# provider_default_thinking, provider_insights_models and app_repo.
 # The retired insights_enabled and verify_vault_answers keys are still accepted but
 # ignored; any other key (including response-only fields) returns 400. Updates
 # are persisted in .runtime/app_settings.json and applied to the
@@ -1176,8 +1173,7 @@ curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/routi
 # retired on-device option) reads as Automatic rather than reaching a provider
 # as a literal model id. Per-provider defaults use the nested maps:
 # provider_default_models, provider_default_thinking, provider_insights_models.
-# log_level must be one of debug/info/warning/error and app_repo an absolute
-# path; anything else is a 400.
+# app_repo must be an absolute path; anything else is a 400.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/settings/routines" \
   -H 'content-type: application/json' \
   -d '{"provider_insights_models":{"claude":"haiku"},"provider_default_models":{"opencode":"provider/model"}}'
@@ -1554,10 +1550,11 @@ are written through the existing signed-session, origin-gated
   can close stale state rather than keep showing a pin the engine dropped.
 - **Agent surfacing**: the `file_surface` MCP tool records the intent itself
   (`ProjectChatManager.surface_chat_file`) once its scoped existence/type checks
-  pass, with zero viewers or not; it respects a dismissal for that exact path,
-  and a principal with no chat id validates only and mutates no chat. Ordinary
-  file touches never pin. Archiving a chat does not clear its pin; a fork or new
-  chat starts without one.
+  pass, even with zero viewers. Managed MCP calls require an active attended
+  execution, including in plan mode; operator CLI behavior is unchanged. The
+  tool respects dismissal for the exact path. A principal with no chat ID can
+  only validate the path. Ordinary file touches never pin. Archiving a chat
+  does not clear its pin; a fork or new chat starts without one.
 
 **Chat actions (needs-you cards)**
 

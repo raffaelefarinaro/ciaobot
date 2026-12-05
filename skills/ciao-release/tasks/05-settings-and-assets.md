@@ -29,12 +29,12 @@ its own. The sidebar rail has two groups: Ciaobot (General, Devices,
 Providers, Advanced) and the active workspace (Workspace, Extensions).
 
 `/settings` (General) carries Updates, What can Ciaobot do?, app install,
-notifications, keyboard shortcuts, start at sign-in, insights, Appearance and
+notifications, grouped keyboard shortcuts, start at sign-in, Appearance and
 open source. `/settings/workspace` is the active workspace's page: the
-Workspace card, memory handover and,
-for an archivable workspace, Archive this workspace. `/settings/advanced` carries This
-host, memory backup, the Ciaobot folder, workspace health and Developer (and
-Debug only in dev mode). `/settings/devices` carries iPhone pairing (with an
+Workspace card, chats and models, shared brains, archive (where available),
+workspace health, memory backup and All workspaces. On a Mac, confirm that
+General can restore a hidden menu bar icon. `/settings/advanced` carries This
+host, the Ciaobot folder and Developer (source checkout). `/settings/devices` carries iPhone pairing (with an
 HTTPS address: the QR code, the address and the App Store link; without one:
 the three-step setup) and the Password card (no Network access card: the
 engine always listens on every interface). Watch for:

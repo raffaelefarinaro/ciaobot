@@ -180,6 +180,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     static let connectForNotificationsTitle = "Connect in Ciaobot…"
     static let checkServerForNotificationsTitle = "Open Ciaobot to Check the Server…"
     static let loginItemTitle = "Start at Login"
+    static let showInMenuBarTitle = "Show in Menu Bar"
+    static let hideMenuBarKey = "CiaobotHideMenuBarIcon"
     static let loginItemApprovalTitle = "Start at Login — Approval Needed…"
     static let loginItemUnavailableTitle = "Start at Login Unavailable"
     static let loginItemFailedTitle = "Start at Login Failed"
@@ -215,6 +217,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let activity: ChatActivityProviding?
     private let loginItem: LoginItemControlling?
     private let dockIcon: DockIconControlling?
+    private let menuBarDefaults: UserDefaults?
+    let deviceSettingsChanges = PassthroughSubject<Void, Never>()
     private let systemSettings: SystemSettingsOpening?
     /// How a diagnostic Start at Login row explains itself. Tests inject a
     /// recorder so no test shows a modal alert.
@@ -302,6 +306,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         activity: ChatActivityProviding? = nil,
         loginItem: LoginItemControlling? = nil,
         dockIcon: DockIconControlling? = nil,
+        menuBarDefaults: UserDefaults? = nil,
         systemSettings: SystemSettingsOpening? = nil,
         loginItemExplanation: ((LoginItemUnavailability) -> Void)? = nil,
         changeHost: (() -> Void)? = nil,
@@ -339,6 +344,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.activity = activity
         self.loginItem = loginItem
         self.dockIcon = dockIcon
+        self.menuBarDefaults = menuBarDefaults
         self.systemSettings = systemSettings
         self.loginItemExplanation = loginItemExplanation ?? Self.presentLoginItemUnavailable
         self.changeHost = changeHost
@@ -411,7 +417,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
-        item.isVisible = true
+        item.isVisible = showInMenuBar ?? true
 
         statusItem = item
         self.menu = menu
@@ -865,7 +871,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     private var hasSettingsControls: Bool {
-        notifications != nil || loginItem != nil || dockIcon != nil || changeHost != nil || updates != nil
+        notifications != nil || loginItem != nil || dockIcon != nil || menuBarDefaults != nil || changeHost != nil || updates != nil
             || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
@@ -902,6 +908,12 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         var otherItems: [NSMenuItem] = []
         if let loginItem {
             otherItems.append(loginItemItem(loginItem))
+        }
+        if let showInMenuBar {
+            let item = NSMenuItem(title: Self.showInMenuBarTitle, action: #selector(toggleMenuBarVisibility(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = showInMenuBar ? .on : .off
+            otherItems.append(item)
         }
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
@@ -1404,7 +1416,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         menuIsOpen = true
         needsChatRebuild = false
         // Re-read the OS login-item state without registering anything.
-        loginItem?.refresh()
+        refreshLoginItem()
         rebuildMenu()
         chatList?.refreshIfNeeded()
         activity?.refreshIfNeeded()
@@ -1505,28 +1517,64 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// opens Login Items instead of silently registering again. Registration
     /// never happens at launch or when the menu merely opens.
     @objc func toggleLoginItem(_ sender: Any?) {
-        guard let loginItem else { return }
+        guard let state = loginItem?.state else { return }
+        switch state {
+        case .enabled, .failed(.unregister, _): _ = setStartAtSignIn(false)
+        case .notRegistered, .requiresApproval, .failed(.register, _): _ = setStartAtSignIn(true)
+        case .unavailable: break
+        }
+    }
+
+    var loginItemState: LoginItemState? { loginItem?.state }
+
+    func refreshLoginItem() {
+        let previous = loginItemState
+        loginItem?.refresh()
+        if previous != loginItemState { deviceSettingsChanges.send() }
+    }
+
+    func setStartAtSignIn(_ on: Bool) -> Bool {
+        guard let loginItem else { return false }
         switch loginItem.state {
-        case .enabled:
+        case .enabled where !on, .failed(.unregister, _) where !on:
             try? loginItem.unregister()
-        case .requiresApproval:
-            systemSettings?.openLoginItemsSettings()
-        case .notRegistered:
+        case .requiresApproval where on:
+            guard let systemSettings else { return false }
+            systemSettings.openLoginItemsSettings()
+        case .notRegistered where on, .failed(.register, _) where on:
             registerOrOfferManualAdd(loginItem)
-        case .failed(let operation, _):
-            switch operation {
-            case .register:
-                registerOrOfferManualAdd(loginItem)
-            case .unregister:
-                try? loginItem.unregister()
-            }
-        case .unavailable:
-            break
+        case .enabled where on, .notRegistered where !on:
+            return true
+        default:
+            return false
         }
         // `register`/`unregister` leave `state` at the OS result or at the
         // exact failure. A follow-up refresh here would erase a failure that
         // the user must see. Opening the menu refreshes the OS state later.
         rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    var showInMenuBar: Bool? {
+        menuBarDefaults.map { !$0.bool(forKey: Self.hideMenuBarKey) }
+    }
+
+    func setShowInMenuBar(_ on: Bool) -> Bool {
+        guard let menuBarDefaults, let statusItem else { return false }
+        menuBarDefaults.set(!on, forKey: Self.hideMenuBarKey)
+        statusItem.isVisible = on
+        // Keep the Dock available when the menu bar is hidden. The user's Dock
+        // preference resumes when they show the menu bar again.
+        dockIcon?.applyPersistedPreference()
+        rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func toggleMenuBarVisibility(_ sender: Any?) {
+        guard let showInMenuBar else { return }
+        _ = setShowInMenuBar(!showInMenuBar)
     }
 
     /// The explicit opt-in. When macOS refuses the registration, the row keeps

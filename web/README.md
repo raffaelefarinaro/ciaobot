@@ -976,8 +976,7 @@ heading bars and project indentation as the loaded sidebar.
   capability-help section linking to the public feature guide, then Use Ciaobot
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
   by default), Start at sign-in, Appearance (`#appearance`) and Open source.
-  For Ciaobot for Mac without
-  a standalone service, Start at sign-in points to the app's menu bar setting.
+  On Ciaobot for Mac, This Mac offers Start at sign-in and Show in Menu Bar.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies
@@ -985,11 +984,11 @@ heading bars and project indentation as the loaded sidebar.
   `ciao-appearance` as paint caches only. Devices holds phone pairing
   (`#other-devices`) and the Password card (`#password`); there is no
   bind-address card, because the engine always listens on every interface.
-  Advanced holds This host, Memory backup, the Ciaobot folder, Workspace health,
-  and the Developer switches (source checkout, log level) in `SettingsServer`.
+  Advanced holds This host, the Ciaobot folder, and Developer (source checkout).
+  Workspace holds the shared health report and memory backup.
   The Settings rail has two groups (`SETTINGS_NAV_GROUPS` in `lib/settingsNav.ts`):
   Ciaobot (General, Devices, Providers, Advanced) and the active workspace
-  (Workspace, Extensions), headed by its name and tinted initial tile. The
+  (Workspace, Extensions), headed by its name and tinted initial tile. Help & resources follows both groups. The
   workspace switcher menu ends with Workspace settings and New workspace. The workspace
   order is the server registry's list order: Settings → Workspace reorders it with
   `store.reorderWorkspaces` (optimistic, rolled back on failure, `moveName` and

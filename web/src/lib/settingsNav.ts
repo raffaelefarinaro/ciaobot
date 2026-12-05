@@ -38,3 +38,10 @@ export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 export function settingsTabLabel(path: string): string {
   return SETTINGS_NAV.find(item => item.to === path)?.label ?? 'Settings'
 }
+
+export const WORKSPACE_HEALTH_ROUTE = '/settings/workspace#workspace-health'
+export const SETTINGS_RESOURCES = [
+  { label: 'What can Ciaobot do?', href: 'https://www.raffaelefarinaro.com/ciaobot/features.html' },
+  { label: 'Tool pairing', href: 'https://www.raffaelefarinaro.com/ciaobot/companions.html' },
+  { label: 'Open source releases', href: 'https://github.com/raffaelefarinaro/ciaobot/releases' },
+] as const

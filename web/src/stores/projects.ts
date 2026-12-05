@@ -2920,7 +2920,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean; manualApproval?: boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -2950,6 +2950,7 @@ export const useProjectStore = defineStore('projects', () => {
           const id = partial.chat_id
           const matches = (chat: ChatInfo | undefined) => !!chat && !!partial.created_at && partial.title === title
             && chat.chat_id === id && chat.project_id === projectId
+            && (!options?.manualApproval || chat.mode === 'normal')
             && chat.created_at === partial.created_at && chat.title === partial.title
             && chat.archived === false && chat.session_id === '' && partial.session_id === ''
             && (chat.user_turn_count ?? 0) === 0
@@ -2975,8 +2976,11 @@ export const useProjectStore = defineStore('projects', () => {
         }
         const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string }>(
           `/api/projects/${projectId}/chats`,
-          runtime ? { title, model: runtime.model, provider: runtime.provider }
-            : options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : { title },
+          !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
+            title,
+            ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
+            ...(options?.manualApproval ? { mode: 'normal' } : {}),
+          },
         )
         const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
         if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')

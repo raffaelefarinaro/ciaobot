@@ -1,10 +1,6 @@
 <template>
-  <!-- Server settings that used to be lines in the workspace .env. The log
-       level is read when the engine starts, so a saved change says so until
-       the next restart. Developer is a disclosure, closed until asked for:
-       fields for working on Ciaobot itself should not sit on every Advanced
-       visit. The fields are not in the page at all while it is closed. -->
-  <div class="card">
+  <!-- The source checkout is only needed when working on Ciaobot itself. -->
+  <div id="settings-source-checkout" class="card">
     <div class="settings-card-header">
       <h2 class="section-title developer-title">
         <button
@@ -45,28 +41,12 @@
           @click="saveAppRepo"
         >Save</button>
       </div>
-      <label class="settings-field">
-        <span class="ws-label">Log level</span>
-        <select
-          class="routine-select"
-          :value="logLevelChoice"
-          :disabled="!routines || routinesSaving"
-          @change="saveRoutines({ log_level: ($event.target as HTMLSelectElement).value })"
-        >
-          <option v-for="level in logLevels" :key="level" :value="level === defaultLogLevel ? '' : level">
-            {{ levelLabel(level) }}
-          </option>
-        </select>
-      </label>
-      <p v-if="logLevelPending" class="hint hint--warn" role="status">
-        Saved. Restart Ciaobot to log at {{ effectiveLogLevel }}.
-      </p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import type { RoutineSettings } from '../../lib/types'
 
 // The settings store is owned by SettingsView (it also feeds the Providers tab).
@@ -75,20 +55,6 @@ const props = defineProps<{
   routinesSaving: boolean
   saveRoutines: (patch: Record<string, unknown>) => Promise<void>
 }>()
-
-const defaultLogLevel = computed(() => props.routines?.server_defaults?.log_level || 'info')
-const logLevels = computed(
-  () => props.routines?.server_defaults?.log_levels || ['debug', 'info', 'warning', 'error'],
-)
-
-const logLevelChoice = computed(() => {
-  const stored = props.routines?.log_level || ''
-  return stored === defaultLogLevel.value ? '' : stored
-})
-const effectiveLogLevel = computed(() => props.routines?.log_level || defaultLogLevel.value)
-const logLevelPending = computed(
-  () => !!props.routines?.server_running && props.routines.server_running.log_level !== effectiveLogLevel.value,
-)
 
 /** Closed on every visit; nothing here is worth remembering open. */
 const developerOpen = ref(false)
@@ -101,13 +67,6 @@ watch(
   },
   { immediate: true },
 )
-
-function levelLabel(level: string): string {
-  const name = level.charAt(0).toUpperCase() + level.slice(1)
-  if (level === defaultLogLevel.value) return `${name} (default)`
-  if (level === 'debug') return `${name} — also writes .runtime/server_debug.log`
-  return name
-}
 
 function saveAppRepo() {
   void props.saveRoutines({ app_repo: appRepoDraft.value.trim() })

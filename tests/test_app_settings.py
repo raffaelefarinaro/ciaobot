@@ -130,38 +130,35 @@ def test_load_corrupt_file_gives_defaults(tmp_path):
 def test_update_persists_and_roundtrips(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
-    store.update({"log_level": "debug", "ignored": "x"})
+    store.update({"app_repo": "/src/example", "ignored": "x"})
     assert json.loads(path.read_text()) == {
-        "log_level": "debug",
+        "app_repo": "/src/example",
         "backup_enabled": True,
         "backup_paused": False,
     }
     # Fresh instance sees the persisted value.
-    assert AppSettingsStore(path).settings.log_level == "debug"
+    assert AppSettingsStore(path).settings.app_repo == "/src/example"
 
 
-def test_a_persisted_dev_mode_key_is_ignored_and_dropped_on_next_save(tmp_path):
-    # Developer mode is gone; a settings file written before that still loads,
-    # and the key disappears the next time the store saves.
+def test_retired_debug_settings_are_ignored_and_dropped_on_next_save(tmp_path):
     path = tmp_path / "app_settings.json"
     path.write_text('{"dev_mode": true, "log_level": "debug"}')
 
     store = AppSettingsStore(path)
 
     assert not hasattr(store.settings, "dev_mode")
-    assert store.settings.log_level == "debug"
+    assert not hasattr(store.settings, "log_level")
     store.update({"dev_mode": True, "theme": "dark"})
     saved = json.loads(path.read_text())
     assert "dev_mode" not in saved
-    assert saved["log_level"] == "debug"
+    assert "log_level" not in saved
 
 
 def test_saved_restart_resume_opt_out_is_ignored_and_dropped_on_save(tmp_path):
     path = tmp_path / "app_settings.json"
-    path.write_text('{"resume_after_restart": false, "log_level": "debug"}')
+    path.write_text('{"resume_after_restart": false}')
     store = AppSettingsStore(path)
     assert not hasattr(store.settings, "resume_after_restart")
-    assert store.settings.log_level == "debug"
     store.update({"theme": "dark"})
     assert "resume_after_restart" not in json.loads(path.read_text())
 
@@ -171,7 +168,7 @@ def test_update_rejects_a_non_string_value(tmp_path):
     # Engine-value validation went with the cloud engines; type checking is
     # what is left.
     with pytest.raises(ValueError):
-        store.update({"log_level": 3})
+        store.update({"app_repo": 3})
 
 
 @pytest.mark.parametrize(
@@ -373,23 +370,13 @@ def test_server_settings_default_and_apply(tmp_path):
     store = AppSettingsStore(tmp_path / "app_settings.json")
     config = FakeConfig()
     store.apply_to_config(config)
-    assert (config.log_level, config.app_repo) == ("info", None)
-
+    assert config.app_repo is None
     store.update({
-        "log_level": "DEBUG",
         "app_repo": str(tmp_path / "checkout"),
     })
     store.apply_to_config(config)
 
-    # The log level is startup-only: the live config keeps what the running
-    # server uses until the next start.
-    assert config.log_level == "info"
-    restarted = FakeConfig()
-    AppSettingsStore(tmp_path / "app_settings.json").apply_to_config(restarted)
-    assert restarted.log_level == "debug"
     assert config.app_repo == Path(tmp_path / "checkout").resolve()
-    stored = json.loads((tmp_path / "app_settings.json").read_text())
-    assert stored["log_level"] == "debug"
 
 
 def test_a_stored_bind_address_is_ignored_and_dropped_on_save(tmp_path):
@@ -410,7 +397,6 @@ def test_a_stored_bind_address_is_ignored_and_dropped_on_save(tmp_path):
 @pytest.mark.parametrize(
     "change",
     [
-        {"log_level": "chatty"},
         {"app_repo": "relative/checkout"},
     ],
 )
@@ -436,19 +422,16 @@ def test_legacy_env_values_are_imported_once(tmp_path):
         "CIAO_APP_REPO": "/src/ciaobot",
     })
 
-    # PWA_HOST is not a setting any more: the engine always listens on every
-    # interface, so there is nothing to import it into.
-    assert imported == ["CIAO_LOG_LEVEL", "CIAO_APP_REPO"]
+    assert imported == ["CIAO_APP_REPO"]
     s = AppSettingsStore(path).settings
-    assert (s.log_level, s.app_repo) == ("debug", str(Path("/src/ciaobot").resolve()))
-    assert "pwa_host" not in json.loads(path.read_text())
+    assert s.app_repo == str(Path("/src/ciaobot").resolve())
     assert s.legacy_env_imported is True
 
     # A value cleared in Settings stays cleared while `.env` still says it.
     again = AppSettingsStore(path)
-    again.update({"log_level": ""})
-    assert again.import_legacy_env({"CIAO_LOG_LEVEL": "debug"}) == []
-    assert AppSettingsStore(path).settings.log_level == ""
+    again.update({"app_repo": ""})
+    assert again.import_legacy_env({"CIAO_APP_REPO": "/later"}) == []
+    assert AppSettingsStore(path).settings.app_repo == ""
 
 
 def test_a_relative_legacy_app_repo_is_imported_absolute(tmp_path, monkeypatch):
@@ -463,10 +446,10 @@ def test_a_rejected_patch_applies_none_of_its_keys(tmp_path):
     store = AppSettingsStore(path)
 
     with pytest.raises(ValueError):
-        store.update({"backup_enabled": False, "log_level": "chatty"})
+        store.update({"backup_enabled": False, "app_repo": "relative"})
 
     assert store.settings.backup_enabled is True
-    store.update({"log_level": "debug"})
+    store.update({"app_repo": "/src/ciaobot"})
     assert AppSettingsStore(path).settings.backup_enabled is True
 
 
@@ -475,13 +458,13 @@ def test_the_import_runs_once_even_when_there_is_nothing_to_import(tmp_path):
     assert AppSettingsStore(path).import_legacy_env({}) == []
     # Added to `.env` after the import ran: no longer read, never imported.
     assert AppSettingsStore(path).import_legacy_env({"CIAO_LOG_LEVEL": "debug"}) == []
-    assert AppSettingsStore(path).settings.log_level == ""
+    assert not hasattr(AppSettingsStore(path).settings, "log_level")
 
 
 def test_unusable_legacy_values_are_skipped(tmp_path):
     store = AppSettingsStore(tmp_path / "app_settings.json")
     assert store.import_legacy_env({"CIAO_LOG_LEVEL": "chatty"}) == []
-    assert store.settings.log_level == ""
+    assert not hasattr(store.settings, "log_level")
 
 
 def test_read_app_settings_writes_nothing(tmp_path):
@@ -493,7 +476,7 @@ def test_read_app_settings_writes_nothing(tmp_path):
 
     settings = read_app_settings(path)
 
-    assert settings.log_level == "debug"
+    assert not hasattr(settings, "log_level")
     assert path.read_text() == before
     assert read_app_settings(tmp_path / "missing.json") == AppSettings()
 

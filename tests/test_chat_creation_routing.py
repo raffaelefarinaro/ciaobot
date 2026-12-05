@@ -93,6 +93,14 @@ def test_new_chat_uses_app_default_mode_on_every_provider(tmp_path: Path) -> Non
         assert chat.mode == "auto", provider
 
 
+def test_review_chat_can_require_normal_mode_despite_provider_bypass_default(tmp_path: Path) -> None:
+    config = _config(tmp_path, provider_default_modes={"claude": "bypass"})
+    manager = _make_manager(tmp_path, config)
+    project = manager.create_project("Review", workspace="work")
+    assert manager.create_chat(project.project_id, provider="claude").mode == "bypass"
+    assert manager.create_chat(project.project_id, provider="claude", mode="normal").mode == "normal"
+
+
 def test_opencode_default_model_applies_at_creation(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
