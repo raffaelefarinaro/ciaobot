@@ -26,7 +26,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## How it works
 
-- **Pairing.** Scan the QR next to an address in Settings → Access & devices (or
+- **Pairing.** Scan the QR code in Settings → Devices (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
   (ATS); use the Tailscale HTTPS address away from home.

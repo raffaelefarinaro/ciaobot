@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > Workspace > Overview: the Name field renames the active workspace. An unchanged name is the
+// Settings > Workspace: the Name field renames the active workspace. An unchanged name is the
 // plain save and never confirms. A changed name asks first, then PATCHes the
 // old path with `name` set to the new one. Cancelling sends nothing.
 

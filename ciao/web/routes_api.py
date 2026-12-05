@@ -8151,7 +8151,7 @@ async def admin_skills(request: Request) -> JSONResponse:
     """List skills known to Ciaobot, labelled as custom or GitHub/package.
 
     With `?workspace=<name>`, only that workspace's own agent root. The PWA
-    Settings → Skills tab passes the active workspace, so the list is the
+    Settings → Extensions → Skills tab passes the active workspace, so the list is the
     catalog the user can actually act on: editing or deleting a row writes
     into the same root. Stock skills still appear, because `sync-skills`
     installs them into every agent root.

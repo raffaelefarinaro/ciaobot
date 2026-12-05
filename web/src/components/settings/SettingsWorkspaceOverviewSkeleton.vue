@@ -1,5 +1,5 @@
 <template>
-  <!-- Workspace › Overview's first-load cards: the workspace card (tile, name,
+  <!-- Workspace page's first-load cards: the workspace card (tile, name,
        hint, the Name field and the Accent swatches) and the two model cards
        under it, in the same .card boxes the loaded page uses. -->
   <SkeletonLoader label="Loading workspace" variant="custom">

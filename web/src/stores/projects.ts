@@ -258,7 +258,7 @@ export const useProjectStore = defineStore('projects', () => {
   const workspaceProviderOptions = ref<WorkspaceProviderOption[]>([
     { value: 'claude', label: 'Claude', short_label: 'Claude Code' },
   ])
-  // The engine's Claude context-trim catalog (Settings > Overview card). Kept from the last response that carried it.
+  // The engine's Claude context-trim catalog (Settings > Workspace card). Kept from the last response that carried it.
   const claudeTrimOptions = ref<ClaudeTrimOption[]>([])
   const activeWorkspace = ref<WorkspaceName>('personal')
   const workspaceScopeReady = computed(() => workspaceRegistryStatus.value === 'ready'

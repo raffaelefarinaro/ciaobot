@@ -50,7 +50,7 @@
       <div class="settings-card-header">
         <p class="section-title">Archive this workspace</p>
         <p class="hint">
-          Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspaces.
+          Archiving removes it from the sidebar; nothing is deleted and you can restore it in Settings, Workspace.
         </p>
       </div>
       <div class="action-row settings-actions">
@@ -76,7 +76,7 @@ import SettingsSharedBrains from './SettingsSharedBrains.vue'
 import WorkspaceColorPicker from './WorkspaceColorPicker.vue'
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 
-// Workspace > Overview: the page for the workspace the sidebar has active. The
+// Workspace: the page for the workspace the sidebar has active. The
 // editor state belongs to SettingsView's useWorkspaceAdmin (one load, one set
 // of drafts for every workspace page); this page only draws the active form.
 const admin = inject(WORKSPACE_ADMIN_KEY)

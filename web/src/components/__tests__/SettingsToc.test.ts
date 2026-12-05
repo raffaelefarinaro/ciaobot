@@ -66,13 +66,12 @@ it('lists the rendered sections of the tab in the On this page rail', async () =
       'Notifications',
       'Keyboard shortcuts',
     ])
-    expect(labels.slice(5)).toEqual(['Start at sign-in', 'Open source'])
+    expect(labels.slice(5)).toEqual(['Start at sign-in', 'Appearance', 'Open source'])
     expect(wrapper.text()).not.toContain('Resume after restart')
     expect(labels).not.toContain('Check vault answers')
     expect(wrapper.findAll('.settings-main .section-title').map(heading => heading.text()))
       .not.toContain('Check vault answers')
     expect(labels).not.toContain('Session insights')
-    expect(labels).not.toContain('Appearance')
     expect(labels).not.toContain('This host')
     expect(labels.indexOf('Open source')).toBeGreaterThan(labels.indexOf('Keyboard shortcuts'))
     // The client/role callout is a notice, not a section to jump to.
@@ -105,7 +104,7 @@ it('uses the shared docked-window and row grammar for General context and naviga
   }
 })
 
-it('lists Overview cards on the rail', async () => {
+it('lists the Workspace page cards on the rail, the registry last', async () => {
   const { wrapper } = await mountSettings(undefined, 'workspace')
   try {
     const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
@@ -114,6 +113,7 @@ it('lists Overview cards on the rail', async () => {
       'Chats and models',
       'Shared brains',
       'Archive this workspace',
+      'All workspaces',
     ])
   } finally {
     wrapper.unmount()

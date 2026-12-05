@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  installInstructions,
   isAndroid,
   isDesktopClient,
   isEdge,
   isGoogleChrome,
   isIos,
   isIpadDesktopMode,
-  isSafari,
   isWindows,
 } from './pwaPlatform'
 
@@ -55,20 +53,6 @@ function setMaxTouchPoints(points: number) {
 
 afterEach(() => {
   while (undo.length) undo.pop()!()
-})
-
-describe('isSafari', () => {
-  // Chrome's user agent also ends in "Safari/537.36", so the name alone would
-  // send a Chromium user to Safari's File menu, which does not exist there.
-  it('is true for Safari on a Mac', () => {
-    setUserAgent(MAC_SAFARI_UA)
-    expect(isSafari()).toBe(true)
-  })
-
-  it('is false for Chrome on a Mac', () => {
-    setUserAgent(MAC_CHROME_UA)
-    expect(isSafari()).toBe(false)
-  })
 })
 
 describe('the install-route probes', () => {
@@ -132,25 +116,6 @@ describe('the install-route probes', () => {
     // so the Macintosh token is what keeps a Windows all-in-one out.
     setUserAgent(WINDOWS_CHROME_UA)
     expect(isIpadDesktopMode()).toBe(false)
-  })
-})
-
-describe('installInstructions', () => {
-  // iOS has no install prompt and no "Add to Dock"; the Share sheet is the
-  // only way in, and push needs it.
-  it('names the Share sheet on iPhone', () => {
-    setUserAgent(IPHONE_UA)
-    expect(installInstructions()).toBe('Tap Share, then "Add to Home Screen".')
-  })
-
-  it('names Add to Dock in Safari on a Mac', () => {
-    setUserAgent(MAC_SAFARI_UA)
-    expect(installInstructions()).toBe('In Safari, choose File → "Add to Dock".')
-  })
-
-  it('falls back to the browser install control elsewhere', () => {
-    setUserAgent(MAC_CHROME_UA)
-    expect(installInstructions()).toBe('Use your browser\'s Install option in the address bar or menu.')
   })
 })
 

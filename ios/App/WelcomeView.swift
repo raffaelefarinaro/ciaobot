@@ -44,7 +44,7 @@ struct WelcomeView: View {
                 .buttonStyle(.bordered)
                 .tint(Color("InkColor"))
 
-                Text("The QR is in **Settings → Access & devices** on the computer running Ciaobot.")
+                Text("The QR is in **Settings → Devices** on the computer running Ciaobot.")
                     .font(.footnote)
                     .foregroundStyle(Color("MutedInkColor"))
                     .multilineTextAlignment(.center)

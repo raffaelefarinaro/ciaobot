@@ -31,6 +31,7 @@
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
+        <a href="ios.html" aria-current="page">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -51,10 +52,11 @@
 
     <section id="start">
       <h2>Getting started</h2>
+      <p><a class="btn btn-primary" href="https://apps.apple.com/app/id6843299756">Download on the App Store</a></p>
       <ol>
         <li><strong>Run Ciaobot on a computer.</strong> Install it on a Mac or Linux machine first (see the <a href="./">home page</a>). The app is a front end for that engine and does nothing without one.</li>
         <li><strong>Make it reachable over HTTPS.</strong> iPhone and iPad only connect to plain HTTP on your local network. To use the app anywhere, put HTTPS in front of the engine, for example with Tailscale; <a href="remote.html">Reach Ciaobot from another device</a> walks through it.</li>
-        <li><strong>Pair.</strong> On the computer open Settings → Access &amp; devices and scan the QR code with the app, or type the address. Sign in with your Ciaobot password.</li>
+        <li><strong>Pair.</strong> On the computer open Settings → Devices and scan the QR code with the app, or type the address. Sign in with your Ciaobot password.</li>
       </ol>
       <p>You can add several servers and switch between them from the chip in the page header. The app adds notifications when a chat finishes, Home Screen and Lock Screen widgets, a share sheet target, and a Control Center button for a new chat.</p>
     </section>

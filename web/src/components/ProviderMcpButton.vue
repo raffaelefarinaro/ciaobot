@@ -4,7 +4,7 @@ import { useRunInTerminal } from '../composables/useRunInTerminal'
 import type { ProviderConnection } from '../lib/types'
 
 // The launch command and the follow-up are the provider row's `mcp_command` and
-// `mcp_slash`. The browser never builds either. Settings → MCP is the only
+// `mcp_slash`. The browser never builds either. Settings → Extensions → MCP servers is the only
 // place it appears.
 const props = defineProps<{
   connection: ProviderConnection

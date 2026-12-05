@@ -3,7 +3,7 @@ import { boot, COMPOSER, isolate, quiesce, TOUCH_FLOOR } from '../support/app'
 
 /**
  * #2313: the queued-message chip above the composer carried hard-coded 10–12px
- * type, so it was the one composer control that ignored Settings → Appearance
+ * type, so it was the one composer control that ignored Settings → General → Appearance
  * → text size and read as fine print on a phone. jsdom applies no CSS, so only
  * a real engine under touch emulation can hold this.
  *

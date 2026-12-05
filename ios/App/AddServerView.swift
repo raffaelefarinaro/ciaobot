@@ -25,7 +25,7 @@ struct AddServerView: View {
                         QRScannerView { payload in
                             guard !scannedOnce, !checking else { return }
                             guard let origin = PairingCode.origin(from: payload) else {
-                                problem = "That QR code isn't a Ciaobot address. Use the QR next to an address in Settings → Access & devices."
+                                problem = "That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices."
                                 Haptic.error.play()
                                 return
                             }
@@ -43,7 +43,7 @@ struct AddServerView: View {
                     }
                 } footer: {
                     if scannerAvailable {
-                        Text("Point the camera at the QR next to an address in Settings → Access & devices.")
+                        Text("Point the camera at the QR code in Settings → Devices.")
                     }
                 } }
 

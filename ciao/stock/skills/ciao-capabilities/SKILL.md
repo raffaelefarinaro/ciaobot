@@ -36,7 +36,7 @@ in the Ciaobot picker. Point users to the live
 for current commands; do not invent version-sensitive install or login syntax.
 
 For provider login or installation prefer the existing Settings flow. For MCP
-sign-in use [MCP servers](/settings/mcp) (Settings → MCP), whose button runs the
+sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
 manual setup details. For an operator-run command,
 provide the command for review and point to **Chat details → Open → Terminal**;

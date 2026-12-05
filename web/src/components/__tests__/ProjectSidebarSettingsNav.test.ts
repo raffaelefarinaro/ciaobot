@@ -77,7 +77,7 @@ describe('ProjectSidebar settings nav', () => {
   it('draws each section as a sidebar row, the same row as a chat', async () => {
     const wrapper = await mountSettingsSidebar('/settings/general')
     const links = wrapper.findAll('.settings-nav-list a')
-    expect(links.length).toBe(SETTINGS_NAV_GROUPS.flatMap(g => g.items).length + 1)
+    expect(links.length).toBe(SETTINGS_NAV_GROUPS.flatMap(g => g.items).length)
     for (const link of links) {
       expect(link.classes()).toContain('sidebar-row')
       expect(link.find('.sidebar-row-title').text()).toBeTruthy()
@@ -86,7 +86,7 @@ describe('ProjectSidebar settings nav', () => {
   })
 
   it('groups the workspace links beneath their workspace heading', async () => {
-    const wrapper = await mountSettingsSidebar('/settings/skills')
+    const wrapper = await mountSettingsSidebar('/settings/extensions')
     const group = wrapper.findAll('.settings-nav-list [role="group"]')[1]
     const children = group.get('.settings-nav-workspace-items')
     expect(children.findAll('a').map(link => link.text())).toEqual(
@@ -96,11 +96,12 @@ describe('ProjectSidebar settings nav', () => {
     wrapper.unmount()
   })
 
-  it('offers Workspaces independently of the selected workspace group', async () => {
-    const wrapper = await mountSettingsSidebar('/settings/workspaces')
-    const link = wrapper.get('a[href="/settings/workspaces"]')
+  it('lists the workspace registry as part of the workspace page, not as its own link', async () => {
+    const wrapper = await mountSettingsSidebar('/settings/workspace')
+    const link = wrapper.get('a[href="/settings/workspace"]')
     expect(link.attributes('aria-current')).toBe('page')
-    expect(link.element.closest('[role="group"]')).toBeNull()
+    expect(link.element.closest('[role="group"]')).toBe(wrapper.findAll('.settings-nav-list [role="group"]')[1].element)
+    expect(wrapper.find('a[href="/settings/workspaces"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

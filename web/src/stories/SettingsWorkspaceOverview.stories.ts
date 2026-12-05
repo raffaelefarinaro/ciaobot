@@ -3,7 +3,7 @@ import { expect } from 'storybook/test'
 import SettingsWorkspaceOverviewSkeleton from '../components/settings/SettingsWorkspaceOverviewSkeleton.vue'
 
 /**
- * Workspace › Overview's first load. The page reads the workspace registry
+ * Workspace page's first load. The page reads the workspace registry
  * before any card can be drawn, so the placeholder is the cards themselves:
  * the workspace card with its tile, name and Accent swatches, then the model
  * cards. The loaded page is the app's own Settings › Overview.

@@ -19,7 +19,7 @@ it('Theme follows the radio keyboard pattern and saves the choice to the engine'
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab?', component: stub }] })
-  await router.push('/settings/appearance')
+  await router.push('/settings')
   await router.isReady()
   vi.spyOn(api, 'get').mockRejectedValue(new Error('Unrelated settings data unavailable in this test'))
   const patch = vi.spyOn(api, 'patch').mockResolvedValue({ text_contrast: 'normal', theme: 'light', font_scale: 1.2, revision: 'r1' })
@@ -57,7 +57,7 @@ it('two quick theme choices do not flicker back to the first while its save is q
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab?', component: stub }] })
-  await router.push('/settings/appearance')
+  await router.push('/settings')
   await router.isReady()
   vi.spyOn(api, 'get').mockRejectedValue(new Error('unavailable'))
   let resolveFirst!: (value: unknown) => void

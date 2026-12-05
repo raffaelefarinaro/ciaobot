@@ -1152,7 +1152,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/sched
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/deploy"
 ```
 
-**Routine settings (Settings → General, Access & devices, Advanced, Providers)**
+**Routine settings (Settings → General, Devices, Advanced, Providers)**
 
 ```bash
 # Read internal-routine settings: the per-provider default model / mode /
@@ -1204,7 +1204,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
   -d '{"revision":"<revision-from-GET>","keyboard_shortcuts":{"archiveChat":"Mod+KeyK","workspace2":"disabled"},"keyboard_send_mode":"enter"}'
 ```
 
-**Appearance settings (Settings → Appearance)**
+**Appearance settings (Settings → General → Appearance)**
 
 ```bash
 # Read the engine-shared appearance: `text_contrast` ("normal" or "soft"),

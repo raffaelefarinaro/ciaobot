@@ -499,9 +499,9 @@ describe('component mount smoke', () => {
   })
 
 
-  it('SettingsView renders skills with custom and stock labels on /settings/skills', async () => {
+  it('SettingsView renders skills with custom and stock labels on /settings/extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/skills')
+    await router.push('/settings/extensions')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -527,7 +527,7 @@ describe('component mount smoke', () => {
     const original = testApi.getResponse('/api/admin/skills')
     testApi.setResponse('/api/admin/skills', {})
     const router = makeRouter()
-    await router.push('/settings/skills')
+    await router.push('/settings/extensions')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -537,7 +537,7 @@ describe('component mount smoke', () => {
       await flushPromises()
       await nextTick()
       expect(wrapper.text()).toContain('No custom skills yet.')
-      expect(wrapper.find('.settings-rail-assets').text()).toContain('Custom')
+      expect(wrapper.get('.extensions-jump-link[href="#skills"]').text()).toBe('Skills0')
     } finally {
       wrapper.unmount()
       testApi.setResponse('/api/admin/skills', original)
@@ -545,9 +545,9 @@ describe('component mount smoke', () => {
   })
 
 
-  it('SettingsView keeps subagents and commands on separate settings pages', async () => {
+  it('SettingsView keeps subagents and commands in separate sections of Extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/subagents')
+    await router.push('/settings/extensions')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -556,15 +556,17 @@ describe('component mount smoke', () => {
     await flushPromises()
     await nextTick()
 
-    expect(wrapper.text()).toContain('researcher')
-    expect(wrapper.text()).not.toContain('/summarize-decision')
+    expect(wrapper.get('#subagents').text()).toContain('researcher')
+    expect(wrapper.get('#subagents').text()).not.toContain('/summarize-decision')
+    expect(wrapper.get('#commands').text()).toContain('/summarize-decision')
+    expect(wrapper.get('#commands').text()).not.toContain('researcher')
     expect(wrapper.text()).not.toContain('+ New command')
     wrapper.unmount()
   })
 
-  it('SettingsView labels a workspace command as Custom on /settings/commands', async () => {
+  it('SettingsView labels a workspace command as Custom on /settings/extensions', async () => {
     const router = makeRouter()
-    await router.push('/settings/commands')
+    await router.push('/settings/extensions')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -598,7 +600,7 @@ describe('component mount smoke', () => {
 
   it('SettingsView renders configured workspace providers', async () => {
     const router = makeRouter()
-    await router.push('/settings/workspaces')
+    await router.push('/settings/workspace')
     await router.isReady()
     const mod = await import('../SettingsView.vue')
     const wrapper = mount(mod.default as never, {
@@ -781,7 +783,7 @@ describe('component mount smoke', () => {
       expect(scrolled).toHaveBeenCalledTimes(1)
 
       // An in-app link to the anchor (this view stays mounted) scrolls again.
-      await router.push('/settings/skills')
+      await router.push('/settings/extensions')
       await router.push('/settings/providers#chat-providers')
       await flushPromises()
       await nextTick()

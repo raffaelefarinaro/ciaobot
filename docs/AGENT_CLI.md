@@ -103,7 +103,7 @@ users do not maintain a static `.mcp.json` for Ciaobot's own control plane.
 
 Separately, Claude Code and OpenCode own their external MCP server configuration
 and authentication. Ciaobot keeps no MCP inventory or status and does not read or write that
-configuration or any credential; Settings → MCP only opens the CLI's own MCP command. Add servers,
+configuration or any credential; Settings → Extensions → MCP servers only opens the CLI's own MCP command. Add servers,
 and authenticate them for new sessions, through the provider CLI from the workspace directory
 (`claude mcp add` / `claude mcp login`, or OpenCode V2's `opencode mcp add` / `opencode mcp auth`).
 Every server declared for the workspace loads; `mcp__<name>` in its `disallowed_tools` blocks one.

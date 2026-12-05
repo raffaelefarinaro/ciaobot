@@ -54,7 +54,7 @@ afterEach(() => vi.restoreAllMocks())
 
 // Settings is routed, so it is mounted inside a real router rather than
 // through a test-only prop.
-async function mountSettings(tab = 'skills') {
+async function mountSettings(tab = 'extensions') {
   const { createMemoryHistory, createRouter } = await import('vue-router')
   const { default: SettingsView } = await import('../SettingsView.vue')
   const Stub = defineComponent({ render: () => h('div') })
@@ -68,7 +68,7 @@ async function mountSettings(tab = 'skills') {
     ],
   })
   // The home tab is the bare `/settings` route: it has no tab segment.
-  await router.push(tab === 'home' ? '/settings' : `/settings/${tab}`)
+  await router.push(tab === 'home' ? '/settings' : `/settings/${['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? 'extensions' : tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -191,17 +191,12 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
     store.activeWorkspace = 'personal'
     paths = []
 
-    const { app, router, host } = await mountSettings()
+    const { app, host } = await mountSettings()
     try {
-      expect(paths).toContain('/api/admin/skills?workspace=personal')
-      expect(paths).not.toContain('/api/commands?workspace=personal')
-      for (const [tab, path] of [['commands', '/api/commands'], ['subagents', '/api/agent-assets']]) {
-        await router.push(`/settings/${tab}`)
-        await nextTick()
+      // The Extensions page shows all four kinds, so it reads all of them.
+      for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=personal`)
       }
-      await router.push('/settings/mcp')
-      await nextTick()
       expect(host.textContent).toContain('MCP servers')
     } finally {
       app.unmount()
@@ -214,11 +209,11 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
     await store.fetchWorkspaces()
     store.activeWorkspace = 'personal'
 
-    const { app, router, host } = await mountSettings()
+    const { app, host } = await mountSettings()
     try {
       paths = []
       // Switching the sidebar's workspace switches which agent root these
-      // tabs describe; without the refetch the page would keep showing the
+      // sections describe; without the refetch the page would keep showing the
       // previous workspace's assets while every write went to the new one.
       store.activeWorkspace = 'work'
       await nextTick()
@@ -226,14 +221,10 @@ describe('Settings asset tabs are scoped to the active workspace', () => {
       await Promise.resolve()
       await nextTick()
 
-      expect(paths).toContain('/api/admin/skills?workspace=work')
-      expect(paths).not.toContain('/api/agent-assets?workspace=work')
-      expect(paths).not.toContain('/api/commands?workspace=work')
-      for (const [tab, path] of [['commands', '/api/commands'], ['subagents', '/api/agent-assets']]) {
-        await router.push(`/settings/${tab}`)
-        await nextTick()
+      for (const path of ['/api/admin/skills', '/api/commands', '/api/agent-assets']) {
         expect(paths).toContain(`${path}?workspace=work`)
       }
+      expect(host.textContent).toContain('MCP servers')
     } finally {
       app.unmount()
       host.remove()

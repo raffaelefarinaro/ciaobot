@@ -80,7 +80,7 @@ function archived(overrides: Partial<ArchivedWorkspace> = {}): ArchivedWorkspace
   }
 }
 
-async function mountWorkspacesTab(path = '/settings/workspaces') {
+async function mountWorkspacesTab(path = '/settings/workspace') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/settings', component: Stub }, { path: '/settings/:tab', component: Stub }],
@@ -149,7 +149,7 @@ describe('Settings > Workspaces archive', () => {
     const wrapper = await mountWorkspacesTab('/settings/workspace')
     try {
       await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
-      await wrapper.vm.$router.push('/settings/workspaces')
+      await wrapper.vm.$router.push('/settings/workspace')
       await flushPromises()
       await wrapper.get('.archived-item button').trigger('click')
       await nextTick()
@@ -223,7 +223,7 @@ describe('Settings > Workspaces archive', () => {
       expect(request!.message).toBe(archiveConfirmMessage('work'))
       expect(request!.message).toContain('stops using its notes and memory')
       expect(request!.message).toContain('.archived-workspaces/')
-      expect(request!.message).toContain('restore it under Settings, Workspaces')
+      expect(request!.message).toContain('restore it under Settings, Workspace.')
       expect(request!.message).not.toMatch(/delete/i)
 
       state.workspaces = workspaces(['personal'])

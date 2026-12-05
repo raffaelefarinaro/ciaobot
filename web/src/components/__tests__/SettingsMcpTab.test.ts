@@ -48,7 +48,7 @@ describe('Settings MCP tab', () => {
         { path: '/settings/:tab', component: Stub },
       ],
     })
-    await router.push('/settings/mcp')
+    await router.push('/settings/extensions')
     await router.isReady()
     const host = document.createElement('div')
     document.body.appendChild(host)

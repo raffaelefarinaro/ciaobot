@@ -5,6 +5,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import SettingsAppInstall from '../settings/SettingsAppInstall.vue'
 import { SETUP_CARD_DISMISSED_KEY } from '../../lib/pwaPlatform'
 import { _resetInstallPromptForTests, installedOnDevice } from '../../lib/installPrompt'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
 const MAC_SAFARI_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
@@ -26,14 +27,16 @@ const ANDROID_FIREFOX_UA =
   'Mozilla/5.0 (Android 14; Mobile; rv:121.0) Gecko/121.0 Firefox/121.0'
 const MAC_EDGE_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0'
+const WINDOWS_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 const WINDOWS_BRAVE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Brave/1.61.104'
 
 const VENDOR_LINKS = [
-  'https://support.apple.com/en-us/104996',
+  MAC_DOWNLOAD_URL,
   'https://support.google.com/chrome/answer/9658361?hl=en&co=GENIE.Platform%3DDesktop',
   'https://support.microsoft.com/en-us/edge/install-manage-or-uninstall-apps-in-microsoft-edge',
-  'https://support.apple.com/guide/iphone/iphea86e5236/ios',
+  IOS_APP_STORE_URL,
   'https://support.google.com/chrome/answer/9658361?hl=en&co=GENIE.Platform%3DAndroid',
 ]
 
@@ -109,7 +112,7 @@ function currentRouteNames(view: VueWrapper) {
 
 beforeEach(() => {
   localStorage.clear()
-  setUserAgent(MAC_CHROME_UA)
+  setUserAgent(WINDOWS_EDGE_UA)
   setMaxTouchPoints(0)
   setStandalone(false)
   setSecureContext(true)
@@ -158,7 +161,7 @@ describe('SettingsAppInstall', () => {
     expect(installed.text()).toContain('Another tab, or another device, may still be the browser')
   })
 
-  it('carries the five vendor guides, each opening safely in a new tab', () => {
+  it('carries the five guides and downloads, each opening safely in a new tab', () => {
     const view = mountCard()
 
     const hrefs = view.findAll('a').map(a => a.attributes('href'))
@@ -196,11 +199,11 @@ describe('SettingsAppInstall', () => {
   })
 
   it('never turns a secure origin into a claim about this browser', () => {
-    // Firefox on a Mac over HTTPS: the origin half of the deal is satisfied and
-    // the browser half is not, because Firefox on macOS has no install action to
+    // Firefox on Linux over HTTPS: the origin half of the deal is satisfied and
+    // the browser half is not, because desktop Firefox has no install action to
     // offer. The card cannot read which browsers can install, so it must not
     // assert that this one can, secure address or not.
-    setUserAgent(MAC_FIREFOX_UA)
+    setUserAgent(LINUX_FIREFOX_UA)
     setLocation({ hostname: 'ciao.example.com', protocol: 'https:' })
     const view = mountCard()
 
@@ -215,25 +218,27 @@ describe('SettingsAppInstall', () => {
   })
 
   it('marks this browser without hiding the other four routes', () => {
-    setUserAgent(IPHONE_UA)
+    setUserAgent(ANDROID_CHROME_UA)
     const view = mountCard()
 
     const routes = view.findAll('.install-route')
     expect(routes).toHaveLength(5)
     expect(routes.filter(r => r.attributes('data-current') === 'true')).toHaveLength(1)
-    expect(routes.find(r => r.attributes('data-current') === 'true')!.text()).toContain('Safari on iPhone or iPad')
-    // Nothing is dropped: the other rows are all still on the page.
-    for (const name of ['Safari on a Mac', 'Chrome on Mac or Windows', 'Edge on Windows', 'Chrome on Android']) {
+    expect(routes.find(r => r.attributes('data-current') === 'true')!.text()).toContain('Chrome on Android')
+    // Nothing is dropped: the other rows are all still on the page, and a Mac
+    // or an iPhone is pointed at its native app.
+    for (const name of ['Mac', 'Chrome on Windows', 'Edge on Windows', 'iPhone or iPad']) {
       expect(view.text()).toContain(name)
     }
-    expect(view.text()).toContain('iPhone and iPad only send notifications from the installed app')
+    expect(view.text()).toContain('Get Ciaobot for Mac')
+    expect(view.text()).toContain('Get the Ciaobot iPhone app')
+    expect(view.text()).not.toContain('Add to Home Screen')
+    expect(view.text()).not.toContain('Add to Dock')
   })
 
   it.each([
-    [MAC_SAFARI_UA, 'Safari on a Mac (macOS Sonoma 14 or newer)'],
-    [MAC_CHROME_UA, 'Chrome on Mac or Windows'],
+    [WINDOWS_CHROME_UA, 'Chrome on Windows'],
     [WINDOWS_EDGE_UA, 'Edge on Windows'],
-    [IPHONE_UA, 'Safari on iPhone or iPad'],
     [ANDROID_CHROME_UA, 'Chrome on Android'],
   ])('highlights the route this browser is on', (ua, expected) => {
     setUserAgent(ua)
@@ -249,11 +254,9 @@ describe('SettingsAppInstall', () => {
   // row does not describe. None of them is placed, and all five rows stay.
   it.each([
     { ua: LINUX_FIREFOX_UA, why: 'Firefox on Linux' },
-    { ua: LINUX_CHROME_UA, why: 'Chrome on Linux, a row that names Mac or Windows' },
-    { ua: MAC_EDGE_UA, why: 'Edge on a Mac, a row that names Windows' },
+    { ua: LINUX_CHROME_UA, why: 'Chrome on Linux, a row that names Windows' },
     { ua: ANDROID_FIREFOX_UA, why: 'Firefox on Android, a row that names Chrome' },
     { ua: WINDOWS_BRAVE_UA, why: 'Brave on Windows, another Chromium browser rather than Chrome' },
-    { ua: MAC_FIREFOX_UA, why: 'Firefox on a Mac, which has no install action there' },
   ])('marks no route for $why', ({ ua }) => {
     setUserAgent(ua)
     const view = mountCard()
@@ -263,24 +266,46 @@ describe('SettingsAppInstall', () => {
     expect(view.text()).not.toContain('Your browser')
   })
 
-  it('sends an iPad in desktop browsing mode to the Home Screen steps', () => {
+  it.each([
+    { ua: IPHONE_UA, touch: 0, why: 'Safari on iPhone' },
     // Safari on iPad in its default desktop mode reports a Macintosh Safari
-    // user agent. Nothing in the string says iPad; the five touch points do.
-    // Claiming the Mac row here would send it looking for a Dock this device
-    // does not have, so it has to read as an iPad and find the Share sheet.
-    setUserAgent(MAC_SAFARI_UA)
-    setMaxTouchPoints(5)
+    // user agent; only the touch points say iPad. It must not be offered the Mac app.
+    { ua: MAC_SAFARI_UA, touch: 5, why: 'an iPad in desktop browsing mode' },
+  ])('offers the iPhone app instead of the Home Screen steps on $why', ({ ua, touch }) => {
+    setUserAgent(ua)
+    setMaxTouchPoints(touch)
     const view = mountCard()
 
-    expect(currentRouteNames(view)).toHaveLength(1)
-    expect(currentRouteNames(view)[0]).toContain('Safari on iPhone or iPad')
-    expect(currentRouteNames(view)[0]).not.toContain('Safari on a Mac')
-    // The Mac row is still there and still unbadged, with its own steps.
-    const macRow = view.findAll('.install-route').find(r => r.text().includes('Safari on a Mac'))!
-    expect(macRow.attributes('data-current')).toBe('false')
-    expect(macRow.text()).toContain('Add to Dock')
-    // The row it was sent to is the one that works, so it carries the steps.
-    expect(view.text()).toContain('Tap Share, then "Add to Home Screen"')
+    expect(view.element.id).toBe('install-app')
+    expect(view.get('h2.section-title').text()).toBe('Get the iPhone app')
+    const link = view.get('a.install-native-link')
+    expect(link.attributes('href')).toBe(IOS_APP_STORE_URL)
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    expect(view.text()).not.toContain('Use Ciaobot as an app')
+    expect(view.text()).not.toContain('Add to Home Screen')
+    expect(view.text()).not.toContain('Ciaobot for Mac')
+    expect(view.find('details').exists()).toBe(false)
+  })
+
+  it.each([
+    { ua: MAC_SAFARI_UA, why: 'Safari' },
+    { ua: MAC_CHROME_UA, why: 'Chrome' },
+    { ua: MAC_EDGE_UA, why: 'Edge' },
+    { ua: MAC_FIREFOX_UA, why: 'Firefox' },
+  ])('offers Ciaobot for Mac instead of the install prompt in $why on a Mac', ({ ua }) => {
+    setUserAgent(ua)
+    const view = mountCard()
+
+    expect(view.element.id).toBe('install-app')
+    expect(view.get('h2.section-title').text()).toBe('Get Ciaobot for Mac')
+    const link = view.get('a.install-native-link')
+    expect(link.attributes('href')).toBe(MAC_DOWNLOAD_URL)
+    expect(link.text()).toBe('Download for Mac')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(view.text()).not.toContain('Use Ciaobot as an app')
+    expect(view.text()).not.toContain('Add to Dock')
+    expect(view.find('details').exists()).toBe(false)
   })
 
   it('claims neither offline use nor an installed engine', () => {

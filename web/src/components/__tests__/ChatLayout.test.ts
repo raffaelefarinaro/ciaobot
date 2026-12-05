@@ -1717,7 +1717,7 @@ describe('ChatLayout', () => {
     // Option+= is the chord a browser can still claim: Cmd+Shift+= *is*
     // Cmd++ on a US layout, which the browser zooms with above the page, so it
     // ignores preventDefault. The step, bounds, and persistence key must match
-    // Settings → Appearance so the two surfaces stay in sync. Asserts both: the
+    // Settings → General → Appearance so the two surfaces stay in sync. Asserts both: the
     // CSS variable is bumped and the value is persisted to localStorage.
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
     // Seed through the composable, not localStorage: the scale ref is

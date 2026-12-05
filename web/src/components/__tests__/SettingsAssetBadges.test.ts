@@ -74,7 +74,7 @@ async function mountSettings(tab: string) {
       { path: '/chat/:id', component: Stub },
     ],
   })
-  await router.push(`/settings/${tab}`)
+  await router.push(['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? '/settings/extensions' : `/settings/${tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -113,7 +113,7 @@ describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empt
     { state: 'invalid response', payload: null, loaded: false },
     { state: 'error response', payload: { error: 'Inventory unavailable' }, loaded: false },
     { state: 'failed request', payload: new Error('Inventory unavailable'), loaded: false },
-  ])('agrees between the body and rail for a $state', async ({ payload, loaded }) => {
+  ])('agrees between the body and the jump bar for a $state', async ({ payload, loaded }) => {
     vi.mocked(api.get).mockImplementation(async (raw: string) => {
       const path = raw.split('?')[0]
       if (path === endpoint) {
@@ -125,16 +125,15 @@ describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empt
     const { app, host } = await mountSettings(tab)
     try {
       const main = host.querySelector('.settings-main')!
-      const rail = host.querySelector('.settings-rail-assets')!
+      const count = host.querySelector(`.extensions-jump-link[href="#${tab}"] .extensions-jump-count`)
       if (loaded) {
         expect(main.textContent).toContain(empty)
-        expect(Array.from(rail.querySelectorAll('.docked-fact')).map(row => row.textContent)).toEqual(['Custom0', 'Built in0'])
-        expect(rail.textContent).not.toContain('Could not read')
+        expect(count?.textContent).toBe('0')
       } else {
         expect(main.textContent).toContain(error)
         expect(main.textContent).not.toContain(empty)
-        expect(rail.textContent).toContain(`Could not read ${tab}.`)
-        expect(rail.querySelector('.docked-fact')).toBeNull()
+        // No count is better than a wrong one.
+        expect(count).toBeNull()
       }
     } finally {
       app.unmount()
@@ -160,13 +159,9 @@ it.each([
   const { app, router, host } = await mountSettings(validTab)
   try {
     expect(badgesOf(host, name)).toEqual([origin])
-    expect(host.querySelector('.settings-rail-assets')?.textContent).toContain(`${origin}1`)
-
-    await router.push(`/settings/${invalidTab}`)
-    await vi.waitFor(() => {
-      expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
-      expect(host.querySelector('.settings-rail-assets')?.textContent).toContain(`Could not read ${invalidTab}.`)
-    })
+    expect(host.querySelector(`.extensions-jump-link[href="#${validTab}"] .extensions-jump-count`)?.textContent).toBe('1')
+    expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
+    expect(host.querySelector(`.extensions-jump-link[href="#${invalidTab}"] .extensions-jump-count`)).toBeNull()
 
     await router.push('/settings/advanced')
     await vi.waitFor(() => {
@@ -188,7 +183,6 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('subagents')
     try {
       expect(badgesOf(host, 'researcher')).toEqual(['Global'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Global1')
     } finally {
       app.unmount()
       host.remove()
@@ -204,9 +198,8 @@ describe('Settings asset rows show one origin badge', () => {
 
     const { app, host } = await mountSettings('subagents')
     try {
-      const summary = Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())
-      expect(summary).toContain('Global1')
-      expect(summary).toContain('Other1')
+      expect(badgesOf(host, 'researcher')).toEqual(['Global'])
+      expect(badgesOf(host, 'mystery')).not.toContain('Global')
     } finally {
       app.unmount()
       host.remove()
@@ -222,7 +215,6 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('commands')
     try {
       expect(badgesOf(host, 'deploy')).toEqual(['Installed'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .docked-fact')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Installed1')
     } finally {
       app.unmount()
       host.remove()

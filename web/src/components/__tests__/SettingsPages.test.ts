@@ -61,7 +61,7 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
-  const MOVED = ['Appearance', 'This host', 'PWA password', 'Other devices', 'Developer', 'Workspace health', 'Memory backup']
+  const MOVED = ['This host', 'Password', 'Connect your iPhone in three steps', 'Developer', 'Workspace health', 'Memory backup']
 
   it('hides Use Ciaobot as an app inside Ciaobot for Mac', async () => {
     ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
@@ -82,26 +82,30 @@ describe('Settings pages', () => {
     const general = await mountSettings('/settings')
     try {
       const t = titles(general.wrapper)
-      for (const title of ['Updates', 'What can Ciaobot do?', 'Use Ciaobot as an app', 'Notifications', 'Keyboard shortcuts', 'Open source']) {
+      for (const title of ['Updates', 'What can Ciaobot do?', 'Use Ciaobot as an app', 'Notifications', 'Keyboard shortcuts', 'Appearance', 'Open source']) {
         expect(t).toContain(title)
       }
+      // Appearance closes General, before the open-source note.
+      expect(t.slice(-2)).toEqual(['Appearance', 'Open source'])
       for (const title of MOVED) expect(t).not.toContain(title)
     } finally {
       general.wrapper.unmount()
     }
 
-    const appearance = await mountSettings('/settings/appearance')
+    const devices = await mountSettings('/settings/devices')
     try {
-      expect(titles(appearance.wrapper)).toEqual(['Appearance'])
+      // No HTTPS address in this stub: the steps lead, then the browser-only way, then the password.
+      expect(titles(devices.wrapper)).toEqual(['Connect your iPhone in three steps', 'Same Wi-Fi, in a browser', 'Password'])
     } finally {
-      appearance.wrapper.unmount()
+      devices.wrapper.unmount()
     }
 
-    const access = await mountSettings('/settings/access')
+    const extensions = await mountSettings('/settings/extensions')
     try {
-      expect(titles(access.wrapper)).toEqual(['PWA password', 'Other devices'])
+      expect(titles(extensions.wrapper)).toEqual(['Skills', 'Subagents', 'Commands', 'MCP servers'])
+      expect(extensions.wrapper.findAll('.extensions-jump-link').map(a => a.attributes('href'))).toEqual(['#skills', '#subagents', '#commands', '#mcp'])
     } finally {
-      access.wrapper.unmount()
+      extensions.wrapper.unmount()
     }
 
     const advanced = await mountSettings('/settings/advanced')
@@ -126,16 +130,11 @@ describe('Settings pages', () => {
   it('gives every navigation tab truthful context in the shared docked-window rail', async () => {
     const cases = [
       ['/settings', 'This install'],
-      ['/settings/appearance', 'Current appearance'],
-      ['/settings/access', 'Access'],
+      ['/settings/devices', 'Access'],
       ['/settings/providers', 'Provider status'],
       ['/settings/advanced', 'System status'],
-      ['/settings/workspaces', 'Workspace registry'],
-      ['/settings/workspace', 'Workspace tools'],
-      ['/settings/skills', 'Skills'],
-      ['/settings/subagents', 'Subagents'],
-      ['/settings/commands', 'Commands'],
-      ['/settings/mcp', 'Managed by each CLI'],
+      ['/settings/workspace', 'Workspaces'],
+      ['/settings/extensions', 'Where they live'],
     ] as const
     for (const [path, contextTitle] of cases) {
       const page = await mountSettings(path)
@@ -144,7 +143,6 @@ describe('Settings pages', () => {
         expect(rail.findAll('.docked-window').length, path).toBeGreaterThan(0)
         expect(rail.text(), path).toContain(contextTitle)
         expect(rail.find(':scope > .rail-section').exists(), path).toBe(false)
-        if (path === '/settings/appearance') expect(rail.text()).not.toContain('On this page')
       } finally {
         page.wrapper.unmount()
       }
@@ -152,7 +150,7 @@ describe('Settings pages', () => {
   })
 
   it('uses shared compact primaries and one action alignment in asset and workspace forms', async () => {
-    const skills = await mountSettings('/settings/skills')
+    const skills = await mountSettings('/settings/extensions')
     try {
       const toggle = skills.wrapper.findAll('button').find(button => button.text() === 'New skill')
       expect(toggle).toBeTruthy()
@@ -164,7 +162,7 @@ describe('Settings pages', () => {
       skills.wrapper.unmount()
     }
 
-    const workspaces = await mountSettings('/settings/workspaces')
+    const workspaces = await mountSettings('/settings/workspace')
     try {
       const toggle = workspaces.wrapper.findAll('button').find(button => button.text() === 'New workspace')
       expect(toggle?.element.parentElement?.classList.contains('settings-card-header-actions')).toBe(true)
@@ -189,17 +187,20 @@ describe('Settings pages', () => {
       home.wrapper.unmount()
     }
 
-    const appearance = await mountSettings('/settings/appearance')
+    const extensions = await mountSettings('/settings/extensions')
     try {
-      const urls = calledUrls(appearance.get)
-      for (const url of ['/api/auth/settings', '/api/local/status', '/api/workspace-move', '/api/package/status']) {
+      const urls = calledUrls(extensions.get)
+      for (const url of ['/api/admin/skills', '/api/commands', '/api/agent-assets', '/api/settings/providers']) {
+        expect(urls).toContain(url)
+      }
+      for (const url of ['/api/auth/settings', '/api/local/status', '/api/package/status']) {
         expect(urls).not.toContain(url)
       }
     } finally {
-      appearance.wrapper.unmount()
+      extensions.wrapper.unmount()
     }
 
-    const access = await mountSettings('/settings/access')
+    const access = await mountSettings('/settings/devices')
     try {
       const urls = calledUrls(access.get)
       expect(urls).toContain('/api/auth/settings')
@@ -226,7 +227,7 @@ describe('Settings pages', () => {
   })
 
   it('reports the failed provider refresh in both the page and rail', async () => {
-    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    const { wrapper, router, get } = await mountSettings('/settings')
     try {
       let unavailable = false
       get.mockImplementation(async (url: string) => {
@@ -256,7 +257,7 @@ describe('Settings pages', () => {
   })
 
   it('reads the new workspace health when returning to Advanced and keeps its host reads cached', async () => {
-    const { wrapper, router, get } = await mountSettings('/settings/appearance')
+    const { wrapper, router, get } = await mountSettings('/settings')
     try {
       get.mockImplementation(async (url: string) => {
         if (url === '/api/agent-assets?workspace=alpha') {
@@ -274,7 +275,7 @@ describe('Settings pages', () => {
       await flushPromises()
       expect(health()).toBe('Healthy')
 
-      await router.push('/settings/appearance')
+      await router.push('/settings')
       projects.activeWorkspace = 'beta'
       expect(get).not.toHaveBeenCalledWith('/api/agent-assets?workspace=beta')
       await router.push('/settings/advanced')
@@ -307,13 +308,35 @@ describe('Settings pages', () => {
       }
     })
 
-    it('#other-devices scrolls on the access page', async () => {
-      const { wrapper } = await mountSettings('/settings/access#other-devices')
+    it('#other-devices scrolls on the devices page', async () => {
+      const { wrapper } = await mountSettings('/settings/devices#other-devices')
       try {
         await flushPromises()
         const spy = vi.mocked(Element.prototype.scrollIntoView)
         const targets = spy.mock.contexts.filter(el => (el as Element).id === 'other-devices')
         expect(targets).toHaveLength(1)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['skills', 'subagents', 'commands', 'mcp'])('#%s scrolls to its section on the extensions page', async id => {
+      const { wrapper } = await mountSettings(`/settings/extensions#${id}`)
+      try {
+        await flushPromises()
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        expect(spy.mock.contexts.some(el => (el as Element).id === id)).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('#appearance scrolls to the appearance card on the general page', async () => {
+      const { wrapper } = await mountSettings('/settings#appearance')
+      try {
+        await flushPromises()
+        const spy = vi.mocked(Element.prototype.scrollIntoView)
+        expect(spy.mock.contexts.filter(el => (el as Element).id === 'appearance')).toHaveLength(1)
       } finally {
         wrapper.unmount()
       }

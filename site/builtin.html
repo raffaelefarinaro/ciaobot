@@ -31,6 +31,7 @@
       <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
+        <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -60,13 +61,13 @@
 
     <section id="subagents">
       <h2>Subagents <span class="tag">Add your own</span></h2>
-      <p>A subagent is a helper the main chat can hand a self-contained job to. It works in its own separate context and reports back a summary. Ciaobot ships no fixed subagent roles: its main agent follows skills for memory, research and connected services, and can delegate independent work when that helps. Create a custom subagent in Settings → Subagents when a recurring job needs its own context.</p>
+      <p>A subagent is a helper the main chat can hand a self-contained job to. It works in its own separate context and reports back a summary. Ciaobot ships no fixed subagent roles: its main agent follows skills for memory, research and connected services, and can delegate independent work when that helps. Create a custom subagent in Settings → Extensions → Subagents when a recurring job needs its own context.</p>
     </section>
 
     <section id="skills">
       <h2>Skills <span class="tag">4 included</span></h2>
       <p>A skill is a short instruction file that teaches the assistant how to do one kind of task well. Only its one-line description is always visible; the full instructions load when a task calls for them. Ask for the task in chat, or invoke a skill by name with <code>/name</code> where your provider supports skill commands. Skills follow the open <a href="https://agentskills.io">Agent Skills</a> format, so they work in both Claude Code and opencode.</p>
-      <p>In Settings → Skills, your own skills appear alongside the ones that ship with Ciaobot.</p>
+      <p>In Settings → Extensions → Skills, your own skills appear alongside the ones that ship with Ciaobot.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Skill</th><th>What it does</th></tr></thead>
@@ -83,7 +84,7 @@
 
     <section id="commands">
       <h2>Slash commands <span class="tag">Add your own</span></h2>
-      <p>Ciaobot ships no slash commands of its own. Type <code>/</code> in the message box to pick one of yours or one your provider offers. A command is a name, a short description and the prompt it sends. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>. Create one in Settings → Commands.</p>
+      <p>Ciaobot ships no slash commands of its own. Type <code>/</code> in the message box to pick one of yours or one your provider offers. A command is a name, a short description and the prompt it sends. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>. Create one in Settings → Extensions → Commands.</p>
     </section>
 
     <section id="extend">
@@ -104,15 +105,15 @@
 
       <h3>MCP servers: connect other apps</h3>
       <p>The <a href="https://modelcontextprotocol.io/">Model Context Protocol</a> is the standard way to plug an outside service (Notion, Linear, GitHub, your home automation) into an AI assistant as a set of tools.</p>
-      <p>Each agent keeps its own MCP servers and sign-ins. <strong>Settings → MCP servers</strong> has one button per installed agent that opens that agent's own MCP command in the built-in terminal, so you add and sign in to a server the way the agent expects. <a href="models.html#inherit">More →</a></p>
+      <p>Each agent keeps its own MCP servers and sign-ins. <strong>Settings → Extensions → MCP servers</strong> has one button per installed agent that opens that agent's own MCP command in the built-in terminal, so you add and sign in to a server the way the agent expects. <a href="models.html#inherit">More →</a></p>
       <div class="prompt">Connect my Linear workspace as an MCP server.</div>
 
       <h3>Skills: teach it how you like things done</h3>
-      <p><strong>Settings → Skills → New skill</strong> takes a zipped skill folder, or put a folder with a <code>SKILL.md</code> file in your workspace's <code>skills/</code> folder. <a href="https://docs.claude.com/en/docs/claude-code/skills">How skills work (Claude Code)</a> · <a href="https://opencode.ai/docs/skills/">in opencode</a>.</p>
+      <p><strong>Settings → Extensions → Skills → New skill</strong> takes a zipped skill folder, or put a folder with a <code>SKILL.md</code> file in your workspace's <code>skills/</code> folder. <a href="https://docs.claude.com/en/docs/claude-code/skills">How skills work (Claude Code)</a> · <a href="https://opencode.ai/docs/skills/">in opencode</a>.</p>
       <div class="prompt">Make a skill for my weekly status update: five bullets, risks last, sent to leadership by 10 on Monday.</div>
 
       <h3>Subagents: helpers for bigger jobs</h3>
-      <p><strong>Settings → Subagents → + New subagent</strong>: a name, a description of when to use it, and its instructions. Ciaobot saves it once and makes it available to both Claude Code and opencode. <a href="https://docs.claude.com/en/docs/claude-code/sub-agents">About subagents (Claude Code)</a> · <a href="https://opencode.ai/docs/agents/">in opencode</a>.</p>
+      <p><strong>Settings → Extensions → Subagents → + New subagent</strong>: a name, a description of when to use it, and its instructions. Ciaobot saves it once and makes it available to both Claude Code and opencode. <a href="https://docs.claude.com/en/docs/claude-code/sub-agents">About subagents (Claude Code)</a> · <a href="https://opencode.ai/docs/agents/">in opencode</a>.</p>
       <div class="prompt">Create a subagent that sweeps my inbox every morning and only reports what needs a reply.</div>
 
       <h3>Already set up in your agent?</h3>

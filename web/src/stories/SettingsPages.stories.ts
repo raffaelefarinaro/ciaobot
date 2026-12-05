@@ -54,7 +54,7 @@ function page(tab: string, title: string, fact: string, routes: FixtureRoute[] =
         let fixture: ConnectedFixture | undefined
         let restoreAppearance: (() => void) | undefined
         onMounted(() => {
-          if (tab === 'appearance') restoreAppearance = seedAppearance(appearance)
+          if (!tab) restoreAppearance = seedAppearance(appearance)
           fixture = mountConnected(host.value!, {
             component: SettingsView,
             entry: { path: '/settings/:tab?', location: path },
@@ -86,11 +86,11 @@ const generalRoutes = [
   read('/api/package/status', { mode: 'dev', current_version: '2.0.0', latest_version: '2.0.1', update_available: true }),
   read('/api/service/login', { supported: true, installed: true, enabled: true, can_change: true }),
   read('/api/settings/keyboard', { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: 'storybook-1' }),
+  read('/api/settings/appearance', appearance),
 ]
 export const General: Story = page('', 'This install', 'Update available', generalRoutes)
 export const GeneralNarrow: Story = page('', 'This install', 'Update available', generalRoutes, 390)
-export const Appearance: Story = page('appearance', 'Current appearance', 'Serif', [read('/api/settings/appearance', appearance)])
-export const AccessAndDevices: Story = page('access', 'Access', 'Another device', [
+export const Devices: Story = page('devices', 'Access', 'Another device', [
   read('/api/auth/settings', { password_configured: true, on_host: false }),
   read('/api/addresses', { port: 8443, addresses: [{ kind: 'trusted', url: 'https://storybook-alpha.example.invalid', secure: true, loopback: false }] }),
 ])
@@ -104,22 +104,17 @@ export const Advanced: Story = page('advanced', 'System status', 'Deploy from so
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
   read('/api/local/backup', { state: 'not_configured', enabled: false }),
 ])
-export const Workspaces: Story = page('workspaces', 'Workspace registry', '1', [
-  workspaces, read('/api/workspaces/archived', { archived: [] }),
+export const Workspace: Story = page('workspace', 'Workspaces', '1', [
+  workspaces, routines, read('/api/workspaces/archived', { archived: [] }),
+  read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
+  read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
 ])
-export const WorkspaceOverview: Story = page('workspace', 'Workspace tools', 'Skills', [
-  workspaces, read(`/api/workspaces/${WORKSPACE}/shared-brains`, { shared_brains: [], revision: 'storybook-1' }),
+const skills = read(`/api/admin/skills?workspace=${WORKSPACE}`, { skills: [{ ...asset, label: 'custom', installed_targets: [] }] })
+const commands = read(`/api/commands?workspace=${WORKSPACE}`, { commands: [] })
+export const Extensions: Story = page('extensions', 'Where they live', 'In each CLI', [
+  hostTerminal, skills, assets, commands, providers,
 ])
-export const Skills: Story = page('skills', 'Skills', '1', [
-  hostTerminal,
-  read(`/api/admin/skills?workspace=${WORKSPACE}`, { skills: [{ ...asset, label: 'custom', installed_targets: [] }] }),
-])
-export const SkillsReadFailed: Story = page('skills', 'Skills', 'Could not read skills.', [
-  hostTerminal,
+export const ExtensionsSkillsReadFailed: Story = page('extensions', 'Where they live', 'In each CLI', [
+  hostTerminal, assets, commands, providers,
   route('GET', `/api/admin/skills?workspace=${WORKSPACE}`, () => json({ error: 'Synthetic read failure' }, 503)),
 ])
-export const Subagents: Story = page('subagents', 'Subagents', '1', [assets])
-export const Commands: Story = page('commands', 'Commands', '1', [
-  assets, read(`/api/commands?workspace=${WORKSPACE}`, { commands: [] }),
-])
-export const McpServers: Story = page('mcp', 'Managed by each CLI', 'Read in the CLI', [providers])

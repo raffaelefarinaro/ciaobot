@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Settings > Workspace > Overview > "Shared brains", mounted on its own. The card
+// Settings > Workspace > "Shared brains", mounted on its own. The card
 // owns its data: `api`, the confirm dialog and the project store are the only
 // inputs. What is pinned: the privacy sentence is always shown, Folder and Git
 // are an explicit choice, a save sends the whole list with each row's kind and

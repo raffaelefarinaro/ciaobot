@@ -146,7 +146,7 @@ import { DEFAULT_MODE_SELECTION, PROVIDER_MODE_OPTIONS, useProviderChoices } fro
 import { WORKSPACE_ADMIN_KEY } from '../../composables/useWorkspaceAdmin'
 import type { ModelsResponse, ProviderOverrideField, RoutineSettings, WorkspaceProvider } from '../../lib/types'
 
-// Workspace > Overview > "Chats and models": this workspace's overrides of the
+// Workspace > "Chats and models": this workspace's overrides of the
 // Settings > Providers defaults. It edits the same form object as the rest of
 // the page. This is the last form card, so it carries the page's one Save
 // changes / Discard row; the unsaved-draft confirm needs no code here. Empty always means "engine default"; the first option of every

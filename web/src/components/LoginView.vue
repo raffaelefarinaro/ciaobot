@@ -195,7 +195,7 @@
               >{{ name }}</li>
             </ul>
             <p class="hint hint--muted">
-              You can rename or add more in Settings → Workspaces after setup.
+              You can rename or add more in Settings → Workspace after setup.
             </p>
           </div>
           <template v-else>
@@ -209,7 +209,7 @@
               :disabled="loading"
             />
             <span class="hint">Choose the logical name for this folder — for example personal, work,
-              journal, or a client. You can add more later in Settings → Workspaces.</span>
+              journal, or a client. You can add more later in Settings → Workspace.</span>
           </template>
         </div>
 
@@ -240,7 +240,7 @@
           />
           <span class="hint">Ciaobot is password-protected: this is what you type to open it
             in a browser, and what another device needs to connect as a client. At least
-            {{ minPasswordLength }} characters — you can change it later in Settings → Access & devices → PWA password.</span>
+            {{ minPasswordLength }} characters — you can change it later in Settings → Devices → Password.</span>
           <span v-if="passwordProblem" class="hint hint--warn">{{ passwordProblem }}</span>
         </div>
 
@@ -923,7 +923,7 @@ async function hostSignIn() {
   try {
     await api.post('/api/auth/host-sign-in')
     hostSignInStatus.value =
-      'A signed-in Ciaobot tab is opening in your default browser. Then choose a new password in Settings → Access & devices → PWA password.'
+      'A signed-in Ciaobot tab is opening in your default browser. Then choose a new password in Settings → Devices → Password.'
     startHostSignInPoll()
   } catch (e) {
     const { status, payload } = e as { status?: number; payload?: { reason?: string } }

@@ -12,27 +12,32 @@ is where a partial change shows up.
 Settings is **not a single page that scrolls**. Each section has its own route,
 listed in the sidebar, and each renders only its own cards:
 
-`/settings` (General, the default), `/settings/appearance`,
-`/settings/access`, `/settings/providers`, `/settings/advanced`,
-`/settings/workspace` (Overview, which ends with the All workspaces card), `/settings/skills`, `/settings/subagents`,
-`/settings/commands` and `/settings/mcp`.
+`/settings` (General, the default), `/settings/devices`,
+`/settings/providers`, `/settings/advanced`, `/settings/workspace` (the
+Overview cards, then the All workspaces card) and `/settings/extensions`
+(Skills, Subagents, Commands and MCP servers as sections `#skills`,
+`#subagents`, `#commands` and `#mcp`, under a jump bar of pills with counts).
+The retired paths `/settings/appearance`, `/settings/access`,
+`/settings/workspaces`, `/settings/skills`, `/settings/subagents`,
+`/settings/commands` and `/settings/mcp` redirect to their new home; open one
+or two and check that they land on the right page and section.
 
 Visit each route in turn. On each one, **wait for that route's own heading or
 load state to resolve** — do not sleep a fixed interval and call it loaded.
 `/settings/models` redirects to `/settings/providers`; it is not a section of
-its own. The sidebar rail has two groups: Ciaobot (General, Appearance,
-Access & devices, Providers, Advanced) and the active workspace (Overview, Skills, Subagents, Commands, MCP servers).
+its own. The sidebar rail has two groups: Ciaobot (General, Devices,
+Providers, Advanced) and the active workspace (Workspace, Extensions).
 
 `/settings` (General) carries Updates, What can Ciaobot do?, app install,
-notifications, keyboard shortcuts, start at sign-in, insights and open
-source. `/settings/workspace` (Overview) is the active workspace's page: the
+notifications, keyboard shortcuts, start at sign-in, insights, Appearance and
+open source. `/settings/workspace` is the active workspace's page: the
 Workspace card, memory handover and,
 for an archivable workspace, Archive this workspace. `/settings/advanced` carries This
 host, memory backup, the Ciaobot folder, workspace health and Developer (and
-Debug only in dev mode). `/settings/access` carries the PWA password card
-and Other devices (no Network access card: the engine always listens on every
-interface). `/settings/appearance` is the Appearance card
-alone. Watch for:
+Debug only in dev mode). `/settings/devices` carries iPhone pairing (with an
+HTTPS address: the QR code, the address and the App Store link; without one:
+the three-step setup) and the Password card (no Network access card: the
+engine always listens on every interface). Watch for:
 
 - The online backup card shows state and last successful upload; scope,
   repository and raw diagnostics sit behind a native `<details>` disclosure.
@@ -41,7 +46,7 @@ alone. Watch for:
 
 The **"On this page" rail is route-specific**: it is built from the cards the
 current tab rendered (`tocItems` in `web/src/components/SettingsView.vue`), so
-it lists the sections of *that* route, not the ten Settings sections on one
+it lists the sections of *that* route, not the six Settings sections on one
 scroll. A rail that names another route's cards is a finding.
 
 On `/settings/providers`, compare each provider row's version (OpenCode and Claude)
@@ -63,12 +68,12 @@ mention file access. Do not change the mode.
 ## Step 2 — the three asset lists are scoped to one workspace
 
 This is the point of the task. **Skills, Subagents and Commands
-belong to the selected workspace, but each list loads on its own Settings tab.**
-The MCP servers tab holds no list: one button per installed agent.
-For each list, open its tab in the first workspace and record the visible rows;
-switch workspaces, return to that tab, and record its rows again. Only the
-currently visible scoped tab refetches immediately on a workspace switch; the
-others reload when opened. On a single-workspace install there is nothing to
+belong to the selected workspace, and all three load on the Extensions page.**
+The MCP servers section holds no list: one button per installed agent.
+Open `/settings/extensions` in the first workspace and record the visible rows
+of each list; switch workspaces and record them again. The Extensions page
+refetches immediately on a workspace switch while it is open; otherwise it
+reloads when opened. On a single-workspace install there is nothing to
 switch to: report the before/after checkpoint **BLOCKED** rather than inventing
 a second workspace.
 
@@ -77,8 +82,8 @@ the skill-name and row elements in the page).
 
 **Watch for, precisely:**
 
-- The currently visible scoped tab refetches on the switch; do not expect
-  off-screen tabs to fetch until visited. Check each tab in each workspace.
+- The open Extensions page refetches on the switch; do not expect it to fetch
+  while another Settings page is open. Check each list in each workspace.
 - **Stock skills stay in every list.** `sync-skills` installs them into every
   agent root, so a scoped list still shows the built-ins. Their absence is a bug,
   not the scoping working.
@@ -128,14 +133,13 @@ Do not create, edit or delete anything in Settings.
   sections present, rail listing this route's cards, backup card collapsed
   details, no clipped headings, no overlap.
 - `05-settings-02-route.png` — one additional route (e.g. `/settings/providers` or
-  `/settings/skills`). Look for: only that route's cards, its own rail where the
-  route has more than one section (`/settings/mcp` legitimately shows none),
+  `/settings/extensions`). Look for: only that route's cards, its own rail,
   load state resolved, no other route's sections bleeding in.
 - `05-settings-03-assets-before.png` — the three asset lists on the first
   workspace. Look for: stock skills present, lists populated or a sensible
   empty state.
 - `05-settings-04-assets-after.png` — the same lists after the workspace switch.
-  Look for: each list refreshed when its tab was visited, stock skills still present, Global rows
+  Look for: each list refreshed after the switch, stock skills still present, Global rows
   allowed to be unchanged, no stale rows, no stray toast.
 
 Redact credentials and account details from any screenshot.

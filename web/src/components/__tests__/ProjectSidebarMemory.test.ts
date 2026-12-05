@@ -105,7 +105,7 @@ describe('ProjectSidebar memory section', () => {
     expect(wrapper.find('.workspace-scope-menu .sidebar-keycap').exists()).toBe(false)
     const create = wrapper.get('.workspace-scope-new')
     expect(create.text()).toContain('New workspace')
-    expect(create.attributes('href')).toBe('/settings/workspaces#new-workspace')
+    expect(create.attributes('href')).toBe('/settings/workspace#new-workspace')
   })
 
   it('keeps the workspace footer after, and outside, the contextual scroller', async () => {
@@ -232,7 +232,7 @@ describe('ProjectSidebar memory section', () => {
       ['Workspace settings', 'New workspace'],
     )
     expect(items.slice(-2).map(i => i.attributes('href'))).toEqual(
-      ['/settings/workspace', '/settings/workspaces#new-workspace'],
+      ['/settings/workspace', '/settings/workspace#new-workspace'],
     )
     expect(items.map(i => i.text())).not.toContain('Manage workspaces')
     // A separator sits between the workspace options and the two entries.

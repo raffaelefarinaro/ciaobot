@@ -760,7 +760,7 @@ test.describe('expanded-sidebar page chrome', () => {
   const taskId = '8'.repeat(32)
   const pages = [
     { path: '/', ready: '.home-intake-form', name: 'Home' },
-    { path: '/settings/appearance', ready: '.settings-main', name: 'Appearance' },
+    { path: '/settings', ready: '.settings-main', name: 'General' },
     { path: '/stats', ready: '.usage-view', name: 'Usage' },
     { path: '/memory/categories', ready: '.memory-map', name: 'Memory · Categories' },
     { path: '/schedules', ready: '.overview-body .ov-item', name: 'Automations' },

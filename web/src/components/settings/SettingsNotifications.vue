@@ -23,14 +23,14 @@
     <div class="notif-rows">
       <div class="notif-row">
         <span class="notif-key">Status</span>
-        <span class="notif-value">
+        <div class="notif-value">
           <span class="notif-state">
             <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
             {{ status.label }}
           </span>
-          <span v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</span>
-          <span v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
-        </span>
+          <p v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</p>
+          <p v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
+        </div>
         <span v-if="mac && mac.action === 'toggle'" class="notif-end">
           <SettingsSwitch
             :checked="mac.state === 'on'"
@@ -59,9 +59,7 @@
          gets a Ciaobot notification banner, so offer it as an optional upgrade. -->
     <p v-if="showToggle && isMacDesktop() && !pushEnabledFlag" class="hint notif-note">
       Optional: for notifications branded as <strong>Ciaobot</strong> that open the exact
-      chat, install Ciaobot as an app
-      (Chrome/Edge &ldquo;Install Ciaobot&rdquo;, or Safari &rarr; &ldquo;Add to Dock&rdquo;),
-      then enable it here.
+      chat, get <a :href="MAC_DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">Ciaobot for Mac</a>.
     </p>
     <p v-if="pushError" class="action-result" role="alert">{{ pushError }}</p>
     <p v-if="macError" class="action-result" role="alert">{{ macError }}</p>
@@ -82,6 +80,7 @@ import {
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
 import { isDesktopClient, isIos, isIosClient, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
 /** Ciaobot for Mac sends its own native notifications, so no Web Push state
  *  or enable control applies inside it. */
@@ -172,9 +171,9 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
   }
   if (needsIosInstall.value) {
     return {
-      label: 'Needs the Home Screen app',
+      label: 'Needs the iPhone app',
       tone: 'warn',
-      detail: 'On iOS, notifications only work after you &ldquo;Add to Home Screen&rdquo; and open Ciaobot from there.',
+      detail: `On iPhone and iPad, notifications come from the <a href="${IOS_APP_STORE_URL}" target="_blank" rel="noopener noreferrer">Ciaobot iPhone app</a>.`,
     }
   }
   if (permissionDenied.value) {
@@ -188,7 +187,9 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
     return {
       label: 'Not available in this browser',
       tone: 'off',
-      detail: 'On macOS, install Ciaobot as an app (Chrome/Edge &ldquo;Install Ciaobot&rdquo;, or Safari &rarr; &ldquo;Add to Dock&rdquo;) and enable them there.',
+      detail: isMacDesktop()
+        ? `On a Mac, <a href="${MAC_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">Ciaobot for Mac</a> sends notifications itself.`
+        : '',
     }
   }
   if (pushEnabledFlag.value) return { label: 'On for this device', tone: 'ok', detail: '' }
@@ -279,7 +280,7 @@ async function togglePush() {
 .notif-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--fg3); }
 .notif-dot--ok { background: var(--success); }
 .notif-dot--warn { background: var(--warning); }
-.notif-detail { color: var(--fg3); line-height: 1.5; max-width: 72ch; }
+.notif-detail { margin: 0; color: var(--fg3); line-height: 1.5; max-width: 72ch; }
 .notif-end { flex: none; margin-left: auto; }
 .notif-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); max-width: 72ch; }
 @media (max-width: 600px) {

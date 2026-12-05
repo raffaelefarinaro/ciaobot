@@ -133,6 +133,24 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/providers', query: to.query, hash: to.hash }),
   },
   {
+    // Settings went from eleven pages to six. Old links and bookmarks land on
+    // the page, and the section, that holds what they used to show.
+    path: '/settings/appearance',
+    redirect: to => ({ path: '/settings', query: to.query, hash: '#appearance' }),
+  },
+  {
+    path: '/settings/access',
+    redirect: to => ({ path: '/settings/devices', query: to.query, hash: to.hash }),
+  },
+  {
+    path: '/settings/workspaces',
+    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash }),
+  },
+  {
+    path: '/settings/:section(skills|subagents|commands|mcp)',
+    redirect: to => ({ path: '/settings/extensions', query: to.query, hash: `#${String(to.params.section)}` }),
+  },
+  {
     path: '/settings/:tab',
     name: 'settings-tab',
     component: () => import('./components/ChatLayout.vue'),
