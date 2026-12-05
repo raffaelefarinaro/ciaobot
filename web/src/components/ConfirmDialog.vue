@@ -61,6 +61,7 @@ import {
 } from 'reka-ui'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingConfirm } from '../lib/confirm'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import DecisionReason from './DecisionReason.vue'
 
 const request = pendingConfirm
@@ -72,6 +73,7 @@ watch(request, () => { reasonText.value = '' })
 
 function accept() {
   if (request.value) request.value.reason = reasonText.value
+  if (request.value) nativeHaptic(request.value.destructive ? 'warning' : 'success')
   request.value?.resolve(true)
 }
 

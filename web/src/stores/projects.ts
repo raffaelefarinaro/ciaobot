@@ -38,6 +38,7 @@ import {
   restartMessageForDisplay,
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
@@ -3267,6 +3268,7 @@ export const useProjectStore = defineStore('projects', () => {
     // the server's disk work (the transcript write).
     archivingChats.value[chatId] = true
     pendingArchived.value.add(chatId)
+    nativeHaptic('success')
     if (chatBefore) chatBefore.archived = true
     if (wasActive && options.next && options.next !== chatId) {
       void switchChat(options.next)

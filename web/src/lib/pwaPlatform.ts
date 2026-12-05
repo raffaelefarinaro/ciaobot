@@ -84,12 +84,45 @@ export function isIosClient(): boolean {
   return native?.platform === 'ios'
 }
 
-export type NativeHaptic = 'send' | 'success' | 'warning' | 'selection' | 'error'
+/** send: a message left. success: something you asked for happened (confirm,
+ *  archive). warning/error: needs you / failed. selection: a button tick.
+ *  tap: a notice appeared on screen. */
+export type NativeHaptic = 'send' | 'success' | 'warning' | 'selection' | 'error' | 'tap'
+
+/** One gesture often reaches two haptics (an Archive confirm that then
+ *  archives, a button whose handler already asked for one). Within this window
+ *  the first one wins, so a tap never buzzes twice. */
+const HAPTIC_SETTLE_MS = 350
+let lastHaptic: { kind: NativeHaptic, at: number } | null = null
 
 /** Ask the iOS app for a haptic; a no-op everywhere else. */
 export function nativeHaptic(kind: NativeHaptic): void {
   const native = (globalThis as { ciaobotNative?: { haptic?: (kind: string) => void } }).ciaobotNative
-  try { native?.haptic?.(kind) } catch { /* the bridge is optional */ }
+  if (!native?.haptic) return
+  const now = Date.now()
+  if (lastHaptic && now - lastHaptic.at < HAPTIC_SETTLE_MS
+    && (lastHaptic.kind === kind || kind === 'selection' || kind === 'tap')) return
+  lastHaptic = { kind, at: now }
+  try { native.haptic(kind) } catch { /* the bridge is optional */ }
+}
+
+/** Test seam: forget the last haptic so each test starts settled. */
+export function resetNativeHapticForTest(): void { lastHaptic = null }
+
+const TAPPABLE = 'button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="switch"], [role="option"], input[type="checkbox"], input[type="radio"]'
+
+/** In the iOS app, every button press gets a light selection tick. Handlers
+ *  that ask for their own haptic (send, confirm, archive) run first, and the
+ *  settle window keeps the tick from doubling them. Opt out with
+ *  `data-haptic="none"`. */
+export function installTapHaptics(doc: Document = document): void {
+  if (!isIosClient()) return
+  doc.addEventListener('click', (event) => {
+    const target = (event.target as Element | null)?.closest?.(TAPPABLE)
+    if (!target || target.closest('[data-haptic="none"]')) return
+    if ((target as HTMLButtonElement).disabled || target.getAttribute('aria-disabled') === 'true') return
+    nativeHaptic('selection')
+  })
 }
 
 /** What the iOS app says about the server this page belongs to, for the

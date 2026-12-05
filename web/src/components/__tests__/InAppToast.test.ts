@@ -148,3 +148,34 @@ describe('modal layering', () => {
     wrapper.unmount()
   })
 })
+
+
+describe('iOS haptics', () => {
+  it('taps once per toast that shows, with the error haptic for errors, and stays silent for hidden ones', async () => {
+    const haptic = vi.fn()
+    ;(globalThis as { ciaobotNative?: unknown }).ciaobotNative = { platform: 'ios', haptic }
+    vi.useFakeTimers()
+    try {
+      const { wrapper, store } = mountToast()
+      store.activeWorkspace = 'personal'
+      store.projects = [{ project_id: 'p2', workspace: 'work' }] as typeof store.projects
+      store.chats = [{ chat_id: 'c2', project_id: 'p2' }] as typeof store.chats
+      store.pushToast({ chat_id: 'c2', title: 'Work result', body: 'work' })
+      await wrapper.vm.$nextTick()
+      expect(haptic).not.toHaveBeenCalled()
+
+      store.pushToast({ chat_id: '', title: 'Done', body: 'ok' })
+      await wrapper.vm.$nextTick()
+      expect(haptic.mock.calls).toEqual([['tap']])
+
+      vi.advanceTimersByTime(400)
+      store.pushErrorToast('Could not archive chat', 'boom')
+      await wrapper.vm.$nextTick()
+      expect(haptic.mock.calls).toEqual([['tap'], ['error']])
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      delete (globalThis as { ciaobotNative?: unknown }).ciaobotNative
+    }
+  })
+})

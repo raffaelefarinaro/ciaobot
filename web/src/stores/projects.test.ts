@@ -7465,11 +7465,19 @@ describe('deep-link chat navigation', () => {
       await store.openChatFromDeepLink(LIVE.chat_id)
       expect(store.activeChatId).toBe(LIVE.chat_id)
       apiPost.mockResolvedValue({ ok: true })
+      const haptic = vi.fn()
+      ;(globalThis as { ciaobotNative?: unknown }).ciaobotNative = { platform: 'ios', haptic }
 
-      await store.archiveChat(LIVE.chat_id)
+      try {
+        await store.archiveChat(LIVE.chat_id)
+      } finally {
+        delete (globalThis as { ciaobotNative?: unknown }).ciaobotNative
+      }
 
       expect(store.activeChatId).toBeNull()
       expect(store.chats.find(c => c.chat_id === LIVE.chat_id)?.archived).toBe(true)
+      // In the iOS app the archive answers the tap with a success haptic.
+      expect(haptic).toHaveBeenCalledWith('success')
     })
 
     test('the boot URL restore loads an archived chat transcript without going live', async () => {

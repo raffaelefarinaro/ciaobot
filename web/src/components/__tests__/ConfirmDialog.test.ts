@@ -2,9 +2,10 @@
 
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../../lib/confirm'
+import { resetNativeHapticForTest } from '../../lib/pwaPlatform'
 
 type ConfirmOptions = Parameters<typeof askConfirm>[1]
 
@@ -230,5 +231,41 @@ describe('ConfirmDialog', () => {
       press(field, 'Escape')
       await expect(answer).resolves.toEqual({ confirmed: false, reason: '' })
     })
+  })
+})
+
+describe('ConfirmDialog iOS haptics', () => {
+  afterEach(() => {
+    pendingConfirm.value?.resolve(false)
+    wrapper?.unmount()
+    wrapper = null
+    resetNativeHapticForTest()
+    delete (globalThis as { ciaobotNative?: unknown }).ciaobotNative
+  })
+
+  it('plays success on confirm, warning on a destructive confirm, and nothing on cancel', async () => {
+    const haptic = vi.fn()
+    ;(globalThis as { ciaobotNative?: unknown }).ciaobotNative = { platform: 'ios', haptic }
+
+    const cancelled = openDialog('Archive this?')
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--cancel').click()
+    await expect(cancelled).resolves.toBe(false)
+    expect(haptic).not.toHaveBeenCalled()
+    wrapper?.unmount()
+
+    const accepted = openDialog('Archive this?')
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--primary').click()
+    await expect(accepted).resolves.toBe(true)
+    expect(haptic.mock.calls).toEqual([['success']])
+    wrapper?.unmount()
+
+    resetNativeHapticForTest()
+    const destroyed = openDialog('Delete this?', { destructive: true })
+    await settle()
+    find<HTMLButtonElement>('.confirm-action--danger').click()
+    await expect(destroyed).resolves.toBe(true)
+    expect(haptic.mock.calls).toEqual([['success'], ['warning']])
   })
 })
