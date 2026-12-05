@@ -1315,15 +1315,15 @@ struct ConnectionView: View {
         switch request {
         case .thisMac:
             useThisMac()
-        case .host(let target):
-            guard engineMode == .local else {
-                probeAndSwitch(to: target, leavingLocal: false)
-                return
-            }
-            // Cancel leaves the engine and the session exactly as they were.
-            guard presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) else { return }
-            probeAndSwitch(to: target, leavingLocal: true)
+        case .host(let target): switchToHost(target)
+        case .pinnedWidget(let destination): switchToHost(destination.origin, destination: destination)
         }
+    }
+
+    private func switchToHost(_ target: Origin, destination: PinnedWidgetDestination? = nil) {
+        let leavingLocal = engineMode == .local
+        if leavingLocal && !presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) { return }
+        probeAndSwitch(to: target, leavingLocal: leavingLocal, destination: destination)
     }
 
     /// Probes `target` and changes anything only after it answers. A host that
@@ -1331,7 +1331,7 @@ struct ConnectionView: View {
     /// session keep running, and the reason is shown. Only an answering host is
     /// remembered and saved (Connect's rules). When leaving local mode, the
     /// engine stops only here, after the answer, through `connectToAnotherServer`.
-    private func probeAndSwitch(to target: Origin, leavingLocal: Bool) {
+    private func probeAndSwitch(to target: Origin, leavingLocal: Bool, destination: PinnedWidgetDestination?) {
         // The live connection is the session's: it is what the tray shows, and
         // it is never stale inside a probe completion.
         guard session?.currentOrigin?.canonicalKey != target.canonicalKey, tasks.beginCheck() else { return }
@@ -1343,6 +1343,9 @@ struct ConnectionView: View {
             guard ok else {
                 self.error = Self.startupFailureText(offersThisMac: self.offersThisMac)
                 return
+            }
+            if let destination {
+                guard destination.expiresAt > Date(), self.hostStore.hosts.contains(where: { $0.origin == target.canonicalKey }) else { return }
             }
             self.lastServer.remember(target)
             if !self.isTestLaunch {
@@ -1361,6 +1364,7 @@ struct ConnectionView: View {
                 self.dropSession()
             }
             self.establishSession(target)
+            if let destination { self.session?.openPinnedDestination(destination) }
         }
     }
 

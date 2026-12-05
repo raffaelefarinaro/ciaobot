@@ -513,7 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { savedHosts.removeLoopbackHosts(ports: ownPorts()) }
                 }
             }
-            let widgetFeed = WidgetFeed(hosts: hostStore)
+            let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
             // One feed pair bound to the connected server feeds both the tray and the widget.
             let chatList = ChatListModel(
@@ -577,6 +577,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openWidgetURL(_ url: URL) {
         guard let link = WidgetLink(url: url) else { return }
         presenter.present()
+        if let destination = widgetFeed?.pinnedDestination(for: link) {
+            ServerSwitchQueue.shared.enqueue(.pinnedWidget(destination))
+            NotificationCenter.default.post(name: .ciaobotSwitchServer, object: nil)
+            return
+        }
         switch link {
         case .chat(let id, let key):
             if widgetFeed?.accepts(key, origin: session.currentOrigin, chatID: id) == true {

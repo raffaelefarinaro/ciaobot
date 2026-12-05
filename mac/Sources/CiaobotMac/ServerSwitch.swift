@@ -5,6 +5,7 @@ import Foundation
 enum ServerSwitchRequest: Equatable {
     /// A saved external host. The screen probes it before it replaces anything.
     case host(Origin)
+    case pinnedWidget(PinnedWidgetDestination)
     /// The bundled engine on this Mac (local mode).
     case thisMac
 }

@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import SwiftUI
 
@@ -32,6 +33,7 @@ struct ServerOverview: View {
     let rename: (Origin, String) -> Void
     let forget: (Origin) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var shelf = WidgetServerShelf()
     @State private var adding = false
     @State private var address = ""
     @State private var renameTarget: Origin?
@@ -72,7 +74,7 @@ struct ServerOverview: View {
         .padding(20)
         .frame(minWidth: 400, idealWidth: 470, minHeight: 320, idealHeight: 440)
         .onReceive(feed?.statePublisher ?? Just(ChatListState.disconnected).eraseToAnyPublisher()) { feedState = $0 }
-        .onAppear { feed?.refreshIfNeeded() }
+        .onAppear { shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded() }
         .alert("Rename Server", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
@@ -103,6 +105,9 @@ struct ServerOverview: View {
                     VStack(alignment: .leading) {
                         Text(item.label).font(.headline)
                         if case .host(let target, _, _) = item { Text(target.url.absoluteString).font(.caption).foregroundStyle(.secondary) }
+                        if !item.current {
+                            Text(otherActivity(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                     Spacer()
                     if item.current { Image(systemName: "checkmark").accessibilityLabel("Current server") }
@@ -116,6 +121,18 @@ struct ServerOverview: View {
                 .menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for \(item.label)")
             }
         }.padding(.vertical, 3)
+    }
+
+    private func otherActivity(_ item: ServerSwitchChoices.Row) -> String {
+        let id: String
+        switch item {
+        case .thisMac: id = WidgetServerChoice.thisMac.id
+        case .host(let origin, _, _): id = WidgetServerChoice(origin: origin.canonicalKey, label: "").id
+        }
+        guard let content = shelf.snapshots[id]?.visibleContent(at: .now) else { return "Activity unavailable" }
+        if content.status == .signedOut { return "Sign in to see activity" }
+        guard content.status == .ready else { return "Activity unavailable" }
+        return content.rows.first?.title ?? "No recent chats"
     }
 
     @ViewBuilder private var activity: some View {

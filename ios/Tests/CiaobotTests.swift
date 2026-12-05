@@ -36,6 +36,25 @@ final class ServerOriginTests: XCTestCase {
 }
 
 final class DeepLinkTests: XCTestCase {
+    func testForgottenWidgetTargetDoesNotUseAnotherSavedServer() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ServerStore(defaults: defaults)
+        let first = store.add(try XCTUnwrap(ServerOrigin("https://first.test")))
+        let second = store.add(try XCTUnwrap(ServerOrigin("https://second.test")))
+        store.selectedID = second.id
+        XCTAssertEqual(store.linkTarget(first.id)?.id, first.id)
+        store.remove(first.id)
+        XCTAssertNil(store.linkTarget(first.id))
+        XCTAssertEqual(store.linkTarget(nil)?.id, second.id)
+    }
+
+    func testExplicitMalformedNewChatTargetDoesNotFollowCurrent() {
+        XCTAssertNil(DeepLink(url: URL(string: "ciaobot://new/not-a-server")!))
+        XCTAssertNil(DeepLink(url: URL(string: "ciaobot://new/\(UUID())/extra")!))
+    }
+
     func testRoundTrips() {
         let id = UUID()
         for link in [DeepLink.open, .addServer, .newChat(server: nil), .newChat(server: id), .chat(server: id, chatID: "abc_123")] {

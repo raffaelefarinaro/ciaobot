@@ -18,7 +18,10 @@ enum DeepLink: Equatable {
         switch url.host {
         case "open": self = .open
         case "add-server": self = .addServer
-        case "new": self = .newChat(server: parts.first.flatMap(UUID.init(uuidString:)))
+        case "new":
+            if parts.isEmpty { self = .newChat(server: nil) }
+            else if parts.count == 1, let id = UUID(uuidString: parts[0]) { self = .newChat(server: id) }
+            else { return nil }
         case "tasks":
             guard (1...2).contains(parts.count), let server = UUID(uuidString: parts[0]),
                   let workspace = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "workspace" })?.value,

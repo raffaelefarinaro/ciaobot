@@ -5,6 +5,33 @@ import XCTest
 import CiaobotWidgetData
 
 final class ChatWidgetTests: XCTestCase {
+    @MainActor
+    func testPinnedWorkspaceAndSignOutBetweenReads() async throws {
+        let origin = try XCTUnwrap(Origin("https://second.test"))
+        let feed = ChatListPayload(chats: [], attentionCount: 0, widgetWorkspaces: [
+            .init(name: "A", color: "amber", chats: []), .init(name: "B", color: "blue", chats: [])
+        ])
+        do {
+            _ = try await PinnedWidgetReader.content(origin: origin, feed: feed, preference: "B") { workspace in
+                XCTAssertEqual(workspace, "B")
+                throw PinnedWidgetReader.Failure.signedOut
+            }
+            XCTFail("Sign-out must invalidate the entire snapshot")
+        } catch PinnedWidgetReader.Failure.signedOut { }
+        let json = Data(#"{"workspace":"B","tasks":[]}"#.utf8)
+        let result = try await PinnedWidgetReader.content(origin: origin, feed: feed, preference: "B") { _ in json }
+        XCTAssertEqual(result.workspace, "B")
+        XCTAssertEqual(result.tasks?.workspace, "B")
+        let key = UUID()
+        let snapshot = WidgetSnapshot(content: result, routeKey: key, updatedAt: .now)
+        let target = try XCTUnwrap(PinnedWidgetDestination(origin: origin, link: .tasks(nil, key), snapshot: snapshot))
+        XCTAssertEqual(target.origin, origin)
+        XCTAssertEqual(target.action, .task("B", nil))
+        XCTAssertNil(PinnedWidgetDestination(origin: origin, link: .chat("missing", key), snapshot: snapshot))
+        XCTAssertNil(PinnedWidgetDestination(origin: origin, link: .tasks(nil, UUID()), snapshot: snapshot))
+        XCTAssertNil(PinnedWidgetDestination(origin: origin, link: .tasks(nil, key), snapshot: snapshot, now: snapshot.expiresAt))
+    }
+
     func testTaskWidgetFollowsReviewThenTodoInBoardOrder() throws {
         let a = String(repeating: "a", count: 32)
         let b = String(repeating: "b", count: 32)

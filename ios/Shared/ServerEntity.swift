@@ -16,8 +16,7 @@ struct ServerEntity: AppEntity, Identifiable {
     }
 
     static func resolve(_ choice: ServerEntity?) -> Server? {
-        if let choice { return ServerStore.shared.server(id: choice.id) }
-        return ServerStore.shared.selected
+        ServerStore.shared.linkTarget(choice?.id)
     }
 
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(label)") }

@@ -10,7 +10,7 @@ struct PinnedWidgetReader {
     let origin: Origin
     let store: WKWebsiteDataStore
 
-    func read() async throws -> WidgetContent {
+    func read(workspace preference: String?) async throws -> WidgetContent {
         let cookies = await store.httpCookieStore.allCookies()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -39,12 +39,22 @@ struct PinnedWidgetReader {
         }
         let raw = try await data("api/menubar-chats", query: [.init(name: "widget", value: "1"), .init(name: "limit", value: "20")])
         let feed = try ChatListPayload.decode(raw).get()
-        let workspace = feed.widgetWorkspaces.first
+        return try await Self.content(origin: origin, feed: feed, preference: preference) { workspace in
+            try await data("api/tasks", query: [.init(name: "workspace", value: workspace)])
+        }
+    }
+
+    static func content(origin: Origin, feed: ChatListPayload, preference: String?,
+                        board: (String) async throws -> Data) async throws -> WidgetContent {
+        let workspace = feed.widgetWorkspaces.first { $0.name == preference } ?? feed.widgetWorkspaces.first
         let list = ChatListSnapshot(origin: origin.canonicalKey, chats: feed.chats, attentionCount: feed.attentionCount, fetchedAt: Date())
         var content = WidgetFeed.content(list, activity: nil, workspace: workspace)
         if let workspace {
-            let boardData = try? await data("api/tasks", query: [.init(name: "workspace", value: workspace.name)])
-            if let boardData, let board = try? JSONDecoder().decode(TaskGlance.Board.self, from: boardData), board.workspace == workspace.name {
+            let boardData: Data
+            do { boardData = try await board(workspace.name) }
+            catch Failure.signedOut { throw Failure.signedOut }
+            catch { return content }
+            if let board = try? JSONDecoder().decode(TaskGlance.Board.self, from: boardData), board.workspace == workspace.name {
                 content.tasks = TaskGlance(board: board, projects: [:])
             }
         }

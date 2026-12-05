@@ -3,8 +3,33 @@ import Combine
 import Foundation
 import WidgetKit
 
+struct PinnedWidgetDestination: Equatable {
+    enum Action: Equatable { case chat(String), task(String, String?), newChat(String?) }
+    let origin: Origin
+    let expiresAt: Date
+    let action: Action
+
+    init?(origin: Origin, link: WidgetLink, snapshot: WidgetSnapshot, now: Date = Date()) {
+        let content = snapshot.visibleContent(at: now)
+        guard content.status == .ready else { return nil }
+        switch link {
+        case .chat(let id, let key) where key == snapshot.routeKey && content.rows.contains(where: { $0.id == id }):
+            action = .chat(id)
+        case .tasks(let id, let key) where key == snapshot.routeKey:
+            guard let tasks = content.tasks, id.map({ wanted in tasks.cards.contains { $0.id == wanted } }) ?? true else { return nil }
+            action = .task(tasks.workspace, id)
+        case .newChat(let key) where key == snapshot.routeKey: action = .newChat(content.workspace)
+        default: return nil
+        }
+        self.origin = origin
+        expiresAt = snapshot.expiresAt
+    }
+}
+
 @MainActor
 final class WidgetFeed {
+    private let localAvailable: Bool
+    private let ownPorts: () -> Set<Int>
     private let hosts: HostListStoring?
     private let file: URL
     private let reload: () -> Void
@@ -20,15 +45,19 @@ final class WidgetFeed {
     private var taskGlance: TaskGlance?
     private var lastTaskRequest: Date?
     private var taskRequestID: UUID?
+    private var routedSnapshots: [String: WidgetSnapshot] = [:]
     private var pinnedReads = Set<String>()
     private var published: WidgetSnapshot?
     private(set) var displayedWorkspace: String?
 
-    init?(file: URL? = WidgetSnapshot.file(), defaults: UserDefaults = .standard, hosts: HostListStoring? = nil, reload: @escaping () -> Void = {
+    init?(file: URL? = WidgetSnapshot.file(), defaults: UserDefaults = .standard, hosts: HostListStoring? = nil,
+          localAvailable: Bool = false, ownPorts: @escaping () -> Set<Int> = { [] }, reload: @escaping () -> Void = {
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
         WidgetCenter.shared.reloadTimelines(ofKind: TaskGlance.kind)
     }) {
         guard let file else { return nil }
+        self.localAvailable = localAvailable
+        self.ownPorts = ownPorts
         self.hosts = hosts
         self.file = file
         self.defaults = defaults
@@ -55,6 +84,7 @@ final class WidgetFeed {
 
     func stop() {
         subscriptions.removeAll()
+        routedSnapshots.removeAll()
         session = nil
         clearTasks()
         currentOrigin = nil
@@ -155,6 +185,15 @@ final class WidgetFeed {
         return tasks.workspace
     }
 
+    func pinnedDestination(for link: WidgetLink) -> PinnedWidgetDestination? {
+        for host in hosts?.hosts ?? [] where host.origin != currentOrigin {
+            guard let origin = Origin(host.origin), let snapshot = routedSnapshots[host.origin],
+                  let target = PinnedWidgetDestination(origin: origin, link: link, snapshot: snapshot) else { continue }
+            return target
+        }
+        return nil
+    }
+
     private func refreshPinned() {
         guard let hosts else { return }
         let resolver = HostChatStoreResolver(hosts: hosts, signIn: .live)
@@ -164,6 +203,7 @@ final class WidgetFeed {
                   let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
                   Date().timeIntervalSince(date) < 1800, let origin = Origin(host.origin),
                   !pinnedReads.contains(choice.id) else { continue }
+            let preference = defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String
             let binding = resolver.binding(for: origin)
             pinnedReads.insert(choice.id)
             Task { [weak self] in
@@ -171,17 +211,19 @@ final class WidgetFeed {
                 defer { pinnedReads.remove(choice.id) }
                 let content: WidgetContent
                 if let binding, let store = resolver.makeStore(for: origin, binding: binding) {
-                    do { content = try await PinnedWidgetReader(origin: origin, store: store).read() }
+                    do { content = try await PinnedWidgetReader(origin: origin, store: store).read(workspace: preference) }
                     catch PinnedWidgetReader.Failure.signedOut { content = .init(status: .signedOut) }
                     catch { content = .init(status: .unavailable) }
                 } else { content = .init(status: .signedOut) }
                 guard session != nil, currentOrigin != host.origin, hosts.hosts.contains(where: { $0.origin == host.origin }),
+                      (defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String) == preference,
                       resolver.binding(for: origin) == binding, let url = WidgetServerShelf.file() else { return }
                 var shelf = WidgetServerShelf.read()
-                let previous = shelf.snapshots[choice.id]
-                shelf.snapshots[choice.id] = WidgetSnapshot(content: content, routeKey: previous?.routeKey ?? UUID(), updatedAt: Date())
+                let previous = routedSnapshots[host.origin]
+                shelf.snapshots[choice.id] = WidgetSnapshot(content: content, routeKey: content.status == .ready ? (previous?.content.workspace == content.workspace ? previous?.routeKey : nil) ?? UUID() : nil, updatedAt: Date())
                 do {
                     try JSONEncoder().encode(shelf).write(to: url, options: .atomic)
+                    routedSnapshots[host.origin] = shelf.snapshots[choice.id]
                     if previous?.content != content { reload() }
                 } catch { return }
             }
@@ -194,14 +236,22 @@ final class WidgetFeed {
             if let hosts {
                 let shelfFile = file.deletingLastPathComponent().appendingPathComponent("widget-servers.json")
                 var shelf = (try? JSONDecoder().decode(WidgetServerShelf.self, from: Data(contentsOf: shelfFile))) ?? WidgetServerShelf()
-                let choices = hosts.hosts.map { WidgetServerChoice(origin: $0.origin, label: $0.label) }
+                let origins = Set(hosts.hosts.map(\.origin))
+                routedSnapshots = routedSnapshots.filter { origins.contains($0.key) }
+                func isLocal(_ value: String) -> Bool {
+                    guard let origin = Origin(value) else { return false }
+                    return ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+                }
+                var choices = hosts.hosts.filter { !isLocal($0.origin) }.map { WidgetServerChoice(origin: $0.origin, label: $0.label) }
+                if localAvailable { choices.insert(.thisMac, at: 0) }
                 let changedChoices = shelf.choices != choices
                 shelf.choices = choices
                 let saved = Set(choices.map(\.id))
                 shelf.snapshots = shelf.snapshots.filter { saved.contains($0.key) && $0.value.expiresAt > Date() }
+                if currentOrigin.map(isLocal) != true { shelf.snapshots.removeValue(forKey: WidgetServerChoice.thisMac.id) }
                 if let currentOrigin {
-                    let id = WidgetServerChoice(origin: currentOrigin, label: "").id
-                    if saved.contains(id) { shelf.snapshots[id] = snapshot }
+                    let id = isLocal(currentOrigin) ? WidgetServerChoice.thisMac.id : WidgetServerChoice(origin: currentOrigin, label: "").id
+                    if saved.contains(id) { shelf.snapshots[id] = snapshot; routedSnapshots[currentOrigin] = snapshot }
                 }
                 if content.status == .closed { shelf.snapshots.removeAll() }
                 try JSONEncoder().encode(shelf).write(to: shelfFile, options: .atomic)

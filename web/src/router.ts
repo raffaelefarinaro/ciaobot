@@ -89,6 +89,10 @@ export const routes: RouteRecordRaw[] = [
     // The workspace task board. Its pane is a `viewMode` branch in
     // ChatLayout like every other destination; this record only names the
     // address and the auth gate.
+    path: '/widget/tasks/:taskId([0-9a-f]{32})?',
+    redirect: to => ({ name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }),
+  },
+  {
     path: '/tasks',
     name: 'tasks',
     component: () => import('./components/ChatLayout.vue'),

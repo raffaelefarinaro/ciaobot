@@ -174,8 +174,8 @@ final class AppModel: ObservableObject {
         case .open: break
         case .addServer: addServer(.scan)
         case .newChat(let server):
-            if let server, servers.contains(where: { $0.id == server }) { select(server) }
-            guard let target = selected else { return }
+            guard let target = store.linkTarget(server) else { return }
+            select(target.id)
             Task { await openNewChat(on: target) }
         case .task(let server, let workspace, let id):
             guard servers.contains(where: { $0.id == server }), let path = TaskGlance.path(workspace: workspace, task: id) else { return }

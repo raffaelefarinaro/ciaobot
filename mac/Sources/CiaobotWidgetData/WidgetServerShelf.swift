@@ -4,6 +4,7 @@ import Foundation
 /// The extension gets display names and expiring snapshots, never a cookie,
 /// a web-store identifier or an address it could make requests to.
 public struct WidgetServerChoice: Codable, Equatable, Identifiable {
+    public static let thisMac = WidgetServerChoice(origin: "local-engine", label: "This Mac")
     public let id: String
     public let label: String
     public init(origin: String, label: String) {

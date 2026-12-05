@@ -12,7 +12,7 @@ On first launch you enter a server's address, or use the Ciaobot engine bundled 
 
 ## Build and run
 
-Requires a working Xcode or Xcode Command Line Tools Swift toolchain, Python 3.12 or 3.13 (see below) and Node `^22.22.2 || ^24.15.0 || >=26` with npm on `PATH`, network access on a cold engine cache, and a clean tracked tree (the engine is built from `HEAD`). From the `mac/` directory of the Ciaobot repository:
+Packaging the configurable widgets requires full Xcode (including `appintentsmetadataprocessor`), Python 3.12 or 3.13 (see below) and Node `^22.22.2 || ^24.15.0 || >=26` with npm on `PATH`, network access on a cold engine cache, and a clean tracked tree (the engine is built from `HEAD`). From the `mac/` directory of the Ciaobot repository:
 
 ```sh
 swift test
@@ -699,8 +699,7 @@ minutes; WidgetKit then shows **Chat status unavailable** without chat titles.
 The Developer ID package signs the sandboxed extension and the main app with
 one macOS App Group. That group contains only the bounded display snapshot
 and its in-process routing key; it never contains cookies or host URLs. A
-widget link cannot switch servers, and a link from a previous connection or
-app launch only opens the app. The ad-hoc package (`scripts/package-app.sh`)
+valid link from a pinned remote widget uses the same confirmation and probe as the Servers page before opening the item. An expired or unrecognized link only opens the app. The ad-hoc package (`scripts/package-app.sh`)
 has no authorized App Group, so it leaves the widget extension out: installing
 it over a Developer ID build removes **Ciaobot Chats** from the desktop
 instead of leaving the old install's last status on screen.

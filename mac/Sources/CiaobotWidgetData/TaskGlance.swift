@@ -20,7 +20,6 @@ public struct TaskGlance: Codable, Equatable {
     public let workspace: String
     public let cards: [Card]
     public let working: Int
-    public let updatedAt: Date
     public let hasUnreadableRows: Bool
     public static func validID(_ value: String) -> Bool {
         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -32,9 +31,8 @@ public struct TaskGlance: Codable, Equatable {
         let order: Order?
         public let workspace: String
     }
-    public init(board: Board, projects: [String: String], now: Date = Date()) {
+    public init(board: Board, projects: [String: String]) {
         workspace = board.workspace
-        updatedAt = now
         let valid = board.tasks.filter { Self.validID($0.id) && $0.title != nil && $0.status != nil }
         hasUnreadableRows = valid.count != board.tasks.count
         working = valid.filter { $0.status == "in_progress" }.count
@@ -45,8 +43,8 @@ public struct TaskGlance: Codable, Equatable {
             let ids = (board.order?.sequences[lane] ?? []) + valid.filter { $0.status == lane }.map(\.id)
             for id in ids where selected.count < 4 {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
-                selected.append(Card(id: id, title: String((row.title ?? "").prefix(160)), status: lane,
-                                     project: row.project_id.flatMap { projects[$0] }.map { String($0.prefix(64)) }))
+                selected.append(Card(id: id, title: NativeDisplayText.sanitize(row.title ?? "", limit: 160, fallback: "Untitled task"), status: lane,
+                                     project: row.project_id.flatMap { projects[$0] }.map { NativeDisplayText.sanitize($0, limit: 64, fallback: "") }))
             }
         }
         cards = selected
@@ -54,7 +52,8 @@ public struct TaskGlance: Codable, Equatable {
     public static func path(workspace: String, task: String?) -> String? {
         guard !workspace.isEmpty, task.map(validID) ?? true else { return nil }
         var parts = URLComponents()
-        parts.path = task.map { "/tasks/\($0)" } ?? "/tasks"
+        // A pre-widget PWA must not interpret this as an unscoped task route.
+        parts.path = task.map { "/widget/tasks/\($0)" } ?? "/widget/tasks"
         parts.queryItems = [URLQueryItem(name: "workspace", value: workspace)]
         return parts.string
     }
