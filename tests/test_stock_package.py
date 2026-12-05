@@ -1027,12 +1027,13 @@ def test_the_blanket_region_ban_is_gone_and_one_narrow_guard_replaces_it() -> No
     assert "ciao memory update" not in drain
 
 
-def test_every_replaced_or_removed_line_goes_to_the_undo_log_with_its_writer() -> None:
-    """Installs without a backup remote have no Git undo, so notes log replaced lines too."""
+def test_unattended_replaced_lines_go_to_the_undo_log_with_their_writer() -> None:
+    """Unattended runs log replaced lines for Memory › Changes; attended chat edits rely on Git backup."""
     guide = (_memory_operations_dir() / "guide.md").read_text(encoding="utf-8")
-    assert "**Undo log.** Before replacing or removing an existing line of a note, a project doc or a region entry, attended or not" in guide
+    assert "**Undo log.** Before an unattended run (a memory pass or a Care step) replaces or removes an existing line" in guide
+    assert "An attended edit the person asked for in a chat needs no entry" in guide
     assert "A pure addition needs no entry" in guide
-    assert "`- <note path or region> — by: <memory pass <chat id> | care <step id> | chat <chat id>> — \"<original text verbatim>\" — <one line why>`" in guide
+    assert "`- <note path or region> — by: <memory pass <chat id> | care <step id>> — \"<original text verbatim>\" — <one line why>`" in guide
     preamble = _reference("step-preamble.md")
     assert "with `by: care <step id>` (the undo log rule in `../guide.md`)" in preamble
     assert "log it in the undo log" in _reference("curation-pass-2-regions.md")

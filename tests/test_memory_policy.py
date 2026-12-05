@@ -147,7 +147,7 @@ def test_capabilities_skill_does_not_claim_nothing_is_durable_without_approval()
     assert "Queue approval alone does not change the vault." in skill
     guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
     assert "a wrong write is undone by reverting it" in guide
-    assert "every replaced or removed line also goes to the undo log" in guide
+    assert "also logs every line it replaces or removes in the undo log" in guide
 
 
 def test_mcp_memory_docstring_no_longer_claims_enforcement() -> None:
