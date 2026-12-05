@@ -1,6 +1,6 @@
 <template>
   <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
-    <HomeRuntimeErrors />
+    <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
          out instead of holding a row that says "nothing here". -->
@@ -43,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -52,12 +52,21 @@ import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import HomeTodayStats from './HomeTodayStats.vue'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
-import HomeRuntimeErrors from './HomeRuntimeErrors.vue'
+import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
 import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
+
+const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
+const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
+onMounted(async () => {
+  if (!['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(window.location.hostname)) return
+  try {
+    runtimeIssues.value = await api.get('/api/runtime-issues')
+  } catch { /* A failed read is not evidence of an engine error. */ }
+})
 
 type ReviewState = 'ready' | 'loading' | 'stale' | 'error'
 type ReviewItem = {

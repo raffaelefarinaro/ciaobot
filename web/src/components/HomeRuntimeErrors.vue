@@ -14,7 +14,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
@@ -23,17 +23,12 @@ type RuntimeIssues = { workspace: string; count: number; draft?: string }
 
 const projects = useProjectStore()
 const route = useRoute()
-const summary = ref<RuntimeIssues | null>(null)
+const props = defineProps<{ initialSummary: RuntimeIssues }>()
+const summary = ref(props.initialSummary)
 const pending = ref(false)
 const error = ref('')
 let mounted = true
 
-onMounted(async () => {
-  if (!['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(window.location.hostname)) return
-  try {
-    summary.value = await api.get<RuntimeIssues>('/api/runtime-issues')
-  } catch { /* Host-only notice; never infer an error from a failed read. */ }
-})
 onBeforeUnmount(() => { mounted = false })
 
 async function checkErrors(): Promise<void> {
