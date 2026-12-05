@@ -63,6 +63,14 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Prepare the first 2.0 candidate in this disposable checkout
+        if: github.ref == 'refs/heads/develop'
+        shell: bash
+        run: |
+          python3 -m scripts.prepare_rehearsal
       - name: Read the release version from pyproject.toml
         id: version
         run: |
@@ -336,6 +344,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Prepare the first 2.0 candidate in this disposable checkout
+        if: github.ref == 'refs/heads/develop'
+        shell: bash
+        run: |
+          python3 -m scripts.prepare_rehearsal
       - name: Package the ad-hoc app
         working-directory: mac
         run: |
