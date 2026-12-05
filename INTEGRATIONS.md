@@ -16,7 +16,7 @@ same from a shell (`--print-only` prints the command).
 ### Claude
 
 Claude runs through the `claude-agent-acp` adapter, pinned at
-`@agentclientprotocol/claude-agent-acp@0.108.1` in `ciao/adapter_install.py`.
+`@agentclientprotocol/claude-agent-acp@0.115.0` in `ciao/adapter_install.py`.
 It drives the user's own `claude`, passed as an absolute path in
 `CLAUDE_CODE_EXECUTABLE`. Node 22 or newer is required.
 

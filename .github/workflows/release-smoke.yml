@@ -174,7 +174,7 @@ jobs:
         with:
           ref: v${{ needs.resolve.outputs.version }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
       - name: Stage the release from the 1.x updater

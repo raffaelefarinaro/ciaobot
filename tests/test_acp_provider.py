@@ -1757,7 +1757,7 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
 
     config, _ = _install(monkeypatch, tmp_path)
     _as_managed_adapter(monkeypatch)
-    sentence = "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. npm was not found on this machine."
+    sentence = "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. npm was not found on this machine."
 
     def launch(name: str) -> list[str]:
         raise adapter_install.AdapterNotReady(sentence)

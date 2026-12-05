@@ -2870,7 +2870,7 @@ def test_claude_cli_without_the_acp_adapter_is_not_ready(monkeypatch) -> None:
     # is named, and the npm line is the fallback. Never the circular
     # "use Install in Settings → Providers" text, which is shown inside it.
     assert row["detail"] == (
-        "The ACP adapter claude-agent-acp 0.108.1 is not installed for Ciaobot yet. "
+        "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
         "Install it with the button below, or run: "
         f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
     )

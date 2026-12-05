@@ -756,7 +756,7 @@ def test_engine_entry_point_reports_usage_and_failures(
 
     npm.on_run = _writes_claude_tree(prefix)
     assert ai._main(["adapter_install.py", ai.CLAUDE_ADAPTER]) == 0
-    assert "0.108.1 is installed" in capsys.readouterr().out
+    assert "0.115.0 is installed" in capsys.readouterr().out
 
 
 # -- round 2: lock sharing, npm inheriting the lock, background start, machine-wide adapters ---

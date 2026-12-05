@@ -70,7 +70,7 @@ class AdapterPin:
 
 
 ADAPTERS: dict[str, AdapterPin] = {
-    CLAUDE_ADAPTER: AdapterPin("@agentclientprotocol/claude-agent-acp", "0.108.1", "claude"),
+    CLAUDE_ADAPTER: AdapterPin("@agentclientprotocol/claude-agent-acp", "0.115.0", "claude"),
     # codex-acp uses the codex CLI named by CODEX_PATH; it does not install @openai/codex itself.
     CODEX_ADAPTER: AdapterPin("@agentclientprotocol/codex-acp", "2.13.0", "codex"),
 }

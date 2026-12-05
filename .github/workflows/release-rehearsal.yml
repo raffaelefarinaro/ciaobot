@@ -60,7 +60,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.8"
       - name: Read the release version from pyproject.toml
