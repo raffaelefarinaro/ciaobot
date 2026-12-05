@@ -165,6 +165,31 @@ final class PackagingScriptTests: XCTestCase {
         XCTAssertTrue(display.output.contains("Signature=adhoc"), display.output)
     }
 
+    /// An ad-hoc app has no App Group, so its widget could only show a stale snapshot left by a
+    /// signed install. The package leaves the extension out; the source app is untouched.
+    func testPackagingLeavesOutTheChatWidget() throws {
+        let app = scratch.appendingPathComponent("Build/Ciaobot.app", isDirectory: true)
+        try makeApp(at: app)
+        let widget = app.appendingPathComponent("Contents/PlugIns/CiaobotChatWidget.appex/Contents/MacOS",
+                                                isDirectory: true)
+        try fileManager.createDirectory(at: widget, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: widget.appendingPathComponent("CiaobotChatWidget"))
+        let output = scratch.appendingPathComponent("out", isDirectory: true)
+
+        let result = try runPackaging(["--no-build", "--app", app.path, "--output", output.path])
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertFalse(fileManager.fileExists(atPath: output.appendingPathComponent("Ciaobot.app/Contents/PlugIns").path))
+        let extracted = scratch.appendingPathComponent("extracted", isDirectory: true)
+        try fileManager.createDirectory(at: extracted, withIntermediateDirectories: true)
+        let unzip = try run("/usr/bin/ditto", ["-x", "-k",
+                                               output.appendingPathComponent("Ciaobot-1.2.3-adhoc.zip").path, extracted.path])
+        XCTAssertEqual(unzip.status, 0, unzip.output)
+        XCTAssertFalse(fileManager.fileExists(atPath: extracted.appendingPathComponent("Ciaobot.app/Contents/PlugIns").path))
+        XCTAssertTrue(fileManager.fileExists(atPath: widget.appendingPathComponent("CiaobotChatWidget").path),
+                      "packaging must not change the source app")
+    }
+
     func testPackagingRefusesAnAppWithoutEngine() throws {
         let app = scratch.appendingPathComponent("Build/Ciaobot.app", isDirectory: true)
         try makeApp(at: app, withEngine: false)

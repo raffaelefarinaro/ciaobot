@@ -164,10 +164,10 @@ def test_read_operation_defaults_app_false_for_old_records(
 
 def test_operation_round_trips_app_and_runtime_root(tmp_path: Path) -> None:
     root = tmp_path / "state"
-    _store(root, _op(tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime"))
-    assert _state_dir(root) == _op(
-        tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime"
-    )
+    # One record: building it twice can straddle a second and differ in its stamps.
+    op = _op(tmp_path / "a", tmp_path / "b", runtime_root="/a/.runtime")
+    _store(root, op)
+    assert _state_dir(root) == op
 
 
 # ── the forward move across the exec restart ────────────────────────
