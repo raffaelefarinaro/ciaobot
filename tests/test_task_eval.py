@@ -371,7 +371,6 @@ def test_isolated_engine_env_strips_live_vars(tmp_path: Path) -> None:
     assert "GWS_PROFILE" not in env
     assert Path(env["CIAO_MEMORY_DIR"]).is_relative_to(workdir)
     assert Path(env["CIAO_LAUNCH_AGENTS_DIR"]).is_relative_to(workdir)
-    assert env["PWA_HOST"] == "127.0.0.1"
     assert env["CIAO_NO_BROWSER"] == "1"
     assert env["PATH"] == "/usr/bin"
     # The agent's sandbox cannot write into the workdir; the per-user temp default

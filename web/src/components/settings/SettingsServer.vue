@@ -1,37 +1,10 @@
 <template>
-  <!-- Server settings that used to be lines in the workspace .env. The bind
-       address and the log level are read when the engine starts, so a saved
-       change says so until the next restart. -->
-  <div v-if="section === 'network'" class="card">
-    <div class="settings-card-header">
-      <h2 class="section-title">Network access</h2>
-      <p class="hint">
-        Where this engine listens. Other devices need it to listen on every network
-        interface; the password protects it either way. Takes effect after a restart.
-      </p>
-    </div>
-    <label class="settings-field">
-      <span class="ws-label">Listen on</span>
-      <select
-        class="routine-select"
-        :value="hostChoice"
-        :disabled="!routines || routinesSaving"
-        @change="saveHost(($event.target as HTMLSelectElement).value)"
-      >
-        <option value="">Every network interface (LAN, Tailscale)</option>
-        <option value="127.0.0.1">This computer only</option>
-        <option v-if="customHost" :value="customHost">Custom address: {{ customHost }}</option>
-      </select>
-    </label>
-    <p v-if="hostPending" class="hint hint--warn" role="status">
-      Saved. Restart Ciaobot to listen on {{ effectiveHost }}.
-    </p>
-  </div>
-
-  <!-- Developer is a disclosure, closed until asked for: three fields for
-       working on Ciaobot itself should not sit on every Advanced visit. The
-       fields are not in the page at all while it is closed. -->
-  <div v-if="section === 'developer'" class="card">
+  <!-- Server settings that used to be lines in the workspace .env. The log
+       level is read when the engine starts, so a saved change says so until
+       the next restart. Developer is a disclosure, closed until asked for:
+       fields for working on Ciaobot itself should not sit on every Advanced
+       visit. The fields are not in the page at all while it is closed. -->
+  <div class="card">
     <div class="settings-card-header">
       <h2 class="section-title developer-title">
         <button
@@ -98,33 +71,14 @@ import type { RoutineSettings } from '../../lib/types'
 
 // The settings store is owned by SettingsView (it also feeds the Providers tab).
 const props = defineProps<{
-  // Which of the two cards this page shows: Network access or Developer.
-  section: 'network' | 'developer'
   routines: RoutineSettings | null
   routinesSaving: boolean
   saveRoutines: (patch: Record<string, unknown>) => Promise<void>
 }>()
 
-const LOOPBACK = '127.0.0.1'
-
-const defaultHost = computed(() => props.routines?.server_defaults?.pwa_host || '0.0.0.0')
 const defaultLogLevel = computed(() => props.routines?.server_defaults?.log_level || 'info')
 const logLevels = computed(
   () => props.routines?.server_defaults?.log_levels || ['debug', 'info', 'warning', 'error'],
-)
-
-const storedHost = computed(() => props.routines?.pwa_host || '')
-const customHost = computed(() =>
-  storedHost.value && storedHost.value !== LOOPBACK && storedHost.value !== defaultHost.value
-    ? storedHost.value
-    : '',
-)
-const hostChoice = computed(() =>
-  storedHost.value === defaultHost.value ? '' : storedHost.value,
-)
-const effectiveHost = computed(() => storedHost.value || defaultHost.value)
-const hostPending = computed(
-  () => !!props.routines?.server_running && props.routines.server_running.pwa_host !== effectiveHost.value,
 )
 
 const logLevelChoice = computed(() => {
@@ -153,10 +107,6 @@ function levelLabel(level: string): string {
   if (level === defaultLogLevel.value) return `${name} (default)`
   if (level === 'debug') return `${name} — also writes .runtime/server_debug.log`
   return name
-}
-
-function saveHost(value: string) {
-  void props.saveRoutines({ pwa_host: value })
 }
 
 function saveAppRepo() {

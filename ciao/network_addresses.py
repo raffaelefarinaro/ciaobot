@@ -35,8 +35,8 @@ def server_addresses(
 ) -> list[str]:
     """URLs the PWA is reachable at: localhost, Bonjour name, LAN IPv4s.
 
-    The server binds 0.0.0.0 (see CiaoConfig.pwa_host), so every interface
-    address genuinely serves the app.
+    The server always binds 0.0.0.0 (see CiaoConfig.pwa_host), so every
+    interface address genuinely serves the app.
     """
 
     if ifconfig_text is None:

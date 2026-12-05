@@ -917,10 +917,11 @@ class CiaoConfig:
     # missing entry uses the source chat's model.
     provider_insights_models: dict[str, str] = field(default_factory=dict)
     pwa_port: int = 8443
-    # The server binds all interfaces by default so the PWA is reachable over
-    # LAN and Tailscale; the dashboard password + login rate limit are the
-    # access control. Settings → Access & devices → Network access sets "127.0.0.1"
-    # for loopback-only (`app_settings.DEFAULT_PWA_HOST` is this default).
+    # The server always binds every interface so the PWA is reachable over LAN
+    # and Tailscale; the dashboard password + login rate limit are the access
+    # control, and loopback-only routes check the actual TCP peer. Not a
+    # setting: only the app engine's pre-setup wizard pins "127.0.0.1" for its
+    # own process (`main._pin_app_engine_bootstrap_host`).
     pwa_host: str = "0.0.0.0"
     # Root log level name (Settings → Advanced → Developer).
     log_level: str = "info"
@@ -1869,13 +1870,12 @@ class CiaoConfig:
 
         workspaces = _parse_workspaces_json(workspaces_json, generation=generation) or _bootstrap_registry(workspace_root, vault_root)
 
-        # Settings the server needs before it exists (bind address, log level),
+        # Settings the server needs before it exists (the log level),
         # read from the runtime root like the registry above. Read-only: the
         # one-time import of their retired `.env` variables happens at server
         # startup, which then overlays the result (`apply_to_config`).
         from ciao.app_settings import (
             DEFAULT_LOG_LEVEL,
-            DEFAULT_PWA_HOST,
             LEGACY_ENV_SETTINGS,
             read_app_settings,
         )
@@ -1898,7 +1898,6 @@ class CiaoConfig:
             vault_root=vault_root,
             claude_mode="auto",
             pwa_port=int(source.get("PWA_PORT", "8443")),
-            pwa_host=stored.pwa_host or DEFAULT_PWA_HOST,
             log_level=stored.log_level or DEFAULT_LOG_LEVEL,
             legacy_env_settings=legacy_env_settings,
             workspaces=workspaces,

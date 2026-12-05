@@ -644,8 +644,8 @@ def _pin_app_engine_bootstrap_host(config: CiaoConfig, *, app_engine: bool) -> N
     """Keep the pre-setup wizard of the app's engine on loopback.
 
     The app engine's bootstrap (no configured workspace yet) must not be a
-    setup wizard reachable on the LAN. Once a workspace is configured the host the
-    settings overlay chose applies as before. This process only, never saved.
+    setup wizard reachable on the LAN. Once a workspace is configured the engine
+    listens on every interface as always. This process only, never saved.
     """
     if app_engine and config.bootstrap_mode:
         config.pwa_host = "127.0.0.1"
@@ -773,9 +773,9 @@ async def _run_server_locked(
 
     # Runtime-mutable settings overlay (PWA Settings). Applied on top of the
     # env-backed config so PATCHes take effect without a restart and survive
-    # one via .runtime/app_settings.json. Loaded first: the log level and the
-    # bind address below come from it, and the one-time import of their
-    # retired `.env` variables has to land before either is used.
+    # one via .runtime/app_settings.json. Loaded first: the log level below
+    # comes from it, and the one-time import of the retired `.env` variables
+    # has to land before it is used.
     from ciao.app_settings import AppSettingsStore
 
     app_settings = AppSettingsStore(config.state_path.parent / "app_settings.json")

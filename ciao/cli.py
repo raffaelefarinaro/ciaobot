@@ -3384,27 +3384,13 @@ def _create_chat_command(args: argparse.Namespace) -> int:
     workspace_root = Path(args.workspace_root).expanduser().resolve()
     _load_env_file(workspace_root / ".env")
 
-    # The bind address (Settings → Access & devices → Network access) is where the
-    # server listens. For a loopback/wildcard bind we emit "localhost" so the
-    # printed chat link matches the host the browser is authenticated on (the
-    # menu bar, setup, and login URLs all use localhost). The session cookie is
+    # The server listens on every interface, so this machine reaches it on
+    # "localhost": the host the browser is authenticated on (the menu bar,
+    # setup, and login URLs all use localhost). The session cookie is
     # host-only, so a "127.0.0.1" link would not carry the "localhost" cookie
     # and every /ws and authed /api request would be rejected.
-    from ciao.app_settings import read_app_settings
-
-    # The runtime root is `<workspace>/.runtime` unless the process
-    # environment names another (a `.env` line is not read).
-    runtime_env = os.environ.get("CIAO_RUNTIME_ROOT", "").strip()
-    runtime_root = (
-        Path(runtime_env).expanduser() if runtime_env else Path(RUNTIME_DIR_NAME)
-    )
-    if not runtime_root.is_absolute():
-        runtime_root = workspace_root / runtime_root
-    host = read_app_settings(runtime_root / "app_settings.json").pwa_host
-    if host in ("0.0.0.0", "127.0.0.1", "::", "::1", ""):
-        host = "localhost"
     port = os.environ.get("PWA_PORT", "8443")
-    base_url = args.base_url or f"http://{host}:{port}"
+    base_url = args.base_url or f"http://localhost:{port}"
     auth_token = os.environ.get("PWA_AUTH_TOKEN", "")
     if not auth_token:
         print("Error: PWA_AUTH_TOKEN not found in environment or .env file.", file=sys.stderr)

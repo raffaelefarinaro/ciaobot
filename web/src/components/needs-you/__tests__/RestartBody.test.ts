@@ -20,7 +20,7 @@ function restartAction(over: Partial<ChatAction> = {}): ChatAction {
     kind: 'restart',
     origin: 'agent',
     state: 'open',
-    params: { reason: 'config', note: 'Network access changed' },
+    params: { reason: 'config', note: 'Log level changed' },
     error: '',
     created_at: 1,
     ...over,
@@ -88,7 +88,7 @@ describe('RestartBody', () => {
       global: { plugins: [router] },
     })
     expect(wrapper.text()).toContain("Agent's reason:")
-    expect(wrapper.text()).toContain('Network access changed')
+    expect(wrapper.text()).toContain('Log level changed')
     wrapper.unmount()
 
     wrapper = mount(RestartBody, {

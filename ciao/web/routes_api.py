@@ -70,7 +70,7 @@ from ciao.web.auth import (
 )
 from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.app_settings import DEFAULT_LOG_LEVEL, DEFAULT_PWA_HOST, LOG_LEVELS
+from ciao.app_settings import DEFAULT_LOG_LEVEL, LOG_LEVELS
 from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
@@ -6584,7 +6584,6 @@ _ROUTINES_SETTINGS_KEYS = frozenset({
     "provider_default_modes",
     "provider_default_thinking",
     "provider_insights_models",
-    "pwa_host",
     "log_level",
     "app_repo",
 })
@@ -6610,22 +6609,18 @@ def _routines_payload(config, app_settings) -> dict:
         # source chat's model).
         "provider_insights_models": s.provider_insights_models or {},
         # Server settings that used to be workspace `.env` variables, as
-        # stored ("" = default). The bind address and the log level are read
-        # at startup, so a change takes effect after a restart; the source
-        # checkout applies at once.
-        "pwa_host": s.pwa_host,
+        # stored ("" = default). The log level is read at startup, so a
+        # change takes effect after a restart; the source checkout applies at
+        # once.
         "log_level": s.log_level,
         "app_repo": s.app_repo,
         "server_defaults": {
-            "pwa_host": DEFAULT_PWA_HOST,
             "log_level": DEFAULT_LOG_LEVEL,
             "log_levels": list(LOG_LEVELS),
         },
-        # What the running server bound and logs at (the config keeps its
-        # startup values), so the page can say a saved change is waiting for a
-        # restart.
+        # What the running server logs at (the config keeps its startup
+        # value), so the page can say a saved change is waiting for a restart.
         "server_running": {
-            "pwa_host": config.pwa_host,
             "log_level": config.log_level,
         },
         # Grouped options for the routine model selectors.
