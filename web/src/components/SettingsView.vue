@@ -450,7 +450,8 @@
             <p v-if="workspaceModelsError" class="hint hint--warn" role="alert">{{ workspaceModelsError }}</p>
             <button v-if="workspaceModelsError" type="button" class="set-link" @click="fetchWorkspaceModels()">Retry model options</button>
             <p v-if="providerKeys.connections" id="provider-verify-note" class="hint hint--compact provider-verify-note">
-              Verify re-reads each CLI's status and models. It does not test upstream credentials.
+              Disable a CLI to skip its status and model checks across all workspaces. Its login is kept.
+              Verify re-reads an enabled CLI's status and models without testing upstream credentials.
             </p>
             <div v-if="providerKeys.connections" class="provider-connections set-list">
               <CollapsibleRoot
@@ -475,13 +476,21 @@
                     <button
                       type="button"
                       class="set-link set-link--quiet provider-action"
+                      :aria-label="`${conn.state === 'disabled' ? 'Enable' : 'Disable'} ${conn.label || connKey}`"
+                      :disabled="!!providerConnectionPending"
+                      @click="providerConnectionAction(String(connKey), conn.state === 'disabled' ? 'enable' : 'disable')"
+                    >{{ conn.state === 'disabled' ? 'Enable' : 'Disable' }}</button>
+                    <button
+                      v-if="conn.state !== 'disabled'"
+                      type="button"
+                      class="set-link set-link--quiet provider-action"
                       aria-describedby="provider-verify-note"
                       :disabled="providerConnectionPending === connKey"
                       @click="providerConnectionAction(String(connKey), 'verify')"
                     >Verify</button>
                     <!-- Not for a missing CLI: its payload command is the install line, not a sign-in. -->
                     <CollapsibleTrigger
-                      v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)"
+                      v-if="conn.state !== 'disabled' && connKey !== 'opencode' && !isMissingInstall(conn.state)"
                       class="set-link set-link--quiet provider-action provider-disclosure"
                       :aria-label="`${conn.ok ? 'Reconnect' : 'Connect'} ${conn.label || connKey}`"
                     >{{ conn.ok ? 'Reconnect' : 'Connect' }}</CollapsibleTrigger>
@@ -515,6 +524,7 @@
                     </DropdownMenuRoot>
                   </div>
                 </div>
+                <template v-if="conn.state !== 'disabled'">
                 <ProviderInstallBlock :conn-key="String(connKey)" :conn="conn" />
                 <p v-if="!isMissingInstall(conn.state) && conn.path_command" class="set-row-sub">
                   Your terminal cannot find this CLI yet — put it on your PATH with
@@ -687,6 +697,7 @@
                       </div>
                     </template>
                 </details>
+                </template>
               </CollapsibleRoot>
               <ProviderInventory v-if="!providerKeys.connections.opencode" :workspace="projectStore.activeWorkspace" />
             </div>
@@ -1955,7 +1966,7 @@ function providerBringsCounts(conn: ProviderConnection): string {
 
 
 const providerCommandCopy = useCommandCopy()
-async function providerConnectionAction(provider: string, action: 'verify' | 'logout') {
+async function providerConnectionAction(provider: string, action: 'verify' | 'logout' | 'enable' | 'disable') {
   if (action === 'logout' && !await askConfirm(`Log out of ${provider === 'opencode' ? 'opencode' : 'Claude Code'} on this computer?`, {
     title: 'Log out',
     confirmLabel: 'Log out',
@@ -1988,11 +1999,12 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
       const result = await api.post<ProviderConnection>(`/api/settings/providers/${provider}/${action}`)
       taskStore.clearModelCatalogUncertainty(provider)
       if (!current()) return
-      if (action === 'verify' && providerKeys.value?.connections) {
+      if (action !== 'logout' && providerKeys.value?.connections) {
         providerKeys.value = { ...providerKeys.value, connections: { ...providerKeys.value.connections, [provider]: result } }
       }
       const [settingsResult, sharedResult] = await Promise.all([
         fetchWorkspaceModels(false, workspace), taskStore.fetchModels(workspace),
+        ...(provider === 'claude' && (action === 'enable' || action === 'disable') ? [fetchRoutines()] : []),
       ])
       if (!current()) return
       if (settingsResult !== 'success' || sharedResult.status !== 'success') {
@@ -2006,6 +2018,8 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
         providerConnectionResult.value = settingsResult === 'success' && sharedResult.status === 'success'
           ? 'Provider and model reads completed. Catalog availability and credential verification are unknown.'
           : 'Model reads failed or are stale. Please try again.'
+      } else if (action === 'enable' || action === 'disable') {
+        providerConnectionResult.value = `${result.label || provider} ${action === 'enable' ? 'enabled' : 'disabled'}.`
       } else {
         providerConnectionResult.value = action === 'logout' ? 'Logged out.'
           : result.ok ? 'Claude Code connection verified.' : 'Claude Code is not connected.'

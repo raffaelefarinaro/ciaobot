@@ -831,7 +831,7 @@ async def _run_server_locked(
     from ciao import provider_registry
 
     for descriptor in provider_registry.descriptors():
-        if not descriptor.status_probe_path:
+        if not descriptor.status_probe_path or not provider_registry.is_enabled(config, descriptor.id):
             continue
         phase = provider_startup_phase(descriptor.id)
         tracker.start(phase)

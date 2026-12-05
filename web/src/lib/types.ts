@@ -1042,7 +1042,7 @@ export interface ProviderReleaseCheck {
  * the user never installed (neutral, not an error); `adapter_missing` is a CLI
  * present without its ACP adapter; `ready` and `failed` are the rest.
  */
-export type ProviderState = 'not_installed' | 'adapter_missing' | 'ready' | 'failed'
+export type ProviderState = 'disabled' | 'not_installed' | 'adapter_missing' | 'ready' | 'failed'
 
 export interface ProviderConnection {
   name: string

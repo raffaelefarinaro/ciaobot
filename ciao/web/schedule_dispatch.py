@@ -528,7 +528,9 @@ class ScheduleDispatcher:
                 else getattr(entry, "provider", "")
                 or self._host.schedule_default_provider(project_id)
             )
-            if classifier_provider not in supported_providers():
+            if classifier_provider not in supported_providers() or not provider_registry.is_enabled(
+                self._host._config, classifier_provider
+            ):
                 return True
             model = resolve_helper_model(
                 self._host._config, workspace, classifier_provider,

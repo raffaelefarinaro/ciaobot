@@ -7140,6 +7140,7 @@ class ProjectChatManager:
         self, model: str, provider: str, project_id: str
     ) -> str:
         """Normalize a chat model to its canonical form, then validate it."""
+        provider_registry.require_enabled(self._config, provider)
         project = self._projects.get(project_id)
         resolved_model = self._model_for_provider(
             model, provider, project.workspace if project else None
@@ -11700,7 +11701,7 @@ class ProjectChatManager:
         """
         provider = getattr(chat, "provider", "") or "claude"
         user_text = (user_text or "").strip()
-        if not user_text:
+        if not user_text or not provider_registry.is_enabled(self._config, provider):
             return None
         try:
             from ciao.insights import resolve_insights_model
@@ -11738,6 +11739,8 @@ class ProjectChatManager:
         for a title that lands later.
         """
         provider = getattr(chat, "provider", "claude")
+        if not provider_registry.is_enabled(self._config, provider):
+            return None
         # The chat's OWN agent root, not the install root. Every adapter's
         # candidate read is root-scoped - Claude Code keys sessions by
         # directory, and `read_thread` caches on `(workspace_root, session_id)`

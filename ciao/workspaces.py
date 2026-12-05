@@ -562,6 +562,7 @@ def workspace_provider_options(config: Any) -> list[dict[str, str]]:
             "short_label": provider_registry.label(value, short=True),
         }
         for value in values
+        if provider_registry.is_enabled(config, value)
     ]
 
 
@@ -796,7 +797,10 @@ def workspace_from_request(
             existing.name if existing else None
         )
     available_providers = workspace_provider_values(config)
-    if requested_provider not in available_providers:
+    if requested_provider not in available_providers and not (
+        existing and existing.default_provider == requested_provider
+        and provider_registry.is_provider(requested_provider)
+    ):
         allowed = ", ".join(sorted(available_providers))
         raise ValueError(f"default_provider must be one of: {allowed}")
     provider = requested_provider

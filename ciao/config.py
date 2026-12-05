@@ -909,6 +909,7 @@ class CiaoConfig:
     # Models tab (runtime settings store). A missing entry uses the provider's
     # own catalog default.
     provider_default_models: dict[str, str] = field(default_factory=dict)
+    disabled_providers: tuple[str, ...] = ()
     # Per-provider default thinking level for new chats, set from the PWA
     # Settings → Providers tab. A missing entry uses the provider's own default.
     provider_default_thinking: dict[str, str] = field(default_factory=dict)
@@ -1900,6 +1901,7 @@ class CiaoConfig:
             pwa_port=int(source.get("PWA_PORT", "8443")),
             log_level=stored.log_level or DEFAULT_LOG_LEVEL,
             legacy_env_settings=legacy_env_settings,
+            disabled_providers=stored.disabled_providers,
             workspaces=workspaces,
             _workspace_registry_bytes=registry_bytes,
             legacy_workspaces_env=str(source.get("CIAO_WORKSPACES", "") or "").strip(),

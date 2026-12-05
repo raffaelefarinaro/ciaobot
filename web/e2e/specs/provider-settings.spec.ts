@@ -81,7 +81,7 @@ for (const mobile of [false, true]) {
     await expect(page.getByText('OAuth · Configured')).toBeVisible()
     // Verify says what it checks in visible text, wired as its description.
     await expect(page.locator('#provider-verify-note')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Verify' }).first()).toHaveAccessibleDescription(/re-reads each CLI/)
+    await expect(page.getByRole('button', { name: 'Verify' }).first()).toHaveAccessibleDescription(/re-reads an enabled CLI's status and models without testing upstream credentials/)
     // Claude and OpenCode share one Reconnect button: same text, caret turns on open.
     const claudeDisclosure = page.getByRole('button', { name: 'Reconnect Claude Code', exact: true })
     await expect(claudeDisclosure).toHaveText('Reconnect')

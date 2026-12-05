@@ -1078,6 +1078,17 @@ def _memory_regions_well_formed(workspace_root: Path) -> bool:
     return guide.is_file() and not diagnose_guide(guide)
 
 
+def provider_connection_status(
+    descriptor: provider_registry.ProviderDescriptor, config: Any, env: Mapping[str, str],
+    *, config_path: Path | None = None, workspace_root: Path | None = None,
+) -> dict[str, Any]:
+    if not provider_registry.is_enabled(config, descriptor.id):
+        return _provider(name=descriptor.id, ok=False, state="disabled", auth="disabled", command="")
+    return descriptor.status_probe(
+        env, config=config, config_path=config_path, workspace_root=workspace_root,
+    )
+
+
 def setup_status(
     config: Any,
     *,
@@ -1146,11 +1157,8 @@ def setup_status(
         ),
     ]
     providers = {
-        descriptor.id: descriptor.status_probe(
-            source,
-            config=config,
-            config_path=config_path,
-            workspace_root=workspace_root,
+        descriptor.id: provider_connection_status(
+            descriptor, config, source, config_path=config_path, workspace_root=workspace_root,
         )
         for descriptor in provider_registry.descriptors()
         if descriptor.status_probe_path
