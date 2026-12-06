@@ -1816,6 +1816,11 @@ class CiaoControlPlane:
             # ownership check still runs against the resolved id.
             project_id = self._resolve_project_id(principal, project_id)
             self._project(principal, project_id)
+        if mode is not None and not mode.strip():
+            # An empty mode is "no change", never "the caller's ceiling".
+            mode = None
+        if mode is not None and mode not in _MODE_RANK:
+            raise ControlPlaneError("invalid_request", "mode must be normal, plan, auto or bypass.")
         if mode is not None:
             # A normal/auto caller must not raise its own or another chat's
             # permission mode: that is the user's call (`chat needs-action
@@ -1825,10 +1830,9 @@ class CiaoControlPlane:
             target_mode = str(getattr(target, "mode", "") or "normal")
             # Nor raise the *target* above its own mode: a bypass caller may
             # not lift a normal chat to bypass. Raising is the user's call.
-            if (mode in _MODE_RANK and target_mode in _MODE_RANK
-                    and _MODE_RANK[mode] > _MODE_RANK[target_mode]):
-                clamped = target_mode
-            if mode in _MODE_RANK and clamped != mode:
+            if target_mode not in _MODE_RANK or _MODE_RANK[mode] > _MODE_RANK[target_mode]:
+                clamped = target_mode if target_mode in _MODE_RANK else "plan"
+            if clamped != mode:
                 raise ControlPlaneError(
                     "mode_escalation_refused",
                     f"Only the user can raise this chat's permission mode (requested {mode}, "

@@ -440,3 +440,21 @@ async def test_the_retired_and_refused_tools_are_gone_from_discovery(tmp_path, m
     assert "memory_learn" not in names
     descriptions = json.dumps({tool.name: tool.description for tool in listed.tools})
     assert "not available through managed MCP" not in descriptions
+
+
+# ---- security review regressions --------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["", "garbage", "bypass"])
+async def test_chat_update_never_raises_the_target_through_an_odd_mode(tmp_path, monkeypatch, mode) -> None:
+    """F3: an empty or unknown mode must not resolve to the caller's ceiling."""
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "bypass"
+    world.target.mode = "normal"
+    async with _session(world, execution="unattended") as session:
+        result = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": mode})
+    assert world.pcm.get_chat(world.target.chat_id).mode == "normal"
+    if mode == "":
+        assert result["ok"] is True
+    else:
+        assert result["error"]["code"] in {"invalid_request", "mode_escalation_refused"}
