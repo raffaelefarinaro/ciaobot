@@ -1818,7 +1818,8 @@ class CiaoControlPlane:
         thinking_level: str | None = None,
         project_id: str | None = None,
     ) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        chat_id = str(target.chat_id)
         if project_id is not None:
             # A name resolves the same way it does on `chat_create`; the
             # ownership check still runs against the resolved id.
@@ -1830,6 +1831,12 @@ class CiaoControlPlane:
             # permission_mode`). Refuse instead of clamping, so the caller cannot
             # mistake a clamped write for a switch. Lowering is always allowed.
             clamped = self._child_mode(principal, mode)
+            target_mode = str(getattr(target, "mode", "") or "normal")
+            # Nor raise the *target* above its own mode: a bypass caller may
+            # not lift a normal chat to bypass. Raising is the user's call.
+            if (mode in _MODE_RANK and target_mode in _MODE_RANK
+                    and _MODE_RANK[mode] > _MODE_RANK[target_mode]):
+                clamped = target_mode
             if mode in _MODE_RANK and clamped != mode:
                 raise ControlPlaneError(
                     "mode_escalation_refused",
