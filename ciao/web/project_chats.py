@@ -603,7 +603,18 @@ def _process_incarnation(pid: int) -> str:
     return ""
 
 
-_RECOVERY_PROCESS_INCARNATION = _process_incarnation(os.getpid())
+_own_incarnation: tuple[int, str] | None = None
+
+
+def _own_process_incarnation() -> str:
+    """This process's creation identity, asked of ``ps`` once on first use, not at import."""
+    global _own_incarnation
+    pid = os.getpid()
+    if _own_incarnation is None or _own_incarnation[0] != pid:
+        _own_incarnation = (pid, _process_incarnation(pid))
+    return _own_incarnation[1]
+
+
 _ABORTED_RECOVERY_CLAIMS: set[str] = set()
 
 
@@ -9119,7 +9130,7 @@ class ProjectChatManager:
             claim_id = uuid.uuid4().hex
             chat.retry_recovery = {**chat.retry_recovery, "claim": claim_id,
                                    "owner": restart_resume.PROCESS_TOKEN,
-                                   "owner_incarnation": _RECOVERY_PROCESS_INCARNATION}
+                                   "owner_incarnation": _own_process_incarnation()}
         chat.retry_attempts += 1
         if network:
             chat.retry_interval_seconds = _network_retry_interval(chat.retry_attempts)
