@@ -1358,6 +1358,8 @@ class ChatStreaming:
                             chat_meta2.user_turn_unattended[str(turn_index2)] = True
                         if turn_hops:
                             chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
+                        elif not (turn_origin or turn_unattended):
+                            chat_meta2.agent_retries = 0  # a queued message the person typed
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)

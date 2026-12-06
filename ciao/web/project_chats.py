@@ -163,7 +163,7 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "retry_recovery", "retry_schedule_id",
+        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -1165,6 +1165,10 @@ class ChatInfo:
     # The replay carries them, so a retry never makes agent text person-typed.
     retry_provenance: dict = field(default_factory=dict)
     retry_schedule_id: str = ""
+    # Agent-armed (``AGENT_RETRY_KIND``) replays fired since the person last
+    # typed a turn here. Unlike ``retry_attempts`` a successful replay does not
+    # clear it, so re-arming after each success cannot loop past the cap.
+    agent_retries: int = 0
     # Reserved for explicitly opted-in recovery; legacy retries have no marker.
     retry_recovery: object = ""
     # Visible messages preserved when the chat is handed to a fresh provider
@@ -1804,6 +1808,7 @@ class ProjectChatManager:
                 retry_next_at=_load_retry_timing(cd)[0],
                 retry_last_error=cd.get("retry_last_error", ""),
                 retry_attempts=int(cd.get("retry_attempts", 0) or 0),
+                agent_retries=int(cd.get("agent_retries", 0) or 0),
                 retry_kind=_load_retry_kind(cd.get("retry_kind", "")),
                 retry_interval_seconds=_load_retry_timing(cd)[1],
                 retry_unattended=bool(cd.get("retry_unattended", False)),
@@ -1956,6 +1961,7 @@ class ProjectChatManager:
                     "retry_next_at": c.retry_next_at,
                     "retry_last_error": c.retry_last_error,
                     "retry_attempts": c.retry_attempts,
+                    "agent_retries": c.agent_retries,
                     "retry_kind": c.retry_kind,
                     "retry_interval_seconds": c.retry_interval_seconds,
                     "retry_unattended": c.retry_unattended,
@@ -8822,7 +8828,8 @@ class ProjectChatManager:
             self._exhaust_network_retry(chat)
             return None
         cap = None if network else _retry_cap(chat.retry_kind)
-        if cap is not None and chat.retry_attempts >= cap:
+        agent = chat.retry_kind == AGENT_RETRY_KIND
+        if cap is not None and (chat.agent_retries if agent else chat.retry_attempts) >= cap:
             if schedule_id is not None:
                 return None
             logger.warning(
@@ -8846,6 +8853,7 @@ class ProjectChatManager:
                 "retry_attempts": chat.retry_attempts, "retry_next_at": chat.retry_next_at,
             })
         previous_attempts, previous_next, previous_interval = chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds
+        previous_agent = chat.agent_retries
         previous_marker = copy.deepcopy(chat.retry_recovery)
         claim_id = ""
         if firing_expected is not None:
@@ -8855,6 +8863,8 @@ class ProjectChatManager:
                                    "owner": restart_resume.PROCESS_TOKEN,
                                    "owner_incarnation": _own_process_incarnation()}
         chat.retry_attempts += 1
+        if agent:
+            chat.agent_retries += 1
         if network:
             chat.retry_interval_seconds = _network_retry_interval(chat.retry_attempts)
         chat.retry_next_at = chat_service._iso_after(chat.retry_interval_seconds)
@@ -8873,10 +8883,12 @@ class ProjectChatManager:
                 if claim_id:
                     _ABORTED_RECOVERY_CLAIMS.add(claim_id)
                 chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds = previous_attempts, previous_next, previous_interval
+                chat.agent_retries = previous_agent
                 chat.retry_recovery = previous_marker
                 raise
             if not saved:
                 chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds = previous_attempts, previous_next, previous_interval
+                chat.agent_retries = previous_agent
                 chat.retry_recovery = previous_marker
                 return None
         self._publish_retry(chat)
@@ -9423,6 +9435,9 @@ class ProjectChatManager:
                             chat_meta.user_turn_origin[str(turn_index)] = origin
                         if hops > 0:
                             chat_meta.user_turn_hops[str(turn_index)] = hops
+                        elif not (unattended or origin or is_retry):
+                            # The person typed this turn: agent retries start over.
+                            chat_meta.agent_retries = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if _queued_followup is not None:

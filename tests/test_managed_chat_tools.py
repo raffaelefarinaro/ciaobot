@@ -826,10 +826,10 @@ async def test_rearming_an_agent_retry_keeps_its_spent_attempts(tmp_path, monkey
         await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
         target = world.pcm.get_chat(world.target.chat_id)
         assert target.retry_kind == "agent"
-        target.retry_attempts = 3
+        target.agent_retries = 3
         rearmed = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
     assert rearmed["ok"] is True
-    assert target.retry_attempts == 3
+    assert target.agent_retries == 3
     assert world.pcm.try_chat_retry_now(target.chat_id) is None
     assert world.started == []
 
@@ -1143,3 +1143,26 @@ async def test_an_unattended_run_at_the_hop_limit_cannot_create_a_prompted_chat(
         created = await _call(session, "chat_create", {"title": "C", "prompt": "Go on."})
     assert created["error"]["code"] == "agent_hop_limit"
     assert len(world.pcm.list_chats()) == chats_before
+
+
+# ---- N3: the agent retry cap survives successful replays -----------------------------
+
+
+async def test_an_agent_retry_cap_is_not_reset_by_a_successful_replay(tmp_path, monkeypatch) -> None:
+    """Arm, replay successfully, arm again: the fourth replay is refused until the person types."""
+    from ciao.web.project_chats import _MAX_NETWORK_RETRIES
+
+    world = _world(tmp_path, monkeypatch)
+    fired = []
+    async with _session(world, execution="unattended") as session:
+        for _ in range(_MAX_NETWORK_RETRIES + 1):
+            armed = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
+            assert armed["ok"] is True, armed
+            fired.append(world.pcm.try_chat_retry_now(world.target.chat_id) is not None)
+            await _settle()
+    assert fired == [True] * _MAX_NETWORK_RETRIES + [False]
+    world.pcm.start_stream(world.target.chat_id, "Carry on.")
+    await _settle()
+    async with _session(world, execution="unattended") as session:
+        await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
+        assert world.pcm.try_chat_retry_now(world.target.chat_id) is not None
