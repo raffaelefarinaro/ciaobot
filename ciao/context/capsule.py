@@ -197,24 +197,6 @@ def shared_brain_line(name: str, path: str, *, missing: bool = False, fetched: s
     return f"{head} {key}={shown}"
 
 
-def shared_brain_pass_line(name: str, path: str, *, unavailable: bool = False) -> str | None:
-    """One ``- <name>: <path>`` line for the memory pass.
-
-    A safe path is shown verbatim; an unsafe one uses the same reversible
-    ``path_escaped=`` form as the chat capsule. ``unavailable`` keeps the brain's
-    name and the privacy boundary while omitting a path that cannot be used now.
-    None only when the path cannot be bounded and no unavailable line was asked for.
-    """
-    head = f"- {_brain_name(name)}"
-    if unavailable:
-        return f"{head}: unavailable"
-    field = brain_path_field(path)
-    if field is None:
-        return None
-    key, shown = field
-    return f"{head}: {shown}" if key == "path" else f"{head}: {key}={shown}"
-
-
 def render_shared_brain_block(brains: Sequence[tuple[str, str, bool, str]]) -> str:
     """The ``[Shared brains]`` block for ``(name, path, missing, fetched)`` brains.
 

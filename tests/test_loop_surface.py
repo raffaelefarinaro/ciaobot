@@ -535,9 +535,9 @@ def test_the_schedule_tool_docstring_no_longer_claims_user_routines_run_in_bypas
 
 
 def test_the_core_prompt_routes_in_chat_loops_to_ciao_loop() -> None:
-    from ciao.core_prompt import system_prompt_payload
+    from ciao.core_prompt import _system_instructions
 
-    append = system_prompt_payload("")["append"]
+    append = _system_instructions()
     assert "ciao loop start" in append
     assert "loop start|list|stop" in append
     for native in ("CronCreate", "ScheduleWakeup", "/loop"):

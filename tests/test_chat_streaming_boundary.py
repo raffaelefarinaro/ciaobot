@@ -28,7 +28,6 @@ from ciao.web.chat_broker import ChatStream, ChatStreamBroker, frame_execution
 from ciao.web.chat_streaming import ChatStreaming, ChatStreamingHost, StreamOutcome
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
 from tests.test_start_stream_enospc_repro import admission_case, consume, driver_probe
-from tests.test_memory_pass import _admission_pass, passes_enabled
 
 
 @pytest.mark.parametrize("unattended", [False, True])
@@ -72,11 +71,10 @@ async def test_start_drive_notification_failure_cannot_orphan_committed_turn(
     assert len(probe.calls) == 1
 
 
-@pytest.mark.parametrize("event_type", ["chat_postprocess", "chat_streaming_started"])
 async def test_postcommit_publication_failure_does_not_skip_driver_or_change_pending_retry(
-    tmp_path, passes_enabled, driver_probe, monkeypatch, event_type,
+    admission_case, driver_probe, monkeypatch,
 ):
-    manager, [(chat, source)], registry = _admission_pass(tmp_path)
+    manager, chat, registry = admission_case
     chat.retry_status, chat.retry_prompt = "pending", "previous"
     chat.pending_queue = [{"id": "parked", "text": "later", "images": []}]
     manager._save()
@@ -87,7 +85,7 @@ async def test_postcommit_publication_failure_does_not_skip_driver_or_change_pen
     publish = manager._events.publish
     def fail_one(event):
         attempted.append(event["type"])
-        if event["type"] == event_type:
+        if event["type"] == "chat_streaming_started":
             assert manager._streaming.drive_task(chat.chat_id) is not None
             raise RuntimeError("synthetic publication failure")
         publish(event)
@@ -97,9 +95,8 @@ async def test_postcommit_publication_failure_does_not_skip_driver_or_change_pen
         assert task.cancelling() == 0 and manager._retry_tasks[chat.chat_id] is task
         assert stream.retry_generation == -1
         assert chat.retry_status == "pending" and chat.retry_prompt == "previous"
-        assert attempted == ["chat_postprocess", "chat_streaming_started"]
-        assert chat.helper["state"] == "running" and chat.user_turn_count == 1
-        assert source.postprocess["steps"]["memory_pass"]["status"] == "running"
+        assert "chat_streaming_started" in attempted
+        assert chat.user_turn_count == 1
         assert json.loads(registry.read_bytes())["chats"][chat.chat_id]["user_turn_count"] == 1
         monkeypatch.setattr(manager._events, "publish", publish)
         probe.release.set()
@@ -388,10 +385,6 @@ class _DriveHost:
     ) -> None:
         self.announcements.append((chat_id, project_id, title, snippet))
 
-    async def _memory_pass_turn_finished(self, chat_id: str) -> bool:
-        del chat_id
-        return False
-
     def _discard_result_announce(self, chat_id: str, token: int | None = None) -> None:
         del token
         self.discarded.append(chat_id)
@@ -516,7 +509,7 @@ async def test_drive_keeps_websocket_payloads_and_lifecycle_events(
     assert host.drain_awaits == ["chat-1"]
     assert host.discarded == ["chat-1"]
     assert host.announcements == [("chat-1", "project-1", "Contract", "done")]
-    assert host.detached_names == ["memory-pass-chat-1"]
+    assert host.detached_names == []
     assert host.followup_terminals == [("chat-1", False)]
     assert stream.done is True
     assert host._broker.get("chat-1") is None
@@ -784,16 +777,14 @@ async def test_turn_end_explicit_empty_answer_does_not_reannounce(
         ([ResultEvent(type="result", result="")], "empty"),
     ],
 )
-async def test_an_unclean_terminal_turn_still_settles_a_memory_pass(
+async def test_an_unclean_terminal_turn_records_its_status_and_spawns_nothing(
     tmp_path: Path,
     events: list[StreamEvent],
     status: str,
 ) -> None:
-    """The memory-pass hook fires on every terminal turn, not only a clean one.
+    """A failed or empty turn records what happened and spawns no helper.
 
-    Gating it on a clean result is what left an errored pass recorded as
-    `running` forever, holding its workspace slot and every pass queued behind
-    it. The proposal helper stays success-gated: a failed turn must not propose
+    The proposal helper is success-gated: a failed turn must not propose
     anything, and an error must never be archived as a clean success.
     """
     host = _DriveHost(events, tmp_path)
@@ -813,9 +804,8 @@ async def test_an_unclean_terminal_turn_still_settles_a_memory_pass(
         unattended=False,
     )
 
-    assert host.detached_names == ["memory-pass-chat-1"]
+    assert host.detached_names == []
     assert host.announcements == []
-    # The terminal status is what the pass reads, so it has to say what happened.
     assert host.chat.last_response_status == status
     assert host.chat.last_response == ""
     assert stream.done is True
@@ -1162,7 +1152,6 @@ async def test_cancel_during_repo_location_refresh_still_finishes_the_turn(
         await task
 
     # The rest of turn end still ran before the cancellation propagated.
-    assert "memory-pass-chat-1" in host.detached_names
     assert host.announcements == [("chat-1", "project-1", "Contract", "done")]
 
     assert stream.done is True
@@ -1853,7 +1842,7 @@ def _drain_case(manager, chat, monkeypatch, script):
 
     service.drain_events = drain_events  # type: ignore[method-assign]
     manager._providers[chat.chat_id] = service
-    seen = SimpleNamespace(published=[], registered=[], memory=[])
+    seen = SimpleNamespace(published=[], registered=[])
     real_publish = manager._events.publish
     real_register = manager._broker.register
 
@@ -1865,12 +1854,8 @@ def _drain_case(manager, chat, monkeypatch, script):
         seen.registered.append(stream)
         real_register(chat_id, stream)
 
-    async def memory(chat_id: str) -> None:
-        seen.memory.append(chat_id)
-
     monkeypatch.setattr(manager._events, "publish", publish)
     monkeypatch.setattr(manager._broker, "register", register)
-    monkeypatch.setattr(manager, "_memory_pass_turn_finished", memory)
     return service, release, seen
 
 
@@ -1944,8 +1929,6 @@ async def test_superseded_drain_event_has_no_side_effects(
         ]
         assert chat.last_response == "before"
         assert chat.last_response_status == "success"
-        await _ticks()
-        assert seen.memory == []
         probe.release.set()
         await consume(foreground)
     finally:
@@ -2020,8 +2003,6 @@ async def test_a_cancelled_drain_with_no_foreground_owner_has_no_side_effects(
     await _join(drain_task)
     assert drain_task.done()
     _assert_drain_left_no_trace(manager, chat, seen)
-    await _ticks()
-    assert seen.memory == []
 
 
 async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cancelled(
@@ -2048,8 +2029,6 @@ async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cance
         await asyncio.wait_for(drain_task, 5)
         _assert_drain_left_no_trace(manager, chat, seen)
         assert manager._broker.get(chat.chat_id) is foreground
-        await _ticks()
-        assert seen.memory == []
     finally:
         manager._broker.clear(chat.chat_id, foreground)
         await _join(drain_task)

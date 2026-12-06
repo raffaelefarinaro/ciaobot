@@ -817,8 +817,8 @@ a supported tier alias); it does not change tool availability.
 
 #### Memory Queue extraction foundation
 
-`CaptureStore` is separate from the attended memory-pass coordinator. A
-producer calls it only on a newly observed source event with authoritative
+`CaptureStore` is the only post-archive memory path; the attended memory-pass
+coordinator is gone. A producer calls it only on a newly observed source event with authoritative
 workspace lifetime, object and event IDs, the event's resolved model route,
 and already selected evidence. Each store requires a persisted
 `WorkspaceConfig.lifetime_id`; its private partition is independent of the
