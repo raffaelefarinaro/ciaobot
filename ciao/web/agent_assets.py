@@ -260,30 +260,6 @@ def _dedupe_by_name(items: list[Any]) -> list[Any]:
     return out
 
 
-def _memory_proposal_paths(config: Any, vault: Path, root: Path) -> list[tuple[Path, str]]:
-    """Proposal queue files under each workspace vault."""
-    paths: list[tuple[Path, str]] = []
-    ws_names: list[str] = []
-    if hasattr(config, "workspace_names") and callable(config.workspace_names):
-        ws_names = config.workspace_names()
-
-    if not ws_names:
-        for name in ("personal", "work"):
-            ws_dir = vault / name
-            if name == "personal" or ws_dir.is_dir():
-                paths.append((
-                    ws_dir / "Workspace" / "Unsure.md",
-                    f"Unsure list ({name})" if (vault / "work").is_dir() else "Unsure list",
-                ))
-        return paths
-
-    for name in ws_names:
-        ws_vault_root = config.workspace_vault_root(name)
-        title = f"Unsure list ({name})" if len(ws_names) > 1 else "Unsure list"
-        paths.append((ws_vault_root / "Workspace" / "Unsure.md", title))
-    return paths
-
-
 def _workspace_memory_paths(
     config: Any, root: Path, vault: Path, *, workspace: str = ""
 ) -> list[tuple[Path, str]]:
@@ -914,31 +890,3 @@ async def workspace_health_fix_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"error": "failed to repair workspace"}, status_code=500)
 
 
-async def os_audit_endpoint(request: Request) -> JSONResponse:
-    """GET /api/agent-assets/audit — Return AI OS health and context audit report."""
-    from ciao.os_audit import run_os_audit
-
-    config = request.app.state.config
-    try:
-        workspace_root = Path(config.workspace_root)
-        state_path = Path(
-            getattr(config, "state_path", workspace_root / ".runtime" / "state.json")
-        )
-        report = run_os_audit(
-            workspace_dir=workspace_root,
-            vault_root=Path(config.vault_root),
-            runtime_dir=state_path.parent,
-            proposal_paths=[
-                path
-                for path, _title in _memory_proposal_paths(
-                    config,
-                    Path(config.vault_root),
-                    workspace_root,
-                )
-            ],
-            config=config,
-        )
-        return JSONResponse(report)
-    except Exception:  # noqa: BLE001
-        logger.exception("AI OS audit failed")
-        return JSONResponse({"error": "failed to run AI OS audit"}, status_code=500)
