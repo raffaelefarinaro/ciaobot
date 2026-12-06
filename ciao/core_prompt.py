@@ -52,11 +52,6 @@ def _system_instructions() -> str:
         return ""
 
 
-def unified_core() -> str:
-    """The Ciaobot core for every provider: the capsule's ``core`` for ACP, unchanged."""
-    return _system_instructions()
-
-
 def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
     lines = text.splitlines(keepends=True)
     for prefix, replacement in replacements.items():

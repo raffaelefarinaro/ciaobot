@@ -273,7 +273,7 @@ def build_context_capsule(
 ) -> str:
     """Render the compact context visible to every provider.
 
-    ``core`` is the Ciaobot core (``core_prompt.unified_core``),
+    ``core`` is the Ciaobot core (``core_prompt.managed_mcp_core``),
     sent with the stable facts so it rides the same once-per-session and after-compaction schedule.
 
     ``workspace_vault_root`` is the active workspace's vault, relative to the

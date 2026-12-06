@@ -118,11 +118,11 @@ def test_the_core_prompt_resolves_the_durable_memory_guide() -> None:
     from importlib import resources
     from pathlib import Path
 
-    from ciao.core_prompt import unified_core
+    from ciao.core_prompt import _system_instructions
 
     guide = Path(str(resources.files("ciao.stock").joinpath(
         "skills/ciao-capabilities/references/memory-operations/guide.md"
     ))).resolve()
-    actual_prompt = unified_core()
+    actual_prompt = _system_instructions()
     assert str(guide) in actual_prompt
     assert "relative to the installed `ciao-capabilities`" not in actual_prompt
