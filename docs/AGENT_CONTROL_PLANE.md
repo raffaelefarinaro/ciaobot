@@ -138,10 +138,34 @@ Loops exist as a separate door because they carry their own bounds. A loop,
 schedule or webhook trigger an agent creates records the depth its runs
 start at (`agent_hops`): 0 when the person asked for it on a turn they typed,
 otherwise one more than the asking turn. Creating one counts against the
-turn's budget of 10 turn-starting calls and is refused past 3 agent hops
+run's budget of 10 turn-starting calls and is refused past 3 agent hops
 (`agent_hop_limit`), so a wake-up can start another loop only until that
 chain reaches the limit. `loop_list` and `loop_stop` stay available from a
 wake-up, because stopping is the point.
+
+A schedule or webhook trigger at a depth above 0 is bounded like a loop
+(`AGENT_SCHEDULE_*` and `AGENT_WEBHOOK_*` in `ciao/schedules.py`): at most 10
+agent schedules per workspace (`agent_schedule_limit`), intervals of at least
+5 minutes (`agent_interval_too_short`), and 288 runs, after which the schedule
+pauses itself with `last_status: agent_run_cap` (a damaged run count on an
+agent schedule loads as the cap). A workspace holds at most 10
+agent triggers, enabled or not (`agent_webhook_limit`); deleting one, or a
+person taking it over, frees its slot. An agent's trigger launches at
+most 48 chats in any 24 hours and 288 in all; a delivery past either cap is a
+`failed` receipt that names the cap, and no chat starts. A person resuming the
+schedule or re-enabling the trigger (in the app, or on a turn they typed), or
+changing what it runs, makes it theirs at depth 0 and lifts the caps. A
+person's routines have none of these bounds.
+
+A run the person did not type (unattended, or a turn an agent started) may
+also create at most 20 chats, tasks and projects together
+(`MAX_CREATES_PER_RUN`, `create_limit`), counted on the chat with the turn
+starts. A model passed to `chat_create` must be a configured id, or a
+well-formed one for a provider with its own catalog, and a project name may
+not hold path separators, control, invisible-format or line-separator
+characters (Unicode `Cc`, `Cf`, `Zl`, `Zp`) or only dots; the app's routes
+apply the same checks on create and rename, and a row stored before them still
+loads.
 
 ## Requests for the user
 

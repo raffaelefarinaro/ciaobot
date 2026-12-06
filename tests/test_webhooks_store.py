@@ -757,6 +757,6 @@ def test_a_persons_trigger_is_stored_in_its_old_shape(path: Path, clock: _Clock)
     person, _ = store.create(name="CI push", workspace="personal", instructions="Run the intake")
     agent, _ = store.create(name="Deploys", workspace="personal", instructions="Report", agent_hops=2)
     triggers = _document(path)["triggers"]
-    assert "agent_hops" not in triggers[person.trigger_id]["trigger"]
+    assert not {"agent_hops", "agent_runs"} & set(triggers[person.trigger_id]["trigger"])
     assert triggers[agent.trigger_id]["trigger"]["agent_hops"] == 2
     assert person.revision == 1 and _store(path, clock).get(person.trigger_id).revision == 1

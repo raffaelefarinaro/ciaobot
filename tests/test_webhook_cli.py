@@ -93,6 +93,9 @@ class _Pcm:
     def get_active_stream(self, _chat_id: str):
         return None
 
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
+
     def get_project(self, project_id: str):
         return SimpleNamespace(workspace=project_id.removeprefix("project-"))
 

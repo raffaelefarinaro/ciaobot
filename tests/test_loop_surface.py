@@ -66,6 +66,9 @@ class _Pcm:
     def get_active_stream(self, chat_id: str) -> None:
         return None
 
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
+
     def list_projects(self, workspace: str | None = None) -> list[SimpleNamespace]:
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
 

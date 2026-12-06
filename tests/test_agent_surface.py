@@ -650,6 +650,9 @@ class _NamesPcm:
         )
         return SimpleNamespace(to_dict=lambda: {"name": name})
 
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
+
     @staticmethod
     def _chat(chat_id: str, project_id: str, title: str, *, archived: bool = False):
         chat = SimpleNamespace(
@@ -661,6 +664,7 @@ class _NamesPcm:
             provider="claude",
             last_response="",
             last_response_status="",
+            helper=None, user_turn_count=0, user_turn_origin={}, user_turn_hops={}, user_turn_unattended={},
         )
         chat.to_dict = lambda local=True, _c=chat: {"chat_id": _c.chat_id, "title": _c.title}
         return chat
@@ -722,7 +726,7 @@ def test_project_create_refuses_to_link_a_repository(tmp_path: Path) -> None:
         plain = _post(client, token, "project", {"action": "create", "name": "Q5"})
     assert res.status_code == 422
     assert res.json()["error"]["code"] == "managed_write_forbidden"
-    assert plain.json()["ok"] is True
+    assert plain.json()["ok"] is True, plain.json()
     assert [row["name"] for row in pcm.created] == ["Q5"]
     assert pcm.created[-1]["repo_path"] == ""
 

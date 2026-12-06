@@ -97,10 +97,13 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 @asynccontextmanager
 async def _session(
     world: World, *, execution: str | None = "attended", chat: Any = None, project: Any = None,
+    new_turn: bool = True,
 ) -> AsyncIterator[ClientSession]:
     """An MCP client for ``chat`` (default: the caller); ``execution`` is attended, unattended or None."""
     chat = chat or world.caller
     project = project or world.caller_project
+    if new_turn:
+        chat.agent_turn_starts = chat.agent_creates = 0  # each session stands for a new run of the chat
     service = world.pcm._mcp_service
     token = service.attachment_for_chat(chat, project).bearer
     app = create_app(world.pcm._config, mcp_service=service)
@@ -805,8 +808,8 @@ async def test_agent_started_turns_stop_after_the_hop_limit(tmp_path, monkeypatc
 
 
 async def test_one_turn_starts_at_most_the_grant_budget_of_turns(tmp_path, monkeypatch) -> None:
-    """F7: a burst of 40 sends from one turn is cut at MAX_TURN_STARTS_PER_GRANT."""
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    """F7: a burst of 40 sends from one turn is cut at MAX_TURN_STARTS_PER_RUN."""
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     async with _session(world, execution="unattended") as session:
@@ -815,7 +818,7 @@ async def test_one_turn_starts_at_most_the_grant_budget_of_turns(tmp_path, monke
             for i in range(40)
         ]
         await _settle()
-    assert sum(r["ok"] for r in results) == MAX_TURN_STARTS_PER_GRANT
+    assert sum(r["ok"] for r in results) == MAX_TURN_STARTS_PER_RUN
     assert {r["error"]["code"] for r in results if not r["ok"]} == {"turn_start_limit"}
 
 
@@ -1001,12 +1004,12 @@ async def test_an_agent_at_the_hop_limit_cannot_arm_a_routine(tmp_path, monkeypa
 
 @pytest.mark.parametrize("tool", sorted(_ROUTINES))
 async def test_a_routine_counts_against_the_turn_budget(tmp_path, monkeypatch, tool) -> None:
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     _with_schedules(world, tmp_path)
     async with _session(world, execution="unattended") as session:
-        for i in range(MAX_TURN_STARTS_PER_GRANT):
+        for i in range(MAX_TURN_STARTS_PER_RUN):
             assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
         armed = await _call(session, tool, _ROUTINES[tool])
         await _settle()
@@ -1267,7 +1270,7 @@ async def test_an_agent_rotating_a_trigger_cannot_reset_its_depth(tmp_path, monk
 
 
 async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) -> None:
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     _with_schedules(world, tmp_path)
@@ -1275,7 +1278,7 @@ async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) 
         "personal", name="Deploys", instructions="Report the deploy."
     )["trigger"]
     async with _session(world, execution="unattended") as session:
-        for i in range(MAX_TURN_STARTS_PER_GRANT):
+        for i in range(MAX_TURN_STARTS_PER_RUN):
             assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
         rotated = await _call(
             session, "webhook_rotate",
@@ -1283,3 +1286,451 @@ async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) 
         )
         await _settle()
     assert rotated["error"]["code"] == "turn_start_limit"
+
+
+# ---- P3-2: routines an agent arms are bounded like loops ----------------------------
+
+
+def _interval(minutes: int, name: str = "Check") -> dict[str, Any]:
+    return {
+        "action": "create", "name": name, "prompt": "Check the build.",
+        "frequency": "interval", "interval_minutes": minutes,
+    }
+
+
+async def test_an_agent_schedule_has_a_minimum_interval_and_a_workspace_cap(tmp_path, monkeypatch) -> None:
+    from ciao.schedules import AGENT_SCHEDULE_MAX_PER_WORKSPACE, AGENT_SCHEDULE_MIN_INTERVAL_MINUTES
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        fast = await _call(session, "schedule", _interval(AGENT_SCHEDULE_MIN_INTERVAL_MINUTES - 1))
+    assert fast["error"]["code"] == "agent_interval_too_short"
+    results = []
+    for batch in range(2):  # two runs: each turn may start at most ten
+        async with _session(world, execution="unattended") as session:
+            for i in range(AGENT_SCHEDULE_MAX_PER_WORKSPACE // 2 + 1):
+                results.append(await _call(
+                    session, "schedule", _interval(AGENT_SCHEDULE_MIN_INTERVAL_MINUTES, f"c{batch}{i}"),
+                ))
+    codes = ["OK" if r["ok"] else r["error"]["code"] for r in results]
+    assert codes == ["OK"] * AGENT_SCHEDULE_MAX_PER_WORKSPACE + ["agent_schedule_limit"] * (len(codes) - AGENT_SCHEDULE_MAX_PER_WORKSPACE)
+    # A person's routines keep today's rules: one minute, and no count cap.
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    async with _session(world) as session:
+        mine = await _call(session, "schedule", _interval(1, "mine"))
+    assert mine["ok"] is True, mine
+    assert sum(1 for e in manager.list_entries() if e.agent_hops == 0) == 1
+
+
+async def test_an_agent_schedule_pauses_after_its_runs_until_a_person_resumes_it(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from ciao import schedules
+
+    monkeypatch.setattr(schedules, "AGENT_SCHEDULE_MAX_RUNS", 2)
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "schedule", _interval(5))
+    schedule_id = created["data"]["schedule_id"]
+    async with _session(world, execution="unattended") as session:
+        current = await _call(session, "schedules_list", {})
+        revision = next(r["revision"] for r in current["data"] if r["schedule_id"] == schedule_id)
+        await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "resume", "revision": revision})
+    now = datetime.now(UTC)
+    for step in range(4):
+        await manager.tick(now + timedelta(minutes=6 * (step + 1)))
+        await asyncio.gather(*manager._run_tasks)
+        await _settle()
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.run_count, entry.enabled, entry.last_status) == (2, False, schedules.AGENT_RUN_CAP_STATUS)
+    started = len(world.started)
+    assert started == 2
+    # The person resumes it on a turn they typed: theirs now, depth 0, no cap.
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    world.caller.user_turn_hops.clear()
+    async with _session(world) as session:
+        resumed = await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "resume"})
+    assert resumed["ok"] is True, resumed
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.agent_hops, entry.run_count, entry.enabled) == (0, 0, True)
+    for step in range(3):
+        await manager.tick(now + timedelta(minutes=60 + 6 * step))
+        await asyncio.gather(*manager._run_tasks)
+        await _settle()
+    assert len(world.started) == started + 3
+
+
+async def _deliver(world: World, trigger_id: str, secret: str, key: str) -> Any:
+    from ciao import webhook_dispatch
+    from ciao.web.routes_webhooks import webhook_receiver, webhook_store
+
+    store = webhook_store(world.pcm._config)
+    receiver = webhook_receiver(world.pcm._config)
+    trigger = store.authenticate(trigger_id, secret)
+    assert trigger is not None
+    receipt = receiver.receive(trigger, idempotency_key=key, body=b'{"text": "fire"}')
+    settled = await webhook_dispatch.dispatch_receipt(receiver, store, world.pcm, receipt.id)
+    await _settle()
+    return settled
+
+
+async def test_an_agent_webhook_trigger_stops_launching_at_its_caps(tmp_path, monkeypatch) -> None:
+    from ciao import webhook_dispatch
+
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS_PER_DAY", 2)
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS", 3)
+    monkeypatch.setattr("ciao.webhooks._RATE_WINDOW", type("W", (), {"allow": lambda self, _t: True})())
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        made = await _call(session, "webhook_create", {"name": "Own", "instructions": "Fire again."})
+        trigger = made["data"]["trigger"]
+        enabled = await _call(session, "webhook_update", {
+            "trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"]), "enabled": True,
+        })
+    assert enabled["ok"] is True and enabled["data"]["agent_hops"] == 1, enabled
+    secret = made["data"]["secret"]
+    receipts = [await _deliver(world, trigger["trigger_id"], secret, f"k{i}") for i in range(3)]
+    assert [r.status for r in receipts] == ["launched", "launched", "failed"]
+    assert "24 hours" in receipts[-1].detail
+    # A person's trigger keeps launching.
+    person = world.plane.workspace_webhook_create("personal", name="Mine", instructions="Triage.")
+    pid = person["trigger"]["trigger_id"]
+    world.plane.workspace_webhook_update("personal", pid, expected_revision=str(person["trigger"]["revision"]), enabled=True)
+    assert [(await _deliver(world, pid, person["secret"], f"p{i}")).status for i in range(4)] == ["launched"] * 4
+
+
+async def test_an_agent_webhook_trigger_has_a_lifetime_cap_a_person_lifts(tmp_path, monkeypatch) -> None:
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from ciao import webhook_dispatch
+    from ciao.web.routes_webhooks import webhook_store, webhook_update
+
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS", 2)
+    monkeypatch.setattr("ciao.webhooks._RATE_WINDOW", type("W", (), {"allow": lambda self, _t: True})())
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        made = await _call(session, "webhook_create", {"name": "Own", "instructions": "Fire again."})
+        trigger = made["data"]["trigger"]
+        await _call(session, "webhook_update", {
+            "trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"]), "enabled": True,
+        })
+    tid, secret = trigger["trigger_id"], made["data"]["secret"]
+    statuses = [(await _deliver(world, tid, secret, f"k{i}")).status for i in range(3)]
+    assert statuses == ["launched", "launched", "failed"]
+    store = webhook_store(world.pcm._config)
+    # The person re-enables it in the app: theirs now, and the cap is gone.
+    app = Starlette(routes=[Route("/api/webhooks/{trigger_id}", webhook_update, methods=["PATCH"])])
+    app.state.config = world.pcm._config
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        response = await http.patch(
+            f"/api/webhooks/{tid}", json={"expected_revision": store.get(tid).revision, "enabled": True},
+        )
+    assert response.status_code == 200, response.text
+    assert (store.get(tid).agent_hops, store.get(tid).agent_runs) == (0, 0)
+    assert [(await _deliver(world, tid, secret, f"m{i}")).status for i in range(3)] == ["launched"] * 3
+
+
+async def test_a_person_resuming_an_agent_schedule_in_the_app_takes_it_over(tmp_path, monkeypatch) -> None:
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    import dataclasses
+
+    from ciao.schedules import AGENT_RUN_CAP_STATUS, AGENT_SCHEDULE_MAX_RUNS
+    from ciao.web.routes_api import schedule_detail
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "schedule", _interval(5))
+    schedule_id = created["data"]["schedule_id"]
+    stored = manager.get_with_revision(schedule_id)[0]
+    manager._store.replace(
+        dataclasses.replace(stored, enabled=False, run_count=AGENT_SCHEDULE_MAX_RUNS, last_status=AGENT_RUN_CAP_STATUS),
+        base=stored,
+    )
+    app = Starlette(routes=[Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH"])])
+    app.state.schedule_manager = manager
+    app.state.project_chat_manager = world.pcm
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        response = await http.patch(f"/api/schedules/{schedule_id}", json={"enabled": True})
+    assert response.status_code == 200, response.text
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.agent_hops, entry.run_count, entry.enabled) == (0, 0, True)
+
+
+# ---- P3-3: an engine continuation keeps the run's turn-start budget -----------------
+
+
+async def _spend_budget(world: World, chat: Any, project: Any) -> None:
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
+
+    async with _session(world, chat=chat, project=project) as session:
+        for i in range(MAX_TURN_STARTS_PER_RUN):
+            sent = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": f"{i}"})
+            assert sent["ok"] is True, sent
+
+
+async def _next_start(world: World, chat: Any, project: Any) -> str:
+    async with _session(world, chat=chat, project=project, new_turn=False) as session:
+        sent = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "more"})
+    return "OK" if sent["ok"] else sent["error"]["code"]
+
+
+@pytest.mark.parametrize("continuation", ["shell_wake", "restart_resume", "self_retry"])
+async def test_an_engine_continuation_does_not_refill_the_turn_budget(tmp_path, monkeypatch, continuation) -> None:
+    world = _world(tmp_path, monkeypatch)
+    chat, project = world.caller, world.caller_project
+    # An agent-sent turn (restart resume skips an unattended one).
+    chat.user_turn_count = 1
+    chat.user_turn_origin = {"0": "agent_send"}
+    chat.user_turn_hops = {"0": 1}
+    await _spend_budget(world, chat, project)
+    if continuation == "shell_wake":
+        world.pcm._deliver_wake(chat, "The shell finished.", count=1, origin="background_run")
+    elif continuation == "restart_resume":
+        from ciao.web import restart_resume
+
+        monkeypatch.setattr(restart_resume, "RESUME_DELAY_SECONDS", 0)
+        await world.pcm._deferred_restart_resume(chat.chat_id, chat.user_turn_count, world.pcm._restart_resume_scope(chat))
+    else:
+        world.pcm.set_chat_retry(chat.chat_id, "Try again.",
+                                 _provenance={"origin": "agent_send", "hops": 1}, _kind="agent")
+        assert world.pcm.try_chat_retry_now(chat.chat_id) is not None
+    for _ in range(5):
+        await _settle()
+    assert world.pcm.get_chat(chat.chat_id).user_turn_count == 2
+    assert await _next_start(world, chat, project) == "turn_start_limit"
+
+
+async def test_a_turn_the_person_types_starts_the_budget_over(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    chat, project = world.caller, world.caller_project
+    await _spend_budget(world, chat, project)
+    world.pcm.start_stream(chat.chat_id, "Carry on, please.")
+    for _ in range(5):
+        await _settle()
+    assert await _next_start(world, chat, project) == "OK"
+
+
+# ---- P3-4: an agent's creates are budgeted, and their inputs validated --------------
+
+
+def _code(result: dict[str, Any]) -> str:
+    return "OK" if result["ok"] else result["error"]["code"]
+
+
+async def test_one_unattended_run_creates_at_most_the_create_budget(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_CREATES_PER_RUN
+
+    world = _world(tmp_path, monkeypatch)
+    creates = [
+        ("chat_create", lambda i: {"title": f"c{i}"}),
+        ("task_create", lambda i: {"title": f"t{i}"}),
+        ("project", lambda i: {"action": "create", "name": f"P{i}"}),
+    ]
+    async with _session(world, execution="unattended") as session:
+        codes = []
+        for i in range(MAX_CREATES_PER_RUN):
+            name, args = creates[i % 3]
+            codes.append(_code(await _call(session, name, args(i))))
+        assert codes == ["OK"] * MAX_CREATES_PER_RUN
+        refused = [_code(await _call(session, name, args(99))) for name, args in creates]
+        assert refused == ["create_limit"] * 3
+        # A refused create spends none of the run's turn starts.
+        prompted = _code(await _call(session, "chat_create", {"title": "p", "prompt": "go"}))
+        assert prompted == "create_limit"
+        assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0
+    async with _session(world, execution="unattended") as session:
+        assert _code(await _call(session, "chat_create", {"title": "next run"})) == "OK"
+
+
+async def test_a_person_typed_turn_is_not_held_to_the_create_budget(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_CREATES_PER_RUN
+
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world) as session:
+        codes = {_code(await _call(session, "task_create", {"title": f"t{i}"})) for i in range(MAX_CREATES_PER_RUN + 2)}
+    assert codes == {"OK"}
+
+
+async def test_chat_create_refuses_a_model_that_is_no_model_id(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        bad = [_code(await _call(session, "chat_create", {"title": "c", "provider": "opencode", "model": model}))
+               for model in ("x" * 300, "evil model", "a\nb", "../x")]
+        good = await _call(session, "chat_create", {"title": "c", "provider": "opencode",
+                                                    "model": "anthropic/claude-sonnet-4.5:beta@2"})
+    assert bad == ["invalid_request"] * 4
+    assert good["ok"] is True, good
+
+
+async def test_a_project_name_that_names_no_folder_is_refused_in_both_doors(tmp_path, monkeypatch) -> None:
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from ciao.web.routes_api import create_project, project_detail
+
+    world = _world(tmp_path, monkeypatch)
+    names = ["..", "a\x00b", "a/b", "../../evil", "a\\b", "  ", "---", "N" * 5000]
+    async with _session(world, execution="unattended") as session:
+        codes = [_code(await _call(session, "project", {"action": "create", "name": name})) for name in names]
+        good = await _call(session, "project", {"action": "create", "name": "Agent proj"})
+    assert codes == ["invalid_name"] * len(names)
+    assert good["ok"] is True, good
+    app = Starlette(routes=[Route("/api/projects", create_project, methods=["POST"]),
+                            Route("/api/projects/{project_id}", project_detail, methods=["PATCH"])])
+    app.state.project_chat_manager = world.pcm
+    app.state.config = world.pcm._config
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        created = [(await http.post("/api/projects", json={"name": name, "workspace": "personal"})).status_code
+                   for name in names]
+        patched = (await http.patch(f"/api/projects/{world.project.project_id}", json={"name": ".."})).status_code
+    assert created == [400] * len(names)
+    assert patched == 400
+
+
+
+# ---- a lower-mode chat cannot reconfigure or stop a higher-mode one -------------------
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("chat_update", {"model": "haiku"}),
+    ("chat_update", {"provider": "opencode"}),
+    ("chat_update", {"project_id": "Home"}),
+    ("chat_stop", {}),
+], ids=["model", "provider", "project", "stop"])
+async def test_a_chat_cannot_reconfigure_or_stop_a_chat_with_a_higher_mode(tmp_path, monkeypatch, tool, args) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    before = world.pcm.get_chat(world.target.chat_id)
+    snapshot = (before.model, before.provider, before.project_id)
+    async with _session(world) as session:
+        refused = await _call(session, tool, {"chat_id": world.target.chat_id, **args})
+        renamed = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "title": "Renamed"})
+    assert refused["error"]["code"] == "mode_ceiling_refused"
+    after = world.pcm.get_chat(world.target.chat_id)
+    assert (after.model, after.provider, after.project_id) == snapshot
+    assert renamed["ok"] is True, renamed  # a title stays open: it changes nothing the chat runs with
+
+
+# ---- reviewer pass 4 -----------------------------------------------------------------
+
+
+async def test_an_agent_has_a_workspace_cap_on_webhook_triggers(tmp_path, monkeypatch) -> None:
+    from ciao.schedules import AGENT_WEBHOOK_MAX_PER_WORKSPACE
+
+    world = _world(tmp_path, monkeypatch)
+    made: list[dict[str, Any]] = []
+    codes: list[str] = []
+    for run in range(3):  # each run may start at most ten
+        async with _session(world, execution="unattended") as session:
+            for i in range(AGENT_WEBHOOK_MAX_PER_WORKSPACE // 2):
+                result = await _call(session, "webhook_create", {"name": f"T{run}{i}", "instructions": "Go."})
+                codes.append(_code(result))
+                if result["ok"]:
+                    made.append(result["data"]["trigger"])
+    cap = AGENT_WEBHOOK_MAX_PER_WORKSPACE
+    assert codes == ["OK"] * cap + ["agent_webhook_limit"] * (len(codes) - cap)
+    # A person's own triggers are not counted, nor capped.
+    world.plane.workspace_webhook_create("personal", name="Mine", instructions="Triage.")
+
+    async def one_more() -> str:
+        async with _session(world, execution="unattended") as session:
+            return _code(await _call(session, "webhook_create", {"name": "Again", "instructions": "Go."}))
+
+    assert await one_more() == "agent_webhook_limit"  # disabled agent triggers count
+    first, second = made[0], made[1]
+    world.plane.workspace_webhook_delete("personal", first["trigger_id"], expected_revision=str(first["revision"]))
+    assert await one_more() == "OK"  # a delete frees a slot
+    assert await one_more() == "agent_webhook_limit"
+    # A person taking a trigger over (depth 0) stops it counting.
+    world.plane.workspace_webhook_update("personal", second["trigger_id"],
+                                         expected_revision=str(second["revision"]), enabled=True, agent_hops=0)
+    assert await one_more() == "OK"
+
+
+async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    async with _session(world) as session:
+        lowered = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
+        own = await _call(session, "chat_update", {"mode": "plan"})
+    assert _code(lowered) == "mode_ceiling_refused"
+    assert world.pcm.get_chat(world.target.chat_id).mode == "bypass"
+    assert own["ok"] is True, own  # a chat may still lower its own mode
+    world.target.mode = "normal"
+    world.caller.mode = "auto"
+    async with _session(world) as session:
+        peer = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
+    assert _code(peer) == "OK"  # a chat at or below the caller's mode may still be lowered
+
+
+async def test_a_project_name_with_invisible_or_line_characters_is_refused(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    names = ["safe‮txt.exe", "a​b", "a b", "a b"]
+    async with _session(world, execution="unattended") as session:
+        codes = [_code(await _call(session, "project", {"action": "create", "name": name})) for name in names]
+    assert codes == ["invalid_name"] * len(names)
+    # A row stored before the rule stays loadable and usable.
+    project = world.project
+    project.name = "Old​name"
+    world.pcm._save()
+    reloaded = ProjectChatManager(
+        world.pcm._config,
+        state_store=world.pcm._state,
+        transcript_store=world.pcm._transcripts,
+        path=world.pcm._path,
+    )
+    again = reloaded.get_project(project.project_id)
+    assert again is not None and again.name == "Old​name"
+    assert reloaded.update_project(project.project_id, context="still works") is not None
+
+
+async def test_a_damaged_run_count_on_an_agent_schedule_loads_as_the_cap(tmp_path, monkeypatch) -> None:
+    from ciao import schedules
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        agent = await _call(session, "schedule", _interval(5, "agent"))
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    async with _session(world) as session:
+        person = await _call(session, "schedule", _interval(5, "person"))
+    ids = {agent["data"]["schedule_id"]: "agent", person["data"]["schedule_id"]: "person"}
+    path = manager._store._path
+    for damaged in ("x", -5):
+        data = json.loads(path.read_text())
+        for row in data["schedules"]:
+            if row.get("schedule_id") in ids:
+                row["run_count"] = damaged
+        path.write_text(json.dumps(data))
+        loaded = {ids[e.schedule_id]: e.run_count for e in manager.list_entries() if e.schedule_id in ids}
+        expected_person = -1 if damaged == "x" else -5
+        assert loaded == {"agent": schedules.AGENT_SCHEDULE_MAX_RUNS, "person": expected_person}, damaged
+
+
+async def test_a_call_refused_at_the_hop_limit_spends_no_turn_start(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_origin = {"0": "agent_send"}
+    world.caller.user_turn_hops = {"0": MAX_AGENT_HOPS}
+    async with _session(world) as session:
+        refused = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "deeper"})
+    assert _code(refused) == "agent_hop_limit"
+    assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0

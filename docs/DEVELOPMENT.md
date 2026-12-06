@@ -1287,7 +1287,7 @@ inactive `schedule_draft` proposals, synchronous `memory_update` on the
 workspace guide, `note_create` in the workspace vault, and `chat_reload`:
 memory comes only from something the person produced, a draft is a card for
 the person, and reloading a chat's tools mid-run is a person's action. A
-self-reload's continuation keeps the reloading turn's turn-start budget.
+self-reload's continuation keeps the reloading run's turn-start budget.
 Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
 lifetime as at issuance. Note creation rechecks the active attended grant and
@@ -1317,16 +1317,25 @@ approval rules: an agent that stopped or released a delegated run
 (`agent_released` on the attempt, kept across an agent's retry) cannot
 complete that task, and an agent cannot stop a result waiting for review.
 Agent-started turns are bounded: at most 3 hops in a row from a person
-(`agent_hop_limit`), at most 10 turn-starting calls per turn (`turn_start_limit`;
+(`agent_hop_limit`), at most 10 turn-starting calls per run (`turn_start_limit`, counted on the
+chat as `agent_turn_starts`: a self-reload, a shell or task wake, a restart
+resume and an agent's or unattended retry continue the run and keep the count,
+any other turn starts it over;
 `chat_send`, prompted `chat_create`, `chat_retry set`, `task_delegate`,
 attempt resume/retry, `loop_start`, `schedule` create and run, and
-`webhook_create`), never above the calling chat's mode (rechecked when a
+`webhook_create`), at most 20 `chat_create`, `task_create` and `project`
+create calls per run the person did not type (`create_limit`, counted on the
+chat as `agent_creates` and reset with the turn starts), never above the calling chat's mode (rechecked when a
 queued send flushes or an armed retry fires: an entry whose chat was raised
-above its sender waits for the user instead), and never counted as typed by
+above its sender waits for the user instead; `chat_update` of a model setting,
+the project or the mode, and `chat_stop`, are refused on a higher-mode chat,
+while a title and `chat_retry stop` stay open and a chat may lower its own
+mode), and never counted as typed by
 the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a
-turn they typed, otherwise one more than the asking turn. `chat_delete` and `project_action delete` delete nothing: like
+turn they typed, otherwise one more than the asking turn; at a depth above 0
+it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat_delete` and `project_action delete` delete nothing: like
 `task_delete`, they return the item's address, where the user confirms deletion
 in the app. `chat_needs_action` raises a card on the calling chat on a
 person-typed, attended turn; the card is the request, and only the user raises

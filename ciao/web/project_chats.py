@@ -163,7 +163,8 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries",
+        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries", "agent_turn_starts",
+        "agent_creates",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -287,7 +288,7 @@ from ciao.context.capsule import (
     context_digest as stable_context_digest,
 )
 from ciao.frontmatter import split_frontmatter
-from ciao.model_tiers import is_tier
+from ciao.model_tiers import MAX_MODEL_ID_CHARS, is_tier
 from ciao.repo_link import read_repo_instructions, repo_state
 from ciao.models import (
     DEFAULT_CHAT_TITLE,
@@ -367,6 +368,7 @@ from ciao.web.chat_broker import (
     reorder_pending_list,
     shared_origin,
     entry_hops,
+    CONTINUATION_ORIGINS,
     over_mode_ceiling,
 )
 from ciao.execution_modes import MODE_RANK
@@ -1168,6 +1170,13 @@ class ChatInfo:
     # typed a turn here. Unlike ``retry_attempts`` a successful replay does not
     # clear it, so re-arming after each success cannot loop past the cap.
     agent_retries: int = 0
+    # Turns this chat's current run started in other chats or tasks (see
+    # ``MAX_TURN_STARTS_PER_RUN``). Kept on the chat, so a continuation's new
+    # grant does not refill it; a turn that is not a continuation resets it.
+    agent_turn_starts: int = 0
+    # Chats, tasks and projects the run created (``MAX_CREATES_PER_RUN``),
+    # kept and reset with ``agent_turn_starts``.
+    agent_creates: int = 0
     # Reserved for explicitly opted-in recovery; legacy retries have no marker.
     retry_recovery: object = ""
     # Visible messages preserved when the chat is handed to a fresh provider
@@ -1472,11 +1481,21 @@ def _append_project_closure(
     target.write_text(text.rstrip() + "\n".join(lines), encoding="utf-8", newline="")
 
 
+# A model id a provider discovers itself (an ACP catalog): not checked against a
+# list, but it must still look like one (``vendor/model:tag@2``, ``opus[1m]``).
+# A provider that discovers its own models has no list to check against here,
+# so the id is only held to the shared length bound, to starting with a letter
+# or digit, and to carrying no whitespace or control characters.
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][^\s\x00-\x1f\x7f]{0,%d}" % (MAX_MODEL_ID_CHARS - 1))
 def validate_configured_model(model: str | None, provider: str | None) -> None:
     """Reject a free-text model id that is not in the configured set."""
     if not model:
         return
     if provider and capabilities_for(provider).dynamic_models:
+        if not _MODEL_ID_RE.fullmatch(model):
+            raise UnknownModelError(
+                f"Invalid model id for provider '{provider}': use an id from its model list."
+            )
         return
     if is_tier(model):
         return
@@ -1808,6 +1827,8 @@ class ProjectChatManager:
                 retry_last_error=cd.get("retry_last_error", ""),
                 retry_attempts=int(cd.get("retry_attempts", 0) or 0),
                 agent_retries=int(cd.get("agent_retries", 0) or 0),
+                agent_turn_starts=int(cd.get("agent_turn_starts", 0) or 0),
+                agent_creates=int(cd.get("agent_creates", 0) or 0),
                 retry_kind=_load_retry_kind(cd.get("retry_kind", "")),
                 retry_interval_seconds=_load_retry_timing(cd)[1],
                 retry_unattended=bool(cd.get("retry_unattended", False)),
@@ -1961,6 +1982,8 @@ class ProjectChatManager:
                     "retry_last_error": c.retry_last_error,
                     "retry_attempts": c.retry_attempts,
                     "agent_retries": c.agent_retries,
+                    "agent_turn_starts": c.agent_turn_starts,
+                    "agent_creates": c.agent_creates,
                     "retry_kind": c.retry_kind,
                     "retry_interval_seconds": c.retry_interval_seconds,
                     "retry_unattended": c.retry_unattended,
@@ -3754,6 +3777,7 @@ class ProjectChatManager:
 
         ``repo_path`` links a local git checkout; ValueError if invalid.
         """
+        name = chat_service.check_project_name(name)
         clean_repo = repo_link.validate_repo_path(repo_path)
         pid = f"proj-{chat_service._uuid8()}"
         project = ProjectInfo(
@@ -3792,6 +3816,8 @@ class ProjectChatManager:
         if project is None:
             return None
         clean_repo = repo_link.validate_repo_path(repo_path) if repo_path is not None else None
+        if name is not None:
+            name = chat_service.check_project_name(name)
         if name is not None:
             project.name = name
         context_changed = context is not None and context != project.context
@@ -7090,7 +7116,6 @@ class ProjectChatManager:
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
-        continues_turn: bool = False,
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7145,9 +7170,7 @@ class ProjectChatManager:
         extra_env = self._build_extra_env(chat)
         managed_mcp = None
         if service is not None and project is not None and require_mcp:
-            # A self-reload's continuation is the same turn: it keeps the
-            # turn-start budget the reloading grant had spent.
-            managed_mcp = service.attachment_for_chat(chat, project, continues_turn=continues_turn)
+            managed_mcp = service.attachment_for_chat(chat, project)
             self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
             managed_mcp = replace(
@@ -9475,6 +9498,11 @@ class ProjectChatManager:
                         elif not (unattended or origin or is_retry):
                             # The person typed this turn: agent retries start over.
                             chat_meta.agent_retries = 0
+                        if not (origin in CONTINUATION_ORIGINS or (is_retry and (hops > 0 or unattended))):
+                            # A new run: its turn-start budget starts over. A wake,
+                            # a restart resume or an agent's or unattended retry
+                            # carries on the run it continues.
+                            chat_meta.agent_turn_starts = chat_meta.agent_creates = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if _queued_followup is not None:
@@ -11612,6 +11640,16 @@ class ProjectChatManager:
         return self._schedule_dispatcher_for().prepare_schedule_chat(
             entry, prompt, model, mode, provider
         )
+
+    def claim_agent_run_budget(self, chat_id: str, budget: Literal["turn_starts", "creates"], cap: int) -> bool:
+        """Spend one of the chat's current run budget of turn starts or creates."""
+        chat = self._chats.get(chat_id)
+        field_name = f"agent_{budget}"
+        if chat is None or getattr(chat, field_name) >= cap:
+            return False
+        setattr(chat, field_name, getattr(chat, field_name) + 1)
+        self._save()
+        return True
 
     def chat_stream_active(self, chat_id: str) -> bool:
         """True when the chat has a live user-visible turn in flight.

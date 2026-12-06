@@ -81,9 +81,18 @@ carried by the session.
   answers `chat_not_found`, like one that does not exist. `chat_send` turns
   are tagged `agent_send` and never count as a person-typed turn. Turns an
   agent starts are limited to 3 hops in a row from a person, 10
-  turn-starting calls per turn, and the calling chat's permission mode, and
+  turn-starting calls per run (a turn plus the wakes, resumes and retries
+  that continue it), and the calling chat's permission mode (which also
+  bars changing a higher-mode chat's model, project or mode, or stopping it), and
   never count as typed by the person; a schedule, loop or webhook an agent
-  arms runs at that depth too. Managed
+  arms runs at that depth too, and is capped like a loop (agent schedules:
+  10 per workspace, 5-minute minimum interval, paused after 288 runs; agent
+  webhook triggers: 10 per workspace, 48 launches a day, 288 in all) until a person resumes
+  or re-enables it. A run the person did not type creates at most 20
+  chats, tasks and projects (`create_limit`). A `chat_create` model must be
+  a configured id (for a provider with its own catalog, a well-formed one),
+  and a project name must name a vault folder: no path separators, control,
+  invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
   `chat_delete` and `project_action delete` only return the item's address
   for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial

@@ -41,6 +41,15 @@ class _FakeControlPlane:
     def chat_mode(self, _principal) -> str:
         return self.mode
 
+    def check_turn_depth(self, _principal) -> None:
+        return None
+
+    def claim_turn_start(self, _principal) -> bool:
+        return True
+
+    def claim_create(self, _principal) -> bool:
+        return True
+
     def context_get(self, principal) -> dict:
         return {
             "ok": True,
@@ -617,6 +626,9 @@ class _ChatCreatePcm:
         self.created: list[dict] = []
         self.queued: list[tuple[str, str]] = []
         self.started: list[tuple[str, str]] = []
+
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
 
     def get_project(self, project_id: str):
         return self.projects.get(project_id)

@@ -159,9 +159,10 @@ _TRIGGER_FIELDS = (
     "updated_at",
     "revision",
     "agent_hops",
+    "agent_runs",
 )
 # Fields a record written before they existed may lack, with the value they read as.
-_OPTIONAL_TRIGGER_FIELDS = {"agent_hops": 0}
+_OPTIONAL_TRIGGER_FIELDS = {"agent_hops": 0, "agent_runs": 0}
 _ENTRY_FIELDS = frozenset({"trigger", "secret_sha256"})
 
 # The registry's own workspace-name rule, reused for the project half of a
@@ -230,6 +231,10 @@ class WebhookTrigger:
     #: person configured, else one more than the agent turn that created it or
     #: last changed what it runs. Its turns start at this depth.
     agent_hops: int = 0
+    #: Chats launched while an agent armed it (``agent_hops > 0``), against
+    #: the lifetime cap. Run state, not configuration: counting a launch does
+    #: not change ``revision``. Back to 0 when a person takes it over.
+    agent_runs: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """The public record as JSON stores it. Never contains a secret."""
@@ -245,6 +250,7 @@ class WebhookTrigger:
             "updated_at": self.updated_at,
             "revision": self.revision,
             "agent_hops": self.agent_hops,
+            "agent_runs": self.agent_runs,
         }
 
 
@@ -262,10 +268,11 @@ class _StoredTrigger:
 
     def to_entry(self) -> dict[str, Any]:
         trigger = self.trigger.to_dict()
-        if not trigger["agent_hops"]:
-            # A person's trigger is stored in the shape it had before the field
-            # existed, which an older engine's strict decoder still reads.
-            del trigger["agent_hops"]
+        for name in _OPTIONAL_TRIGGER_FIELDS:
+            if not trigger[name]:
+                # A person's trigger is stored in the shape it had before these
+                # fields existed, which an older engine's strict decoder still reads.
+                del trigger[name]
         return {"trigger": trigger, "secret_sha256": self.secret_sha256}
 
 
@@ -459,14 +466,15 @@ def _decode_trigger(raw: Any, *, trigger_id: str, path: Path) -> WebhookTrigger:
         ),
         revision=_stored_revision(raw["revision"], path=path, trigger_id=trigger_id),
         agent_hops=_stored_agent_hops(raw["agent_hops"], path=path, trigger_id=trigger_id),
+        agent_runs=_stored_agent_hops(raw["agent_runs"], path=path, trigger_id=trigger_id, name="agent_runs"),
     )
 
 
-def _stored_agent_hops(value: Any, *, path: Path, trigger_id: str) -> int:
-    """A stored agent hop count: a non-negative integer."""
+def _stored_agent_hops(value: Any, *, path: Path, trigger_id: str, name: str = "agent_hops") -> int:
+    """A stored agent hop or launch count: a non-negative integer."""
     if type(value) is not int or value < 0:
         raise WebhookStoreError(
-            f"webhook trigger {trigger_id} in {path.name} has an agent_hops that is "
+            f"webhook trigger {trigger_id} in {path.name} has an {name} that is "
             "not a non-negative integer",
             code=CORRUPT_STORE,
         )
@@ -939,6 +947,9 @@ class WebhookStore:
                 instructions=next_instructions,
                 enabled=next_enabled,
                 agent_hops=next_hops,
+                # Becoming an agent's trigger, or a person's again, starts the
+                # launch count over; deepening keeps what it has spent.
+                agent_runs=current.agent_runs if next_hops and current.agent_hops else 0,
                 revision=current.revision + 1,
                 updated_at=self._stamp(),
             )
@@ -978,6 +989,28 @@ class WebhookStore:
             )
             self._write(records)
             return updated, secret
+
+    def count_agent_run(self, trigger_id: str, *, cap: int) -> bool:
+        """Count one launch of an agent-armed trigger; False once it has used ``cap``.
+
+        A person's trigger (``agent_hops == 0``) is never counted or capped.
+        Run state, so the revision is unchanged and an editor holding it is
+        not refused.
+        """
+        with self._mutation():
+            records = self._read()
+            record = _require_record(records, trigger_id)
+            current = record.trigger
+            if not current.agent_hops:
+                return True
+            if current.agent_runs >= cap:
+                return False
+            records[trigger_id] = _StoredTrigger(
+                trigger=replace(current, agent_runs=current.agent_runs + 1),
+                secret_sha256=record.secret_sha256,
+            )
+            self._write(records)
+            return True
 
     def delete(self, trigger_id: str, *, expected_revision: int) -> None:
         """Remove a trigger and its verifier under an optimistic revision check.
@@ -2377,6 +2410,25 @@ class WebhookReceiver:
             for receipt in (WebhookReceipt.from_row(row),)
             if receipt.status == ACCEPTED
         ][:limit]
+
+    def launches_since(self, trigger_id: str, since: datetime) -> int:
+        """How many of a trigger's receipts reached a launch at or after ``since``."""
+        count = 0
+        for row in read_rows(self._journal):
+            if str(row.get("trigger_id") or "") != trigger_id:
+                continue
+            if str(row.get("status") or "") not in {LAUNCHING, LAUNCHED}:
+                continue
+            try:
+                moment = datetime.fromisoformat(str(row.get("created_at") or ""))
+            except ValueError:
+                count += 1  # an unreadable stamp counts: the cap fails closed
+                continue
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=UTC)
+            if moment >= since:
+                count += 1
+        return count
 
     def get(self, receipt_id: str) -> WebhookReceipt:
         """One receipt by id, or raise ``invalid_receipt``."""

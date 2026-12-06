@@ -68,12 +68,16 @@ from ciao.schedules import (
     LOOP_LIFETIME_FIELDS,
     LOOP_MAX_DURATION_MINUTES,
     LOOP_MAX_RUNS,
+    AGENT_SCHEDULE_MAX_PER_WORKSPACE,
+    AGENT_WEBHOOK_MAX_PER_WORKSPACE,
+    AGENT_SCHEDULE_MIN_INTERVAL_MINUTES,
     LoopRefused,
     ScheduleConflict,
     ScheduleEntry,
     ScheduleNotFound,
     ScheduleStoreCorrupt,
     compute_next_run,
+    is_agent_routine,
     is_interval,
     loop_until_minutes,
     normalize_days_of_week,
@@ -123,6 +127,7 @@ from ciao.chat_actions import (
     check_agent_params,
     validate_params,
 )
+from ciao.web.chat_service import check_project_name
 from ciao.web.memory_pass import MemoryProjectRefused
 from ciao.web.transcript_service import _assemble_chat_messages
 from ciao.web.routes_webhooks import webhook_store
@@ -234,6 +239,17 @@ _MODE_RANK = MODE_RANK
 # more than the turn that asked for it. Past this depth the call is refused with
 # ``agent_hop_limit``, which also ends an A -> B -> A ping-pong.
 MAX_AGENT_HOPS = 3
+# Turn-starting calls (chat_send, chat_create with a prompt, task_delegate, an
+# attempt resume or retry, chat_retry set, loop_start, schedule create and run,
+# webhook_create and rotate) one run may make. A run is a turn plus the engine
+# continuations that carry it on (a self-reload, a wake, a restart resume, an
+# agent's or unattended retry): the count lives on the chat, so a new grant does
+# not refill it. Past it the call is refused with ``turn_start_limit``.
+MAX_TURN_STARTS_PER_RUN = 10
+# Chats, tasks and projects one run may create when the person did not type its
+# turn (an unattended run, or a turn an agent started); counted on the chat like
+# the turn starts, refused past it with ``create_limit``.
+MAX_CREATES_PER_RUN = 20
 # Bounds on what an agent may write into a chat: a title as long as a note's,
 # and a prompt far past any brief but short of filling a context window.
 AGENT_TITLE_MAX_CHARS = MAX_TITLE_CHARS
@@ -246,6 +262,14 @@ def _bounded(title: str | None = None, prompt: str | None = None) -> None:
         raise ControlPlaneError("input_too_long", f"A title is at most {AGENT_TITLE_MAX_CHARS} characters.")
     if prompt is not None and len(prompt) > AGENT_PROMPT_MAX_CHARS:
         raise ControlPlaneError("input_too_long", f"A prompt is at most {AGENT_PROMPT_MAX_CHARS} characters.")
+
+
+def _project_name(name: str) -> str:
+    """The trimmed project name, or ``invalid_name`` when it names no vault folder."""
+    try:
+        return check_project_name(name)
+    except ValueError as exc:
+        raise ControlPlaneError("invalid_name", str(exc)) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1146,6 +1170,24 @@ class CiaoControlPlane:
             )
         return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
 
+    def check_turn_depth(self, principal: AgentPrincipal) -> None:
+        """Raise ``agent_hop_limit`` before a turn-starting call spends any budget.
+
+        Every turn-starting operation refuses past the limit through
+        ``_automation_hops`` or ``_agent_turn``; on a person-typed turn both pass.
+        """
+        self._automation_hops(principal)
+
+    def claim_turn_start(self, principal: AgentPrincipal) -> bool:
+        """Spend one of the calling chat's run budget of turn starts."""
+        return bool(self.pcm.claim_agent_run_budget(principal.chat_id, "turn_starts", MAX_TURN_STARTS_PER_RUN))
+
+    def claim_create(self, principal: AgentPrincipal) -> bool:
+        """Spend one of the run's creates, unless the person typed this turn."""
+        if not self._unattended_turn(principal) and self._person_typed_turn(principal):
+            return True
+        return bool(self.pcm.claim_agent_run_budget(principal.chat_id, "creates", MAX_CREATES_PER_RUN))
+
     def _automation_hops(self, principal: AgentPrincipal) -> int:
         """The agent hops the runs of a routine this caller creates or re-aims start at.
 
@@ -1666,9 +1708,7 @@ class CiaoControlPlane:
         self, principal: AgentPrincipal, name: str, context: str = "", repo_path: str = ""
     ) -> dict[str, Any]:
         workspace = self._workspace(principal)
-        clean_name = name.strip()
-        if not clean_name:
-            raise ControlPlaneError("invalid_name", "Project name is required.")
+        clean_name = _project_name(name)
         return _ok(
             self.pcm.create_project(
                 clean_name, workspace, context, scaffold=True, repo_path=repo_path
@@ -1688,7 +1728,7 @@ class CiaoControlPlane:
         project = self._resolve_project(principal, project_id)
         item = self.pcm.update_project(
             project.project_id,
-            name=name,
+            name=_project_name(name) if name is not None else None,
             context=context,
             vault_folder=vault_folder,
             repo_path=repo_path,
@@ -1926,6 +1966,12 @@ class CiaoControlPlane:
         _bounded(title)
         target = self._chat(principal, chat_id)
         chat_id = str(target.chat_id)
+        if (mode or "").strip() or any(value is not None for value in (provider, model, thinking_level, project_id)):
+            # What a chat runs with is not a lower-mode chat's to change, nor
+            # its mode: lowering it first would open the ceiling on every other
+            # verb. The caller's own chat is exempt, so a chat may still lower
+            # itself. A title stays open.
+            self._require_mode_ceiling(principal, target)
         if project_id is not None:
             # A name resolves the same way it does on `chat_create`; the
             # ownership check still runs against the resolved id.
@@ -1940,7 +1986,7 @@ class CiaoControlPlane:
             # A normal/auto caller must not raise its own or another chat's
             # permission mode: that is the user's call (`chat needs-action
             # permission_mode`). Refuse instead of clamping, so the caller cannot
-            # mistake a clamped write for a switch. Lowering is always allowed.
+            # mistake a clamped write for a switch. Lowering is allowed within the ceiling.
             clamped = self._child_mode(principal, mode)
             target_mode = str(getattr(target, "mode", "") or "normal")
             # Nor raise the *target* above its own mode: a bypass caller may
@@ -2376,7 +2422,9 @@ class CiaoControlPlane:
         )
 
     async def chat_stop(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        chat_id = str(target.chat_id)
+        self._require_mode_ceiling(principal, target)
         if chat_id == principal.chat_id:
             raise ControlPlaneError(
                 "self_stop_forbidden",
@@ -5318,15 +5366,31 @@ class CiaoControlPlane:
         project_id: str | None = None,
     ) -> dict[str, Any]:
         """Configure a trigger in the calling chat's workspace; created disabled."""
+        hops = self._automation_hops(principal)
+        if hops:
+            self._check_agent_webhook(self._workspace(principal))
         return _ok(
             self.workspace_webhook_create(
                 self._workspace(principal),
                 name=name,
                 instructions=instructions,
                 project_id=project_id,
-                agent_hops=self._automation_hops(principal),
+                agent_hops=hops,
             )
         )
+
+    def _check_agent_webhook(self, workspace: str, trigger_id: str = "") -> None:
+        """The count bound on triggers agents armed in a workspace, enabled or not."""
+        armed = sum(
+            1 for item in self._webhook_call(lambda store: store.list(workspace))
+            if item.agent_hops > 0 and item.trigger_id != trigger_id
+        )
+        if armed >= AGENT_WEBHOOK_MAX_PER_WORKSPACE:
+            raise ControlPlaneError(
+                "agent_webhook_limit",
+                f"This workspace already has {AGENT_WEBHOOK_MAX_PER_WORKSPACE} webhook triggers set up by agents; "
+                "ask the user to remove one or to create this one themselves.",
+            )
 
     def _require_webhook_mode(self, principal: AgentPrincipal) -> None:
         """Refuse when the caller's mode ranks below the workspace's webhook chat mode."""
@@ -5366,6 +5430,8 @@ class CiaoControlPlane:
             current = self._webhook_of(self._workspace(principal), trigger_id).agent_hops
             # The person's own request resets the depth; an agent's edit deepens it.
             agent_hops = hops and max(hops, current)
+            if agent_hops and not current:
+                self._check_agent_webhook(self._workspace(principal), trigger_id)
         return _ok(
             self.workspace_webhook_update(
                 self._workspace(principal),
@@ -5392,6 +5458,8 @@ class CiaoControlPlane:
         if current.enabled:
             self._require_webhook_mode(principal)
         hops = self._automation_hops(principal)
+        if hops and not current.agent_hops:
+            self._check_agent_webhook(self._workspace(principal), current.trigger_id)
         return _ok(
             self.workspace_webhook_rotate(
                 self._workspace(principal),
@@ -5689,6 +5757,11 @@ class CiaoControlPlane:
         self._require_schedule_operator(principal)
         hops = self._automation_hops(principal)
         preview = self.schedule_preview(principal, **values)["data"]
+        if hops:
+            self._check_agent_schedule(
+                preview["workspace"] or principal.workspace,
+                frequency=preview["frequency"], interval_minutes=preview["interval_minutes"],
+            )
         entry = self.schedules.create(
             daily_time_utc=preview["daily_time_utc"],
             prompt=preview["prompt"],
@@ -5753,6 +5826,30 @@ class CiaoControlPlane:
                 raise ControlPlaneError(exc.code, str(exc)) from exc
 
         return translate()
+
+    def _check_agent_schedule(
+        self, workspace: str, *, frequency: str, interval_minutes: int, schedule_id: str = "",
+        count: bool = True,
+    ) -> None:
+        """The bounds on a schedule an agent arms: a minimum interval and a count per workspace."""
+        if frequency == INTERVAL_FREQUENCY and int(interval_minutes or 0) < AGENT_SCHEDULE_MIN_INTERVAL_MINUTES:
+            raise ControlPlaneError(
+                "agent_interval_too_short",
+                f"A schedule an agent sets up runs at most every {AGENT_SCHEDULE_MIN_INTERVAL_MINUTES} "
+                "minutes; use loop_start for a faster, bounded check in this chat.",
+            )
+        if not count:
+            return
+        live = sum(
+            1 for item in self.schedules.list_entries()
+            if is_agent_routine(item) and item.workspace == workspace and item.schedule_id != schedule_id
+        )
+        if live >= AGENT_SCHEDULE_MAX_PER_WORKSPACE:
+            raise ControlPlaneError(
+                "agent_schedule_limit",
+                f"This workspace already has {AGENT_SCHEDULE_MAX_PER_WORKSPACE} schedules set up by agents; "
+                "ask the user to remove one or to create this one themselves.",
+            )
 
     def _schedule(self, principal: AgentPrincipal, schedule_id: str) -> ScheduleEntry:
         entry = next((item for item in self.schedules.list_entries() if item.schedule_id == schedule_id), None)
@@ -5940,6 +6037,16 @@ class CiaoControlPlane:
         # which interval_delta floors to one minute -- far faster than asked.
         if is_interval(updated) and not updated.interval_minutes:
             updated.interval_minutes = DEFAULT_INTERVAL_MINUTES
+        if updated.agent_hops != entry.agent_hops and not (updated.agent_hops and entry.agent_hops):
+            # Becoming an agent's routine, or a person's again, starts the run
+            # count over; deepening an agent's routine keeps what it has spent.
+            updated.run_count = 0
+        if is_agent_routine(updated):
+            self._check_agent_schedule(
+                updated.workspace or principal.workspace, frequency=updated.frequency,
+                interval_minutes=updated.interval_minutes, schedule_id=updated.schedule_id,
+                count=not is_agent_routine(entry),
+            )
         # The mirror of the REST route's guard. Moving an interval entry (or a
         # migrated loop) to a wall-clock cadence leaves daily_time_utc empty,
         # and compute_next_run cannot parse it -- the automation would report

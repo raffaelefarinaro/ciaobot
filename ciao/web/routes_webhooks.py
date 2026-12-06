@@ -180,6 +180,10 @@ async def webhook_update(request: Request) -> JSONResponse:
     for field in ("name", "instructions", "enabled"):
         if field in body:
             arguments[field] = body[field]
+    if body.get("enabled") is True or "instructions" in body:
+        # A person enabling it or changing what it does takes it over: depth 0,
+        # and no agent launch cap.
+        arguments["agent_hops"] = 0
     try:
         updated = await asyncio.to_thread(_store(request).update, trigger_id, **arguments)
     except WebhookStoreError as exc:
