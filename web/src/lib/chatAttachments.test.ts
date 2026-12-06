@@ -4,7 +4,6 @@ import {
   composeAttachmentBlock,
   formatAttachedFilePath,
   isImageUpload,
-  nativeAbsoluteFilePath,
   parseImageUploadResults,
   postFormWithProgress,
   splitAttachmentBlock,
@@ -43,23 +42,6 @@ class FakeXhr {
 }
 
 const REF = `drop_${'a'.repeat(32)}`
-
-describe('nativeAbsoluteFilePath', () => {
-  it('uses an absolute path exposed by a desktop webview', () => {
-    const file = {
-      name: 'notes.md',
-      path: '/Users/ada/Project notes/notes.md',
-    } as unknown as File
-    expect(nativeAbsoluteFilePath(file)).toBe('/Users/ada/Project notes/notes.md')
-  })
-
-  it('rejects browser-relative paths and plain filenames', () => {
-    expect(nativeAbsoluteFilePath(
-      { name: 'notes.md', path: 'folder/notes.md' } as unknown as File,
-    )).toBeNull()
-    expect(nativeAbsoluteFilePath({ name: 'notes.md' } as unknown as File)).toBeNull()
-  })
-})
 
 describe('formatAttachedFilePath', () => {
   it('keeps a path with spaces together as one prompt token', () => {

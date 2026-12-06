@@ -99,29 +99,6 @@ export function applyPlacement(
   return rest
 }
 
-/**
- * The optimistic order after moving `id` from one status to another. `version`
- * is left as is; the server's response stamps the new one. `null` when an anchor
- * is missing from the destination.
- */
-export function applyMoveToOrder(
-  order: TaskOrder,
-  id: string,
-  _fromStatus: TaskStatus,
-  toStatus: TaskStatus,
-  anchors: PlacementAnchors,
-): TaskOrder | null {
-  const placed = applyPlacement(order.sequences[toStatus], id, anchors)
-  if (placed === null) return null
-  const sequences = {} as Record<TaskStatus, string[]>
-  for (const status of STATUSES) {
-    sequences[status] = status === toStatus
-      ? placed
-      : order.sequences[status].filter((x) => x !== id)
-  }
-  return { version: order.version, sequences }
-}
-
 /** Anchors for Move up (-1) or Move down (1) in the visible list; `null` at a boundary. */
 export function stepAnchors(
   visibleIds: readonly string[],
@@ -138,11 +115,4 @@ export function stepAnchors(
 
 export function canStep(visibleIds: readonly string[], id: string, direction: -1 | 1): boolean {
   return stepAnchors(visibleIds, id, direction) !== null
-}
-
-/** `ids` as a drag preview draws them: `draggedId` taken out and put at `index`. */
-export function previewIds(ids: readonly string[], draggedId: string, index: number): string[] {
-  const rest = ids.filter((id) => id !== draggedId)
-  rest.splice(clamp(index, rest.length), 0, draggedId)
-  return rest
 }

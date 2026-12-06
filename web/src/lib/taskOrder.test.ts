@@ -1,16 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_TASK_ORDER,
-  applyMoveToOrder,
   applyPlacement,
   canStep,
   orderTasks,
   placementAnchors,
-  previewIds,
   stepAnchors,
   taskOrderFrom,
 } from './taskOrder'
-import type { Task, TaskOrder } from './types'
+import type { Task } from './types'
 
 const t = (id: string) => ({ id }) as Task
 const ids = (tasks: Task[]) => tasks.map((x) => x.id)
@@ -65,23 +63,6 @@ describe('applyPlacement', () => {
   })
 })
 
-describe('applyMoveToOrder', () => {
-  it('moves across statuses, no duplicates anywhere', () => {
-    const order: TaskOrder = {
-      version: 4,
-      sequences: { backlog: ['a', 'b'], in_progress: ['c'], in_review: [], done: [] },
-    }
-    const next = applyMoveToOrder(order, 'a', 'backlog', 'in_progress', { before_id: 'c', after_id: null })!
-    expect(next.sequences.backlog).toEqual(['b'])
-    expect(next.sequences.in_progress).toEqual(['a', 'c'])
-    expect(next.version).toBe(4)
-    expect(order.sequences.backlog).toEqual(['a', 'b'])
-    const all = Object.values(next.sequences).flat()
-    expect(new Set(all).size).toBe(all.length)
-    expect(applyMoveToOrder(order, 'a', 'backlog', 'done', { before_id: 'zz', after_id: null })).toBeNull()
-  })
-})
-
 describe('stepAnchors', () => {
   it('first and last return null; middle returns the adjacent anchor', () => {
     const v = ['A', 'B', 'C']
@@ -91,13 +72,5 @@ describe('stepAnchors', () => {
     expect(stepAnchors(v, 'B', 1)).toEqual({ before_id: null, after_id: 'C' })
     expect(canStep(v, 'B', 1)).toBe(true)
     expect(canStep(v, 'A', -1)).toBe(false)
-  })
-})
-
-describe('previewIds', () => {
-  it('moves the dragged id to the clamped index', () => {
-    expect(previewIds(['A', 'B', 'C'], 'A', 2)).toEqual(['B', 'C', 'A'])
-    expect(previewIds(['A', 'B', 'C'], 'C', 0)).toEqual(['C', 'A', 'B'])
-    expect(previewIds(['A', 'B'], 'A', 99)).toEqual(['B', 'A'])
   })
 })

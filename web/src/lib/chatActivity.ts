@@ -326,30 +326,6 @@ export function buildTurnParts(buffer: ChatMessage[], finalIdx: number): TurnPar
   return parts
 }
 
-export function traceSummaryMeta(steps: ChatMessage[]): string {
-  let toolCount = 0
-  let textCount = 0
-  let thinkingCount = 0
-  let fileCount = 0
-  for (const s of steps) {
-    if (s.tool_name === '_activity') {
-      toolCount += s.content.split('\n').filter(Boolean).length
-    } else if (s.tool_name === '_thinking') {
-      thinkingCount += 1
-    } else if (s.tool_name === '_filecard') {
-      fileCount += 1
-    } else if (s.role === 'assistant') {
-      textCount += 1
-    }
-  }
-  const parts: string[] = []
-  if (thinkingCount) parts.push(`${thinkingCount} thought${thinkingCount === 1 ? '' : 's'}`)
-  if (textCount) parts.push(`${textCount} note${textCount === 1 ? '' : 's'}`)
-  if (toolCount) parts.push(`${toolCount} tool call${toolCount === 1 ? '' : 's'}`)
-  if (fileCount) parts.push(`${fileCount} file${fileCount === 1 ? '' : 's'}`)
-  return parts.join(' · ') || 'steps'
-}
-
 export interface MetaPart {
   key: string
   text: string
