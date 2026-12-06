@@ -1170,6 +1170,14 @@ class CiaoControlPlane:
             )
         return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
 
+    def check_turn_depth(self, principal: AgentPrincipal) -> None:
+        """Raise ``agent_hop_limit`` before a turn-starting call spends any budget.
+
+        Every turn-starting operation refuses past the limit through
+        ``_automation_hops`` or ``_agent_turn``; on a person-typed turn both pass.
+        """
+        self._automation_hops(principal)
+
     def claim_turn_start(self, principal: AgentPrincipal) -> bool:
         """Spend one of the calling chat's run budget of turn starts."""
         return bool(self.pcm.claim_agent_run_budget(principal.chat_id, "turn_starts", MAX_TURN_STARTS_PER_RUN))

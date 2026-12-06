@@ -1659,6 +1659,7 @@ async def test_an_agent_has_a_workspace_cap_on_webhook_triggers(tmp_path, monkey
                                          expected_revision=str(second["revision"]), enabled=True, agent_hops=0)
     assert await one_more() == "OK"
 
+
 async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     world.caller.mode = "normal"
@@ -1674,6 +1675,7 @@ async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monk
     async with _session(world) as session:
         peer = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
     assert _code(peer) == "OK"  # a chat at or below the caller's mode may still be lowered
+
 
 async def test_a_project_name_with_invisible_or_line_characters_is_refused(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
@@ -1720,3 +1722,15 @@ async def test_a_damaged_run_count_on_an_agent_schedule_loads_as_the_cap(tmp_pat
         expected_person = -1 if damaged == "x" else -5
         assert loaded == {"agent": schedules.AGENT_SCHEDULE_MAX_RUNS, "person": expected_person}, damaged
 
+
+async def test_a_call_refused_at_the_hop_limit_spends_no_turn_start(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_origin = {"0": "agent_send"}
+    world.caller.user_turn_hops = {"0": MAX_AGENT_HOPS}
+    async with _session(world) as session:
+        refused = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "deeper"})
+    assert _code(refused) == "agent_hop_limit"
+    assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0

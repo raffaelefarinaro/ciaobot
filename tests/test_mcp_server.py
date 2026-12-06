@@ -41,6 +41,9 @@ class _FakeControlPlane:
     def chat_mode(self, _principal) -> str:
         return self.mode
 
+    def check_turn_depth(self, _principal) -> None:
+        return None
+
     def claim_turn_start(self, _principal) -> bool:
         return True
 
