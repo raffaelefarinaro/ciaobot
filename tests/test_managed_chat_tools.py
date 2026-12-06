@@ -1236,3 +1236,50 @@ async def test_queued_agent_work_runs_when_the_target_mode_is_unchanged(tmp_path
     for _ in range(10):
         await _settle()
     assert seen == ["busy", "agent text"]
+
+
+async def test_an_agent_rotating_a_trigger_cannot_reset_its_depth(tmp_path, monkeypatch) -> None:
+    """P3-1: rotation returns the secret, so it deepens the trigger and is refused at the hop limit."""
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    _with_schedules(world, tmp_path)
+    made = world.plane.workspace_webhook_create("personal", name="Deploys", instructions="Report the deploy.")
+    trigger = made["trigger"]
+    assert trigger["agent_hops"] == 0
+    world.caller.user_turn_hops["0"] = 1
+    async with _session(world, execution="unattended") as session:
+        rotated = await _call(
+            session, "webhook_rotate",
+            {"trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"])},
+        )
+    assert rotated["ok"] is True, rotated
+    assert rotated["data"]["trigger"]["agent_hops"] == 2
+    world.caller.user_turn_hops["0"] = MAX_AGENT_HOPS
+    async with _session(world, execution="unattended") as session:
+        refused = await _call(
+            session, "webhook_rotate",
+            {"trigger_id": trigger["trigger_id"], "expected_revision": str(rotated["data"]["trigger"]["revision"])},
+        )
+    assert refused["error"]["code"] == "agent_hop_limit"
+    (stored,) = world.plane.workspace_webhook_list("personal")
+    assert stored["agent_hops"] == 2
+
+
+async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) -> None:
+    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+
+    world = _world(tmp_path, monkeypatch)
+    _with_schedules(world, tmp_path)
+    trigger = world.plane.workspace_webhook_create(
+        "personal", name="Deploys", instructions="Report the deploy."
+    )["trigger"]
+    async with _session(world, execution="unattended") as session:
+        for i in range(MAX_TURN_STARTS_PER_GRANT):
+            assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
+        rotated = await _call(
+            session, "webhook_rotate",
+            {"trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"])},
+        )
+        await _settle()
+    assert rotated["error"]["code"] == "turn_start_limit"

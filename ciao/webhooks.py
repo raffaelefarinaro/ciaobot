@@ -949,7 +949,7 @@ class WebhookStore:
             return updated
 
     def rotate_secret(
-        self, trigger_id: str, *, expected_revision: int
+        self, trigger_id: str, *, expected_revision: int, agent_hops: int | None = None
     ) -> tuple[WebhookTrigger, str]:
         """Replace a trigger's secret and return ``(trigger, secret)``.
 
@@ -971,6 +971,7 @@ class WebhookStore:
                 record.trigger,
                 revision=record.trigger.revision + 1,
                 updated_at=self._stamp(),
+                agent_hops=record.trigger.agent_hops if agent_hops is None else agent_hops,
             )
             records[trigger_id] = _StoredTrigger(
                 trigger=updated, secret_sha256=_verifier(secret)

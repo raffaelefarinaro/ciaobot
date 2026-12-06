@@ -5266,7 +5266,7 @@ class CiaoControlPlane:
         return updated.to_dict()
 
     def workspace_webhook_rotate(
-        self, workspace: str, trigger_id: str, *, expected_revision: str
+        self, workspace: str, trigger_id: str, *, expected_revision: str, agent_hops: int | None = None
     ) -> dict[str, Any]:
         """Replace one trigger's secret and return it with the new one.
 
@@ -5282,6 +5282,7 @@ class CiaoControlPlane:
             lambda store: store.rotate_secret(
                 clean.trigger_id,
                 expected_revision=_webhook_revision(expected_revision),
+                agent_hops=agent_hops,
             )
         )
         return {"trigger": trigger.to_dict(), "secret": secret}
@@ -5383,14 +5384,20 @@ class CiaoControlPlane:
         """Replace one trigger's secret; the old one stops working at once.
 
         Rotating a live trigger is held to the same mode check as editing it.
+        The caller learns the new secret and can fire the trigger itself, so an
+        agent's rotation deepens the trigger the way its edit would; the
+        person's own rotation leaves the depth alone.
         """
-        if self._webhook_of(self._workspace(principal), trigger_id).enabled:
+        current = self._webhook_of(self._workspace(principal), trigger_id)
+        if current.enabled:
             self._require_webhook_mode(principal)
+        hops = self._automation_hops(principal)
         return _ok(
             self.workspace_webhook_rotate(
                 self._workspace(principal),
                 trigger_id,
                 expected_revision=expected_revision,
+                agent_hops=max(hops, current.agent_hops) if hops else None,
             )
         )
 

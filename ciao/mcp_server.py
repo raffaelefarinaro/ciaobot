@@ -1521,7 +1521,8 @@ async def _op_webhook_rotate(service: CiaoMcpService, trigger_id: str,
     Revokes on rotate: the previous secret stops working immediately. Use it
     when a secret is lost or exposed; old secrets cannot be read back.
     `enabled` is unchanged. A stale `expected_revision` is
-    `webhook_revision_conflict` with nothing written.
+    `webhook_revision_conflict` with nothing written. Counts as an
+    agent-started turn.
     """
     return await service._invoke(
         "webhook_rotate",
@@ -1529,6 +1530,7 @@ async def _op_webhook_rotate(service: CiaoMcpService, trigger_id: str,
             p, trigger_id, expected_revision=expected_revision
         ),
         mutating=True,
+        starts_turn=True,
     )
 
 
