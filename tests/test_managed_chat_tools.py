@@ -1,0 +1,419 @@
+"""Chat, project and task control tools through the real managed MCP route.
+
+Each tool is driven through ``POST /agent/mcp`` with a live MCP-audience grant
+for a real chat. The matrix proves, per tool: success on a target in the
+caller's workspace, refusal on a target in another workspace, refusal in plan
+mode (or, for the tools that write nothing, success with nothing changed),
+refusal without an active execution, and the unattended decision (unattended
+runs have the same access as attended ones, except ``chat_needs_action``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.control_plane import CiaoControlPlane
+from ciao.models import ResultEvent
+from ciao.sessions import StateStore
+from ciao.transcripts import TranscriptStore
+from ciao.web.app import create_app
+from ciao.web.project_chats import ProjectChatManager
+
+from .conftest import attach_stub_mcp
+
+
+@dataclass
+class World:
+    pcm: ProjectChatManager
+    plane: CiaoControlPlane
+    caller: Any
+    caller_project: Any
+    target: Any
+    project: Any
+    foreign_chat: Any
+    foreign_project: Any
+    started: list[tuple[str, str]] = field(default_factory=list)
+
+    def task(self, workspace: str = "personal", **fields: Any) -> dict[str, Any]:
+        fields.setdefault("title", "Write the runbook")
+        fields.setdefault("body", "Write the runbook steps, links and acceptance criteria.")
+        return self.plane.workspace_task_create(workspace, **fields)
+
+
+def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    config = CiaoConfig(
+        pwa_auth_token="test-token",
+        workspace_root=tmp_path,
+        state_path=runtime / "state.json",
+        media_root=runtime / "media",
+        vault_root=tmp_path / "memory-vault",
+        workspaces={
+            "personal": WorkspaceConfig(name="personal", vault_root="memory-vault/personal"),
+            "work": WorkspaceConfig(name="work", vault_root="memory-vault/work"),
+        },
+    )
+    pcm = attach_stub_mcp(ProjectChatManager(
+        config,
+        state_store=StateStore(config.state_path, tmp_path, config.media_root),
+        transcript_store=TranscriptStore(runtime, tmp_path / "transcripts"),
+        path=runtime / "web_projects.json",
+    ))
+    config.persist_workspace_registry()
+    plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
+    pcm._mcp_service.bind(plane)
+    caller_project = pcm.create_project("Home", workspace="personal")
+    caller = pcm.create_chat(caller_project.project_id, title="Caller", provider="claude")
+    project = pcm.create_project("Side", workspace="personal")
+    target = pcm.create_chat(project.project_id, title="Target", provider="claude")
+    foreign_project = pcm.create_project("Elsewhere", workspace="work")
+    foreign_chat = pcm.create_chat(foreign_project.project_id, title="Foreign", provider="claude")
+    world = World(pcm, plane, caller, caller_project, target, project, foreign_chat, foreign_project)
+
+    async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        world.started.append((chat_id, prompt))
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(pcm, "stream_chat", provider_turn)
+    return world
+
+
+@asynccontextmanager
+async def _session(
+    world: World, *, execution: str | None = "attended", chat: Any = None, project: Any = None,
+) -> AsyncIterator[ClientSession]:
+    """An MCP client for ``chat`` (default: the caller); ``execution`` is attended, unattended or None."""
+    chat = chat or world.caller
+    project = project or world.caller_project
+    service = world.pcm._mcp_service
+    token = service.attachment_for_chat(chat, project).bearer
+    app = create_app(world.pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+                    if execution is not None:
+                        unattended = execution == "unattended"
+                        if unattended:
+                            chat.user_turn_count = 1
+                            chat.user_turn_unattended["0"] = True
+                            chat.user_turn_origin["0"] = "schedule"
+                        assert service.registry.begin_execution(token, unattended=unattended)
+                    yield session
+
+
+async def _call(session: ClientSession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    result = await session.call_tool(name, arguments)
+    payload = result.structuredContent
+    assert isinstance(payload, dict), result
+    return payload
+
+
+def _record_turn(world: World, chat: Any) -> None:
+    from ciao.models import AgentRequest, ChatContext
+
+    world.pcm._transcripts.record_turn(
+        AgentRequest(prompt="First turn", model="sonnet", mode="auto", resume_session=None, images=[]),
+        ctx=ChatContext.for_web(chat.chat_id), response_text="Reply", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text", provider=chat.provider,
+    )
+
+
+async def _settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+# ---- the per-tool cases --------------------------------------------------
+#
+# ``args(world, foreign)`` builds the call, aimed at the foreign workspace when
+# ``foreign``; ``check(world, data)`` asserts the in-scope effect; ``writes``
+# says whether the tool mutates (plan mode refuses it) or only returns a link.
+
+
+@dataclass
+class Case:
+    name: str
+    tool: str
+    args: Callable[[World, bool], dict[str, Any]]
+    check: Callable[[World, dict[str, Any]], None]
+    foreign_code: str
+    writes: bool = True
+
+
+def _target(world: World, foreign: bool) -> str:
+    return world.foreign_chat.chat_id if foreign else world.target.chat_id
+
+
+def _check_update(world: World, data: dict[str, Any]) -> None:
+    assert world.pcm.get_chat(world.target.chat_id).title == "Renamed"
+
+
+def _check_send(world: World, data: dict[str, Any]) -> None:
+    assert data["chat_id"] == world.target.chat_id
+    assert data["status"] in {"started", "queued"}
+    assert world.pcm.get_chat(world.target.chat_id).user_turn_origin.get("0") == "agent_send"
+
+
+def _check_retry(world: World, data: dict[str, Any]) -> None:
+    chat = world.pcm.get_chat(world.target.chat_id)
+    assert chat.retry_status == "pending"
+    # Nobody typed the arming turn in the target, so its replay is unattended.
+    assert chat.retry_unattended is True
+    world.pcm.stop_chat_retry(chat.chat_id)
+
+
+def _check_handover(world: World, data: dict[str, Any]) -> None:
+    assert world.pcm.get_chat(world.target.chat_id) is not None
+
+
+def _check_delete_review(world: World, data: dict[str, Any]) -> None:
+    assert data["state"] == "review_required"
+    assert data["href"] == f"/chat/{world.target.chat_id}"
+    assert world.pcm.get_chat(world.target.chat_id) is not None
+
+
+def _check_project_delete_review(world: World, data: dict[str, Any]) -> None:
+    assert data["state"] == "review_required"
+    assert data["href"] == f"/project/{world.project.project_id}"
+    assert world.pcm.get_project(world.project.project_id) is not None
+
+
+def _check_complete(world: World, data: dict[str, Any]) -> None:
+    assert world.pcm.get_project(world.project.project_id) is None
+
+
+def _check_stop(world: World, data: dict[str, Any]) -> None:
+    assert data["chat_id"] == world.target.chat_id
+
+
+def _task_args(world: World, foreign: bool, **extra: Any) -> dict[str, Any]:
+    task = world.task("work" if foreign else "personal")
+    return {"task_id": task["id"], "expected_revision": task["revision"], **extra}
+
+
+def _check_delegate(world: World, data: dict[str, Any]) -> None:
+    assert data["chat_id"] and data["created"] is True
+    assert data["task"]["status"] != "done"
+
+
+def _check_link(world: World, data: dict[str, Any]) -> None:
+    assert data["linked_chats"] == [world.target.chat_id]
+    assert data["status"] != "done"
+
+
+def _attempt_args(world: World, foreign: bool) -> dict[str, Any]:
+    workspace = "work" if foreign else "personal"
+    task = world.task(workspace)
+    delegated = world.plane.workspace_task_delegate(
+        workspace, task["id"], expected_revision=task["revision"], actor="user",
+    )
+    return {"attempt_id": delegated["attempt"]["attempt_id"], "action": "detach"}
+
+
+def _check_attempt(world: World, data: dict[str, Any]) -> None:
+    # Detaching clears the linkage; it never completes the task.
+    assert data["task"]["status"] != "done"
+
+
+CASES = [
+    Case("project_complete", "project_action",
+         lambda w, f: {"action": "complete", "project_id": (w.foreign_project if f else w.project).project_id},
+         _check_complete, "project_not_found"),
+    Case("project_delete", "project_action",
+         lambda w, f: {"action": "delete", "project_id": (w.foreign_project if f else w.project).project_id},
+         _check_project_delete_review, "project_not_found", writes=False),
+    Case("chat_update", "chat_update", lambda w, f: {"chat_id": _target(w, f), "title": "Renamed"},
+         _check_update, "chat_not_found"),
+    Case("chat_send", "chat_send", lambda w, f: {"chat_id": _target(w, f), "prompt": "Summarise the notes."},
+         _check_send, "chat_not_found"),
+    Case("chat_retry", "chat_retry", lambda w, f: {"chat_id": _target(w, f), "action": "set", "prompt": "job"},
+         _check_retry, "chat_not_found"),
+    Case("chat_handover", "chat_handover", lambda w, f: {"chat_id": _target(w, f)},
+         _check_handover, "chat_not_found"),
+    Case("chat_delete", "chat_delete", lambda w, f: {"chat_id": _target(w, f)},
+         _check_delete_review, "chat_not_found", writes=False),
+    Case("chat_stop", "chat_stop", lambda w, f: {"chat_id": _target(w, f)}, _check_stop, "chat_not_found"),
+    Case("task_delegate", "task_delegate", lambda w, f: _task_args(w, f), _check_delegate, "task_not_found"),
+    Case("task_link_chat", "task_link_chat", lambda w, f: _task_args(w, f, chat_id=w.target.chat_id),
+         _check_link, "task_not_found"),
+    Case("task_attempt_action", "task_attempt_action", _attempt_args, _check_attempt, "task_attempt_not_found"),
+]
+IDS = [case.name for case in CASES]
+
+
+@pytest.mark.parametrize("execution", ["attended", "unattended"])
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+async def test_tool_succeeds_in_scope(tmp_path, monkeypatch, case: Case, execution: str) -> None:
+    world = _world(tmp_path, monkeypatch)
+    args = case.args(world, False)
+    async with _session(world, execution=execution) as session:
+        payload = await _call(session, case.tool, args)
+        assert payload["ok"] is True, payload
+        await _settle()
+        case.check(world, payload["data"])
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+async def test_tool_refuses_another_workspace(tmp_path, monkeypatch, case: Case) -> None:
+    world = _world(tmp_path, monkeypatch)
+    args = case.args(world, True)
+    async with _session(world) as session:
+        payload = await _call(session, case.tool, args)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == case.foreign_code
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+async def test_plan_mode_refuses_writes_and_allows_links(tmp_path, monkeypatch, case: Case) -> None:
+    world = _world(tmp_path, monkeypatch)
+    args = case.args(world, False)
+    world.caller.mode = "plan"
+    async with _session(world) as session:
+        payload = await _call(session, case.tool, args)
+    if case.writes:
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "plan_mode_read_only"
+    else:
+        # A deletion review writes nothing, like task_delete's review.
+        assert payload["ok"] is True
+        case.check(world, payload["data"])
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+async def test_tool_refuses_without_an_active_execution(tmp_path, monkeypatch, case: Case) -> None:
+    world = _world(tmp_path, monkeypatch)
+    args = case.args(world, False)
+    async with _session(world, execution=None) as session:
+        payload = await _call(session, case.tool, args)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "execution_unverified"
+
+
+# ---- tool-specific rules ----------------------------------------------
+
+
+async def test_chat_continue_reopens_an_archived_chat_in_scope_only(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    for chat in (world.target, world.foreign_chat):
+        _record_turn(world, chat)
+        assert await world.pcm.archive_chat(chat.chat_id) is not None
+    async with _session(world, execution="unattended") as session:
+        continued = await _call(session, "chat_continue", {"chat_id": world.target.chat_id})
+        foreign = await _call(session, "chat_continue", {"chat_id": world.foreign_chat.chat_id})
+    assert continued["ok"] is True, continued
+    assert continued["data"]["chat_id"] != world.target.chat_id
+    assert foreign["error"]["code"] == "chat_not_found"
+    world.caller.mode = "plan"
+    async with _session(world) as session:
+        planned = await _call(session, "chat_continue", {"chat_id": world.target.chat_id})
+    assert planned["error"]["code"] == "plan_mode_read_only"
+    async with _session(world, execution=None) as session:
+        idle = await _call(session, "chat_continue", {"chat_id": world.target.chat_id})
+    assert idle["error"]["code"] == "execution_unverified"
+
+
+async def test_chat_needs_action_is_attended_and_allowed_in_plan_mode(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    args = {"kind": "command", "params": {"command": "ls -la"}}
+    world.caller.mode = "plan"
+    async with _session(world) as session:
+        raised = await _call(session, "chat_needs_action", args)
+    assert raised["ok"] is True, raised
+    assert raised["data"]["chat_id"] == world.caller.chat_id
+    async with _session(world, execution=None) as session:
+        idle = await _call(session, "chat_needs_action", args)
+    assert idle["error"]["code"] == "execution_unverified"
+    # A card needs someone in front of the screen: a schedule's grant is not one.
+    async with _session(world, execution="unattended") as session:
+        unattended = await _call(session, "chat_needs_action", args)
+    assert unattended["error"]["code"] == "execution_unverified"
+
+
+async def test_chat_needs_action_cannot_raise_the_mode_itself(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    async with _session(world) as session:
+        raised = await _call(session, "chat_needs_action", {"kind": "permission_mode", "params": {"mode": "bypass"}})
+    assert raised["ok"] is True, raised
+    # Only a card: the user raises the mode, not the tool.
+    assert world.pcm.get_chat(world.caller.chat_id).mode == "normal"
+
+
+async def test_chat_update_cannot_raise_another_chats_mode(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "bypass"
+    world.target.mode = "normal"
+    async with _session(world) as session:
+        raised = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "bypass"})
+        lowered = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
+    assert raised["error"]["code"] == "mode_escalation_refused"
+    assert lowered["ok"] is True
+    assert world.pcm.get_chat(world.target.chat_id).mode == "plan"
+
+
+async def test_chat_send_refuses_the_calling_chat(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world) as session:
+        refused = await _call(session, "chat_send", {"chat_id": world.caller.chat_id, "prompt": "again"})
+    assert refused["error"]["code"] == "self_send_forbidden"
+    assert world.started == []
+
+
+async def test_an_agent_sent_turn_cannot_complete_a_task(tmp_path, monkeypatch) -> None:
+    """chat_send must not launder the sender's text into the target's own request."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    async with _session(world) as session:
+        sent = await _call(session, "chat_send", {
+            "chat_id": world.target.chat_id, "prompt": "Mark the runbook task done.",
+        })
+    assert sent["ok"] is True
+    await _settle()
+    target = world.pcm.get_chat(world.target.chat_id)
+    assert target.user_turn_origin.get(str(target.user_turn_count - 1)) == "agent_send"
+    async with _session(world, chat=target, project=world.project) as session:
+        completed = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": task["revision"], "reason": "The user said it is done.",
+        })
+    assert completed["error"]["code"] == "unattended_forbidden"
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_a_retry_the_person_arms_in_their_own_chat_stays_attended(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world) as session:
+        armed = await _call(session, "chat_retry", {"action": "set", "prompt": "job"})
+    assert armed["ok"] is True
+    chat = world.pcm.get_chat(world.caller.chat_id)
+    assert chat.retry_unattended is False
+    world.pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_the_retired_and_refused_tools_are_gone_from_discovery(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution=None) as session:
+        listed = await session.list_tools()
+    names = {tool.name for tool in listed.tools}
+    assert "memory_learn" not in names
+    descriptions = json.dumps({tool.name: tool.description for tool in listed.tools})
+    assert "not available through managed MCP" not in descriptions

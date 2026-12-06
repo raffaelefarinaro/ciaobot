@@ -1297,12 +1297,28 @@ task attempt, `task_add_update` with a current revision and live-attempt
 or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
 person-typed turn.
 An unattended loop wake can also use `loop_stop` for its own scheduler
-dispatch, and cannot stop another loop. A self-reload waits until the current
+dispatch, and cannot stop another loop.
+
+Chat, project and task control tools accept an attended or unattended active
+execution grant (`allow_unattended` in `CiaoMcpService._invoke`), still refused
+in plan mode and limited to the grant's workspace: `chat_update` (mode can only
+be lowered, below both the caller's and the target's own mode), `chat_send`
+(never to the calling chat; the turn is tagged `agent_send`, so it is not a
+person-typed turn and cannot complete tasks, archive itself or raise input
+cards), `chat_continue`, `chat_retry` (a replay is attended only when the
+person typed the arming turn in that chat; `kind=network` only for the
+calling chat), `chat_handover`, `chat_stop` (never the calling chat),
+`project_action complete`, `task_delegate`, `task_link_chat` and
+`task_attempt_action`. Task completion keeps its own person-typed and board
+approval rules. `chat_delete` and `project_action delete` delete nothing: like
+`task_delete`, they return the item's address, where the user confirms deletion
+in the app. `chat_needs_action` raises a card on the calling chat on a
+person-typed, attended turn; the card is the request, and only the user raises
+a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
 only while idle. Existing plan, workspace and runtime guards still apply. For
-existing task edits or delegation, scoped `task_get` supplies the canonical
-`/tasks/{id}` editor link; the signed-in user edits or chooses a provider and
-model and delegates there. A prompted child runs with its own mode, permissions
+existing task edits, scoped `task_get` supplies the canonical `/tasks/{id}`
+editor link. A prompted child runs with its own mode, permissions
 and grant. If its launch fails after creation, `send_status: "unknown"` retains
 the child id; inspect that chat rather than retrying creation. Other mutations
 and direct execution remain blocked.

@@ -158,7 +158,8 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
     assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
     assert "does not delete the task" in _MCP_DESCRIPTIONS["task_delete"]
-    assert "provider and model" in _MCP_DESCRIPTIONS["task_delegate"]
+    # Delegation works through MCP now, so its description is the tool's own.
+    assert "task_delegate" not in _MCP_DESCRIPTIONS
 
 
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:

@@ -1626,6 +1626,20 @@ class CiaoControlPlane:
         workspace = self._workspace(principal)
         return _ok(self.pcm.restore_project(workspace, stem))
 
+    def project_delete_review(self, principal: AgentPrincipal, project_id: str = "") -> dict[str, Any]:
+        """Return the project's address for the user to confirm deletion; delete nothing.
+
+        Deleting a project removes its chats for good, and the app asks the
+        user to confirm it; the agent only points them there.
+        """
+        project = self._resolve_project(principal, project_id)
+        return _ok({
+            "state": "review_required",
+            "project_id": project.project_id,
+            "name": project.name,
+            "href": f"/project/{quote(project.project_id, safe='')}",
+        })
+
     def project_delete(self, principal: AgentPrincipal, project_id: str = "") -> dict[str, Any]:
         project = self._resolve_project(principal, project_id)
         pid = project.project_id
@@ -1884,6 +1898,19 @@ class CiaoControlPlane:
         self.pcm.start_stream(chat_id, text, origin="agent_send", _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
 
+    def chat_delete_review(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
+        """Return the chat's address for the user to confirm deletion; delete nothing.
+
+        A deleted chat cannot be recovered and the app asks the user to
+        confirm it; the agent only points them there.
+        """
+        chat = self._chat(principal, chat_id)
+        return _ok({
+            "state": "review_required",
+            "chat_id": chat.chat_id,
+            "title": chat.title,
+            "href": f"/chat/{quote(str(chat.chat_id), safe='')}",
+        })
 
     def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
         """Offer an unsent, transient draft to the calling attended chat."""

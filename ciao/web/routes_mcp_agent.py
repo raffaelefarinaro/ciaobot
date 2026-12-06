@@ -31,11 +31,6 @@ _MCP_DESCRIPTIONS = {
         "Linked or delegated tasks require board approval: share task_get's href to the signed-in task editor. "
         "For other field edits use task_update."
     ),
-    "task_delegate": (
-        "Direct task delegation is not available through managed MCP. Identify the task "
-        "with scoped task_list and task_get, then share task_get's href to the "
-        "signed-in task editor, where the user can choose the provider and model and delegate."
-    ),
 }
 
 

@@ -254,10 +254,6 @@ async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
     status, denied = await call(delegated["chat_id"])
     assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
     pcm.chats[delegated["chat_id"]].mode = "auto"
-    status, denied = await call(delegated["chat_id"], op="task_delegate", arguments={
-        "task_id": task["id"], "expected_revision": task["revision"],
-    })
-    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
     status, result = await call(delegated["chat_id"])
     assert status == 200 and result["ok"]
     attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
@@ -573,12 +569,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         source = service.tool_for(service.operation_table[item.name])
                         assert item.inputSchema == source.parameters
-                        if item.name == "task_delegate":
-                            assert "not available" in item.description
-                            assert "task_get" in item.description and "href" in item.description
-                            assert "signed-in" in item.description
-                            assert item.description != source.description
-                        elif item.name == "task_action":
+                        if item.name == "task_action":
                             assert 'action="complete"' in item.description
                             assert "Linked or delegated tasks require board approval" in item.description
                         elif item.name == "task_delete":
@@ -1672,8 +1663,6 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
-            blocked = await personal.call_tool("task_delegate", {"task_id": task_id, "expected_revision": revision})
-            assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
             deletion = {"task_id": task_id, "expected_revision": revision, "reason": "Test deletion"}
             chat.user_turn_origin = {"0": "schedule"}
             blocked = await personal.call_tool("task_delete", deletion)

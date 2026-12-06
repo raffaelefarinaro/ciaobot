@@ -619,20 +619,27 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
 
 
 async def _op_project_action(service: CiaoMcpService, action: str, project_id: str = "") -> dict[str, Any]:
-    """Run one lifecycle action on a project.
+    """Run one lifecycle action on a project in this workspace.
 
     action:
         "complete" — move a vault-backed project to completed and archive its
-            active project record.
-        "delete"   — delete a non-vault-backed project and its chats.
+            chats; `project` `restore` brings it back.
+        "delete"   — deletes nothing: returns an `href` to the project, where
+            the user confirms deletion in the app. Show it as a link.
     """
     if action == "complete":
         return await service._invoke(
             "project_action",
             lambda cp, p: cp.project_complete(p, project_id),
-            mutating=True,
+            mutating=True, managed_write=True, allow_unattended=True,
         )
     if action == "delete":
+        if _SURFACE_VAR.get() == "mcp":
+            return await service._invoke(
+                "project_action",
+                lambda cp, p: cp.project_delete_review(p, project_id),
+                requires_input_execution=True, allow_unattended=True,
+            )
         return await service._invoke(
             "project_action",
             lambda cp, p: cp.project_delete(p, project_id),
@@ -720,7 +727,10 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
                           provider: str | None = None, model: str | None = None,
                           mode: str | None = None, thinking_level: str | None = None,
                           project_id: str | None = None) -> dict[str, Any]:
-    """Update chat metadata and same-backend model settings. Omit chat_id for calling chat."""
+    """Update a chat in this workspace (omit chat_id for this chat): title,
+    same-backend model settings, project. `mode` can only be lowered; only the
+    user raises it (`chat_needs_action` permission_mode).
+    """
     return await service._invoke(
         "chat_update",
         lambda cp, p: cp.chat_update(
@@ -733,13 +743,19 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
             thinking_level=thinking_level,
             project_id=project_id,
         ),
-        mutating=True,
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
 async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> dict[str, Any]:
-    """Start or queue a user turn in another Ciaobot chat."""
-    return await service._invoke("chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt), mutating=True)
+    """Start or queue a turn in another chat in this workspace, not this one.
+    The turn is marked as agent-sent, so it does not count as the user's own
+    request (it cannot complete tasks or archive itself).
+    """
+    return await service._invoke(
+        "chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt),
+        mutating=True, managed_write=True, allow_unattended=True,
+    )
 
 
 class MailDraftProposal(BaseModel):
@@ -819,27 +835,34 @@ async def _op_chat_needs_action(
     ``kind`` is one of command, permission_mode, device_code,
     system_setting, restart. ``params`` holds that kind's values as strings
     (for command: ``command``, optional ``note``). Nothing is executed: the
-    request becomes a card the user acts on. Invalid values are refused.
+    request becomes a card the user acts on, on a turn the user typed (plan
+    mode too). Invalid values are refused.
     """
     return await service._invoke(
         "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {}),
-        requires_execution=True,
+        requires_input_execution=True,
     )
 
 
 async def _op_chat_continue(service: CiaoMcpService, chat_id: str) -> dict[str, Any]:
-    """Continue an archived chat as a new active chat."""
-    return await service._invoke("chat_continue", lambda cp, p: cp.chat_continue(p, chat_id), mutating=True)
+    """Continue an archived chat in this workspace as a new active chat; no turn starts."""
+    return await service._invoke(
+        "chat_continue", lambda cp, p: cp.chat_continue(p, chat_id),
+        mutating=True, managed_write=True, allow_unattended=True,
+    )
 
 
 async def _op_chat_retry(service: CiaoMcpService, chat_id: str = "", action: str = "try_now", prompt: str = "", kind: str = "") -> dict[str, Any]:
-    """Manage a deferred retry: set, stop, or (default) immediately try it now. kind=network (with action=set) re-runs this chat's prompt after a network outage."""
+    """Manage a chat's deferred retry: set, stop, or (default) try it now.
+    kind=network with action=set re-runs this chat's own prompt after a network
+    outage (at most 3 times, 10, 20 then 40 minutes apart).
+    """
     return await service._invoke(
         "chat_retry",
         lambda cp, p: cp.chat_retry_update(
             p, chat_id, action=action, prompt=prompt, kind=kind  # type: ignore[arg-type]
         ),
-        mutating=True,
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -861,7 +884,9 @@ async def _op_chat_handover(service: CiaoMcpService, chat_id: str = "", provider
             messages=messages,
         )
 
-    return await service._invoke("chat_handover", _op, mutating=True)
+    return await service._invoke(
+        "chat_handover", _op, mutating=True, managed_write=True, allow_unattended=True,
+    )
 
 
 async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
@@ -888,16 +913,24 @@ async def _op_chat_archive(service: CiaoMcpService, chat_id: str = "") -> dict[s
 
 
 async def _op_chat_delete(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
-    """Delete a chat; deleting the current caller is deferred until the turn finishes."""
+    """Prepare a chat's deletion; deletes nothing. Returns an `href` to the
+    chat, where the user confirms deletion in the app. Show it as a link.
+    """
+    if _SURFACE_VAR.get() == "mcp":
+        return await service._invoke(
+            "chat_delete", lambda cp, p: cp.chat_delete_review(p, chat_id),
+            requires_input_execution=True, allow_unattended=True,
+        )
     return await service._invoke(
         "chat_delete", lambda cp, p: cp.chat_delete(p, chat_id), mutating=True
     )
 
 
 async def _op_chat_stop(service: CiaoMcpService, chat_id: str) -> dict[str, Any]:
-    """Stop another chat's active provider turn; the current caller cannot stop itself."""
+    """Stop another chat's turn in this workspace; this chat cannot stop itself."""
     return await service._invoke(
-        "chat_stop", lambda cp, p: cp.chat_stop(p, chat_id), mutating=True
+        "chat_stop", lambda cp, p: cp.chat_stop(p, chat_id),
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -1286,7 +1319,7 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
         lambda cp, p: cp.task_delegate(
             p, task_id, expected_revision=expected_revision, project_id=project_id
         ),
-        mutating=True,
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -1324,7 +1357,7 @@ async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
             p, task_id, expected_revision=expected_revision,
             chat_id=chat_id or None, remove=remove,
         ),
-        mutating=True,
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -1383,7 +1416,9 @@ async def _op_task_attempt_action(service: CiaoMcpService, attempt_id: str,
         raise ControlPlaneError("invalid_action", "reason is only recorded by detach.")
     # `_DESTRUCTIVE`: `stop` ends a turn that cannot be resumed, so the whole
     # operation is ask-class rather than allow-class.
-    return await service._invoke("task_attempt_action", op, mutating=True)
+    return await service._invoke(
+        "task_attempt_action", op, mutating=True, managed_write=True, allow_unattended=True,
+    )
 
 
 async def _op_task_action(service: CiaoMcpService, action: str, task_id: str,
@@ -1892,10 +1927,13 @@ class CiaoMcpService:
         operation: Callable[[CiaoControlPlane, AgentPrincipal], Any],
         *,
         mutating: bool = False,
-        requires_execution: bool = False,
         requires_input_execution: bool = False,
         # Opt in only after validating the call's effect, never from model input.
         managed_write: bool = False,
+        # Accept an unattended execution grant too (schedule, webhook, loop,
+        # delegated turn). Same opt-in rule as ``managed_write``; the source
+        # chat must still be the grant's own, live chat.
+        allow_unattended: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1912,29 +1950,30 @@ class CiaoMcpService:
             mcp_question = name in {"memory_queue_question_ask", "memory_queue_question_get"} and _SURFACE_VAR.get() == "mcp"
             mcp_self_archive = name == "chat_archive" and _SURFACE_VAR.get() == "mcp"
             automation_write = mutating and name in _AUTOMATION_WRITES
+            any_execution = automation_write or allow_unattended
             care_memory_write = (
                 mcp_memory_write and access is not None and self._care_memory_write_allowed(principal, access.token)
             )
-            if (requires_input_execution or mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
+            if (requires_input_execution or mutating) and _SURFACE_VAR.get() == "mcp":
                 execution_allowed = access is not None and (
-                    self.registry.execution_active(access.token) if automation_write
+                    self.registry.execution_active(access.token) if any_execution
                     else self.registry.input_allowed(access.token)
                 )
                 if not (execution_allowed or care_memory_write):
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is not active.")
             if mutating and self.control_plane.chat_mode(principal) == "plan":
                 raise ControlPlaneError("plan_mode_read_only", "Mutating Ciaobot tools are disabled in plan mode.")
-            if (mutating or requires_execution) and _SURFACE_VAR.get() == "mcp":
-                if not (managed_write or automation_write or care_memory_write) or requires_execution:
+            if mutating and _SURFACE_VAR.get() == "mcp":
+                if not (managed_write or automation_write or care_memory_write):
                     raise ControlPlaneError("managed_write_forbidden", "Use the Ciaobot app for this action.")
-                if automation_write:
-                    chat = self.control_plane.pcm.get_chat(principal.chat_id)
-                    project = self.control_plane.pcm.get_project(principal.project_id)
-                    if (chat is None or chat.archived or chat.project_id != principal.project_id
-                            or project is None or project.workspace != principal.workspace):
-                        raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
-                    if chat.provider != principal.provider:
-                        raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
+            if any_execution and _SURFACE_VAR.get() == "mcp":
+                chat = self.control_plane.pcm.get_chat(principal.chat_id)
+                project = self.control_plane.pcm.get_project(principal.project_id)
+                if (chat is None or chat.archived or chat.project_id != principal.project_id
+                        or project is None or project.workspace != principal.workspace):
+                    raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
+                if chat.provider != principal.provider:
+                    raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
             if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
