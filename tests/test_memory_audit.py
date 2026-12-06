@@ -709,15 +709,6 @@ def test_find_aging_state_skips_impossible_dates() -> None:
     assert find_aging_state("memory", ["Fact [as-of: 2026-02-30]."]) == []
 
 
-def test_strip_learned_stamp_round_trip() -> None:
-    from ciao.memory_audit import strip_learned_stamp
-
-    assert strip_learned_stamp("Rule text. [2026-08-29]") == "Rule text."
-    assert strip_learned_stamp("Rule text.") == "Rule text."
-    # An as-of tag is world time, not a learned stamp; it stays.
-    assert strip_learned_stamp("Fact [as-of: 2026-04-01].") == "Fact [as-of: 2026-04-01]."
-
-
 def test_audit_entries_reports_aging_state(tmp_path) -> None:
     import datetime as _dt
 

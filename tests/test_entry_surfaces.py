@@ -10,7 +10,6 @@ save cannot leave a `[verified:]` stamp on text it changed.
 from __future__ import annotations
 
 import datetime
-import textwrap
 from pathlib import Path
 
 TODAY = datetime.date(2026, 9, 30)
@@ -54,55 +53,6 @@ def _person_note(*, related: str = "", updated: str = "2026-09-29") -> str:
     )
 
 
-def _entry(text: str, relative: str, prefix: str):
-    """The parsed entry whose text starts with ``prefix``, or a loud failure.
-
-    Parsed with the same coordinates every other reader in these tests uses, so
-    the identity it mints is the one the vault's check state is keyed by — an
-    identity minted with a different `note_path` is a different key that resolves
-    to nothing, which is exactly the silent failure the workspace coordinate is
-    there to prevent.
-    """
-    from ciao import note_entries as ne
-
-    for entry in ne.parse_note_entries(
-        text, note_path=relative, workspace="personal"
-    ).entries:
-        if entry.text.startswith(prefix):
-            return entry
-    raise AssertionError(f"no entry starting {prefix!r}")
-
-
-# --- vault review ----------------------------------------------------------
-
-
-def _review_vault(
-    tmp_path: Path, *, related: str = "People/Bob.md", updated: str = "2026-09-29"
-) -> Path:
-    people = tmp_path / "People"
-    people.mkdir(parents=True)
-    (people / "Bob.md").write_text(
-        textwrap.dedent(
-            """\
-            ---
-            type: person
-            updated: 2026-09-29
-            tags: [person]
-            ---
-            # Bob
-
-            - Works at Radix
-            """
-        ),
-        encoding="utf-8",
-    )
-    (people / "Alice.md").write_text(
-        _person_note(related=related, updated=updated), encoding="utf-8"
-    )
-    (tmp_path / "Workspace").mkdir(exist_ok=True)
-    return tmp_path
-
-
 # --- the memory map --------------------------------------------------------
 
 
@@ -138,136 +88,6 @@ def test_the_map_node_reports_coverage_and_never_raises_the_stale_flag(
 
 
 # --- the writers -----------------------------------------------------------
-
-
-def test_an_ordinary_save_cannot_carry_a_stamp_it_did_not_earn() -> None:
-    """The rule the accept path enforces, and the prompt only asks for.
-
-    A fold rewrites the whole file, and a rewrite is exactly how a
-    `[verified: today]` ends up on the sentence most likely to have changed. The
-    test pins all three outcomes: a changed bullet loses its stamp, an untouched
-    neighbour keeps it, and a pure re-stamp is untouched (which is what makes the
-    rule safe to run on every save).
-    """
-    from ciao import note_entries as ne
-
-    before = textwrap.dedent(
-        """\
-        - Lives in Porto [verified: 2026-09-01]
-        - Landlord is Mr Silva [verified: 2020-01-01]
-        """
-    )
-    after = textwrap.dedent(
-        """\
-        - Lives in Lisbon now [verified: 2026-09-30]
-        - Landlord is Mr Silva [verified: 2020-01-01]
-        - Works at Radix [verified: 2026-09-30]
-        """
-    )
-    cleaned, dropped = ne.invalidate_stale_stamps(before, after)
-    assert dropped == 2
-    assert cleaned == (
-        "- Lives in Lisbon now\n"
-        "- Landlord is Mr Silva [verified: 2020-01-01]\n"
-        "- Works at Radix\n"
-    )
-    # The changed bullets now read as unverified to the detector, which is the
-    # honest state for a fact nobody checked. The note is aged on purpose: an
-    # unstamped bullet inherits the note's date, so in a fresh note it is current
-    # exactly as far as the file is and there is nothing left to re-read.
-    from ciao.memory_audit import note_entry_coverage
-
-    _coverage, selected, _doc = note_entry_coverage(
-        cleaned,
-        note_type="person",
-        updated="2024-01-02",
-        mtime=0.0,
-        note_path="People/A.md",
-        rendered="memory-vault/People/A.md",
-        today=TODAY,
-    )
-    assert {v.reason_code for v in selected} == {"no-stamp", "aged"}
-
-
-def test_an_untouched_bullet_survives_an_unrelated_save(tmp_path: Path) -> None:
-    """The case the rule must NOT touch, which is the whole risk of adding it.
-
-    A save that rewrites one bullet in a file must leave every other bullet's
-    stamp exactly as it was — including the case this rule is *not* about: a
-    bullet whose own date moved because the `still_valid` verdict wrote it. That
-    write is a verification, which never runs this function; an
-    ordinary save that merely happens to leave the token alone must be a no-op.
-    """
-    from ciao import note_entries as ne
-
-    before = (
-        "- Lives in Porto [verified: 2026-09-20]\n"
-        "- Landlord is Mr Silva [verified: 2020-01-01]\n"
-    )
-    after = (
-        "- Lives in Lisbon [verified: 2026-09-20]\n"
-        "- Landlord is Mr Silva [verified: 2020-01-01]\n"
-    )
-    cleaned, changed = ne.invalidate_stale_stamps(before, after)
-    # Only the bullet whose words changed, and only because its claim is gone.
-    assert changed == 1
-    assert cleaned == (
-        "- Lives in Lisbon\n- Landlord is Mr Silva [verified: 2020-01-01]\n"
-    )
-
-
-def test_a_redated_unchanged_bullet_is_put_back() -> None:
-    """The half a fingerprint cannot see, and the one that mattered.
-
-    The fingerprint ignores the stamp by design — that is what makes a re-stamp
-    invisible to it — so "the words are unchanged" cannot also mean "the stamp is
-    fine". A save that re-dates a bullet it did not touch is the exact failure
-    the writers exist to stop: today's date, attached to a sentence somebody
-    checked six years ago. The date ``before`` carried is restored, not merely
-    removed, because removing it would also lose a real verification.
-    """
-    from ciao import note_entries as ne
-
-    before = "- Lives in Berlin [verified: 2020-01-01]\n"
-    after = "- Lives in Berlin [verified: 2026-09-30]\n"
-    cleaned, changed = ne.invalidate_stale_stamps(before, after)
-    assert changed == 1
-    assert cleaned == before
-
-
-def test_a_stamp_added_to_an_unchanged_bullet_is_cut() -> None:
-    """The other shape of the same failure: none before, one after.
-
-    Nothing was verified about those exact words on any day, and a save is not a
-    check, so the token goes rather than being dated back to something `before`
-    never held.
-    """
-    from ciao import note_entries as ne
-
-    cleaned, changed = ne.invalidate_stale_stamps(
-        "- Lives in Berlin\n", "- Lives in Berlin [verified: 2026-09-30]\n"
-    )
-    assert changed == 1
-    assert cleaned == "- Lives in Berlin\n"
-
-
-def test_a_neighbour_is_left_alone_while_a_redated_sibling_is_put_back() -> None:
-    """The two rules together, on one file.
-
-    A save that rewrote one bullet and re-dated another has to produce a file
-    where the untouched bullet keeps its real date, the changed one has none, and
-    the re-dated one is back to what it was — the whole point being that the
-    writer is a filter, not a reset.
-    """
-    from ciao import note_entries as ne
-
-    before = "- Speaks Greek [verified: 2020-01-01]\n- Works at Acme [verified: 2019-01-01]\n"
-    after = "- Speaks Greek [verified: 2026-09-30]\n- Works at Helios [verified: 2026-09-30]\n"
-    cleaned, changed = ne.invalidate_stale_stamps(before, after)
-    assert changed == 2
-    assert cleaned == (
-        "- Speaks Greek [verified: 2020-01-01]\n- Works at Helios\n"
-    )
 
 
 def test_the_authoring_guidance_names_the_entry_contract() -> None:

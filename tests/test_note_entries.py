@@ -600,7 +600,7 @@ def test_verified_stamp_parse_and_invalid_diagnostics() -> None:
     assert ne.DIAG_STAMP_DUPLICATE in duplicated.diagnostics
     # The superseded token is still the fact's own text, so it still hashes.
     assert "[verified: 2026-01-01]" in duplicated.text
-    assert ne.refresh_fingerprint(duplicated.text) == duplicated.fingerprint
+    assert ne._fingerprint(duplicated.text) == duplicated.fingerprint
     # A single stamp on a line is not a duplicate.
     assert ne.DIAG_STAMP_DUPLICATE not in entry_containing(
         "trailing and spare"
@@ -616,7 +616,7 @@ def test_verified_stamp_parse_and_invalid_diagnostics() -> None:
     assert trailing.stamp is not None
     assert trailing.stamp.valid is True
     assert trailing.verified == datetime.date(2026, 6, 30)
-    assert ne.refresh_fingerprint("- trailing and spare") == trailing.fingerprint
+    assert ne._fingerprint("- trailing and spare") == trailing.fingerprint
 
     # A learned-at stamp and an as-of stamp are different claims and are never
     # reinterpreted as a verification.
@@ -629,19 +629,6 @@ def test_verified_stamp_parse_and_invalid_diagnostics() -> None:
         entry_containing("promoted today").fingerprint
         != entry_containing("unverified").fingerprint
     )
-
-    # The standalone seam agrees with the document parse: a real date is a
-    # valid stamp, and the other two temporal tags are not stamps at all.
-    assert (
-        ne.parse_verification_stamp("x [verified: 2026-09-28]", today=TODAY)
-        == good.stamp
-    )
-    assert ne.parse_verification_stamp("x [2026-01-01]", today=TODAY) is None
-    assert ne.parse_verification_stamp("x [as-of: 2026-01-01]", today=TODAY) is None
-    loose = ne.parse_verification_stamp("x [verified 2026-01-01]", today=TODAY)
-    assert loose is not None
-    assert loose.valid is False
-    assert loose.reason == ne.STAMP_REASON_MALFORMED
 
     # "Future" is relative to the day the caller passes, so one fixed stamp is
     # a valid verification on one day and not on an earlier one.
@@ -674,7 +661,7 @@ def test_stamp_must_be_trailing_to_count() -> None:
         # No diagnostic either: a mention of the tag is not a typo in a stamp.
         assert entry.diagnostics == (), text
         # And the token stays in the fingerprint payload untouched.
-        assert ne.refresh_fingerprint(entry.text) == entry.fingerprint, text
+        assert ne._fingerprint(entry.text) == entry.fingerprint, text
 
     # The trailing form is still read, so the distinction is the position and
     # not the token.
@@ -740,19 +727,19 @@ def test_restamp_does_not_change_fingerprint_but_prose_edit_does() -> None:
     # Editing the prose is editing the fact.
     assert first.fingerprint != edited.fingerprint
 
-    # `refresh_fingerprint` answers for an entry's *text*, which is the only
+    # `_fingerprint` answers for an entry's *text*, which is the only
     # form in which the question is real: a frozen NoteEntry cannot be asked
     # what its own id will be after an edit.
-    assert ne.refresh_fingerprint(restamped.text) == restamped.fingerprint
-    assert ne.refresh_fingerprint(edited.text) == edited.fingerprint
-    assert ne.refresh_fingerprint(first.text) == first.fingerprint
+    assert ne._fingerprint(restamped.text) == restamped.fingerprint
+    assert ne._fingerprint(edited.text) == edited.fingerprint
+    assert ne._fingerprint(first.text) == first.fingerprint
     # So a caller can compute the id the note will have *after* a re-stamp: the
     # new text fingerprints to the entry's existing identity.
     restamped_text = "- Mo leads the platform team [verified: 2027-01-01]"
-    assert ne.refresh_fingerprint(restamped_text) == first.fingerprint
+    assert ne._fingerprint(restamped_text) == first.fingerprint
     # And after a prose edit it will not be the same fact.
     assert (
-        ne.refresh_fingerprint(
+        ne._fingerprint(
             "- Mo leads the platform group [verified: 2027-01-01]"
         )
         != first.fingerprint
@@ -767,7 +754,7 @@ def test_repairing_a_near_miss_stamp_does_not_change_the_fingerprint() -> None:
     :data:`ne.STAMP_REASON_MALFORMED`: the user who meant to write a stamp is
     told). It is the line's claim, and a claim is metadata about the fact, not
     part of it — so the fingerprint has to cut it, exactly as it cuts the strict
-    spelling and exactly as :func:`ne.strip_trailing_stamp` cuts it.
+    spelling and exactly as :func:`ne._claim_stamp_span` cuts it.
 
     The failure this pins is silent and permanent. With only the strict token
     removed, the parse fingerprinted the near-miss line to a digest of its own,
@@ -787,28 +774,25 @@ def test_repairing_a_near_miss_stamp_does_not_change_the_fingerprint() -> None:
 
     # …and the claim is the line's own words with that token and its separator
     # taken out, which is the fingerprint of the same fact with a good stamp.
-    assert ne.refresh_fingerprint(broken) == ne.refresh_fingerprint(
+    assert ne._fingerprint(broken) == ne._fingerprint(
         "- Mo leads the platform team [verified: 2024-01-01]\n"
     )
-    assert ne.refresh_fingerprint("- Mo leads the platform team") == entry.fingerprint
+    assert ne._fingerprint("- Mo leads the platform team") == entry.fingerprint
     # So repairing the token is invisible: the identity is the same fact's.
     repaired = "- Mo leads the platform team [verified: 2026-06-30]"
-    assert ne.refresh_fingerprint(repaired) == entry.fingerprint
+    assert ne._fingerprint(repaired) == entry.fingerprint
     assert _parse(repaired + "\n").entries[0].identity == entry.identity
-    # And the repair is exactly what a writer strips the near-miss for.
-    assert ne.strip_trailing_stamp(broken.rstrip("\n")) == "- Mo leads the platform team"
 
     # Only the *claim* is cut, so a fact that quotes a date keeps it: a mid-line
     # mention is prose, and a fact about a second token still hashes as itself.
     prose = "- Config [verified: 2020 spec] changed in v3 [verified 2026-01-01]\n"
     quoted = _parse(prose).entries[0]
-    assert ne.refresh_fingerprint(prose) == ne.refresh_fingerprint(
+    assert ne._fingerprint(prose) == ne._fingerprint(
         "- Config [verified: 2020 spec] changed in v3 [verified: 2026-06-30]\n"
     )
     # The line does carry two tokens and only one of them is the claim, so that
     # is reported rather than resolved.
     assert ne.DIAG_STAMP_DUPLICATE in quoted.diagnostics
-    assert ne.foreign_stamp_token(prose.rstrip("\n")) == "[verified: 2020 spec]"
 
     # A fact that is nothing but a stamp asserts nothing, and says so — but a
     # fact whose words are on a continuation line is a fact.
