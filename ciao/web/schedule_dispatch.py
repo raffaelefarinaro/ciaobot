@@ -1470,9 +1470,3 @@ def care_run_end_text(
     else:
         parts.append("open the chat to review")
     return f"Workspace care finished: {', '.join(parts)}."
-
-
-# Keep the shorter name available to callers that describe the lifecycle by
-# its noun rather than its verb.  The manager-facing API remains
-# ``dispatch_schedule`` for compatibility.
-ScheduleDispatch = ScheduleDispatcher

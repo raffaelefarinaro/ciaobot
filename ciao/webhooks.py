@@ -126,14 +126,6 @@ CORRUPT_STORE = "corrupt_store"
 NOT_FOUND = "not_found"
 REVISION_CONFLICT = "revision_conflict"
 UNSAFE_PATH = "unsafe_path"
-ERROR_CODES = (
-    INVALID_TRIGGER,
-    UNSUPPORTED_SCHEMA,
-    CORRUPT_STORE,
-    NOT_FOUND,
-    REVISION_CONFLICT,
-    UNSAFE_PATH,
-)
 
 # These four are always applied with ``fullmatch``, never ``match``: ``$`` also
 # matches just before a trailing newline, so ``match("personal\n")`` would accept

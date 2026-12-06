@@ -77,7 +77,6 @@ _FREE_TEXT_MAX = 20
 _TEXT_CAP = 120
 _REASON_CAP = 160
 _CITE_CAP = 60
-_FLIP_PREFIX = "Rule flip "
 _FLIP_RE = re.compile(r"^Rule flip (memory|task)/(.+?): (keep|drop) -> (keep|drop)\.")
 
 _LABELS = {

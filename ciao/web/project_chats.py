@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 RESTART_DRAIN_MESSAGE = (
     "Ciaobot is waiting for active chats to finish before restarting"
 )
-_FILE_REF_PREFIX = "ciao-drop:"
 _FILE_REF_TTL_SECONDS = 10 * 60
 _FILE_REF_MAX_ENTRIES = 256
 _FILE_REF_PATTERN = re.compile(r"ciao-drop:(drop_[0-9a-f]{32})")
@@ -654,7 +653,6 @@ def _retry_cap(kind: str) -> int | None:
     return None
 
 
-_LEGACY_MODEL_BUCKETS = {"work", "personal"}
 # ── Idle provider reaping ────────────────────────────────────────────────
 # `self._providers` is keyed by chat id and, before this, was only ever
 # emptied by a lifecycle event (session reset, handover, archive, delete).
@@ -709,8 +707,6 @@ _PROVIDER_REAP_INTERVAL_SECONDS = 120.0
 # does NOT report it as reclaimed.
 _PROVIDER_DISCONNECT_MAX_ATTEMPTS = 3
 
-
-_ANTHROPIC_MODEL_BUCKETS = {"work", "anthropic"}
 
 # Markdown's ASCII punctuation set: every character that can open a link, an
 # image, an HTML tag or emphasis once a message is rendered as Markdown. A
