@@ -15,7 +15,7 @@ all of this gracefully. The git helpers here are unit-tested; the conflict
 resolution runs as a normal PWA chat dispatched from the route layer.
 
 Every public mutation below — ``commit_pending``, ``push_branch``,
-``push_backup_ref``, ``sync_branch``, and the manager
+``sync_branch``, and the manager
 methods that drive them — runs inside ``ciao.git_mutation.repository_mutation``,
 so two Ciaobot operations never interleave git commands in one checkout (#674).
 Two consequences run through the code below:
@@ -326,20 +326,6 @@ async def _push_backup_ref(workspace: Path, *, branch: str) -> tuple[bool, str]:
     if rc != 0:
         return False, err or out
     return True, f"backed up to origin/{ref}"
-
-
-async def push_backup_ref(workspace: Path, *, branch: str) -> tuple[bool, str]:
-    """Serialized entry to the per-commit backup-ref push.
-
-    Same behaviour as :func:`_push_backup_ref`, with the repository mutation
-    lock held and a foreign git operation refused rather than raced.
-    """
-    async with repository_mutation(workspace):
-        try:
-            ensure_mutable(workspace)
-        except RepositoryBusyError as exc:
-            return False, exc.detail
-        return await _push_backup_ref(workspace, branch=branch)
 
 
 _OVERWRITE_NAMES = 5
