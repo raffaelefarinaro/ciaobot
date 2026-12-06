@@ -229,13 +229,14 @@ async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Report through MCP")
     delegated = _delegate(plane, task)
+    pcm.chats[delegated["chat_id"]].provider = "claude"  # the grant's provider
     service, _ = _service(tmp_path)
     service.control_plane = plane
     dispatcher = AgentDispatcher(service)
 
     async def call(chat, workspace="personal", unattended=False, op="task_report", arguments=None):
         token, _ = service.registry.issue(
-            chat_id=chat, project_id="project-home", workspace=workspace,
+            chat_id=chat, project_id=pcm.chats[chat].project_id, workspace=workspace,
             provider="claude", fresh=True,
         )
         assert service.registry.mark_discovered(token)
@@ -244,18 +245,21 @@ async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
             "task_id": task["id"], "outcome": "done", "summary": "## Result\nFinished.",
         })
 
+    _register_agent_chat(pcm, "another-chat")
+    pcm.chats["another-chat"].provider = "claude"
     status, denied = await call("another-chat")
     assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
-    status, denied = await call(delegated["chat_id"], workspace="work")
+    # An unattended grant reports too (a schedule's delegated child), holder-checked the same.
+    status, denied = await call("another-chat", unattended=True)
     assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
-    status, denied = await call(delegated["chat_id"], unattended=True)
-    assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    status, denied = await call(delegated["chat_id"], workspace="work")
+    assert status == 422 and denied["error"]["code"] == "chat_not_found"
     pcm.chats[delegated["chat_id"]].mode = "plan"
     status, denied = await call(delegated["chat_id"])
     assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
     pcm.chats[delegated["chat_id"]].mode = "auto"
     status, result = await call(delegated["chat_id"])
-    assert status == 200 and result["ok"]
+    assert status == 200 and result["ok"], result
     attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
     assert (attempt.outcome, attempt.summary) == ("done", "## Result\nFinished.")
     await _end_turns(pcm)
@@ -412,12 +416,13 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Progress through MCP")
     delegated = _delegate(plane, task)
+    pcm.chats[delegated["chat_id"]].provider = "claude"  # the grant's provider
     service, _ = _service(tmp_path)
     service.control_plane = plane
     dispatcher = AgentDispatcher(service)
 
     async def call(chat, op, arguments, *, workspace="personal", unattended=False, active=True):
-        token, _ = service.registry.issue(chat_id=chat, project_id="project-home",
+        token, _ = service.registry.issue(chat_id=chat, project_id=pcm.chats[chat].project_id,
                                           workspace=workspace, provider="claude", fresh=True)
         assert service.registry.mark_discovered(token)
         if active:
@@ -429,16 +434,17 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     assert status == 200
     revision = result["data"]["revision"]
     args = {"task_id": task["id"], "expected_revision": revision, "text": "## Milestone\nDone."}
-    for kwargs, code in (({"active": False}, "execution_unverified"),
-                         ({"unattended": True}, "execution_unverified")):
-        status, denied = await call(chat, "task_add_update", args, **kwargs)
-        assert status == 422 and denied["error"]["code"] == code
+    status, denied = await call(chat, "task_add_update", args, active=False)
+    assert status == 422 and denied["error"]["code"] == "execution_unverified"
     pcm.chats[chat].mode = "plan"
     status, denied = await call(chat, "task_add_update", args)
     assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
     pcm.chats[chat].mode = "auto"
-    status, denied = await call("another-chat", "task_add_update", args)
-    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    _register_agent_chat(pcm, "another-chat")
+    pcm.chats["another-chat"].provider = "claude"
+    for unattended in (False, True):
+        status, denied = await call("another-chat", "task_add_update", args, unattended=unattended)
+        assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
     status, denied = await call(chat, "task_add_update", args, workspace="work")
     assert status == 422 and not denied["ok"]
     status, result = await call(chat, "task_add_update", args)
@@ -448,6 +454,7 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     status, denied = await call(chat, "task_add_update", args)
     assert status == 422 and denied["error"]["code"] == "task_revision_conflict"
     _register_agent_chat(pcm)
+    pcm.chats["chat-agent"].provider = "claude"
     linked_task = _create(plane, title="Linked chat progress")
     linked = plane.workspace_task_link_chat(
         "personal", linked_task["id"], expected_revision=linked_task["revision"],

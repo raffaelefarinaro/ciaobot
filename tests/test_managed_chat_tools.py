@@ -113,7 +113,9 @@ async def _session(
                     await session.list_tools()
                     if execution is not None:
                         unattended = execution == "unattended"
-                        if unattended:
+                        if unattended and not chat.user_turn_count:
+                            # A chat with no turn yet gets a scheduled one; a
+                            # chat that has run keeps its own turn's provenance.
                             chat.user_turn_count = 1
                             chat.user_turn_unattended["0"] = True
                             chat.user_turn_origin["0"] = "schedule"
@@ -1062,3 +1064,45 @@ async def test_an_agent_at_the_hop_limit_can_still_pause_a_routine(tmp_path, mon
     assert resumed["error"]["code"] == "agent_hop_limit"
     assert ran["error"]["code"] == "agent_hop_limit"
     assert manager.get_with_revision(schedule_id)[0].enabled is False
+
+
+# ---- N5: a child delegated by an unattended run can report -------------------------
+
+
+async def test_an_unattended_delegated_child_reports_but_cannot_complete(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    finish = asyncio.Event()
+
+    async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        await finish.wait()  # the child reports while its turn is running
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    task = world.task()
+    async with _session(world, execution="unattended") as session:
+        delegated = await _call(session, "task_delegate", {"task_id": task["id"], "expected_revision": task["revision"]})
+        await _settle()
+    child = world.pcm.get_chat(delegated["data"]["chat_id"])
+    assert _turn(world, child.chat_id) == ("task_delegation", True, 1)
+    async with _session(
+        world, execution="unattended", chat=child, project=world.pcm.get_project(child.project_id),
+    ) as session:
+        current = await _call(session, "task_get", {"task_id": task["id"]})
+        noted = await _call(session, "task_add_update", {
+            "task_id": task["id"], "expected_revision": current["data"]["revision"], "text": "Drafted the steps.",
+        })
+        reported = await _call(session, "task_report", {
+            "task_id": task["id"], "outcome": "done", "summary": "The runbook is in docs/runbook.md.",
+        })
+        done = await _agent_complete(session, task)
+    assert noted["ok"] is True, noted
+    assert reported["ok"] is True, reported
+    finish.set()
+    for _ in range(100):
+        history = world.plane.workspace_task_attempts("personal", task["id"])
+        if history["attempts"][0]["state"] != "running":
+            break
+        await asyncio.sleep(0.02)
+    assert done["ok"] is False
+    assert history["task"]["status"] != "done"
+    assert [a["state"] for a in history["attempts"]] == ["ready_for_review"]

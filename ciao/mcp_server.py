@@ -1320,8 +1320,8 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
         lambda cp, p: cp.task_add_update(
             p, task_id, expected_revision=expected_revision, text=text
         ),
-        mutating=True,
-        managed_write=True,
+        # Holder-checked: only the chat working on the task can write here.
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -1363,8 +1363,8 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
     return await service._invoke(
         "task_report",
         lambda cp, p: cp.task_report(p, task_id, outcome=outcome, summary=summary),
-        mutating=True,
-        managed_write=True,
+        # Holder-checked: only the chat working on the task can write here.
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
