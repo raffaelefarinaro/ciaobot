@@ -1278,19 +1278,11 @@ async def _op_task_list(
 ) -> dict[str, Any]:
     """List this workspace's tasks in board order.
 
-    Every task row carries its `revision` (the SHA-256 of the file's bytes),
-    which is what a later edit has to present back. A file in the task
-    directory that is not a readable task is returned as a row carrying
-    `code` instead of task fields: it is never dropped, so a malformed file
-    cannot read as an empty board.
-
-    Args:
-        completed_since: ISO-8601 start, inclusive. Keeps tasks with a
-            completion at or after it.
-        completed_before: ISO-8601 end, exclusive. Keeps tasks with a
-            completion before it. Either bound filters the list by when
-            tasks were completed, not when they were last edited; a task
-            never completed is left out of a filtered list.
+    Each row carries its `revision`, which a later edit must present back. An
+    unreadable task file is returned as a row with `code` instead of task
+    fields, never dropped. `completed_since` (inclusive) and
+    `completed_before` (exclusive) are ISO-8601 bounds on completion time;
+    either one leaves out tasks never completed.
     """
     return await service._invoke(
         "task_list",
@@ -1311,17 +1303,12 @@ async def _op_task_get(service: CiaoMcpService, task_id: str) -> dict[str, Any]:
 
 async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
                           project_id: str | None = None, due: str | None = None) -> dict[str, Any]:
-    """File a task in this workspace.
+    """File a task in this workspace and show the returned `href` as a link to the task editor.
 
-    Show the returned `href` as a link to the task editor over the current chat.
-
-    Args:
-        title: 1-200 characters after trimming.
-        body: Markdown description, links and acceptance criteria.
-            Long prose belongs here, not in a shell argument.
-        project_id: Project id or name in this workspace. Omit for no
-            project. A project in another workspace is refused.
-        due: Calendar date `YYYY-MM-DD`, or omit for no due date.
+    title: 1-200 characters after trimming.
+    body: Markdown description, links and acceptance criteria.
+    project_id: project id or name in this workspace; omit for none.
+    due: `YYYY-MM-DD`, or omit.
     """
     result = await service._invoke(
         "task_create",
@@ -1341,22 +1328,15 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
                           title: str | None = None, body: str | None = None,
                           status: str | None = None, project_id: str | None = None,
                           due: str | None = None, assignee: str | None = None) -> dict[str, Any]:
-    """Edit one task at the revision you read.
+    """Edit one task at the revision you read, only when asked in an attended chat.
 
-    Args:
-        task_id: The task's 32-hex id, from `task_list` or `task_get`.
-        expected_revision: The `revision` you read. A stale one is a
-            `task_revision_conflict` with nothing written — re-read and
-            re-plan rather than resending the same revision.
-        title, status, project_id, due, assignee: Only the
-            fields you pass change. Omit one to leave it alone.
-        body: Replaces the description/links wholesale when given.
+    task_id: the 32-hex id from `task_list` or `task_get`.
+    expected_revision: the `revision` you read. A stale one is
+        `task_revision_conflict` with nothing written: re-read and re-plan.
+    Only the fields you pass change; `body` replaces the description wholesale.
 
-    Setting `status: done` here is refused (`task_completion_requires_user`).
-    Use `task_action` with `complete` and a `reason` once the user has clearly
-    said the task is done; it is a separate verb because it is the user's
-    decision, and a refused completion must not be mistaken for a broken edit.
-    For managed MCP, edit only when requested in an attended chat.
+    `status: done` is refused (`task_completion_requires_user`): completion is
+    the user's decision, made with `task_action` `complete` and their reason.
     """
     changes: dict[str, Any] = {
         key: value
@@ -1447,16 +1427,11 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
 
 async def _op_task_add_update(service: CiaoMcpService, task_id: str,
                              expected_revision: str, text: str) -> dict[str, Any]:
-    """Append one progress note to a task you are working on.
+    """Append one Markdown progress note to a task you are working on.
 
-    Read the task first and pass the revision that read returned. A progress
-    note records a milestone, a blocker, or a finished step. It does not
-    complete the task, and it is not a copy of every message or tool call.
-
-    Args:
-        task_id: The task's 32-hex id.
-        expected_revision: The `revision` you just read.
-        text: The progress note, in Markdown.
+    Pass the `expected_revision` you just read. A note records a milestone, a
+    blocker or a finished step. It does not complete the task and is not a
+    copy of every message or tool call.
     """
     return await service._invoke(
         "task_add_update",
@@ -1471,17 +1446,12 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
 async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
                              expected_revision: str, chat_id: str = "",
                              remove: bool = False) -> dict[str, Any]:
-    """Record that a chat worked on a task, or unlink it. This is not a
+    """Record that a chat worked on a task, or unlink it with `remove`. Not a
     delegation: it does not complete, move or assign the task.
 
-    A linked chat may add progress notes with task_add_update. Read the task
-    first and pass the revision that read returned.
-
-    Args:
-        task_id: The task's 32-hex id.
-        expected_revision: The `revision` you just read.
-        chat_id: The chat to link, by id or exact title. Empty links this chat.
-        remove: Unlink the chat instead of linking it.
+    chat_id: id or exact title; empty for this chat. Pass the
+    `expected_revision` you just read. A linked chat may add progress notes
+    with task_add_update.
     """
     return await service._invoke(
         "task_link_chat",
@@ -1495,20 +1465,18 @@ async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
 
 async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
                           summary: str) -> dict[str, Any]:
-    """Report how far you got on the task this chat was handed. Call it once,
-    before you end your turn.
+    """Report how far you got on the task this chat was handed, once, before ending your turn.
 
     outcome:
-        "done"        — the work is finished. The user reviews it and closes the
-            task; you cannot, and this does not.
-        "blocked"     — you cannot go on (missing access, a failing dependency,
-            a decision that is not yours).
-        "needs_input" — you need an answer from the user before you can go on.
-    summary: Markdown — what you did, where the results are, and what is left.
-        It is saved on the task and is what the next attempt starts from.
+        "done"        — finished. The user reviews and closes the task; you cannot.
+        "blocked"     — you cannot go on (missing access, failing dependency, a
+            decision that is not yours).
+        "needs_input" — you need the user's answer to go on.
+    summary: Markdown: what you did, where the results are, what is left. The
+        next attempt starts from it.
 
-    Only the chat working on the task can report on it. A turn that ends
-    without a report is shown to the user as unfinished.
+    Only the chat working on the task can report. A turn that ends without a
+    report is shown as unfinished.
     """
     return await service._invoke(
         "task_report",
@@ -1521,24 +1489,19 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
 async def _op_task_attempt_action(service: CiaoMcpService, attempt_id: str,
                                  action: str,
                                  reason: str | None = None) -> dict[str, Any]:
-    """One lifecycle gesture on a delegation attempt.
-
-    reason: Optional, `detach` only, for a result that is ready for review: why
-        it is being released, in the user's words if they gave one. Stored with
-        the decision, never acted on.
+    """One lifecycle action on a delegation attempt.
 
     action:
-        "stop"   — end the running turn. Not undoable, and the task keeps its
-            linkage, so it stays uncompletable until it is detached.
-        "resume" — continue the **same** chat under the **same** attempt. Only an
-            attempt that did not finish is resumable; a `ready_for_review` result
-            is waiting for the user's decision.
-        "retry"  — start a **new** attempt: a new attempt id, a new chat, the
-            previous attempt left as history. This is the difference from
-            `resume`, which continues one chat.
-        "detach" — release the task: stop the turn if running, clear the linkage,
-            leave the attempt as history. This is what makes the task completable
-            again, and only the user may complete it.
+        "stop"   — end the running turn (not undoable). The task stays linked,
+            so it cannot be completed until detached.
+        "resume" — continue the same chat and attempt; only for an attempt that
+            did not finish (a `ready_for_review` result awaits the user).
+        "retry"  — start a new attempt in a new chat, keeping the old as history.
+        "detach" — stop the turn if running and clear the linkage, so the user
+            can complete the task.
+
+    reason: optional, `detach` of a result ready for review only: why, in the
+        user's words if given. Stored, never acted on.
     """
     dispatch = {
         "stop": lambda cp, p: cp.task_attempt_action(p, attempt_id, "stop"),
