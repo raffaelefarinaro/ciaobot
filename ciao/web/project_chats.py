@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 if TYPE_CHECKING:
     from ciao.mcp_server import CiaoMcpService
-    from ciao.task_attempts import TaskAttemptStore
 
 RESTART_DRAIN_MESSAGE = (
     "Ciaobot is waiting for active chats to finish before restarting"
@@ -374,7 +373,6 @@ from ciao.web.chat_streaming import StreamOutcome as _StreamOutcome
 from ciao.web.memory_pass import (
     MEMORY_PASS_KIND,
     MEMORY_PROJECT_KIND,
-    MemoryPassCoordinator,
     MemoryProjectRefused,
     is_memory_pass_chat,
 )
@@ -1627,10 +1625,6 @@ class ProjectChatManager:
         # Archive post-processing state, manifests, retries, and completion
         # hooks are owned together; the manager keeps only coordinating seams.
         self._archive_pipeline: ArchivePipeline = ArchivePipeline(self)
-        # The end-of-conversation memory pass, as a normal chat in the
-        # workspace's Memory project. Inert while ciao.web.memory_pass's
-        # MEMORY_PASS_CHATS is False; see that module for the lifecycle.
-        self._memory_pass = MemoryPassCoordinator(self)
         # Result announce held for the chat's follow-up turn (see
         # `_park_result_announce`). chat_id -> (project_id, title, snippet).
         self._parked_result_announce: dict[str, tuple[str, str, str]] = {}
@@ -5504,30 +5498,6 @@ class ProjectChatManager:
                 logger.exception("Could not settle the retrying schedule run for %s", chat_id)
         return True
 
-    # ── Memory pass ──────────────────────────────────────────────────────
-    #
-    # Thin seams over ``self._memory_pass`` for legacy chat state and history.
-
-    def enqueue_memory_pass(
-        self,
-        source: ChatInfo,
-        project: ProjectInfo | None,
-        archive_path: Path,
-        doc_path: str,
-    ) -> str | None:
-        return self._memory_pass.enqueue(source, project, archive_path, doc_path)
-
-    def attempt_store(self, workspace: str) -> TaskAttemptStore:
-        return self._memory_pass.attempt_store(workspace)
-
-    async def _memory_pass_turn_finished(self, chat_id: str) -> bool:
-        try:
-            finished: bool = await self._memory_pass.on_turn_finished(chat_id)
-        except Exception:  # noqa: BLE001 — a pass must not break the turn
-            logger.exception("Memory pass turn-end handling failed for %s", chat_id)
-            return False
-        return finished
-
     # ── Session management ───────────────────────────────────────────────
 
     def _read_archive_inputs(
@@ -8492,8 +8462,6 @@ class ProjectChatManager:
                     baseline[key] = copy.deepcopy(value)
             self._advance_retry_generation(chat_id)
             self._publish_retry(chat)
-            if _has_running_loop():
-                self._spawn_detached(self._memory_pass_turn_finished(chat_id), f"memory-pass-{chat_id}")
         return True
 
     def schedule_continue_recovery(
@@ -8657,7 +8625,6 @@ class ProjectChatManager:
         self._advance_retry_generation(chat_id)
         self._publish_retry(chat)
         if _has_running_loop():
-            self._spawn_detached(self._memory_pass_turn_finished(chat_id), f"memory-pass-{chat_id}")
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
@@ -8951,7 +8918,7 @@ class ProjectChatManager:
                 for name, value in before.items():
                     setattr(chat, name, value)
             raise
-        self._finish_chat_retry_clear(chat, status=status)
+        self._publish_retry(chat)
 
     def _reset_chat_retry_fields(self, chat: ChatInfo, *, status: str = "") -> None:
         chat.retry_status = status
@@ -8966,17 +8933,6 @@ class ProjectChatManager:
         chat.retry_unattended = False
         chat.retry_recovery = ""
         chat.retry_schedule_id = ""
-
-    def _finish_chat_retry_clear(self, chat: ChatInfo, *, status: str = "") -> None:
-        self._publish_retry(chat)
-        if status == "stopped" and _has_running_loop():
-            # A memory pass keeps its workspace slot while a retry is pending
-            # (MemoryPassService.on_turn_finished). A retry that ends without a
-            # turn must release it, or every queued pass waits for a restart (#2646).
-            self._spawn_detached(
-                self._memory_pass_turn_finished(chat.chat_id),
-                f"memory-pass-{chat.chat_id}",
-            )
 
     def _ensure_retry_tasks(self) -> None:
         for chat in self._chats.values():
@@ -9003,8 +8959,7 @@ class ProjectChatManager:
     def _retired_memory_session(self, chat: ChatInfo) -> bool:
         return (
             is_care_schedule_id(chat.schedule_id) and not chat.queue_care
-            or not self._memory_pass.dispatch_enabled
-            and is_memory_pass_chat(chat, self._projects.get(chat.project_id))
+            or is_memory_pass_chat(chat, self._projects.get(chat.project_id))
         )
 
     def _retire_memory_retry(self, chat: ChatInfo) -> None:
@@ -9220,7 +9175,6 @@ class ProjectChatManager:
         compact: bool = False,
         origin: str = "",
         send_id: str = "",
-        _memory_pass_dispatch: bool = False,
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
@@ -9253,8 +9207,6 @@ class ProjectChatManager:
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
         chat_meta = self._chats.get(chat_id)
-        if _memory_pass_dispatch and (compact or chat_meta is None or chat_meta.archived):
-            raise ValueError("Only a queued memory pass may be dispatched")
         if chat_meta is not None and chat_meta.archived:
             raise ValueError("Cannot send messages to an archived chat")
         include_draft = chat_meta is not None and chat_meta.memory_draft is not None
@@ -9344,7 +9296,6 @@ class ProjectChatManager:
             source = self._chats.get(str(chat_meta.helper.get("source_chat_id") or ""))
             if source is not None and source is not chat_meta:
                 snapshots.append(_AdmissionSnapshot(source, source_only=True))
-        changed_source = None
         committed_error = None
         waiting_before = (
             chat_meta.pending_queue if chat_meta is not None and _queued_followup is not None else None
@@ -9352,10 +9303,6 @@ class ProjectChatManager:
         generation = self._retry_generations.get(chat_id, 0)
         try:
             if chat_meta is not None:
-                if not compact:
-                    changed_source = self._memory_pass.prepare_turn_start(
-                        chat_meta, allow_queued=_memory_pass_dispatch
-                    )
                 if dead_form_request:
                     chat_meta.pending_question = ""
                     self._release_shell_finished_waiting(chat_id)
@@ -9468,11 +9415,6 @@ class ProjectChatManager:
                                exc_info=committed_error)
             except Exception:
                 pass  # A diagnostic cannot reject a turn whose driver is already owned.
-        if changed_source is not None:
-            try:
-                self._publish_postprocess(changed_source)
-            except Exception:
-                logger.exception("Postprocess notification failed for chat %s", chat_id)
         try:
             self._events.publish({
                 "type": "chat_streaming_started",
@@ -10067,10 +10009,6 @@ class ProjectChatManager:
             return False
         project_id, title, snippet = parked
         self._announce_result_ready(chat_id, project_id, title, snippet)
-        self._spawn_detached(
-            self._memory_pass_turn_finished(chat_id),
-            f"memory-pass-{chat_id}",
-        )
         return True
 
     def _foreground_turn_active(self, chat_id: str) -> bool:
@@ -10091,7 +10029,6 @@ class ProjectChatManager:
         not end, so from here on the stamp stays for the next boot to resume.
         """
         self._shutting_down = True
-        self._memory_pass.close()
         self._announce_held_for_shutdown()
 
     def resume_interrupted_turns(self) -> int:

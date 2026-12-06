@@ -25,6 +25,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import create_project_chat
+from tests.legacy_memory import legacy_memory_project
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -102,7 +103,7 @@ def test_the_create_route_refuses_a_malformed_pass_helper(tmp_path: Path) -> Non
 def test_the_create_route_refuses_a_chat_in_the_memory_project(tmp_path: Path) -> None:
     """The Memory project is app-owned: a client cannot open a chat in it."""
     manager = _make_manager(tmp_path)
-    memory_project = manager._memory_pass.ensure_project("work")
+    memory_project = legacy_memory_project(manager, "work")
     client = _client(manager)
 
     response = client.post(
@@ -150,7 +151,7 @@ def _principal(project_id: str = "") -> AgentPrincipal:
 def test_the_agent_surface_refuses_a_chat_in_the_memory_project(tmp_path: Path) -> None:
     """`ciao chat create --project Memory` is refused, not silently muted."""
     manager = _make_manager(tmp_path)
-    memory_project = manager._memory_pass.ensure_project("work")
+    memory_project = legacy_memory_project(manager, "work")
     plane = _plane(manager)
 
     with pytest.raises(ControlPlaneError) as excinfo:
@@ -165,7 +166,7 @@ def test_the_agent_surface_refuses_a_move_into_the_memory_project(tmp_path: Path
     manager = _make_manager(tmp_path)
     project = manager.create_project("Shipped", workspace="work")
     chat = manager.create_chat(project.project_id, title="Ordinary")
-    memory_project = manager._memory_pass.ensure_project("work")
+    memory_project = legacy_memory_project(manager, "work")
     plane = _plane(manager)
 
     with pytest.raises(ControlPlaneError) as excinfo:
