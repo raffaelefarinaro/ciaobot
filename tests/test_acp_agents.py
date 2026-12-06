@@ -681,11 +681,11 @@ async def test_agent_process_inherits_provider_credentials_and_not_ciao_internal
     monkeypatch.setenv("PWA_AUTH_TOKEN", "pwa-login-token")
     config, calls = _install(
         monkeypatch, tmp_path, sessions=["a"],
-        record_env=[*_PROVIDER_KEYS, "CIAO_ENGINE_SECRET", "PWA_AUTH_TOKEN", "CIAO_AGENT_URL", "CIAO_AGENT_TOKEN"],
+        record_env=[*_PROVIDER_KEYS, "CIAO_ENGINE_SECRET", "PWA_AUTH_TOKEN", "CIAO_TURN_URL", "CIAO_TURN_TOKEN"],
     )
     request = _chat_request(
         _config(tmp_path),
-        extra_env={"CIAO_AGENT_URL": "http://127.0.0.1:9/agent", "CIAO_AGENT_TOKEN": "turn-bearer"},
+        extra_env={"CIAO_TURN_URL": "http://127.0.0.1:9/agent", "CIAO_TURN_TOKEN": "turn-bearer"},
     )
     request.provider = "fake"
 
@@ -699,8 +699,8 @@ async def test_agent_process_inherits_provider_credentials_and_not_ciao_internal
     # (b) Ciaobot's own internals from os.environ do not; only what extra_env passes does
     assert env["CIAO_ENGINE_SECRET"] is None
     assert env["PWA_AUTH_TOKEN"] is None
-    assert env["CIAO_AGENT_URL"] == "http://127.0.0.1:9/agent"
-    assert env["CIAO_AGENT_TOKEN"] == "turn-bearer"
+    assert env["CIAO_TURN_URL"] == "http://127.0.0.1:9/agent"
+    assert env["CIAO_TURN_TOKEN"] == "turn-bearer"
 
 
 @pytest.mark.asyncio

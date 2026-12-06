@@ -1,8 +1,8 @@
 """Workspace provider overrides are operator-only (#1903).
 
 An override can carry ``permission_mode: bypass``, so it is written only through
-the session-cookie ``POST/PATCH /api/workspaces``. The agent holds a scoped token
-for ``/agent/v1/{op}`` and the MCP surface; none of them may write the field.
+the session-cookie ``POST/PATCH /api/workspaces``. The agent holds a scoped
+managed-MCP token; no operation it can reach may write the field.
 """
 
 from __future__ import annotations
@@ -12,8 +12,9 @@ import inspect
 
 import pytest
 
-from ciao import agent_cli, cli
+from ciao import cli
 from ciao.control_plane import CiaoControlPlane, ControlPlaneError
+from ciao.mcp_server import OPERATIONS
 
 from tests.test_workspace_overrides import _agent_world
 
@@ -26,8 +27,9 @@ def _choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentPars
 
 
 def test_agent_and_operator_surfaces_cannot_write_provider_overrides() -> None:
-    nouns = _choices(agent_cli.build_parser())
-    assert set(_choices(nouns["workspace"])) == {"list"}
+    for operation in OPERATIONS:
+        assert "override" not in operation.name, operation.name
+        assert "provider_overrides" not in inspect.signature(operation.fn).parameters, operation.name
     assert not [name for name in _choices(cli.build_parser()) if "override" in name]
 
 

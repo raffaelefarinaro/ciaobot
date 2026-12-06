@@ -1017,7 +1017,6 @@ class HeadlessEngine:
         from ciao.transcripts import TranscriptStore
         from ciao.web.memory_pass import MemoryPassCoordinator
         from ciao.web.project_chats import ProjectChatManager
-        from ciao.web.routes_agent import agent_dispatch_endpoint
         from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
         from ciao.workspace_guide import guide_path
 
@@ -1090,7 +1089,6 @@ class HeadlessEngine:
 
         agent_app = Starlette(
             routes=[
-                Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]),
                 Route("/agent/mcp", ManagedMcpEndpoint()),
             ]
         )

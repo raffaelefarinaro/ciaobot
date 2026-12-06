@@ -160,7 +160,7 @@ LEGACY_CODE_MODE_CONTINUE_PROMPT = (
     "access are loaded. Continue the user's request."
 )
 
-#: The hidden turn the drive loop sends after an agent ran `ciao chat reload`:
+#: The hidden turn the drive loop sends after an agent called `chat_reload`:
 #: the provider was dropped at the end of the turn and the session resumed.
 #: Not something the user typed: renderers hide it and turn counters skip it.
 RELOAD_CONTINUE_PROMPT = (

@@ -665,27 +665,6 @@ def test_failed_memory_pass_makes_the_question_incomplete(tmp_path: Path) -> Non
     assert summary["curation"]["passes_failed"] == 1
 
 
-def test_managed_turn_does_not_fall_back_to_agent_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Inherited operator credentials must not make a managed turn's legacy CLI
-    # work. The command adapter does not provide a managed MCP transport either.
-    monkeypatch.setenv("CIAO_AGENT_URL", "http://127.0.0.1:1")
-    monkeypatch.setenv("CIAO_AGENT_TOKEN", "operator-token")
-    command = (
-        "if [ -n \"$CIAO_AGENT_URL\" ] || [ -n \"$CIAO_AGENT_TOKEN\" ]; then exit 42; fi; "
-        f"PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(sys.executable)} "
-        "-m ciao memory update --region profile --action add --entry 'My cat is Miso.' "
-        "> {out_file}"
-    )
-    row = HARNESS.retrieve_for_question(
-        DATASET[0], temp_root=tmp_path, ingest="curated",
-        extract_cmd=command, timeout=60,
-    )
-    assert row["error"].startswith("curate: 1 of 1 memory passes failed: command exited 1")
-    assert row["curation"]["passes_failed"] == 1
-
-
 def test_native_extractor_options_are_explicit_and_exclusive(tmp_path: Path) -> None:
     common = ["--dataset", str(tmp_path / "missing"), "--out", str(tmp_path / "out")]
     with pytest.raises(SystemExit, match="not both"):
@@ -718,12 +697,12 @@ def test_native_extractor_real_acp_grant_and_cleanup(
                 "content": {"type": "text", "text": "Memory updated."},
             }}]},
         ],
-        record_env=["CIAO_AGENT_TOKEN", "CIAO_AGENT_URL"],
+        record_env=["CIAO_PROBE_TOKEN", "CIAO_PROBE_URL"],
     )
     monkeypatch.setattr(ClaudeAcpProvider, "spec", spec)
     monkeypatch.setattr(ProjectChatManager, "_STOP_GRACE_S", 0.1)
-    monkeypatch.setenv("CIAO_AGENT_TOKEN", "outside-token")
-    monkeypatch.setenv("CIAO_AGENT_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("CIAO_PROBE_TOKEN", "outside-token")
+    monkeypatch.setenv("CIAO_PROBE_URL", "http://127.0.0.1:1")
 
     async def run() -> None:
         root = tmp_path / "install"
@@ -750,7 +729,7 @@ def test_native_extractor_real_acp_grant_and_cleanup(
                 assert update["params"]["result"]["ok"] is True, update
                 assert "fake test" in HARNESS.regions_block(engine.guide)
                 init = next(c for c in log if c["method"] == "initialize")["params"]
-                assert init["env"] == {"CIAO_AGENT_TOKEN": None, "CIAO_AGENT_URL": None}
+                assert init["env"] == {"CIAO_PROBE_TOKEN": None, "CIAO_PROBE_URL": None}
                 pid = init["pid"]
                 if timeout:
                     assert any(c["method"] == "session/cancel" for c in log)
@@ -854,8 +833,8 @@ async def test_engine_model_calls_are_refused() -> None:
 def test_extractor_env_drops_inherited_ciao_and_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CIAO_VAULT_ROOT", "/live/vault")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
-    env = HARNESS.extractor_env({"CIAO_WORKSPACE": "/tmp/install", "CIAO_AGENT_TOKEN": "t"})
+    env = HARNESS.extractor_env({"CIAO_WORKSPACE": "/tmp/install", "CIAO_PROBE_TOKEN": "t"})
     assert "CIAO_VAULT_ROOT" not in env
     assert "ANTHROPIC_API_KEY" not in env
     assert env["CIAO_WORKSPACE"] == "/tmp/install"
-    assert env["CIAO_AGENT_TOKEN"] == "t"
+    assert env["CIAO_PROBE_TOKEN"] == "t"

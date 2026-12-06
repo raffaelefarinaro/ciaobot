@@ -275,8 +275,7 @@ def _ok(data: Any = None, **extra: Any) -> dict[str, Any]:
     return payload
 
 
-#: Ceiling for any paged listing (`chats_list`). The CLI
-#: default is a separate, smaller constant in `ciao/agent_cli.py`.
+#: Ceiling for any paged listing (`chats_list`).
 PAGE_MAX_LIMIT = 200
 CONTEXT_LOGS_DEFAULT_LINES = 200
 CONTEXT_LOGS_MAX_LINES = 1000

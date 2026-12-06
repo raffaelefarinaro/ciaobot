@@ -150,13 +150,6 @@ def test_supervise_is_registered_and_help_exits_zero() -> None:
     assert exc.value.code == 0
 
 
-def test_supervise_is_not_an_agent_command() -> None:
-    """`ciao supervise` is an operator launcher: the agent surface must not claim it."""
-    from ciao.agent_cli import is_agent_invocation
-
-    assert is_agent_invocation(["supervise"]) is False
-
-
 def test_cli_dev_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
     called = []
 

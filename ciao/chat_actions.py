@@ -402,7 +402,7 @@ def _validate_command(raw: Mapping[str, object]) -> dict[str, str]:
 
 
 #: The restart reasons: a changed setting, or a staged update. Ciaobot has no
-#: MCP restart: an MCP change is picked up by `ciao chat reload`.
+#: MCP restart: an MCP change is picked up by the `chat_reload` tool.
 RESTART_REASONS: tuple[str, ...] = ("config", "update")
 
 

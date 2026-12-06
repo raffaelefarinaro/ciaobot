@@ -1257,7 +1257,7 @@ class ChatStreaming:
                     stream.user_stopped = False
                 reload_requested = stream.reload_continue
                 stream.reload_continue = False
-                # `ciao chat reload`: drop the provider so the next turn respawns
+                # `chat_reload`: drop the provider so the next turn respawns
                 # it and resumes the same session with the changed MCP servers,
                 # plugins and skills. Consumed whatever happens; a queued user
                 # message runs on the fresh provider instead of a hidden turn.

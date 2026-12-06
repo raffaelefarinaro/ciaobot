@@ -6,22 +6,15 @@ actually hands the user, the Settings tab labels the app actually renders,
 the label the terminal button actually carries, and the boundaries a
 needs-action command keeps. None of them is a snapshot of the wording, and none
 of them is skipped.
-
-Ownership: this file checks the ``ciao chat needs-action command`` command form on
-both sides — the form the guidance documents and the form the CLI parser
-accepts — so the two cannot drift apart.
 """
 
 from __future__ import annotations
 
-import contextlib
-import io
 import re
 from pathlib import Path
 
 import ciao
 import pytest
-from ciao import agent_cli
 from ciao.mcp_server import OPERATIONS_BY_NAME
 
 STOCK = Path(ciao.__file__).parent / "stock"
@@ -78,24 +71,6 @@ def _section(text: str, heading: str) -> str:
     body = text[start + len("## ") :]
     end = body.find("\n## ")
     return body if end == -1 else body[:end]
-
-
-def _offer_help() -> str:
-    """The offer subcommand's own help, as argparse renders it."""
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        with pytest.raises(SystemExit) as caught:
-            agent_cli.build_parser().parse_args(["chat", "needs-action", "--help"])
-    assert caught.value.code == 0, "argparse did not print the offer's help"
-    return buffer.getvalue()
-
-
-def _refused(argv: list[str]) -> bool:
-    """Whether the real parser refuses ``argv`` with argparse's usage error."""
-    with contextlib.redirect_stderr(io.StringIO()):
-        with pytest.raises(SystemExit) as caught:
-            agent_cli.build_parser().parse_args(argv)
-    return caught.value.code == 2
 
 
 def _settings_tab_labels() -> set[str]:
@@ -206,72 +181,13 @@ def test_the_offer_keeps_its_boundaries() -> None:
     assert not missing, f"the offer section never mentions {missing}"
 
 
-def test_operator_offer_form_is_the_form_the_parser_accepts() -> None:
-    """The retained operator CLI accepts a command file, not inline text."""
-    # The flag and its metavar as one token, so a metavar change to
-    # FILEPATH (a substring match) cannot pass unnoticed.
-    assert re.search(r"--command-file\s+FILE(?!\w)", _offer_help()), (
-        "the parser renders another form"
-    )
-    parsed = agent_cli.build_parser().parse_args(
-        ["chat", "needs-action", "command", "--command-file", "command.txt"]
-    )
-    assert parsed.command_file == "command.txt"
-
-
-def test_the_offer_takes_a_command_file_and_nothing_else() -> None:
-    """``--command-file`` is required, and there is no target and no inline text.
-
-    A ``--chat`` argument would let a caller put a command on a screen the
-    user did not ask for, and an inline ``--command`` would put the text on a
-    command line, so the parser refuses both.
-    """
-    assert _refused(["chat", "needs-action"]), "the kind must be required"
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "--chat", "other"]
-    ), "the offer takes no target"
-    # With the required file present, the only objection left is `--command`
-    # itself; without it argparse would refuse for the missing file and the
-    # assertion could never observe an inline option.
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "--command", "echo hello"]
-    ), "the offer takes no inline command"
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "echo hello"]
-    ), "the offer takes no positional text"
-
-
-def test_the_cli_takes_no_mcp_auth_kind_and_no_server_flag() -> None:
-    assert _refused(["chat", "needs-action", "mcp_auth", "--server", "linear"])
-    assert _refused(["chat", "needs-action", "restart", "--reason", "config", "--server", "linear"])
-    assert _refused(["chat", "needs-action", "restart", "--reason", "config", "--provider", "claude"])
-
-
-def test_the_offer_reaches_the_calling_chat_only(tmp_path: Path) -> None:
-    """The parsed form resolves to the operation the guidance names."""
-    command_file = tmp_path / "command.txt"
-    command_file.write_text("echo hello\n", encoding="utf-8")
-    parsed = agent_cli.build_parser().parse_args(
-        ["chat", "needs-action", "command", "--command-file", str(command_file)]
-    )
-    operation, arguments = agent_cli.resolve(parsed)
-    assert operation == "chat_needs_action"
-    assert arguments["params"]["command"] == "echo hello"
-    assert "chat_id" not in arguments, "a request belongs to the calling chat"
-    assert "chat_id" not in arguments["params"]
-
-
-def test_the_offer_is_registered_as_a_nonexecuting_cli_operation() -> None:
+def test_the_offer_is_registered_as_a_nonexecuting_operation() -> None:
     operation = OPERATIONS_BY_NAME["chat_needs_action"]
-    assert operation.cli_exposed
     assert operation.annotations.readOnlyHint is True
     assert "chat_terminal_offer" not in OPERATIONS_BY_NAME
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.build_parser().parse_args(["chat", "terminal-offer"])
-    assert excinfo.value.code == 2
 
 
-def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
+def _assert_mcp_recovery_location(index: str, settings: str) -> None:
     settings_mcp = "\n".join(
         line for line in settings.splitlines()
         if line.startswith((
@@ -281,27 +197,20 @@ def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
             "- **The manual bridge", "- **Never report a step",
         ))
     )
-    reload = cli.split("## Reloading tools", 1)[1].split("## Projects", 1)[0]
-    row = next(line for line in cli.splitlines() if line.startswith("| `chat needs-action KIND"))
-    intro = row.split(" `command --command-file", 1)[0]
-    for text in (index, settings_mcp, reload):
+    for text in (index, settings_mcp):
         assert "Settings → Extensions → MCP servers" in text
-    for text in (index, settings_mcp, reload, intro):
+    for text in (index, settings_mcp):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"
             r"(?:card|tile|above the composer|fold(?:ed|s|ing)?)\b",
             text, re.IGNORECASE,
         )
-    assert "mcp_auth" not in row
-    assert "actions show as a card above the composer" in intro
-    assert "device_code" in row
 
 
-def _mcp_sources() -> tuple[str, str, str]:
+def _mcp_sources() -> tuple[str, str]:
     return (
         _section(_skill(), "Connecting providers"),
         _reference("install-and-settings.md"),
-        agent_cli._help_text("chat"),
     )
 
 

@@ -251,11 +251,6 @@ def test_rules_carry_a_reason_in_the_same_bullet() -> None:
     assert "irreversible or visible to others" in bullet("destructive git operations")
     assert "output lands in transcripts and replies" in bullet("never quote credentials")
     assert "public and permanent" in bullet("Public GitHub issues")
-    # Secret handling moves with the webhook procedure, reachable via help.
-    from ciao import agent_cli
-
-    reference = agent_cli._help_text()
-    assert "never save a copy in notes, memory or source files" in reference
 
 
 def test_system_prompt_task_bullet_runs_task_rules_before_filing() -> None:

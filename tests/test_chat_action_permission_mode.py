@@ -18,7 +18,6 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao import agent_cli
 from ciao.chat_actions import ChatActionError, validate_params
 from ciao.config import CiaoConfig
 from ciao.mcp_server import OPERATIONS
@@ -249,6 +248,3 @@ def test_no_agent_surface_starts_actions() -> None:
     names = [n for n in dir(control_plane.CiaoControlPlane) if "start_action" in n or "action_start" in n]
     assert names == []
     assert not [op.name for op in OPERATIONS if "start_action" in op.name or "action_start" in op.name]
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.build_parser().parse_args(["chat", "needs-action", "start"])
-    assert excinfo.value.code == 2

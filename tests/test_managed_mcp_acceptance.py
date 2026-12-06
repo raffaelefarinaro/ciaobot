@@ -207,9 +207,9 @@ def test_normal_provider_smoke_requires_unique_receipt_and_persisted_success():
     with pytest.raises(ValueError):
         acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "mcp",
             detail, [messages[0], {**messages[1], "is_error": True}], saved)
-    cli_messages = [{**messages[0], "content": acceptance.NORMAL_SMOKE_PROMPTS["cli"]}, messages[1]]
-    assert acceptance.normal_provider_smoke_evidence([{**row, "surface": "cli"}], "codex",
-                   "chat1", "cli", detail, cli_messages, saved) is None
+    with pytest.raises(ValueError):
+        acceptance.normal_provider_smoke_evidence([row], "codex", "chat1", "cli",
+                                                   detail, messages, saved)
     chosen = "opencode/big-pickle"
     with_model = {**detail, "model": chosen}
     saved_model = {**saved, "model": chosen}
@@ -250,7 +250,7 @@ def test_normal_smoke_accepts_explicit_opencode_data_home_without_db(tmp_path, m
     monkeypatch.setattr(acceptance, "normal_probe", lambda *a, **kw: calls.append(kw))
     monkeypatch.setattr(sys, "argv", ["harness", "normal-smoke", "--root", str(tmp_path / "scratch"),
         "--app", str(tmp_path / "app"), "--port", "1234", "--candidate-sha", "a" * 40,
-        "--provider", "opencode", "--expect-surface", "cli", "--provider-path", str(tmp_path),
+        "--provider", "opencode", "--expect-surface", "mcp", "--provider-path", str(tmp_path),
         "--opencode-data-home", str(tmp_path)])
     assert acceptance.main() == 0
     assert calls[0]["smoke"]["opencode_data_home"] == str(tmp_path)
@@ -258,7 +258,7 @@ def test_normal_smoke_accepts_explicit_opencode_data_home_without_db(tmp_path, m
 
 
 @pytest.mark.parametrize("provider,surface,expire,model,bad_model", [
-    ("codex", "cli", False, None, False), ("claude", "mcp", False, None, False),
+    ("codex", "mcp", False, None, False), ("claude", "mcp", False, None, False),
     ("opencode", "mcp", False, "opencode/big-pickle", False),
     ("opencode", "mcp", True, "opencode/big-pickle", False),
     ("opencode", "mcp", False, "opencode/big-pickle", True)])
@@ -369,7 +369,7 @@ def test_normal_smoke_reports_fixed_classified_stage_without_account_details(tmp
     monkeypatch.setattr(acceptance, "normal_probe", blocked)
     monkeypatch.setattr(sys, "argv", ["harness", "normal-smoke", "--root", str(tmp_path / "scratch"),
         "--app", str(tmp_path / "app"), "--port", "1234", "--candidate-sha", "a" * 40,
-        "--provider", "codex", "--expect-surface", "cli", "--provider-path", str(tmp_path),
+        "--provider", "codex", "--expect-surface", "mcp", "--provider-path", str(tmp_path),
         "--codex-home", str(tmp_path)])
     assert acceptance.main() == 2
     result = capsys.readouterr()
@@ -384,7 +384,7 @@ def test_normal_smoke_diagnostics_never_print_private_exception(tmp_path, monkey
     monkeypatch.setattr(acceptance, "normal_probe", lambda *args, **kwargs: (_ for _ in ()).throw(error))
     monkeypatch.setattr(sys, "argv", ["harness", "normal-smoke", "--root", str(tmp_path / "scratch"),
         "--app", str(tmp_path / "app"), "--port", "1234", "--candidate-sha", "a" * 40,
-        "--provider", "codex", "--expect-surface", "cli", "--provider-path", str(tmp_path),
+        "--provider", "codex", "--expect-surface", "mcp", "--provider-path", str(tmp_path),
         "--codex-home", str(tmp_path)])
     assert acceptance.main() == 2
     output = capsys.readouterr()
@@ -399,7 +399,7 @@ def test_normal_smoke_preflight_diagnostic_is_fixed(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(acceptance, "normal_provider_environment", bad_routing)
     monkeypatch.setattr(sys, "argv", ["harness", "normal-smoke", "--root", str(tmp_path / "scratch"),
         "--app", str(tmp_path / "app"), "--port", "1234", "--candidate-sha", "a" * 40,
-        "--provider", "codex", "--expect-surface", "cli", "--provider-path", str(tmp_path),
+        "--provider", "codex", "--expect-surface", "mcp", "--provider-path", str(tmp_path),
         "--codex-home", str(tmp_path)])
     assert acceptance.main() == 2
     output = capsys.readouterr()
@@ -772,7 +772,7 @@ def test_normal_probe_cleans_owned_group_on_authenticated_check_failure(tmp_path
     with pytest.raises(ValueError, match="authentication blocked"):
         acceptance.normal_probe(root, tmp_path / "app", 1234, 10, "a" * 40, authenticated=True,
                                 smoke=({"provider": "codex", "provider_path": ["/bin"],
-                                        "expect_surface": "cli"} if provider_smoke else None))
+                                        "expect_surface": "mcp"} if provider_smoke else None))
     assert cleaned == [42]
 
 

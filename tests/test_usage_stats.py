@@ -16,7 +16,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 import ciao.transcripts as transcripts_mod
-from ciao import agent_cli, mcp_server, usage_stats
+from ciao import mcp_server, usage_stats
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.models import AgentRequest, ChatContext
@@ -114,10 +114,6 @@ def test_parse_range_defaults_and_rejects() -> None:
     for bad in ("14", "abc", "-7", "0"):
         with pytest.raises(ValueError):
             usage_stats.parse_range(bad)
-
-
-def test_cli_ranges_match_engine() -> None:
-    assert agent_cli.STATS_RANGES == usage_stats.RANGES
 
 
 @pytest.mark.parametrize(("selection", "current", "previous"), [
@@ -546,17 +542,6 @@ async def test_plane_usage_stats_is_scoped_to_the_callers_workspace(tmp_path: Pa
 
 def test_usage_stats_operation_is_a_read() -> None:
     assert mcp_server.OPERATIONS_BY_NAME["usage_stats"].annotations == mcp_server._READ
-
-
-def test_cli_resolves_stats_command() -> None:
-    parser = agent_cli.build_parser()
-    assert agent_cli.is_agent_invocation(["stats"])
-    assert agent_cli.resolve(parser.parse_args(["stats"])) == ("usage_stats", {"range_days": 30})
-    assert agent_cli.resolve(parser.parse_args(["stats", "--range", "90"])) == (
-        "usage_stats", {"range_days": 90},
-    )
-    with pytest.raises(SystemExit):
-        parser.parse_args(["stats", "--range", "14"])
 
 
 # ── R2 review fixes ──────────────────────────────────────────────────────

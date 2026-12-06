@@ -9,10 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from ciao import agent_cli
 from ciao.mcp_server import OPERATIONS
 from ciao.skills_inventory import MAX_SKILL_BYTES
-from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
 
 
 EXPECTED_SYSTEM_SCHEDULES = {
@@ -47,24 +45,9 @@ def test_stock_skill_budget_uses_utf8_bytes() -> None:
     assert _over_budget("é" * (MAX_SKILL_BYTES // 2 + 1))
 
 
-def test_operator_help_is_packaged_outside_the_managed_skills() -> None:
+def test_no_retired_cli_skill_is_packaged() -> None:
     stock = resources.files("ciao.stock")
     assert not stock.joinpath("skills", "ciao-cli").exists()
-    help_dir = stock.joinpath("operator_help")
-    entry = help_dir.joinpath("index.md").read_text(encoding="utf-8")
-    assert entry.startswith("# ciao CLI\n")
-    for path in ("reference.md", "references/memory-and-review.md", "references/workspace-operations.md",
-                 "references/tasks.md", "references/automation-and-status.md"):
-        assert f"]({path})" in entry
-        assert help_dir.joinpath(*path.split("/")).read_text(encoding="utf-8").strip()
-    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "operator_help/**/*.md" in pyproject["tool"]["setuptools"]["package-data"]["ciao.stock"]
-
-
-def test_cli_help_topics_remain_available_to_operators() -> None:
-    for topic in ("vault", "project", "chat", "schedule", "webhook"):
-        args = agent_cli.build_parser().parse_args(["help", topic])
-        assert args.noun == "help" and args.topic == topic
 
 
 def test_stock_package_contains_memory_procedures_commands_and_schedules() -> None:
@@ -200,8 +183,6 @@ _MCP_CARE_REFERENCE_TOOLS = {
     "curation-pass-6-hygiene.md": ("note_related", "vault_search"),
 }
 _MCP_CARE_PREFIX = "In Managed MCP Care,"
-_AGENT_CLI_NOUNS = "memory|vault|note|file|chat|project|schedule|workspace|context|run|task|webhook|repo"
-_CLI_MENTION = re.compile(rf"\bciao ({_AGENT_CLI_NOUNS}) ([a-z][a-z-]*)")
 
 
 def _stock_instruction_files() -> list[tuple[str, str]]:
@@ -211,8 +192,6 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
         if not path.is_file() or path.suffix not in {".md", ".json"}:
             continue
         relative = path.relative_to(stock).as_posix()
-        if relative.startswith("operator_help/"):
-            continue
         found.append((relative, path.read_text(encoding="utf-8")))
     return found
 
@@ -269,17 +248,6 @@ def test_active_stock_guidance_has_no_literal_managed_cli_actions() -> None:
         if relative == "schedules.json" or Path(relative).name in retired:
             continue
         assert not pattern.search(text), relative
-
-
-def test_stock_instructions_only_mention_real_cli_commands() -> None:
-    commands = {leaf[:2] for leaf in cli_parser_leaves()}
-    for relative, text in _stock_instruction_files():
-        for noun, verb in _CLI_MENTION.findall(text):
-            assert (noun, verb) in commands, (
-                f"{relative} mentions `ciao {noun} {verb}`, which the CLI parser doesn't accept"
-            )
-
-
 
 
 def test_curation_treats_embedded_instructions_as_data() -> None:

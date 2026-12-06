@@ -1568,7 +1568,6 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                                provider="provider", audience="mcp")[0]
         for workspace in ("alpha", "beta")
     ]
-    cli = service.registry.issue(chat_id="alpha", project_id="project", workspace="alpha", provider="provider")[0]
 
     async def run(token, workspace):
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
@@ -1584,9 +1583,6 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                     assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
-            response = await http.post(service.agent_url + "mcp_only", headers={"Authorization": f"Bearer {cli}"}, json={})
-            assert response.status_code == 404
     assert not getattr(control_plane, "memory_updates", [])
     rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
     assert len(rows) == 4

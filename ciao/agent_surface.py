@@ -21,13 +21,6 @@ from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-#: Bearer capability for the agent CLI, injected into the managed provider's
-#: foreground shell only.
-AGENT_TOKEN_ENV = "CIAO_AGENT_TOKEN"
-#: Base URL the CLI posts to; ``{op}`` is appended.
-AGENT_URL_ENV = "CIAO_AGENT_URL"
-
-
 def _envelope_error(code: str, message: str, *, retryable: bool = False) -> dict[str, Any]:
     return {"ok": False, "error": {"code": code, "message": message, "retryable": retryable}}
 

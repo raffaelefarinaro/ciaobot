@@ -1,4 +1,4 @@
-"""The `ciao webhook` noun: the agent's management surface over a trigger store.
+"""The managed webhook tools: the agent's management surface over a trigger store.
 
 Covers #1039 (child A6 of #974) through the real managed MCP dispatcher with
 an MCP grant — over the real store in a tmp runtime, so
@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ciao import agent_cli, mcp_server
+from ciao import mcp_server
 from ciao.webhooks import WebhookStore
 from tests.test_agent_surface import _client, _post
 from tests.test_mcp_server import _service
@@ -509,18 +509,3 @@ def test_every_webhook_operation_states_the_secret_rules_in_its_own_help() -> No
     assert "shown once" in described["webhook_rotate"]
 
 
-def test_the_noun_is_an_agent_invocation() -> None:
-    parser = agent_cli.build_parser()
-    assert agent_cli.is_agent_invocation(["webhook", "list"])
-    # A noun with no verb is argparse's own usage error, like every other noun.
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.main(["webhook"])
-    assert excinfo.value.code == 2
-    # Instructions are prose: a refusal must name the flag the caller used.
-    with pytest.raises(agent_cli.UsageError) as excinfo:
-        agent_cli.resolve(
-            parser.parse_args(
-                ["webhook", "create", "--name", "x", "--instructions-file", "nope.md"]
-            )
-        )
-    assert "--instructions-file" in str(excinfo.value)

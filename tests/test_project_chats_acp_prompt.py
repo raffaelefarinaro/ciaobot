@@ -36,7 +36,7 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     monkeypatch.setattr(provider_registry, "get", fake_get)
 
 
-def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
+def test_normal_request_attaches_a_fresh_managed_mcp_grant(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     manager._config.pwa_port = 18443
     manager._mcp_service = CiaoMcpService(manager._config)
@@ -45,8 +45,6 @@ def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.managed_mcp is not None
     assert request.managed_mcp.url == "http://127.0.0.1:18443/agent/mcp"
-    assert "CIAO_AGENT_TOKEN" not in request.extra_env
-    assert "CIAO_AGENT_URL" not in request.extra_env
     assert manager._mcp_service.registry.principal_for_token(
         request.managed_mcp.bearer, audience="mcp"
     ).chat_id == chat.chat_id
@@ -59,7 +57,6 @@ def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None
     ) is not None
     probe = manager.build_agent_request(chat, prompt="probe", require_mcp=False)
     assert probe.managed_mcp is None
-    assert "CIAO_AGENT_TOKEN" not in probe.extra_env
 
 
 def test_candidate_core_changes_restored_session_guidance(

@@ -1166,7 +1166,7 @@ or provider acceptance**, and the normal mode does not expose the private
 candidate's interactive evidence socket.
 
 `normal-smoke` runs one bounded provider smoke on the normal packaged engine. It
-requires an explicit provider, `--expect-surface cli|mcp`, trusted absolute
+requires an explicit provider, `--expect-surface mcp`, trusted absolute
 `--provider-path` directories and scratch/app/port/commit arguments. It
 validates account routing without opening or copying credential files: Codex
 requires `--codex-home`; Claude keeps scratch HOME and uses the real USER, with
@@ -1178,7 +1178,7 @@ default under scratch HOME. These point to operator-selected existing
 paths, and would permit the provider's own normal cache/session/refresh writes.
 They are not a request for a new login. Never copy credentials into scratch.
 For example, pass `--root "$ROOT" --app "$APP" --port 18543 --candidate-sha
-"$SHA" --provider codex --expect-surface cli --provider-path "$BIN_DIR"
+"$SHA" --provider codex --expect-surface mcp --provider-path "$BIN_DIR"
 --codex-home "$CODEX_HOME"` to `normal-smoke`; the default lifetime is 300
 seconds and `--lifetime` is checked from the start and throughout pinned
 requests. The harness does not initiate the prompt request after expiry.

@@ -17,7 +17,6 @@ honours it, and that the care prompt only names real CLI verbs.
 from __future__ import annotations
 
 import json
-import re
 from importlib import resources
 from pathlib import Path
 
@@ -126,14 +125,3 @@ def _care_prompt() -> str:
 
 
 
-def test_every_noun_verb_in_the_unattended_care_prompt_is_a_real_agent_cli_verb() -> None:
-    """Catches a typo'd or removed `ciao <noun> <verb>` the run would hit as a usage error."""
-    from ciao import agent_cli
-
-    prompt = _care_prompt()
-    parser = agent_cli.build_parser()
-    for noun, verb in set(re.findall(r"`ciao (memory|context|chat|project|file|note) ([a-z]+(?:-[a-z]+)*)", prompt)):
-        argv = [noun, verb, "--help"]
-        with pytest.raises(SystemExit) as excinfo:
-            parser.parse_args(argv)
-        assert excinfo.value.code == 0, f"`ciao {noun} {verb}` is not a command"
