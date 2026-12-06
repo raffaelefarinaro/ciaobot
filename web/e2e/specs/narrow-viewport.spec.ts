@@ -998,10 +998,11 @@ test('focused composer follows live dock layout, keyboard resize reversal and pi
   expect(panelAfter!.height).toBe(panelBefore!.height)
   expect(afterQuestion.inputBottom).toBeLessThanOrEqual(afterQuestion.columnBottom + 1)
   expect(afterQuestion.actionsBottom).toBeLessThanOrEqual(afterQuestion.cardBottom + 1)
-  // If the natural content exceeds the column, wheel back to the card; if it fits, its header is already reachable.
+  // If keeping the focused composer in view scrolled the column away from the card, wheel back to it;
+  // if the column is still at its top, the card's header is already reachable.
   const column = page.locator('.chat-column')
   const columnMetrics = await column.evaluate(el => ({ scrollTop: (el as HTMLElement).scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }))
-  if (columnMetrics.scrollHeight > columnMetrics.clientHeight) {
+  if (columnMetrics.scrollTop > 0) {
     const bounds = await column.boundingBox()
     await page.mouse.move(bounds!.x + 2, bounds!.y + bounds!.height / 2)
     await page.mouse.wheel(0, -1200)

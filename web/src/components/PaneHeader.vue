@@ -3,6 +3,7 @@
     class="pane-header"
     :class="{
       'pane-header--no-center': !hasCenter,
+      'pane-header--item': hasTitle && !pageTag,
       'pane-header--tag-title': !hasTitle && !!pageTag,
       'pane-header--compact-page': !hasTitle && !!pageTag,
       'pane-header--compact-desktop': compactDesktop,
@@ -405,17 +406,21 @@ const hasCenter = computed(() => !!props.pageTag || showServerChip)
     text-align: left;
     min-width: 0;
   }
-  /* Nothing to centre (the chat, a pinned file): row 1 would hold
-     only the menu, Back and the actions around an empty middle, spending a
-     whole row of a phone screen on chrome. One row instead - lead, title,
-     actions - with the title taking the slack between them. */
-  .pane-header--no-center:has(.header-title) {
+  /* An open item (the chat, an automation, a pinned file) has a title and no
+     page tag: row 1 would hold only the menu, Back and the actions around an
+     empty middle, spending a whole row of a phone screen on chrome. One row
+     instead - lead, title, actions - with the title taking the slack between
+     them. This holds in an older iOS app too, whose server chip is the
+     header's only centre: its compact tile in the lead stands in for it, so
+     the chip must not bring the second row back. */
+  .pane-header--item {
     grid-template-columns: auto minmax(0, 1fr) auto;
     /* Same as the top inset, so the two-line title block sits centred. */
     padding-bottom: var(--space-3);
   }
-  .pane-header--no-center .header-center { display: none; }
-  .pane-header--no-center .header-title {
+  .pane-header--no-center .header-center,
+  .pane-header--item .header-center { display: none; }
+  .pane-header--item .header-title {
     grid-column: 2;
     grid-row: 1;
   }
