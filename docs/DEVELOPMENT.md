@@ -1373,7 +1373,7 @@ async handler. Use `ciao/async_reads.py`:
   reads, or that backpressure is lost.
 - Keep the operation whole: walk + parse + query for one logical read, not a
   per-file `to_thread` call. `control_plane.vault_search` /
-  `vault_index_refresh` and the `vault_backlinks` / `vault_markdown_paths`
+  `vault_backlinks` / `vault_markdown_paths`
   routes are the reference shapes.
 - Resolve scope (workspace, principal, paths) on the calling thread before
   submitting, so a bad principal fails fast and the worker only does I/O.
