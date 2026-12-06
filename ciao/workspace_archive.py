@@ -981,26 +981,3 @@ def discard_archive_folder(folder: Path) -> None:
         logger.warning("Archive folder %s was not empty after restore", folder)
 
 
-def restore_archive(config: Any, archive_id: str) -> dict[str, Any]:
-    """Move an archived workspace back and re-register it.
-
-    Refuses when the name is taken, the destination exists, or the archive was
-    made on the other layout. Returns the archive metadata; the caller restores
-    the schedules it carries and refreshes the live managers. The emptied
-    archive folder is removed once the workspace is back. Projects and chats
-    are not part of an archive: vault-backed projects are rediscovered from
-    the restored notes, and every workspace gets its General project again.
-    """
-    from ciao.workspaces import ensure_registry_current, workspace_registry_claim
-
-    from ciao.shared_brain import checkout_claims_nowait
-    metadata = _read_metadata(_archive_folder(config, archive_id))
-    if metadata is None:
-        raise WorkspaceArchiveError("archive metadata is unreadable", 409)
-    paths = archive_checkout_paths(config, metadata)
-    with checkout_claims_nowait(paths, config), workspace_registry_claim(config) as owner:
-        ensure_registry_current(config)
-        folder, metadata, destination = move_back(config, archive_id, expected_metadata=metadata)
-        restored = register_restored(config, folder, metadata, destination, owner=owner)
-        discard_archive_folder(folder)
-        return restored

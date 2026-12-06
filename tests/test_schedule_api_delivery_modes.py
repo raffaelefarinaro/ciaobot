@@ -23,9 +23,6 @@ class _ProjectChats:
     def __init__(self, workspaces: tuple[str, ...] = ("personal", "work")) -> None:
         self._config = _Config(workspaces)
 
-    def schedule_default_model(self, project_id: str) -> str:
-        return "sonnet"
-
     def get_project(self, project_id: str):
         return None
 

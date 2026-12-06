@@ -44,9 +44,7 @@ from ciao.workspace_archive import (
     list_archives,
     move_to_archive,
     plan_archive,
-    restore_archive,
     undo_move_to_archive,
-    unregister,
 )
 
 
@@ -1438,21 +1436,6 @@ def test_rollback_after_late_transcripts_restores_the_folder(tmp_path):
     assert (tmp_path / "work" / "Logs" / "Chats" / "chat-1" / "claude" / "s.md").is_file()
     folder = archive_root(config) / archived["id"]
     assert not (folder / "work").exists()
-
-
-def test_restore_brings_the_workspaces_transcripts_back(tmp_path):
-    config = _config(tmp_path)
-    _work_notes(tmp_path)
-    target, archived = _archive_work(config)
-    _late_transcript(tmp_path)
-    carry_late_transcripts(config, target, archived)
-    unregister(config, "work")
-
-    restore_archive(config, archived["id"])
-
-    assert (tmp_path / "work" / "memory-vault" / "x.md").is_file()
-    assert (tmp_path / "work" / "Logs" / "Chats" / "chat-1" / "claude" / "s.md").is_file()
-    assert config.workspace("work") is not None
 
 
 def test_forget_search_rows_drops_the_workspaces_transcript_rows(tmp_path):
