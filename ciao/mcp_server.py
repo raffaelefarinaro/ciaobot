@@ -1561,12 +1561,10 @@ async def _op_task_action(service: CiaoMcpService, action: str, task_id: str,
 
 
 async def _op_webhook_list(service: CiaoMcpService) -> dict[str, Any]:
-    """List this workspace's webhook triggers, as public records.
+    """List this workspace's webhook triggers as public records.
 
-    Every row carries its `revision`, which every later edit has to present
-    back. Nothing here is or can be a secret: the store keeps only a SHA-256
-    verifier, in a record separate from the one this returns, so a list is safe
-    to print, log or paste anywhere.
+    Each row's `revision` is needed for later edits. No secret is ever
+    returned (only a verifier hash is stored), so the list is safe to show.
     """
     return await service._invoke("webhook_list", lambda cp, p: cp.webhook_list(p))
 
@@ -1575,26 +1573,16 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
                              project_id: str | None = None) -> dict[str, Any]:
     """Configure a webhook trigger in this workspace.
 
-    Args:
-        name: 1-120 characters after trimming. Also the title of the chat each
-            accepted event opens.
-        instructions: What the launched turn should do with an event, at most
-            16,000 characters. Prose belongs in a file
-            (`--instructions-file`), not in a shell argument. Empty means the
-            turn reports the event and nothing else.
-        project_id: Project id the events run in. Omit for the workspace's
-            General project. Stored as given — a project that no longer exists
-            or belongs to another workspace fails the event's launch rather than
-            quietly running it somewhere else.
+    name: 1-120 characters; also the title of each event's chat.
+    instructions: what the launched turn does with an event, at most 16,000
+        characters. Empty: the turn only reports the event.
+    project_id: where events run; omit for the workspace's General project. A
+        project that later disappears or moves fails the launch.
 
-    The launched turn runs in the permission mode a new chat defaults to
-    (Settings → Providers). A sender can never choose it.
-
-    The reply is the trigger **plus its secret, shown once**: only a hash of it
-    is kept, so it cannot be read back — hand it to the sender now, or rotate and
-    take the new one. The trigger is created **disabled**, so the secret
-    authorizes nothing until you `webhook_update --enable` it at its revision.
-    That is deliberate: being configured is not being callable.
+    Events run in the default new-chat permission mode (Settings → Providers);
+    a sender cannot choose it. The reply carries the secret, shown once: only a
+    hash is kept, so hand it to the sender now or rotate later. The trigger is
+    created disabled; enable it with webhook_update at its revision.
     """
     return await service._invoke(
         "webhook_create",
@@ -1614,20 +1602,14 @@ async def _op_webhook_update(service: CiaoMcpService, trigger_id: str,
                              enabled: bool | None = None) -> dict[str, Any]:
     """Edit one webhook trigger at the revision you read.
 
-    Args:
-        trigger_id: The trigger's 32-hex id, from `webhook_list`.
-        expected_revision: The `revision` you read. A stale one is a
-            `webhook_revision_conflict` with nothing written — re-read and
-            re-plan rather than resending the same revision.
-        name, instructions, enabled: Only the fields you pass change; omit one
-            to leave it alone.
-        enabled: `true` makes the trigger callable, `false` stops it. The off
-            switch reaches an event that was accepted a moment earlier: it
-            launches only while its trigger is still enabled.
+    trigger_id: the 32-hex id from `webhook_list`.
+    expected_revision: the `revision` you read. A stale one is
+        `webhook_revision_conflict` with nothing written: re-read and re-plan.
+    Only the `name`, `instructions` and `enabled` you pass change. `enabled`
+        false also stops an event accepted a moment earlier from launching.
 
-    The target (workspace, project) is deliberately not editable — retargeting
-    a trigger is a trust change rather than an edit. Delete and recreate it
-    instead, which is why `webhook_create` takes it.
+    The target workspace and project cannot change; delete and recreate the
+    trigger to retarget it.
     """
     return await service._invoke(
         "webhook_update",
@@ -1643,16 +1625,10 @@ async def _op_webhook_rotate(service: CiaoMcpService, trigger_id: str,
                              expected_revision: str) -> dict[str, Any]:
     """Replace one trigger's secret and return the new one, shown once.
 
-    Args:
-        expected_revision: The `revision` you read; a stale one is
-            `webhook_revision_conflict` with nothing written.
-
-    **Rotation revokes on rotate**: the previous secret stops authorizing this
-    trigger immediately, so whoever else held it is refused from the next
-    request on. It is the recovery for a lost or exposed secret, and it keeps
-    `enabled` exactly as it was — rotating a disabled trigger does not enable it.
-    Only a hash of the old secret was ever stored, so it cannot be recovered:
-    if it is lost, rotate.
+    Revokes on rotate: the previous secret stops working immediately. Use it
+    when a secret is lost or exposed; old secrets cannot be read back.
+    `enabled` is unchanged. A stale `expected_revision` is
+    `webhook_revision_conflict` with nothing written.
     """
     return await service._invoke(
         "webhook_rotate",
@@ -1665,17 +1641,11 @@ async def _op_webhook_rotate(service: CiaoMcpService, trigger_id: str,
 
 async def _op_webhook_delete(service: CiaoMcpService, trigger_id: str,
                              expected_revision: str) -> dict[str, Any]:
-    """Delete one webhook trigger and destroy its verifier.
+    """Delete one webhook trigger irreversibly and destroy its verifier.
 
-    Args:
-        expected_revision: The `revision` you read; a stale one is
-            `webhook_revision_conflict` with nothing written.
-
-    Irreversible, and the reason the secret dies: once the verifier is gone the
-    trigger cannot authenticate again even if the same id came back, so the
-    sender has to be given a new trigger (`webhook_create`). Receipts already
-    recorded for past events are kept — deleting a trigger stops future events,
-    it does not rewrite history.
+    The sender needs a new trigger (`webhook_create`); past event receipts are
+    kept. A stale `expected_revision` is `webhook_revision_conflict` with
+    nothing written.
     """
     return await service._invoke(
         "webhook_delete",
