@@ -603,7 +603,18 @@ def _process_incarnation(pid: int) -> str:
     return ""
 
 
-_RECOVERY_PROCESS_INCARNATION = _process_incarnation(os.getpid())
+_own_incarnation: tuple[int, str] | None = None
+
+
+def _own_process_incarnation() -> str:
+    """This process's creation identity, asked of ``ps`` once on first use, not at import."""
+    global _own_incarnation
+    pid = os.getpid()
+    if _own_incarnation is None or _own_incarnation[0] != pid:
+        _own_incarnation = (pid, _process_incarnation(pid))
+    return _own_incarnation[1]
+
+
 _ABORTED_RECOVERY_CLAIMS: set[str] = set()
 
 
@@ -1508,6 +1519,10 @@ class ProjectChatManager:
             "projects": {},
             "chats": {},
         }
+        # What this manager last wrote to the registry file, keyed by the file's
+        # stat identity right after the write. Only _save_checked reads it, as
+        # the "latest" it merges onto, and only while the file is untouched.
+        self._written_registry: tuple[tuple[int, ...], dict[str, Any]] | None = None
         self._providers: dict[str, ProviderService] = {}
         # Monotonic stamp of the last time each chat's provider was handed
         # out, plus the single sweep task that reclaims the idle ones. See
@@ -2257,7 +2272,7 @@ class ProjectChatManager:
                 self._publish_retry(self._chats[_unrelated_turn])
 
         with transaction():
-            latest = self._read_latest_payload()
+            latest = self._latest_payload_for_save()
             latest_projects = latest.get("projects")
             latest_chats = latest.get("chats")
             if _empty_retry:
@@ -2391,7 +2406,64 @@ class ProjectChatManager:
                     if write_error is not None:
                         raise write_error from cleanup_error
                     raise
+            touched_chats = set(chat_mutations["added"]) | set(chat_mutations["updated"])
+            touched_chats |= {_empty_retry, _unrelated_turn}
+            if _literal_expected is not None:
+                touched_chats.add(_literal_expected[0])
+            self._remember_written_registry(payload, {
+                "projects": set(project_mutations["added"]) | set(project_mutations["updated"]),
+                "chats": touched_chats,
+            })
         return True
+
+    def _registry_identity(self) -> tuple[int, ...] | None:
+        """The registry file's stat identity, or None when it cannot be trusted.
+
+        Every writer replaces the file, which changes the inode; an in-place
+        edit changes ctime. A file system that stores whole-second times could
+        hide a same-size edit inside one second, so it is never trusted.
+        """
+        assert self._path is not None
+        try:
+            st = self._path.stat()
+        except OSError:
+            return None
+        if st.st_mtime_ns % 1_000_000_000 == 0 or st.st_ctime_ns % 1_000_000_000 == 0:
+            return None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    def _latest_payload_for_save(self) -> dict[str, Any]:
+        """The on-disk registry, without re-reading it when this manager wrote it last.
+
+        The returned payload is read, never mutated: the merge copies every
+        record it changes, so the remembered copy cannot be corrupted.
+        """
+        written = self._written_registry
+        if written is not None and written[0] == self._registry_identity():
+            return written[1]
+        self._written_registry = None
+        return self._read_latest_payload()
+
+    def _remember_written_registry(self, payload: dict[str, Any], touched: dict[str, set[str]]) -> None:
+        """Keep ``payload`` (just written) as the next save's latest, sharing nothing live.
+
+        Untouched records came from the previous latest (a fresh parse or the
+        previous remembered copy); records this save touched may hold live
+        chat values, so those are copied.
+        """
+        identity = self._registry_identity()
+        if identity is None:
+            self._written_registry = None
+            return
+        remembered: dict[str, Any] = dict(payload)
+        for name in ("projects", "chats"):
+            records = payload.get(name)
+            if isinstance(records, dict):
+                remembered[name] = {
+                    key: _copy_payload(record) if key in touched[name] else record
+                    for key, record in records.items()
+                }
+        self._written_registry = (identity, remembered)
 
     # ── Defaults and auto-discovery ──────────────────────────────────────
 
@@ -9058,7 +9130,7 @@ class ProjectChatManager:
             claim_id = uuid.uuid4().hex
             chat.retry_recovery = {**chat.retry_recovery, "claim": claim_id,
                                    "owner": restart_resume.PROCESS_TOKEN,
-                                   "owner_incarnation": _RECOVERY_PROCESS_INCARNATION}
+                                   "owner_incarnation": _own_process_incarnation()}
         chat.retry_attempts += 1
         if network:
             chat.retry_interval_seconds = _network_retry_interval(chat.retry_attempts)

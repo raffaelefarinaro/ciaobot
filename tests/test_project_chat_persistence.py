@@ -950,3 +950,91 @@ def test_unchanged_registry_is_not_rewritten_by_a_read(tmp_path: Path) -> None:
     manager.list_projects("work")
 
     assert json.loads(registry.read_text(encoding="utf-8"))["revision"] == revision
+
+
+def _registry_manager(tmp_path: Path):
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("registry", workspace="personal")
+    chat = manager.create_chat(project.project_id, title="ours")
+    other = manager.create_chat(project.project_id, title="theirs")
+    return manager, chat, other
+
+
+def test_save_reuses_its_own_last_write_instead_of_rereading(tmp_path: Path, monkeypatch) -> None:
+    manager, chat, _other = _registry_manager(tmp_path)
+    reads: list[int] = []
+    original = manager._read_latest_payload
+    monkeypatch.setattr(manager, "_read_latest_payload", lambda: reads.append(1) or original())
+
+    chat.title = "renamed"
+    manager._save()
+
+    assert reads == []
+    assert _persisted_chats(tmp_path)[chat.chat_id]["title"] == "renamed"
+
+
+def test_an_external_write_between_saves_is_merged(tmp_path: Path) -> None:
+    manager, chat, other = _registry_manager(tmp_path)
+    path = tmp_path / ".runtime" / "web_projects.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["chats"][other.chat_id]["title"] = "set by another process"
+    tmp = path.with_name("external.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+    chat.title = "renamed here"
+    manager._save()
+
+    chats = _persisted_chats(tmp_path)
+    assert chats[other.chat_id]["title"] == "set by another process"
+    assert chats[chat.chat_id]["title"] == "renamed here"
+
+
+def test_a_same_size_in_place_edit_with_restored_mtime_is_still_merged(tmp_path: Path) -> None:
+    import os
+
+    manager, chat, other = _registry_manager(tmp_path)
+    path = tmp_path / ".runtime" / "web_projects.json"
+    before = path.stat()
+    text = path.read_text(encoding="utf-8")
+    # Same length, same inode, mtime put back: only ctime can tell.
+    edited = text.replace('"title": "theirs"', '"title": "THEIRS"')
+    assert len(edited) == len(text) and edited != text
+    with path.open("r+", encoding="utf-8") as handle:
+        handle.write(edited)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_ino == before.st_ino and path.stat().st_size == before.st_size
+
+    chat.title = "renamed here"
+    manager._save()
+
+    chats = _persisted_chats(tmp_path)
+    assert chats[other.chat_id]["title"] == "THEIRS"
+    assert chats[chat.chat_id]["title"] == "renamed here"
+
+
+def test_live_values_mutated_after_a_save_do_not_leak_into_the_next_merge(tmp_path: Path) -> None:
+    manager, chat, other = _registry_manager(tmp_path)
+    chat.previous_session_ids = ["one"]
+    manager._save()
+    # The remembered write must not share the live list: an in-place append is
+    # this manager's own change, merged next to another process's edit.
+    path = tmp_path / ".runtime" / "web_projects.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["chats"][other.chat_id]["title"] = "external"
+    tmp = path.with_name("external.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    manager._save()
+    chat.previous_session_ids.append("two")
+    manager._save()
+    written = manager._written_registry
+    assert written is not None
+    assert written[1]["chats"][chat.chat_id]["previous_session_ids"] is not chat.previous_session_ids
+    chat.previous_session_ids.append("three")
+    assert written[1]["chats"][chat.chat_id]["previous_session_ids"] == ["one", "two"]
+    manager._save()
+
+    chats = _persisted_chats(tmp_path)
+    assert chats[chat.chat_id]["previous_session_ids"] == ["one", "two", "three"]
+    assert chats[other.chat_id]["title"] == "external"

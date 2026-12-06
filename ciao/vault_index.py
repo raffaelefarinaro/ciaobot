@@ -726,10 +726,7 @@ def vault_relative(rendered: str, prefix: Path) -> str:
     :func:`ciao.vault_index._strip_prefix` gives, rather than refusing a
     selection because a path was spelled unusually.
     """
-    try:
-        return Path(rendered).relative_to(prefix).as_posix()
-    except ValueError:
-        return Path(rendered).as_posix()
+    return _strip_prefix(Path(rendered), prefix).as_posix()
 
 
 def _strip_prefix(path: Path, prefix: Path) -> Path:
@@ -739,7 +736,15 @@ def _strip_prefix(path: Path, prefix: Path) -> Path:
     disagree (a caller merging roots, an entry built by hand in a test), and the
     useful answer there is "leave it alone", not an exception halfway through a
     vault scan.
+
+    A matching leading run of parts is cut directly: ``Path.relative_to`` costs
+    about 10 us a call, and a scan makes one per note. Anything else (such as
+    a Windows case difference) takes the ``relative_to`` route.
     """
+    head = prefix.parts
+    parts = path.parts
+    if parts[: len(head)] == head:
+        return path.with_segments(*parts[len(head):])
     try:
         return path.relative_to(prefix)
     except ValueError:
