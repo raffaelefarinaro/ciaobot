@@ -15,8 +15,11 @@ must survive it untouched.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from types import SimpleNamespace
@@ -66,27 +69,53 @@ def _identify(repo: Path) -> None:
     _git(repo, "config", "user.email", "t@e.com")
 
 
+_WORLD_TEMPLATES: dict[str, Path] = {}
+
+
+def _world_template(branch: str) -> Path:
+    """A bare origin and a clone on ``branch`` with one commit, built once per worker."""
+    if branch not in _WORLD_TEMPLATES:
+        root = Path(tempfile.mkdtemp(prefix="ciao-local-session-template-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        origin = root / "origin.git"
+        origin.mkdir()
+        _git(origin, "init", "-q", "--bare", "-b", "main")
+        seed = root / "seed"
+        seed.mkdir()
+        _git(seed, "init", "-q", "-b", "main")
+        _identify(seed)
+        _write(seed / "README.md", "seed\n")
+        _git(seed, "add", "-A")
+        _git(seed, "commit", "-q", "-m", "seed")
+        _git(seed, "remote", "add", "origin", str(origin))
+        _git(seed, "push", "-q", "-u", "origin", "main")
+        local = root / "local"
+        _git(root, "clone", "-q", str(origin), str(local))
+        _identify(local)
+        if branch != "main":
+            # The user's checkout may sit on any branch; Ciaobot works there as-is.
+            _git(local, "checkout", "-q", "-b", branch)
+            _git(local, "push", "-q", "-u", "origin", branch)
+        shutil.rmtree(seed)
+        _WORLD_TEMPLATES[branch] = root
+    return _WORLD_TEMPLATES[branch]
+
+
 def _make_world(tmp_path: Path, *, branch: str = "main") -> tuple[Path, Path]:
-    """Bare origin + a clone checked out on ``branch`` with one commit."""
+    """Bare origin + a clone checked out on ``branch`` with one commit.
+
+    Copied from a per-worker template (the same nine git commands every test
+    used to run), with the clone's origin URL pointed at the copy.
+    """
+    template = _world_template(branch)
     origin = tmp_path / "origin.git"
-    origin.mkdir()
-    _git(origin, "init", "-q", "--bare", "-b", "main")
-    seed = tmp_path / "seed"
-    seed.mkdir()
-    _git(seed, "init", "-q", "-b", "main")
-    _identify(seed)
-    _write(seed / "README.md", "seed\n")
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "seed")
-    _git(seed, "remote", "add", "origin", str(origin))
-    _git(seed, "push", "-q", "-u", "origin", "main")
     local = tmp_path / "local"
-    _git(tmp_path, "clone", "-q", str(origin), str(local))
-    _identify(local)
-    if branch != "main":
-        # The user's checkout may sit on any branch; Ciaobot works there as-is.
-        _git(local, "checkout", "-q", "-b", branch)
-        _git(local, "push", "-q", "-u", "origin", branch)
+    shutil.copytree(template / "origin.git", origin, symlinks=True)
+    shutil.copytree(template / "local", local, symlinks=True)
+    git_config = local / ".git" / "config"
+    text = git_config.read_text(encoding="utf-8")
+    assert str(template / "origin.git") in text
+    git_config.write_text(text.replace(str(template / "origin.git"), str(origin)), encoding="utf-8")
     return local, origin
 
 
