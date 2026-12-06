@@ -2410,6 +2410,24 @@ describe('ChatPanel retry turn rendering', () => {
     expect(bubbles[0].text()).toContain(ORIGINAL)
   })
 
+  it('offers the retained message and image for retry separately from the server queue', async () => {
+    const { wrapper, store } = await mountPanel()
+    const retry = vi.spyOn(store, 'retryUnsent').mockImplementation(() => {})
+    vi.spyOn(store, 'unsentFor').mockReturnValue([
+      { type: 'message', text: ORIGINAL, send_id: 'held', images: [IMAGE] },
+    ])
+    wrapper.vm.$forceUpdate()
+    await flushPromises()
+    const draft = wrapper.get('.queued-chip')
+    expect(draft.text()).toContain('Send unconfirmed')
+    expect(draft.text()).toContain(ORIGINAL)
+    expect(draft.get('img').attributes('alt')).toBe(IMAGE)
+    expect(wrapper.find('.queued-messages').exists()).toBe(false)
+    await draft.get('button').trigger('click')
+    expect(retry).toHaveBeenCalledWith('chat-1', 'held')
+    wrapper.unmount()
+  })
+
   it('draws a persisted retry turn as a notice and keeps the request in one bubble', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = [

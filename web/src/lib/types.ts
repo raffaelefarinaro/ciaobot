@@ -640,7 +640,7 @@ export type WsEvent =
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
   | { type: 'prompt_cancelled'; turn_index: number }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; retryable?: boolean; send_id?: string }
   | { type: 'auth_required'; message?: string }
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.

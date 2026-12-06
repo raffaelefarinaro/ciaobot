@@ -896,6 +896,17 @@
          action becomes a new card. MCP recovery remains in Chat details. -->
     <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
 
+    <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
+      <div class="queued-body">
+        <span class="queued-label">Send unconfirmed</span>
+        <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
+        <div v-if="draft.images?.length" class="queued-images">
+          <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
+        </div>
+      </div>
+      <button type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">Retry send</button>
+    </div>
+
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
       <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">

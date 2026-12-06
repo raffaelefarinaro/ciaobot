@@ -1111,6 +1111,7 @@ afterEach(() => {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  sessionStorage.clear()
   fakeSockets = []
   localStorageData = {}
   apiGet.mockReset()
@@ -10494,6 +10495,76 @@ describe('retry origin on the wire', () => {
     expect('origin' in frames[0]).toBe(false)
   })
 
+  test('closing-turn rejection retains distinct sends through queue snapshots and socket replacement', () => {
+    const store = useProjectStore()
+    const chatId = 'closing-turn'
+    store.connectWs(chatId)
+    const old = fakeSockets.at(-1)!
+    const emit = (socket: FakeWebSocket, frame: object) =>
+      socket.onmessage?.({ data: JSON.stringify(frame) })
+    emit(old, { type: 'text_delta', text: 'foreground' })
+    const text = 'read @notes.md'
+    for (const image of ['a.png', 'b.png']) {
+      store.sendMessage(chatId, text, { ...retryPayload(text), imageRefs: [image] })
+    }
+    const [a, b] = sentFrames()
+    emit(old, { type: 'queue_state', queue: [] })
+    const rejection = { type: 'error', retryable: true, message: 'Turn closing' }
+    emit(old, { ...rejection, send_id: b.send_id })
+    emit(old, { ...rejection, send_id: a.send_id })
+    expect(store.streamingText[chatId]).toBe('foreground')
+    expect(store.isChatStreaming(chatId)).toBe(true)
+    expect(store.queuedFor(chatId)).toEqual([])
+    expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id, b.send_id])
+    store.retryUnsent(chatId, String(b.send_id))
+    store.retryUnsent(chatId, String(b.send_id))
+    expect(sentFrames().slice(2)).toEqual([b])
+    store.disconnectWs(chatId)
+    store.connectWs(chatId)
+    emit(old, { type: 'queued', id: b.entry_id, text, send_id: b.send_id })
+    expect(store.unsentFor(chatId)).toHaveLength(2)
+    const current = fakeSockets.at(-1)!
+    emit(current, { type: 'queue_state', queue: [{ id: b.entry_id, text }] })
+    expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id])
+    emit(current, { type: 'user_echo', text, send_id: b.send_id, duplicate: true })
+    expect(store.streamingText[chatId]).toBe('foreground')
+    store.retryUnsent(chatId, String(a.send_id))
+    expect(sentFrames().slice(3)).toEqual([a])
+    emit(current, { type: 'user_echo', text, send_id: a.send_id, turn_index: 1 })
+    expect(store.unsentFor(chatId)).toEqual([])
+    expect(store.queuedFor(chatId).map(q => q.id)).toEqual([b.entry_id])
+    emit(current, { type: 'user_echo', text, send_id: b.send_id, turn_index: 2 })
+    expect(store.queuedFor(chatId)).toEqual([])
+  })
+
+  test('a rejected ordinary send survives reload without auto-retrying or showing a queued chip', () => {
+    let store = useProjectStore()
+    const chatId = 'rejected-ordinary'
+    store.connectWs(chatId)
+    store.sendMessage(chatId, 'read @notes.md', {
+      composed: 'read @notes.md', imageRefs: ['scan.png'], fileComments: [], chatComments: [],
+    })
+    const [original] = sentFrames()
+    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({
+      type: 'error', retryable: true, send_id: original.send_id, message: 'Turn closing',
+    }) })
+    expect(store.isChatStreaming(chatId)).toBe(false)
+    expect(store.messages[chatId]).toEqual([])
+    expect(JSON.parse(localStorageData['ciao-unacked-sends'])).not.toHaveProperty(chatId)
+    store.$dispose()
+    setActivePinia(createPinia())
+    store = useProjectStore()
+    store.connectWs(chatId)
+    expect(store.unsentFor(chatId)).toEqual([original])
+    store.retryUnsent(chatId, String(original.send_id))
+    expect(sentFrames()).toEqual([original, original])
+    fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({
+      type: 'user_echo', send_id: original.send_id, text: original.text, turn_index: 1,
+    }) })
+    expect(store.unsentFor(chatId)).toEqual([])
+    expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
   test('a retry carries the origin on the frame and on the optimistic bubble', () => {
     const store = useProjectStore()
     const chatId = 'chat-retry-frame'
@@ -10532,9 +10603,7 @@ describe('retry origin on the wire', () => {
     expect(frames[1].send_id).not.toBe(ordinaryId)
   })
 
-  test('an ordinary send of the same text keeps the tracked id and no origin', () => {
-    // The tag is the only thing that makes a send a new logical send: an
-    // ordinary duplicate still collapses onto the tracked one.
+  test('a second submitted message has its own id even with identical text', () => {
     const store = useProjectStore()
     const chatId = 'chat-plain-same-id'
     store.activeChatId = chatId
@@ -10546,7 +10615,7 @@ describe('retry origin on the wire', () => {
 
     const frames = sentFrames()
     expect(frames).toHaveLength(2)
-    expect(frames[1].send_id).toBe(firstId)
+    expect(frames[1].send_id).not.toBe(firstId)
     expect('origin' in frames[1]).toBe(false)
   })
 
