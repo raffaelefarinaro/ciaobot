@@ -34,7 +34,7 @@ Ciaobot is a persistent personal workspace for Claude Code and OpenCode: your ag
 - [Adding a provider](ADDING_A_PROVIDER.md): the turn contract and the call sites a new agent CLI still has to wire.
 - [Development](DEVELOPMENT.md) and [contributing](../CONTRIBUTING.md): local setup, tests, and contribution workflow.
 - [PWA development](../web/README.md) and [design system](../DESIGN.md): frontend structure and interaction principles.
-- [HTTP API](../PWA_API.md) and [agent CLI](AGENT_CLI.md): application operations and security contracts.
+- [HTTP API](../PWA_API.md) and [agent control plane](AGENT_CONTROL_PLANE.md): application operations and security contracts.
 - [Memory design](MEMORY_DESIGN.md): rationale for durable, scoped, reviewable knowledge.
 - [Task evaluations](TASK_EVAL.md) and [results](evals/README.md): real tasks on an isolated engine, with pass rates, tokens and cost per model ([site page](https://www.raffaelefarinaro.com/ciaobot/evals.html)).
 - [Credits](CREDITS.md): the tools Ciaobot builds on.

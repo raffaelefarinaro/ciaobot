@@ -467,14 +467,13 @@ have taken.
   added that read and this section's per-trigger history under the row (see **The
   receipt history** above).
 - **A6 — the agent surface, the recipes and the capabilities text.** Scoped
-  management from a chat: `ciao webhook list|create|update|rotate|delete`
-  (`ciao/agent_cli.py`) over `workspace_webhook_*` (`ciao/control_plane.py`) and
-  the five operations in the shared table (`ciao/mcp_server.py`) — each
+  management from a chat: `webhook_list|create|update|rotate|delete`
+  over `workspace_webhook_*` (`ciao/control_plane.py`), the five operations in the shared table (`ciao/mcp_server.py`) — each
   revision-checked exactly as the routes are, each returning the public record
   and, for create and rotate only, the one-time secret, which is never logged or
   stored in the clear. Alongside them: the manage recipe and the external sender
-  recipe in `PWA_API.md`, the syntax and the shown-once caveat in
-  `ciao help webhook`, and the Webhook triggers subsection in `ciao-capabilities`.
+  recipe in `PWA_API.md`, the shown-once caveat in the operations'
+  descriptions, and the Webhook triggers subsection in `ciao-capabilities`.
   Shipped in #1039, verified end to end by `tests/test_webhook_journey.py`:
   configure → signed request → accepted receipt → exactly one ordinary chat,
   with a duplicate collapsed onto the same receipt and a same-key different-body

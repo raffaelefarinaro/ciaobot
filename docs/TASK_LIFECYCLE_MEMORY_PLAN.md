@@ -279,7 +279,7 @@ Exit evidence: the decision log records the accepted defaults.
 - Add PWA and agent API routes plus `ciao task add-update`.
 - Keep updates out of delegated description and changed-since-delegated calculation.
 
-Likely areas: `ciao/task_updates.py`, `ciao/task_board.py`, `ciao/control_plane.py`, `ciao/agent_cli.py`, `ciao/web/routes_tasks.py`, route wiring, API docs, and focused backend tests.
+Likely areas: `ciao/task_updates.py`, `ciao/task_board.py`, `ciao/control_plane.py`, `ciao/mcp_server.py`, `ciao/web/routes_tasks.py`, route wiring, API docs, and focused backend tests.
 
 Exit evidence: user and agent updates round-trip in task Markdown and stale writes are refused.
 

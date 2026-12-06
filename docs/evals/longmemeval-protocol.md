@@ -440,9 +440,8 @@ For one question, in a fresh temporary directory:
    with empty memory regions, the stock skills and commands), a
    `ProjectChatManager`, the transcript store, and the agent control plane
    (`CiaoMcpService` + `CiaoControlPlane`) served on an ephemeral loopback port
-   with the engine's own `/agent/v1/{op}` and authenticated `/agent/mcp`
-   handlers. Native managed passes receive the engine's per-turn MCP attachment,
-   not CLI credentials.
+   with the engine's own authenticated `/agent/mcp` handler. Native managed
+   passes receive the engine's per-turn MCP attachment.
 2. Sessions in date order (repeated ids coalesced, as in raw ingest). Each one is
    recorded as a chat in the workspace's General project, one turn per
    user/assistant exchange; only `role` and `content` are read, so `has_answer`
@@ -514,8 +513,8 @@ operator did not choose.
 
   It runs in the temp install's agent root (where the seeded `AGENTS.md` and
   `.claude/skills` are), with the turn's environment. Inherited `CIAO_*`
-  values and `*_API_KEY` values are removed. No managed MCP attachment or
-  legacy agent CLI credentials are passed to this command. Local deterministic
+  values and `*_API_KEY` values are removed. No managed MCP attachment is
+  passed to this command. Local deterministic
   extractors can use permitted local file and memory utilities; they do not
   exercise managed tools. It runs in its own
   process group, so a command that outlives `--timeout` is killed with

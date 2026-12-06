@@ -117,7 +117,7 @@ The slash-command directory per agent is `_provider_command_dir` in
 so it must be cheap or cached. `/api/commands` calls it.
 
 The Claude-specific permission language (disable options, trimmed skills) is
-described in `docs/AGENT_CLI.md`. A new CLI with the same tools needs the
+described in `docs/AGENT_CONTROL_PLANE.md`. A new CLI with the same tools needs the
 equivalent in its own permission language.
 
 ## Optional, ship only if the CLI has the feature

@@ -1,0 +1,211 @@
+# Ciaobot agent control plane
+
+Managed Claude, Codex and OpenCode chats reach Ciaobot's application
+operations through one scoped MCP server at `/agent/mcp`. There is no other
+agent transport: no shell command, HTTP route or environment variable gives a
+chat a second way in. External MCP servers are configured separately through
+the provider.
+
+There is no CLI/direct-file fallback and no per-chat surface switch: a chat
+whose control plane is unavailable fails the turn with a visible error rather
+than running an agent that cannot reach Ciaobot.
+
+## Process and trust model
+
+```mermaid
+flowchart LR
+    PWA["PWA chat"] --> PCM["ProjectChatManager"]
+    PCM --> PROVIDER["Managed provider with scoped MCP grant"]
+    PROVIDER --> MCP["/agent/mcp"]
+    MCP --> CP["AgentDispatcher -> CiaoControlPlane"]
+    CP --> MANAGERS["PWA domain managers and stores"]
+```
+
+- **Delivery.** Ciaobot attaches a bearer grant to the managed provider's MCP
+  connection. `AgentSessionRegistry` issues one grant per chat and provider;
+  the managed chat shell receives no Ciaobot token or URL.
+- **Dispatch.** `routes_mcp_agent` hands each tool call to
+  `AgentDispatcher.dispatch`, which verifies the token with
+  `AgentSessionRegistry`, checks the grant's tool scope, resolves the operation
+  from the shared table in `ciao/mcp_server.py`, validates the arguments
+  against the operation's schema, and runs it inside the token's auth context.
+  Identity never comes from arguments: `chat_id` and friends are ordinary
+  parameters authorised by the control plane against the token's principal.
+- **What the scope enforces, precisely.** The authorization checks are
+  *workspace* confinement plus *chat attribution* — not chat isolation. Every
+  ownership test terminates in `CiaoControlPlane._workspace`, which compares
+  against `principal.workspace`, and `_chat_scope` authorizes any chat through
+  the workspace of the project that owns it. So a chat's token can read,
+  message and retitle **other chats in the same workspace**; it cannot touch
+  another workspace. The chat half of the principal drives the plan-mode gate,
+  the child-mode ceiling, revocation granularity, and per-chat telemetry — and
+  it lets an operation recognise its own chat so it does not tear down its own
+  caller.
+- The scope is also not a containment boundary against the model itself. The
+  same process holds native Read/Bash/Edit over its workspace root, so the
+  control plane is the *convenient* path to Ciaobot state, not the only one.
+  Ciaobot does not restrict the native file tools by path on any provider:
+  `.env` (which holds `PWA_AUTH_TOKEN`), `.runtime/` and `secrets/` are as
+  readable as any other file in the workspace.
+- A chat whose control plane is unavailable fails the turn:
+  `build_agent_request` raises `AgentSurfaceUnavailableError`, which is
+  published as a normal failed turn with a logged ERROR. The server logs show
+  the cause.
+- `CiaoMcpService._invoke` gates every call in a fixed order: a verified
+  execution grant, the plan-mode read-only gate, the managed-write gate, the
+  source-chat check for automation writes, then the operation. Destructive
+  deletes (projects, chats, tasks) return a review link for the person instead
+  of acting. Results use stable `{ok,data}` / `{ok:false,error}` envelopes;
+  error messages are sanitized and never quote the rejected value, and inputs
+  are validated again by the domain manager.
+- An operation cannot stop its own active turn. Operations that would disconnect
+  the caller — current-chat session reset/handover/archive, restart, or
+  package update — are queued until that chat is idle.
+- `chat_archive` queues only the calling chat on a person's typed turn. A
+  queued receipt is provisional: the turn must finish successfully, with no
+  Stop, newer send, or queued or background work.
+- Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
+  `surface: "mcp"`; provider tool selection is appended to
+  `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider
+  row carries `control_surface: "mcp"` for `mcp__ciaobot__*`, and `"cli"` when a
+  shell call's command starts with `ciao ` (after whitespace, `cd <dir> &&` hops
+  or `NAME=value` assignments); other rows omit the key. The archive's per-turn
+  `### Tools` section lists each call's input size and error flag, not its input.
+- `mcp_tool_calls.jsonl` is size-capped like the job-run log: past ~2 MB it is
+  trimmed to the newest 2000 records. Telemetry is best-effort: a failed write
+  never fails the tool call.
+
+## Permission model
+
+There is **no argv auto-approval** in `auto` mode. A `ciao …` shell command is
+just another Bash invocation, so `auto` keeps a card on every shell command —
+Claude routes it through its classifier and opencode keeps its generic
+`bash: ask`. An argv prefix allow-rule would be a security hazard, because a
+prompt-injected model could start a Bash input with an allowlisted prefix and
+the shell suffix would run without a card. There is no `Bash(ciao …)`
+allow-list on any provider.
+
+Users who want no cards switch to `bypass`, which grants the full `allow`
+wildcard. The server-side floor (mode gates, `unattended_forbidden`, workspace
+confinement) remains the real security boundary, independent of the harness
+permission rows.
+
+## Managed provider configuration
+
+`ProjectChatManager.build_agent_request` supplies the managed MCP attachment
+for the provider. The chat discovers its available operations through MCP;
+users do not maintain a static `.mcp.json` for Ciaobot's own control plane.
+
+Separately, Claude Code and OpenCode own their external MCP server configuration
+and authentication. Ciaobot keeps no MCP inventory or status and does not read or write that
+configuration or any credential; Settings → Extensions → MCP servers only opens the CLI's own MCP command. Add servers,
+and authenticate them for new sessions, through the provider CLI from the workspace directory
+(`claude mcp add` / `claude mcp login`, or OpenCode V2's `opencode mcp add` / `opencode mcp auth`).
+Every server declared for the workspace loads; `mcp__<name>` in its `disallowed_tools` blocks one.
+
+Chat tokens are live capabilities. Local maintenance commands run in a
+terminal without a chat token.
+
+## Operation registry
+
+`OPERATIONS` in `ciao/mcp_server.py` defines operation names and schemas.
+Managed MCP discovery lists the tools available to the calling chat.
+Browser-session administration, login/OAuth secrets, and raw server deploy
+endpoints remain PWA/operator-only. Make changes to managed operations in the
+registry and its focused MCP tests (`tests/test_mcp_server.py`,
+`tests/test_mcp_agent_transport.py`, `tests/test_managed_chat_tools.py`).
+
+Memory is written directly, and what the agent is unsure of goes on `Workspace/Unsure.md`. A skill edit, a guide edit, an upstream issue or a note retirement is a proposal file under `Workspace/Proposals/` that the agent writes and checks with the local `ciao proposal-check FILE [--json]` utility (required front matter, per-type target, evidence, body, credential-shaped text; it prints every problem and never edits the file); a person files the issue or applies the edit from the file.
+
+Managed chats can save a structured memory clarification with
+`memory_queue_question_ask`. It accepts question text, optional choices and
+vault note references, and an optional exact Unsure line ID. Share the returned
+`href` so the person can answer in the signed-in Memory Queue. In a later
+person-typed attended turn, `memory_queue_question_get` reads the question and
+its answer by ID from the same workspace lifetime. Answering does not start a
+chat turn or authorize a memory edit.
+
+## Loops
+
+`loop_start`, `loop_list` and `loop_stop` are the one way a chat asks for an
+interval that wakes it again. A loop is a chat-owned interval schedule, not a
+`schedule` entry: the chat is the bearer token's principal, so no argument can
+aim a loop at another chat. The engine enforces the bounds (one-minute floor,
+24-hour duration, 288 runs, three per chat, twenty engine-wide), ends the loop
+when either bound is reached, and deletes its row.
+
+Loops exist as a separate door because an unattended interval `schedule` would
+escape any bound and run with nobody watching. That path is refused from an
+unattended turn (`unattended_forbidden`). A wake-up is unattended and not
+person-typed, so it cannot start a loop, which stops a loop from spawning
+another. `loop_list` and `loop_stop` stay available from a wake-up, because
+stopping is the point.
+
+## Requests for the user
+
+`chat_needs_action` puts a request in front of the user in the calling chat: a
+card the user acts on. The kinds are the engine's `AGENT_ACTION_KINDS` in
+`ciao/chat_actions.py`: `command`, `permission_mode`, `device_code`,
+`system_setting` and `restart`. `limit` is the engine's own and is never
+agent-raisable. The tool takes `kind` and a `params` object holding that kind's
+values as strings.
+
+Five properties decide the shape of the surface.
+
+- **No target.** The operation takes a kind and its params, and nothing that
+  names a chat: no chat id, no label and no path. The request belongs to the
+  chat that asked for it, and an argument that could aim it elsewhere is the
+  one thing that would put a card on a screen the user did not ask for.
+- **Request, not mutation.** The operation is classified `_READ`, like
+  `file_surface`, so a plan-mode chat may still raise a request: only the
+  user acts on it. An unattended turn (a schedule) is refused with
+  `unattended_forbidden`, since nobody is in front of the screen to review
+  it. An archived chat is refused with `chat_archived`.
+- **Untrusted values.** The engine validates every value through
+  `validate_params` in `ciao/chat_actions.py`. For `command`, that means
+  printable text only, bounded at 4096 UTF-8 bytes and normalized. A refusal is
+  `invalid_action` with a closed reason and never quotes the rejected value,
+  because an error string ends up in a log line and in a telemetry field. A
+  malformed *type* is the schema's refusal, and the dispatcher answers it with
+  a fixed message so the submitted value stays out of the envelope, the log and
+  the telemetry.
+- **Kinds that have not shipped.** A kind with no registered validator
+  answers `invalid_action` with reason `unsupported_kind`. It stores nothing.
+  There is no fallback; each kind is added with its validator and handler.
+- **The agent can only request.** Start, Continue and Dismiss are PWA routes.
+  The `command` card types the text into the chat's terminal only on the
+  user's click and never presses Enter, and Continue wakes the chat with an
+  "exit status unknown" note. The engine never writes to a terminal for this
+  kind.
+
+The command is not written to the engine's chat registry, its audit log or a
+backup of either: the card is transient, in memory only, and ends with the
+conversation it was made in (archive, new session, handover) or with an
+explicit dismissal. A provider's own transcript is the provider's record of
+what it was handed, and the engine does not rewrite it. The operation's
+telemetry row names the operation, the chat and the outcome, never its
+argument.
+
+For a provider Ciaobot already supports, its own login or install step
+belongs in Settings; a request is for the steps Settings does not cover.
+
+## Operator utilities and managed guidance
+
+`ciao --help` lists local operator utilities, including `ciao proposal-check`,
+`ciao vault-index` and `ciao vault-lint`. They run in a terminal and carry no
+chat grant.
+
+Managed chats get safety boundaries, recall and write-authorization rules in
+the core prompt and discover schemas via MCP. Durable writes must read the
+engine-packaged guide path named in the Ciaobot system instructions for
+destinations, frontmatter, verification stamps and consolidation. The core
+requires the managed interface and forbids routing around its checks or
+refusals; it does not blacklist HTTP clients or forbid ordinary authorized
+note-content edits.
+
+## Historical validation
+
+The S0.5 MCP-versus-CLI spike recorded 86%/100% completion per provider
+across both transports, with zero fallbacks. It informed D-11 name
+resolution and D-12 command guidance. The agent CLI transport it compared
+against has since been removed.

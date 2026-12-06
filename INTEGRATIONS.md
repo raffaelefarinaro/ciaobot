@@ -82,7 +82,7 @@ command. Set `CIAO_OPENCODE_BIN` if OpenCode is installed outside the PATH.
 
 Each CLI owns its MCP configuration, sign-in and on/off state. Settings → Extensions → MCP servers
 opens the CLI's own MCP command in the in-app terminal; a change applies to new
-chats, and a running chat picks it up after `ciao chat reload`. For Claude
+chats, and a running chat picks it up after `chat_reload`. For Claude
 chats, the workspace's **claude.ai connectors** trim option (on by default)
 can hide the Claude account's remote connectors by setting
 `ENABLE_CLAUDEAI_MCP_SERVERS=false`.
@@ -132,10 +132,6 @@ handled by the CLI itself. Ciaobot then adds, per chat:
 - `CIAO_WORKSPACE`, `CIAO_VAULT_ROOT` (the chat's vault),
   `CIAO_ACTIVE_WORKSPACE`, `CIAO_ACTIVE_PROJECT`, `CIAO_MODEL`,
   `CIAO_PROVIDER`, `CIAO_CHAT_ID`.
-- `CIAO_AGENT_TOKEN` and `CIAO_AGENT_URL`: a scoped short-lived token and the
-  `/agent/v1/{op}` base URL for `ciao <noun> <verb>` commands in the
-  foreground shell (see [docs/AGENT_CLI.md](docs/AGENT_CLI.md)). Never
-  configure them.
 - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `CLAUDE_CODE_DISABLE_ARTIFACT=1`,
   `GIT_TERMINAL_PROMPT=0`, `GH_PROMPT_DISABLED=1`, and the engine's own
   executable folder first on `PATH`.

@@ -762,7 +762,7 @@ it, so the three cannot disagree. The map additionally leaves `stale` off notes 
 
 ### Creating a note: `note_create`
 
-`ciao note create --type T --title T` is the one way an agent makes a vault note
+The managed `note_create` tool is the one way an agent makes a vault note
 (`ciao/note_create.py`, `control_plane.note_create`, the `note_create` operation,
 `_WRITE` so plan mode refuses it). The type is checked against the vault's
 category registry (`load_entity_types` on the agent vault root); the note lands
@@ -1367,13 +1367,10 @@ methods, not shell handlers. Every operation carries a stable envelope, enforces
 scoped workspace/project/chat access, and has focused domain tests.
 Self-affecting operations must defer until the caller chat drains.
 
-Managed chats discover Ciaobot operations through MCP. The retained CLI
-parser resolves its verbs to CLI-exposed `OPERATIONS` entries; its
-chat-scoped transport requires a CLI-audience grant. Do not add a grant to
-telemetry arguments. The Markdown under `ciao/stock/operator_help/` is only
-for the CLI's human-readable help.
+Managed chats discover Ciaobot operations through MCP, the only agent
+transport. Do not add a grant to telemetry arguments.
 
-See `docs/AGENT_CLI.md` for the operation registry and provider configuration.
+See `docs/AGENT_CONTROL_PLANE.md` for the operation registry and provider configuration.
 
 ### Off-loop vault reads
 

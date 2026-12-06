@@ -54,11 +54,11 @@ carried by the session.
   existing listener, not a browser API or external MCP endpoint. Before reading
   a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
   headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
-  or exactly `http://127.0.0.1:<pwa_port>`, and one live MCP-audience bearer
+  or exactly `http://127.0.0.1:<pwa_port>`, and one live managed-agent bearer
   with the `ciaobot` scope. Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
   and a browser or DNS-rebound page can also be local. A browser session cookie
-  and a CLI-audience grant confer no MCP access. Declared and streamed bodies
+  confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
   Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
@@ -198,7 +198,7 @@ carried by the session.
   or its children. Sessions share the global four-session cap; replay is only
   in memory (256 KiB per session) and detached sessions expire after 900 seconds.
   The application supplies no command or input, although shell startup files run.
-- **Workspace diagnostics stop at the workspace.** `ciao context logs` and a
+- **Workspace diagnostics stop at the workspace.** `context_logs` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's
   workspace. That value is the execution ownership captured at run time, not

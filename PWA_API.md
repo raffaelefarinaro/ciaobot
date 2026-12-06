@@ -27,8 +27,7 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 - State-changing `/api/*` requests with an `Origin` or `Referer` header must match the request host, scheme and effective port, or name a host a proxy declared in `X-Forwarded-Host` (which matches on the host alone). Missing headers are accepted for non-browser clients.
 - The host-browser rule (`host_browser_request` in `ciao/web/routes_api.py`) is an exact-origin check, not a host-name check. It requires a loopback TCP peer (no reverse-proxy headers, so a proxied caller is not the host), a local `Host` (`localhost`, `127.0.0.1`, `::1`, or the accepted local spelling `0.0.0.0` that users copy from the bind-address log), and a browser origin matching the request's own origin in scheme, host and effective port. `Origin` takes precedence; `Referer` is read only when there is no `Origin`. A cross-port (`http://localhost:3000` against an engine on `:8443`), cross-scheme, cross-host, `null`, malformed or credential-bearing origin is a refusal. A request with neither header is not a browser request and keeps the peer/Host gating alone. It gates `/api/host/terminal` (`GET` and `POST`), `/api/workspace-move/dirs`, `/api/workspace-move/plan`, `POST /api/workspace-move`, `/api/welcome/password`, `/api/welcome/open-folder`, `POST /api/settings/providers/{provider}/connect` and the `POST /api/auth/settings` current-password exemption. `GET /api/workspace-move` is session-only and reports `local: false` for a non-host browser.
 - HTTP responses include baseline security headers, including CSP, `X-Content-Type-Options`, `Referrer-Policy`, and frame denial.
-- `POST /agent/v1/{op}` is the agent CLI's loopback transport (`ciao <noun> <verb>` inside a managed provider shell, see `docs/ARCHITECTURE.md` → `agent_surface.py` and `docs/AGENT_CLI.md`). It takes a scoped bearer capability (`CIAO_AGENT_TOKEN`) in an `Authorization: Bearer` header, runs the registered control-plane operation, and returns the same JSON envelope; it is not a browser or curl API and does not accept the session cookie.
-- `POST /agent/mcp` is the engine-owned managed-agent MCP Streamable HTTP transport, not a PWA route. It requires a live MCP-audience bearer, direct loopback peer, exact `Host: 127.0.0.1:<pwa_port>` and, when present, exact `Origin: http://127.0.0.1:<pwa_port>`; neither a browser cookie nor CLI grant authorizes it. Requests are capped at 1 MiB and malformed JSON is refused before dispatch. Initialize, discovery and calls use stateless SDK JSON responses; the initialized notification is accepted without caller metadata. Other methods at the exact path are 405; `/agent/mcp/` and `/agent/mcp/{path:path}` are 404, not aliases. It is not automatically attached to managed chats and is not externally exposed; see `docs/REMOTE_BOUNDARY.md`.
+- `POST /agent/mcp` is the engine-owned managed-agent MCP Streamable HTTP transport, not a PWA route. It requires a live managed-agent bearer, direct loopback peer, exact `Host: 127.0.0.1:<pwa_port>` and, when present, exact `Origin: http://127.0.0.1:<pwa_port>`; a browser cookie does not authorize it. See `docs/AGENT_CONTROL_PLANE.md`. Requests are capped at 1 MiB and malformed JSON is refused before dispatch. Initialize, discovery and calls use stateless SDK JSON responses; the initialized notification is accepted without caller metadata. Other methods at the exact path are 405; `/agent/mcp/` and `/agent/mcp/{path:path}` are 404, not aliases. It is not automatically attached to managed chats and is not externally exposed; see `docs/REMOTE_BOUNDARY.md`.
 - `POST /hooks/v1/{trigger_id}` is the **webhook receiver**, and it is a machine surface: not `/api/*`, so `AuthMiddleware` does not guard it and it does not accept the session cookie (a valid `ciao_session` authorizes nothing here). It takes one webhook trigger's own secret in an `Authorization: Bearer` header — the secret `POST /api/webhooks` shows once — an `Idempotency-Key` header, and a body of exactly `{"text": "..."}` (the trigger's `event_text` input policy; any other key, including one naming a workspace, project, model, mode or path, is a 400). `POST` only: any other method is a 405 with `Allow: POST`, refused ahead of the bearer check rather than answered by the SPA catch-all. A foreign or `null` `Origin` on this state-changing request is a 403. Success is `202` with `{receipt_id, trigger_id, status}`, `status` being `accepted`: **the event is recorded, not dispatched**. The launch happens after the response, in the background, so the answer carries no chat id and no output — see the sender recipe under "Agent recipes". Refusals use `{"ok": false, "error": {code, message, retryable}}`: 401 without a valid secret (missing, disabled, revoked and wrong are one answer), 400 for a bad body or key, 409 for the same key with a different body, 413 over 65536 bytes, 429 over 10 attempts a minute per trigger (with `Retry-After`), 503 when the trigger already has 20 receipts still awaiting launch, and 500 when the trigger store itself cannot be read. See `docs/WEBHOOK_TRIGGER_STORE.md`.
 
 ## Routes
@@ -594,8 +593,8 @@ every write presents the `revision` it read — the SHA-256 of that file's exact
 bytes, returned by the list and create calls and by any successful edit. A stale
 revision is a **409** and writes nothing, so re-read rather than resending it.
 Completion is the user's own decision and works over this session cookie; from
-the agent CLI (`ciao task complete --reason-file`) it needs the user's reason
-and is otherwise refused with `task_completion_requires_user`.
+the managed `task_action` tool (`complete` with a `reason`) it needs the user's
+reason and is otherwise refused with `task_completion_requires_user`.
 
 ```bash
 # List one workspace's board. Every row carries the `revision` a later edit has
@@ -1189,7 +1188,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 
 **MCP servers**
 
-Ciaobot keeps no MCP inventory or status route. MCP is managed in each CLI (`claude mcp`, `opencode mcp`) from the workspace folder, and `ciao chat reload` loads a change into a running chat.
+Ciaobot keeps no MCP inventory or status route. MCP is managed in each CLI (`claude mcp`, `opencode mcp`) from the workspace folder, and the managed `chat_reload` tool loads a change into a running chat.
 
 **Workspace git sync**
 
@@ -1518,7 +1517,7 @@ The engine polls a started sign-in every 2 seconds until it finishes (the card b
 
 A `system_setting` card (`params.setting`, one of the ten macOS privacy panes, plus optional `note`) opens that System Settings pane on the engine's own Mac when started and becomes `done`. Start is refused 400 `not_local` for a caller that is not a loopback peer (`is_loopback_client`), and the card is left unchanged; on a non-macOS host it becomes `failed`.
 
-Agents may raise a card with `ciao chat needs-action`, but they never start, dismiss or continue one; those are the card's own buttons, on a signed session.
+Agents may raise a card with `chat_needs_action`, but they never start, dismiss or continue one; those are the card's own buttons, on a signed session.
 
 **WebSocket events**
 
@@ -1651,7 +1650,7 @@ external sender will call. The sender's own call is
 Every route here takes the ordinary session cookie — there is no separate
 authentication for managing triggers — and every write is revision-checked, so
 read the trigger first and send back the `revision` it reported. An agent in a
-managed chat has the same five verbs as `ciao webhook list|create|update|rotate|delete`;
+managed chat has the same five verbs as `webhook_list|create|update|rotate|delete`;
 use those rather than curl when you are in one.
 
 ```bash

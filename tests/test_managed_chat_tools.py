@@ -1,6 +1,6 @@
 """Chat, project and task control tools through the real managed MCP route.
 
-Each tool is driven through ``POST /agent/mcp`` with a live MCP-audience grant
+Each tool is driven through ``POST /agent/mcp`` with a live managed-agent grant
 for a real chat. The matrix proves, per tool: success on a target in the
 caller's workspace, refusal on a target in another workspace, refusal in plan
 mode (or, for the tools that write nothing, success with nothing changed),
