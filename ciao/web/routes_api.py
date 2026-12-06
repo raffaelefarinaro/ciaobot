@@ -68,7 +68,6 @@ from ciao.web.auth import (
     _setup_finish_refusal,
     is_loopback_client,
 )
-from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
 from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
@@ -1587,7 +1586,6 @@ async def chat_attachments_upload(request: Request) -> JSONResponse:
         upload = form[key]
         if not hasattr(upload, "read"):
             continue
-        # Counted per uploaded file: a PDF yields two refs (original + Markdown).
         if upload_count >= _DESKTOP_DROP_MAX_FILES:
             errors.append({"filename": "file", "error": "too many files"})
             break
@@ -1603,8 +1601,7 @@ async def chat_attachments_upload(request: Request) -> JSONResponse:
             entry = await asyncio.to_thread(
                 pcm.save_chat_attachment_upload, chat.project_id, data, filename
             )
-            for attach_path in entry["attach_paths"]:
-                saved.append(_desktop_drop_ref(pcm, chat.chat_id, Path(attach_path)))
+            saved.append(_desktop_drop_ref(pcm, chat.chat_id, Path(entry["absolute_path"])))
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except (ValueError, RuntimeError, OSError) as exc:
@@ -2120,15 +2117,14 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 )
                 continue
             try:
-                if is_anydoc_document(path.name):
+                if path.suffix.lower() in chat_service.PROJECT_DOCUMENT_EXTENSIONS:
                     data = await asyncio.to_thread(
                         _read_native_file_limited, path, chat_service._PROJECT_UPLOAD_MAX_BYTES
                     )
                     entry = await asyncio.to_thread(
                         pcm.save_chat_attachment_upload, project_id, data, path.name
                     )
-                    for attach_path in entry["attach_paths"]:
-                        file_refs.append(_desktop_drop_ref(pcm, chat_id, Path(attach_path)))
+                    file_refs.append(_desktop_drop_ref(pcm, chat_id, Path(entry["absolute_path"])))
                 else:
                     file_refs.append(_desktop_drop_ref(pcm, chat_id, path))
                     keep_paths.add(path)
@@ -5346,15 +5342,15 @@ def _entity_types_body(
 # file on disk is served, relative paths anchoring to the workspace. The browser
 # decides whether to render inline or save based on the inferred MIME type.
 # Saved-page archives are forced to download so their
-# packaged HTML cannot execute under the PWA origin, and so is every document
-# format kept only as the original of a chat attachment's Markdown copy.
+# packaged HTML cannot execute under the PWA origin. Other documents outside
+# the inline allowlist are served as downloads as well.
 _WORKSPACE_VIDEO_EXTS = frozenset({".mp4"})
 _WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_VIDEO_EXTS
 _WORKSPACE_INLINE_BINARY_EXTS = (
     frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"}) | _WORKSPACE_VIDEO_EXTS
 )
 _WORKSPACE_BINARY_EXTS = (
-    _WORKSPACE_INLINE_BINARY_EXTS | {".mht", ".mhtml"} | (ANYDOC_EXTENSIONS - {".csv"})
+    _WORKSPACE_INLINE_BINARY_EXTS | {".mht", ".mhtml"} | (chat_service.PROJECT_DOCUMENT_EXTENSIONS - {".csv"})
 )
 _WORKSPACE_BINARY_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 

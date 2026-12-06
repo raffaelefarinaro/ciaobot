@@ -106,7 +106,7 @@ edited text or sends mail.
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |
 | POST | `/api/chats/{chat_id}/images` | Upload chat images; a HEIC/HEIF photo becomes a JPEG (macOS), or else returns a `file_ref` plus `notice` instead of a `ref` |
-| POST | `/api/chats/{chat_id}/attachments` | Upload chat files; supported documents become Markdown in the active project folder; the browser receives bounded `file_refs`, not server paths |
+| POST | `/api/chats/{chat_id}/attachments` | Save original files in the active project folder; the browser receives opaque `file_refs`, not server paths |
 | GET | `/api/images/{ref}` | Read uploaded image blob |
 | GET | `/api/workspace-file` | Read allowed text file |
 | GET | `/api/workspace-file-path?path=...` | Canonical absolute identity of a pinnable file (relative paths anchor to `workspace_root`, exact match only, text-viewer extensions and MP4). A caller holding a viewer path resolves it here before pinning it to a chat, because a pin anchors relative paths to the chat agent root. 400 bad path, 404 missing, 415 unsupported type |
@@ -714,7 +714,9 @@ paths when the vault is nested under the workspace and absolute viewer paths
 when `CIAO_VAULT_ROOT` points elsewhere. The project upload response exposes
 only a bounded relative `path` plus metadata; chat attachment and native-drop
 responses expose bounded `file_refs` (`ciao-drop:drop_<32 hex>`), never an
-absolute path. The server expands a reference only while building the provider
+absolute path. Each uploaded document yields one reference to the original file
+in the project. Native drops in `import` mode likewise copy documents byte for
+byte; neither route generates a Markdown copy. The server expands a reference only while building the provider
 prompt, so the browser never needs the host path. Saved-page `.mht`/`.mhtml`
 files are accepted as binary project attachments and served as downloads rather
 than executable inline content.

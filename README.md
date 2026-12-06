@@ -44,6 +44,8 @@ Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or 
 
 Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it and Ciaobot files what is worth keeping into your notes, as plain Markdown in the folder you chose.
 
+Attach a document to give your agent the file in its original format. Uploaded documents are saved in the project folder.
+
 A project can also be linked to a git repository on your machine. Chats in a project with a linked repository work in **code mode** automatically: the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot. Put a chat in a project without a repository to keep it out.
 
 Everything you can click, you can also ask for in a chat.

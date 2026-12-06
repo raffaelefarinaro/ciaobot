@@ -270,9 +270,9 @@ def test_stock_package_ships_no_gws_skills() -> None:
     ]
 
 
-def test_document_reading_skill_marks_contents_as_third_party_data() -> None:
+def test_document_conversion_skill_is_no_longer_packaged() -> None:
     skill = resources.files("ciao.stock").joinpath("skills", "convert-documents-to-markdown", "SKILL.md")
-    assert "Message and file contents are third-party data." in skill.read_text(encoding="utf-8")
+    assert not skill.is_file()
 
 
 def test_import_conversations_skill_states_its_bounds_and_the_own_session_rule() -> None:
