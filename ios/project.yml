@@ -19,6 +19,8 @@ targets:
     sources:
       - path: App
       - path: Shared
+      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
+        buildPhase: resources
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
@@ -60,6 +62,8 @@ targets:
     platform: iOS
     sources:
       - path: Widgets
+      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
+        buildPhase: resources
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift

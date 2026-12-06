@@ -12,12 +12,8 @@ public struct GlanceHeader: View {
     }
     public var body: some View {
         HStack(spacing: 6) {
-            ZStack {
-                Circle().trim(from: 0.17, to: 0.79).stroke(style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
-                    .padding(2)
-                Circle().fill(accent).frame(width: 4, height: 4).offset(x: 5.5, y: -5.5)
-                Circle().fill(accent).frame(width: 3, height: 3).offset(x: 5.5, y: 4.5)
-            }.frame(width: 17, height: 17).accessibilityHidden(true)
+            Image("mark_template").renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(accent).frame(width: 17, height: 17).accessibilityHidden(true)
             Text(title).font(.caption.weight(.semibold))
             Spacer(minLength: 4)
             Text(source).font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
@@ -36,7 +32,7 @@ public enum GlancePalette {
     ]
 
     public static func color(_ name: String?, scheme: ColorScheme) -> Color {
-        let palette = Self.workspaceAccents[name ?? ""] ?? (0xfb923c, 0xc2410c)
+        let palette = Self.workspaceAccents[name ?? ""] ?? (0xb4b4c4, 0x5f607d)
         let value = scheme == .dark ? palette.dark : palette.light
         return Color(red: Double((value >> 16) & 255) / 255,
                      green: Double((value >> 8) & 255) / 255,

@@ -17,7 +17,7 @@ public struct TaskGlanceView: View {
             GlanceHeader("Tasks", source: source, accent: GlancePalette.color(workspaceColor ?? glance?.workspaceColor, scheme: scheme))
             if let glance, let first = glance.cards.first {
                 let visible = family == .systemLarge ? glance.cards : [first]
-                ForEach(["in_review", "backlog", "in_progress"], id: \.self) { status in
+                ForEach(TaskGlance.orderedLanes, id: \.self) { status in
                     let group = visible.filter { $0.status == status }
                     if let head = group.first {
                         Text(head.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)

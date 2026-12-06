@@ -4,6 +4,7 @@ import Foundation
 /// own order within each lane, are ever written into the widget app group.
 public struct TaskGlance: Codable, Equatable {
     public static let kind = "CiaobotTasks"
+    static let orderedLanes = ["in_review", "backlog", "in_progress"]
     public struct Card: Codable, Equatable, Identifiable {
         public let id: String
         public let title: String
@@ -40,7 +41,7 @@ public struct TaskGlance: Codable, Equatable {
         let byID = Dictionary(valid.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var selected: [Card] = []
         var seen = Set<String>()
-        for lane in ["in_review", "backlog", "in_progress"] {
+        for lane in Self.orderedLanes {
             let ids = (board.order?.sequences[lane] ?? []) + valid.filter { $0.status == lane }.map(\.id)
             for id in ids where selected.count < 4 {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
