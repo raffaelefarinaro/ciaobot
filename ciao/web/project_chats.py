@@ -288,7 +288,7 @@ from ciao.context.capsule import (
     context_digest as stable_context_digest,
 )
 from ciao.frontmatter import split_frontmatter
-from ciao.model_tiers import is_tier
+from ciao.model_tiers import MAX_MODEL_ID_CHARS, is_tier
 from ciao.repo_link import read_repo_instructions, repo_state
 from ciao.models import (
     DEFAULT_CHAT_TITLE,
@@ -1488,7 +1488,10 @@ def _append_project_closure(
 
 # A model id a provider discovers itself (an ACP catalog): not checked against a
 # list, but it must still look like one (``vendor/model:tag@2``, ``opus[1m]``).
-_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}")
+# A provider that discovers its own models has no list to check against here,
+# so the id is only held to the shared length bound, to starting with a letter
+# or digit, and to carrying no whitespace or control characters.
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][^\s\x00-\x1f\x7f]{0,%d}" % (MAX_MODEL_ID_CHARS - 1))
 def validate_configured_model(model: str | None, provider: str | None) -> None:
     """Reject a free-text model id that is not in the configured set."""
     if not model:
