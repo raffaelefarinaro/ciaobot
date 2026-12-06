@@ -2,7 +2,7 @@
 
 For explicit memory edits and Workspace Care maintenance, read [Writing documents and regions](references/writing.md) before document writes or bounded-region edits. Review follows [the Unsure list and proposal files](references/unsure-and-proposals.md). Workspace Care runs only the active checklist in its packaged prompt. Do not scan old archives or completed tasks for memory, drain legacy queues, or modify `Workspace/Learnings.md`. Read-only recall stays on the ordinary vault search path.
 
-Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look.md`, `curation-pass-9-closed-tasks.md`, `drain-legacy-queues.md`) are historical references for old reports only.
+Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look.md`, `curation-pass-9-closed-tasks.md`, `drain-legacy-queues.md`) are one-line stubs kept so links in old reports still open; never run them.
 
 For Managed MCP Care, follow the active checklist and the steps' transport instructions. The general examples do not add operations to the run.
 

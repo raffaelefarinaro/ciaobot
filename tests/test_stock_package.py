@@ -367,14 +367,8 @@ def _step_files() -> dict[str, Path]:
 def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     prompt = _curation_prompt()
     steps = _step_files()
-    assert set(steps) == {
-        "unsure", "drain", "second-look", "closed-tasks", "regions", "learnings", "stale", "hygiene", "guide-review", "rules",
-    }
+    assert set(steps) == {"unsure", "regions", "stale", "hygiene", "guide-review", "rules"}
     for step, path in steps.items():
-        if step in {"drain", "second-look", "closed-tasks", "learnings"}:
-            assert path.name not in prompt
-            assert "Retired. Do not run this procedure." in path.read_text(encoding="utf-8")
-            continue
         assert f"{step} `{path.name}`" in prompt, f"the prompt does not pair {step} with {path.name}"
         text = path.read_text(encoding="utf-8")
         for section in ("## Inputs", "## Procedure", "## Done when"):
@@ -383,6 +377,19 @@ def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
     # Every bare `file.md` the prompt names ships next to the step files.
     for name in re.findall(r"`([a-z0-9-]+\.md)`", prompt):
         assert (_memory_operations_dir() / "references" / name).is_file(), name
+
+
+def test_retired_step_files_are_short_stubs_the_prompt_never_names() -> None:
+    """Old reports link these files, so they ship; each only says it is retired."""
+    from ciao.care_report import LEGACY_STEP_FILES, STEP_FILES
+
+    prompt = _curation_prompt()
+    assert set(STEP_FILES.values()) == {path.name for path in _step_files().values()}
+    for name in LEGACY_STEP_FILES.values():
+        text = _reference(name)
+        assert name not in prompt
+        assert "Retired. Do not run this procedure." in text and "`blocked: retired procedure`" in text
+        assert len(text.encode("utf-8")) < 600 and "## Procedure" not in text
 
 
 def test_care_checklist_format_is_stable_and_ticks_need_evidence() -> None:
@@ -453,13 +460,6 @@ def test_the_blanket_region_ban_is_gone_and_one_narrow_guard_replaces_it() -> No
     unsure = _reference("curation-pass-1-unsure.md")
     assert "Leave every unticked line and discussion-only plain bullet alone" in unsure
     assert "Do not scan archives for them" in unsure
-    learnings = _reference("curation-pass-4-learnings.md")
-    assert "their own turns of the entry's source chats (read them first)" in learnings
-    assert "write it to the `ciao:memory` or `ciao:profile` region with `memory_update`" in learnings
-    drain = _reference("drain-legacy-queues.md")
-    assert "read the chat the row names first" in drain
-    assert "`[memory]` and `[profile]` rows stay in legacy review" in drain
-    assert "ciao memory update" not in drain
 
 
 def test_care_prompt_has_no_early_exit_or_resume_wording() -> None:
