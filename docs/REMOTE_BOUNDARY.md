@@ -72,7 +72,7 @@ carried by the session.
   commit, before disconnecting the provider or consuming the live transcript.
   Schedule, loop, and webhook writes, and the chat, project and task control
   tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
-  `chat_retry`, `chat_handover`, `chat_stop`, `chat_reload`, `file_surface`,
+  `chat_retry`, `chat_handover`, `chat_stop`, `file_surface`,
   `project` create, `project_action complete`, `task_create`, `task_delegate`,
   `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
   require a current active execution

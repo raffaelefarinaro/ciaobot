@@ -1112,7 +1112,7 @@ async def test_an_unattended_delegated_child_reports_but_cannot_complete(tmp_pat
 
 
 async def test_an_unattended_run_creates_chats_tasks_and_projects(tmp_path, monkeypatch) -> None:
-    """chat_create, task_create, project create and chat_reload accept an unattended grant.
+    """chat_create, task_create and project create accept an unattended grant; chat_reload does not.
 
     The child turn is unattended, one hop deeper and never person-typed, and
     starts no higher than the caller's mode.
@@ -1125,8 +1125,10 @@ async def test_an_unattended_run_creates_chats_tasks_and_projects(tmp_path, monk
         filed = await _call(session, "task_create", {"title": "Follow up"})
         project = await _call(session, "project", {"action": "create", "name": "Garden"})
         reloaded = await _call(session, "chat_reload", {"chat_id": world.target.chat_id})
-    for payload in (created, filed, project, reloaded):
+    for payload in (created, filed, project):
         assert payload["ok"] is True, payload
+    # A reload reissues the chat's grant and reloads its tools: a person's action.
+    assert reloaded["error"]["code"] == "execution_unverified"
     child = world.pcm.get_chat(created["data"]["chat_id"])
     assert _turn(world, child.chat_id) == ("agent_send", True, 1)
     assert child.mode == "auto"

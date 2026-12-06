@@ -1284,8 +1284,10 @@ Deterministic tests do not replace these runs or the platform and full-suite gat
 
 An active attended execution grant permits these scoped managed writes:
 inactive `schedule_draft` proposals, synchronous `memory_update` on the
-workspace guide, and `note_create` in the workspace vault: memory comes only
-from something the person produced, and a draft is a card for the person.
+workspace guide, `note_create` in the workspace vault, and `chat_reload`:
+memory comes only from something the person produced, a draft is a card for
+the person, and reloading a chat's tools mid-run is a person's action. A
+self-reload's continuation keeps the reloading turn's turn-start budget.
 Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
 lifetime as at issuance. Note creation rechecks the active attended grant and
@@ -1300,8 +1302,7 @@ Chat, project and task control tools accept an attended or unattended active
 execution grant (`allow_unattended` in `CiaoMcpService._invoke`), still refused
 in plan mode and limited to the grant's workspace: `task_create`, `project`
 create (without a linked repository), `chat_create` (including an initial
-prompt, which starts at no higher a mode than the caller's), `chat_reload`,
-`file_surface`, `task_report` from the chat that owns the live task attempt,
+prompt, which starts at no higher a mode than the caller's), `file_surface`, `task_report` from the chat that owns the live task attempt,
 `task_add_update` with a current revision and live-attempt or linked-chat
 authority, `chat_update` (mode can only
 be lowered, below both the caller's and the target's own mode), `chat_send`

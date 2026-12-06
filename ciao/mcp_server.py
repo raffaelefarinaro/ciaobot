@@ -892,7 +892,8 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
     """Restart a chat's provider so changed MCP servers, plugins and skills load; the same session resumes."""
     return await service._invoke(
         "chat_reload", lambda cp, p: cp.chat_reload(p, chat_id),
-        mutating=True, managed_write=True, allow_unattended=True,
+        # Attended only: reloading tools mid-run is a person's action.
+        mutating=True, managed_write=True,
     )
 
 
