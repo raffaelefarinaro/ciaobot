@@ -46,7 +46,8 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
                     if phase == "after":
                         service.registry.end_execution(token)
                     result = (await session.call_tool("file_surface", {"path": "synthetic.md"})).structuredContent
-                    if phase == "during":
+                    if phase in {"during", "unattended"}:
+                        # An unattended run surfaces files like an attended one.
                         assert result["ok"] is True and result["data"]["pinned"] is True
                         assert chat_pin_payload(chat)["path"] == (root / "synthetic.md").resolve().as_posix()
                     else:

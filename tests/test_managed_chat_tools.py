@@ -1106,3 +1106,40 @@ async def test_an_unattended_delegated_child_reports_but_cannot_complete(tmp_pat
     assert done["ok"] is False
     assert history["task"]["status"] != "done"
     assert [a["state"] for a in history["attempts"]] == ["ready_for_review"]
+
+
+# ---- unattended runs have the attended tool access ----------------------------------
+
+
+async def test_an_unattended_run_creates_chats_tasks_and_projects(tmp_path, monkeypatch) -> None:
+    """chat_create, task_create, project create and chat_reload accept an unattended grant.
+
+    The child turn is unattended, one hop deeper and never person-typed, and
+    starts no higher than the caller's mode.
+    """
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "auto"
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "chat_create", {"title": "C", "prompt": "Summarise.", "mode": "bypass"})
+        await _settle()
+        filed = await _call(session, "task_create", {"title": "Follow up"})
+        project = await _call(session, "project", {"action": "create", "name": "Garden"})
+        reloaded = await _call(session, "chat_reload", {"chat_id": world.target.chat_id})
+    for payload in (created, filed, project, reloaded):
+        assert payload["ok"] is True, payload
+    child = world.pcm.get_chat(created["data"]["chat_id"])
+    assert _turn(world, child.chat_id) == ("agent_send", True, 1)
+    assert child.mode == "auto"
+    assert world.plane._person_typed_turn(SimpleNamespace(chat_id=child.chat_id)) is False
+
+
+async def test_an_unattended_run_at_the_hop_limit_cannot_create_a_prompted_chat(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    world.caller.user_turn_hops["0"] = MAX_AGENT_HOPS
+    chats_before = len(world.pcm.list_chats())
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "chat_create", {"title": "C", "prompt": "Go on."})
+    assert created["error"]["code"] == "agent_hop_limit"
+    assert len(world.pcm.list_chats()) == chats_before

@@ -49,10 +49,15 @@ def _client(service) -> _McpClient:
     return _McpClient(service)
 
 
+#: The project each test workspace's chat lives in.
+_PROJECT_OF = {"personal": "project-1"}
+
+
 def _token(service, chat_id: str = "chat-1", workspace: str = "personal", *, unattended: bool = False) -> str:
     """A discovered MCP grant with an open execution window (attended by default)."""
     token, _ = service.registry.issue(
-        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude", fresh=True,
+        chat_id=chat_id, project_id=_PROJECT_OF.get(workspace, f"project-{workspace}"), workspace=workspace,
+        provider="claude", fresh=True,
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=unattended)
@@ -211,19 +216,24 @@ def _task_service(tmp_path: Path, *, mode: str = "auto"):
             self.chat = SimpleNamespace(
                 mode=mode, user_turn_count=1, user_turn_unattended={},
                 user_turn_origin={}, user_turn_hops={}, helper={},
+                archived=False, provider="claude", project_id="project-1",
             )
 
         def _workspace_vault_root(self, workspace: str) -> Path:
             return config.workspace_vault_root(workspace)
 
-        def get_chat(self, _chat_id: str):
+        def get_chat(self, chat_id: str):
+            # The managed-MCP source-chat check reads the calling chat's project.
+            if chat_id == "chat-w":
+                return SimpleNamespace(**{**vars(self.chat), "project_id": "project-work"})
             return self.chat
 
         def get_active_stream(self, _chat_id: str):
             return None
 
-        def get_project(self, _project_id: str):
-            return None
+        def get_project(self, project_id: str):
+            workspace = {v: k for k, v in _PROJECT_OF.items()}.get(project_id, project_id.removeprefix("project-"))
+            return SimpleNamespace(project_id=project_id, workspace=workspace)
 
         def list_projects(self, _workspace: str | None = None):
             return []

@@ -602,6 +602,7 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
             lambda cp, p: cp.project_create(p, name, context, repo_path or ""),
             mutating=True,
             managed_write=True,
+            allow_unattended=True,
         )
     if action == "update":
         return await service._invoke(
@@ -720,6 +721,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
         ),
         mutating=True,
         managed_write=True,
+        allow_unattended=True,
         starts_turn=bool((prompt or "").strip()),
     )
 
@@ -890,7 +892,7 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
     """Restart a chat's provider so changed MCP servers, plugins and skills load; the same session resumes."""
     return await service._invoke(
         "chat_reload", lambda cp, p: cp.chat_reload(p, chat_id),
-        mutating=True, managed_write=True,
+        mutating=True, managed_write=True, allow_unattended=True,
     )
 
 
@@ -1209,6 +1211,7 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
         ),
         mutating=True,
         managed_write=True,
+        allow_unattended=True,
     )
     if result.get("ok"):
         task = result["data"]
@@ -1550,7 +1553,8 @@ async def _op_file_surface(service: CiaoMcpService, path: str) -> dict[str, Any]
     and that they can pin it from the file viewer's ⋯ menu.
     """
     return await service._invoke(
-        "file_surface", lambda cp, p: cp.file_surface(p, path), requires_input_execution=True,
+        "file_surface", lambda cp, p: cp.file_surface(p, path),
+        requires_input_execution=True, allow_unattended=True,
     )
 
 

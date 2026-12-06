@@ -1556,8 +1556,9 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
     @asynccontextmanager
     async def connect(workspace):
         token, _ = service.registry.issue(
-            chat_id=workspace, project_id="project", workspace=workspace,
-            provider="provider",
+            chat_id={"personal": "chat-1", "work": "chat-w"}[workspace],
+            project_id={"personal": "project-1", "work": "project-work"}[workspace],
+            workspace=workspace, provider="claude",
         )
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
         async with httpx.AsyncClient(
@@ -1667,7 +1668,7 @@ async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path,
         calls.append(kwargs)
         return {"ok": True, "data": {}}
     plane.chat_create = create
-    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1696,7 +1697,7 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
     service, _ = _service(tmp_path)
     pcm = _work_project_pcm()
     source = SimpleNamespace(
-        chat_id="chat-1", project_id="project-1", mode="normal", archived=False,
+        chat_id="chat-1", project_id="project-1", mode="normal", archived=False, provider="provider",
         user_turn_count=1, user_turn_hops={}, user_turn_unattended={},
     )
     pcm.get_chat = lambda chat_id: source if chat_id == "chat-1" else None
@@ -1742,13 +1743,19 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch) -> None:
+async def test_sdk_prompted_chat_accepts_an_unattended_grant(tmp_path, monkeypatch) -> None:
+    """Unattended runs have the same tool access; the child's provenance is the control plane's."""
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, plane = _service(tmp_path)
     calls = []
-    plane.chat_create = lambda *args, **kwargs: calls.append(kwargs)
-    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+
+    def create(*args, **kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "data": {}}
+
+    plane.chat_create = create
+    token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1757,9 +1764,9 @@ async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch)
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=True)
-                    result = await session.call_tool("chat_create", {"prompt": "no"})
-                    assert result.structuredContent["error"]["code"] == "execution_unverified"
-                    assert calls == []
+                    result = await session.call_tool("chat_create", {"prompt": "go"})
+                    assert result.structuredContent["ok"] is True
+                    assert [call["prompt"] for call in calls] == ["go"]
 
 
 @pytest.mark.asyncio
