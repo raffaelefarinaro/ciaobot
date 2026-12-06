@@ -1254,6 +1254,9 @@
 </template>
 
 <script setup lang="ts">
+// First import: the shared Settings sheet must precede every panel's own
+// scoped styles in the chunk's CSS (settingsPanels.css explains why).
+import './settings/settingsPanels.css'
 import CiaoMark from './CiaoMark.vue'
 import DockedWindow from './DockedWindow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -3196,7 +3199,6 @@ const updatesCompact = computed(() => {
      do not cross into a child component, so anything a child needs lives in
      the shared sheet and both sides pull it in. It loads first, which keeps
      every rule that used to follow one of these still following it. -->
-<style scoped src="./settings/settingsPanels.css"></style>
 
 <style scoped>
 .settings-pane {

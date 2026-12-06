@@ -213,7 +213,6 @@ onBeforeUnmount(() => clearInterval(refresh))
 <!-- The card scaffolding (`.card`, `.section-title`, `.settings-card-header`,
      `.hint`, `.action-result`, `.set-tag`) lives in the sheet SettingsView
      also loads. -->
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* The pairing card: the QR beside who and what it pairs. */

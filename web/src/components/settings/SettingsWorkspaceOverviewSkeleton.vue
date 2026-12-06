@@ -39,7 +39,6 @@
 import SkeletonLoader from '../SkeletonLoader.vue'
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .overview-title {

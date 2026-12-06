@@ -73,7 +73,6 @@ function saveAppRepo() {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* The checkout path and its Save button read as one control. */
