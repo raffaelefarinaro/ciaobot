@@ -11,7 +11,7 @@ describe('small brand mark', () => {
   it('keeps the supplied artwork and removes the black corners', async () => {
     const source = await sharp(resolve(process.cwd(), 'brand/ciaobot-icon-source.png'))
       .ensureAlpha().resize(1024, 1024).raw().toBuffer({ resolveWithObject: true })
-    const icon = await sharp(resolve(process.cwd(), 'public/favicon.png'))
+    const icon = await sharp(resolve(process.cwd(), 'brand/ciaobot-icon-1024.png'))
       .ensureAlpha().raw().toBuffer({ resolveWithObject: true })
     for (let y = 205; y < 790; y++) {
       const start = (y * 1024 + 215) * 4

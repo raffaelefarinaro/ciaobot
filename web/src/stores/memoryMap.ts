@@ -566,10 +566,27 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   // workspace choice private to this view. Reloading here, rather than
   // requiring every consumer to remember to watch it, is what keeps the
   // graph from going stale/blank on a workspace switch.
+  //
+  // Only while something shows the graph: the store lives from boot (the
+  // chat layout reads the selection), and the whole-vault read is too heavy
+  // to repeat on every boot and switch for pages that never draw it. Memory
+  // retains the graph while it is mounted and loads it on opening; the
+  // sidebar's Map count only shows inside Memory and reads `loadedWorkspace`,
+  // so it stays hidden rather than wrong until that load lands.
   const projectStore = useProjectStore()
+  let graphUsers = 0
+  function retainGraph(): () => void {
+    graphUsers += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      graphUsers -= 1
+    }
+  }
   watch(() => projectStore.activeWorkspace, (ws) => {
     selectNode(null)
-    void ensureGraph(ws)
+    if (graphUsers > 0) void ensureGraph(ws)
   })
 
   function toggleHideOrphans() {
@@ -701,6 +718,6 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter, staleFilter, toggleStaleFilter,
     selectNode, requestFocus, requestFocusOnOpen, consumePendingFocus, resolveNodeId,
     handleNodeClick, deleteNote,
-    graphIsWarm, markGraphWarm, ensureGraph,
+    graphIsWarm, markGraphWarm, ensureGraph, retainGraph,
   }
 })

@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     base: e2e ? '/__fixture__/harness/' : '/',
     plugins: [
       vue({
-        // Leave root-absolute template URLs (`src="/favicon.png"`, all in `public/`) as plain URLs
+        // Leave root-absolute template URLs (`src="/brand/ciaobot-wordmark.png"`, all in `public/`) as plain URLs
         // instead of compiling them into imports; the build serves them from `public/` either way.
         template: { transformAssetUrls: { includeAbsolute: false } },
       }),
