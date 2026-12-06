@@ -17,7 +17,7 @@ final class WebViewPool: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
         controller.add(ScriptBridge(serverID: server.id), name: "ciaobot")
-        Self.installScripts(in: controller, label: server.label)
+        Self.installScripts(in: controller)
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         // The edge swipe belongs to the PWA, which opens its sidebar with it.
@@ -85,18 +85,10 @@ final class WebViewPool: NSObject {
         WKWebsiteDataStore.remove(forIdentifier: serverID) { _ in }
     }
 
-    func updateLabel(_ server: Server) {
-        guard let view = views[server.id] else { return }
-        Self.installScripts(in: view.configuration.userContentController, label: server.label)
-        view.evaluateJavaScript("window.ciaobotSidebarLabel = " + Self.jsString(server.label))
-    }
-
-    private static func installScripts(in controller: WKUserContentController, label: String) {
-        controller.removeAllUserScripts()
+    private static func installScripts(in controller: WKUserContentController) {
         if let url = Bundle.main.url(forResource: "SidebarServer", withExtension: "js"),
            let script = try? String(contentsOf: url, encoding: .utf8) {
-            let source = "window.ciaobotSidebarLabel = " + jsString(label) + ";\n" + script
-            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))

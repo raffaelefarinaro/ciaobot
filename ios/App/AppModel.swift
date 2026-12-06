@@ -148,7 +148,6 @@ final class AppModel: ObservableObject {
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
-        if let updated = store.server(id: id) { webViews.updateLabel(updated) }
         reload()
     }
 

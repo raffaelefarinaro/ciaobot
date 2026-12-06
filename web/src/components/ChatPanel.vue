@@ -7788,6 +7788,11 @@ onMounted(() => {
     padding-top: 8px;
     padding-bottom: calc(16px + var(--safe-bottom));
   }
+  /* After the transcript has given up its space, let a long textarea scroll
+     inside the remaining height instead of pushing Send below the keyboard. */
+  :global(:root.keyboard-open .chat-panel .input-bar) {
+    flex-shrink: 1;
+  }
   /* The last transcript row sits 16px above the composer surface: this 8px
      plus the bar's 8px top padding. */
   .messages { padding-bottom: 8px; }
