@@ -2076,7 +2076,8 @@ const dockDeferred = computed<DockItem[]>(() => {
 })
 
 onMounted(() => {
-  taskStore.fetchSchedules().catch(() => {})
+  // Join the boot read when it is still in flight rather than repeating it.
+  if (!taskStore.scheduleLoading) taskStore.fetchSchedules().catch(() => {})
 })
 
 const project = computed(() => view.project)
@@ -5841,7 +5842,6 @@ onMounted(() => {
   border-radius: var(--radius-xs);
 }
 
-
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar
    (which ends at the top of the composer) so bottom:12px stays 12px
    above the composer even when the textarea expands. Previously it was
@@ -6410,62 +6410,7 @@ onMounted(() => {
 .fix-btn { color: var(--accent); border-color: var(--accent); }
 .fix-btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 
-/* Activity blocks (live streaming) */
-.activity-block {
-  align-self: flex-start;
-  width: 98%;
-  max-width: 98%;
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: var(--text-sm);
-  overflow: hidden;
-  min-width: 0;
-}
-
-.activity-block.live {
-  border-color: var(--accent2);
-}
-
-.activity-summary {
-  padding: 6px 10px;
-  cursor: pointer;
-  color: var(--fg2);
-  user-select: none;
-  list-style: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.activity-summary::-webkit-details-marker { display: none; }
-.activity-summary::before {
-  content: '\25B8';
-  font-size: calc(10px * var(--font-scale));
-  transition: transform 0.15s;
-}
-details[open] > .activity-summary::before {
-  transform: rotate(90deg);
-}
-
-.activity-summary-live {
-  padding: 6px 10px;
-  min-height: 32px;
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-
-.activity-icon { font-size: var(--text-base); }
-
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-.activity-lines {
-  padding: 4px 10px 6px;
-  border-top: 1px solid var(--border);
-}
 
 /* Message content (markdown) */
 .message-content {
@@ -6875,7 +6820,6 @@ details[open] > .activity-summary::before {
   text-overflow: ellipsis;
 }
 
-
 /* Dock strip: the single counted line for everything the dock defers. */
 .dock-strip-wrap {
   flex-shrink: 0;
@@ -6933,8 +6877,6 @@ details[open] > .activity-summary::before {
   background: none;
 }
 
-
-
 /* Slash-command picker styles are shared with SlashCommandPicker.vue through
    slashCommands.css; the @-mention picker below reuses the same classes. */
 
@@ -6968,8 +6910,6 @@ details[open] > .activity-summary::before {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
-
-
 
 .archived-notice {
   flex: 1;
@@ -7006,13 +6946,6 @@ details[open] > .activity-summary::before {
   .archived-notice-actions .btn-small { flex: 1 1 auto; }
 }
 
-.send-glyph {
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1;
-  display: inline-block;
-  transform: translateY(-1px);
-}
 .stop-icon {
   font-size: 14px;
   line-height: 1;
@@ -7790,74 +7723,6 @@ details[open] > .activity-summary::before {
   .chat-panel .chat-archive-btn { display: none; }
 }
 
-.model-picker-dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  min-width: 240px;
-  max-width: 320px;
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 10px;
-  z-index: 100;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.35);
-}
-
-.picker-section {
-  margin-bottom: 10px;
-}
-.picker-section:last-child {
-  margin-bottom: 0;
-}
-
-.picker-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--fg2);
-  margin-bottom: 6px;
-  padding: 0 4px;
-}
-
-.picker-pills {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.picker-pill {
-  font-size: 12px;
-  padding: 5px 12px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--bg3);
-  color: var(--fg);
-  cursor: pointer;
-  font-family: var(--font);
-  transition: background 120ms var(--ease);
-}
-.picker-pill:hover { background: var(--bg2); }
-.picker-pill.active {
-  background: var(--accent);
-  color: var(--on-accent);
-  border-color: var(--accent);
-}
-.picker-pill.handover {
-  border-color: var(--accent2);
-  color: var(--fg2);
-}
-.picker-pill.handover:hover {
-  background: var(--bg2);
-  color: var(--fg);
-}
-.picker-hint {
-  margin: 6px 0 0;
-  font-size: 11px;
-  color: var(--fg2);
-  opacity: 0.7;
-}
-
 /* The split — a pinned file beside the chat, or the terminal's tile: when
    the chat column is narrow, reclaim horizontal space from gutter padding so
    bubbles stay readable without extra scroll. */
@@ -7911,12 +7776,6 @@ details[open] > .activity-summary::before {
     gap: 6px;
   }
   .model-picker-wrap { min-width: 0; }
-  .model-picker-dropdown {
-    right: 0;
-    min-width: auto;
-    width: min(320px, calc(100vw - 24px));
-    max-width: none;
-  }
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }

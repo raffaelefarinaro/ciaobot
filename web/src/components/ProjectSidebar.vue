@@ -2217,8 +2217,7 @@ async function confirmDeleteChat(chatId: string) {
 .toggle-btn:active { transform: scale(0.94); }
 .toggle-btn--collapsed svg { transform: scaleX(-1); }
 
-.workspace-status-dot,
-.rollup-needs-dot {
+.workspace-status-dot {
   width: 8px;
   height: 8px;
   flex: 0 0 auto;
@@ -2405,7 +2404,6 @@ async function confirmDeleteChat(chatId: string) {
   display: inline-flex;
   flex: 0 0 auto;
 }
-
 
 /* Coarse pointers get the full 44px target on every rail row. */
 @media (pointer: coarse) {
@@ -2698,7 +2696,6 @@ async function confirmDeleteChat(chatId: string) {
    pill puts the same marks in a flex row with a gap, where a margin would
    double up. */
 .project-name .code-mark,
-.project-name .rollup-needs-dot,
 .project-name .project-working {
   margin-left: var(--space-2);
   vertical-align: middle;
@@ -3074,7 +3071,6 @@ async function confirmDeleteChat(chatId: string) {
   }
 }
 
-
 /* A list label with its actions on the right: "Projects · New ⊟". The
    actions are quiet text/icon controls at full touch size on coarse pointers. */
 .sidebar-label-row {
@@ -3281,19 +3277,6 @@ async function confirmDeleteChat(chatId: string) {
   .sidebar-header .touch-hit { isolation: auto; }
 }
 
-/* Schedules list in sidebar (schedules mode) */
-.sidebar-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 16px 4px;
-}
-.sidebar-section-title {
-  font-size: var(--text-xs);
-  letter-spacing: 0.5px;
-  color: var(--fg2);
-  font-weight: 600;
-}
 .schedules-list {
   display: flex;
   flex-direction: column;
@@ -3397,8 +3380,6 @@ async function confirmDeleteChat(chatId: string) {
 .mm-link { background: none; border: none; color: var(--accent); font-size: var(--text-xs); cursor: pointer; padding: 0; }
 .mm-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
-
-
 .mm-search { margin-top: var(--space-3); }
 .mm-sidebar-skeleton { margin-top: var(--space-3); }
 .mm-search input { width: 100%; font-size: var(--text-sm); }
@@ -3419,26 +3400,9 @@ async function confirmDeleteChat(chatId: string) {
 .mm-chip:hover .cnt { display: none; }
 .mm-chip:hover .only { display: inline; }
 
-.mm-link-list { display: flex; flex-direction: column; gap: 2px; }
-.mm-link-item {
-  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px; border-radius: 7px;
-  cursor: pointer; font-size: var(--text-sm); color: var(--fg2);
-}
-.mm-link-item:hover { background: var(--bg-elev); color: var(--fg); }
 @media (pointer: coarse) {
-  .mm-chip, .mm-link-item { min-height: var(--touch); }
+  .mm-chip { min-height: var(--touch); }
 }
-.mm-link-item .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.mm-link-item .cnt { margin-left: auto; color: var(--fg3); }
-/* The review queue's kind rows are a filter, so the SELECTED one is the solid
-   one and the rest recede — the inverse of the memory chips, where every chip is
-   on until you switch it off. */
-button.mm-link-item {
-  width: 100%; border: 0; background: none; font: inherit; font-size: var(--text-sm); text-align: left;
-}
-button.mm-link-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.mm-link-item--filter.off { color: var(--fg3); }
-.mm-link-item--filter:not(.off) { background: var(--bg-elev); color: var(--fg); font-weight: 600; }
 </style>
 
 <!-- Non-scoped: teleported context menus live outside this component's DOM -->

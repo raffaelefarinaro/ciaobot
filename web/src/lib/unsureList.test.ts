@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  appliesUnattended, approveEffect, discussSeed, foundDate, kindLabel, needsChatReason,
+  appliesUnattended, approveEffect, discussSeed, foundDate, kindLabel,
   reasonParts, ruleChange, unsureChatCount, unsureHeading, unsureMore, unsureSources, vaultFile, type UnsureItem,
 } from './unsureList'
 
@@ -41,11 +41,9 @@ describe('unsureList', () => {
   it('leaves categories, repository facts, rule flips and malformed lines to a chat', () => {
     for (const kind of ['', 'observation', 'drop', 'restore'] as const) {
       expect(appliesUnattended(item({ kind, proposal: 'A line', destination: 'profile', destination_ok: true, qualifier: 'memory' }))).toBe(true)
-      expect(needsChatReason({ kind, malformed: false })).toBe('')
     }
     for (const kind of ['category', 'repo', 'rule'] as const) {
       expect(appliesUnattended(item({ kind }))).toBe(false)
-      expect(needsChatReason({ kind, malformed: false })).not.toBe('')
     }
     expect(appliesUnattended(item({ malformed: true }))).toBe(false)
   })

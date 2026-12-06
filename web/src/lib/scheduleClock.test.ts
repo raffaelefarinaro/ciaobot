@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Schedule } from './types'
-import { cadenceSummary, localAt, oneOffSortKey, oneOffWhen, scheduleClock } from './scheduleClock'
+import { cadenceSummary, localAt, oneOffWhen, scheduleClock } from './scheduleClock'
 
 // Every expectation here is about the browser's clock, so each test pins TZ.
 // Assigning process.env.TZ at runtime makes Node re-read the zone for Date.
@@ -166,13 +166,6 @@ describe('one-off entries', () => {
     expect(oneOffWhen(s, NOW)).toBe('12-06 11:00')
   })
 
-  it('sorts by full local date so later years do not sort first', () => {
-    pinTz('UTC')
-    const later = sched({ frequency: 'once', run_at_date: '2027-01-02', daily_time_utc: '09:00' })
-    const sooner = sched({ frequency: 'once', run_at_date: '2026-12-31', daily_time_utc: '09:00' })
-    const keys = [oneOffSortKey(later, NOW), oneOffSortKey(sooner, NOW)].sort()
-    expect(keys[0]).toContain('2026-12-31')
-  })
 })
 
 describe('sidebar clock', () => {

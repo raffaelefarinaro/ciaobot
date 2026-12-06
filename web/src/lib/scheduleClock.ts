@@ -187,13 +187,6 @@ export function oneOffWhen(s: Schedule, now: number = Date.now()): string {
   return `${at.date.slice(5)} ${scheduleClock(s, now)}`
 }
 
-/** Sort key for one-offs: full local date and time, so years order correctly. */
-export function oneOffSortKey(s: Schedule, now: number = Date.now()): string {
-  const at = localAt(s, now)
-  if (!at) return `${s.run_at_date || ''} ${s.daily_time_utc || ''}`
-  return `${at.date} ${at.time}`
-}
-
 function capitalise(day: string): string {
   return day.charAt(0).toUpperCase() + day.slice(1)
 }

@@ -2007,22 +2007,6 @@ onBeforeUnmount(() => {
   from { opacity: 0; transform: translateY(18px); }
 }
 
-/* The two states the stale callout's absence would otherwise leave unexplained:
-   a note with a verdict against it, and one being asked about right now. Same
-   box and same type scale as `.mm-tile-stale` so the tile does not change shape
-   depending on which state the note is in — the accent edge, not a warning
-   colour, is what separates them, because neither of these is a problem. */
-.mm-tile-pending,
-.mm-tile-checked {
-  margin: 0 0 var(--space-4);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius);
-  font-size: var(--text-sm);
-  color: var(--fg);
-}
-
 /* What the tile adds around the note: a stale callout above it, the note's
    links and the delete action under it. */
 .mm-tile-stale {
@@ -2079,16 +2063,6 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mm-tile-stale-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  margin-top: var(--space-1);
-  color: var(--accent);
-  font-weight: 600;
-  text-decoration: none;
-}
-.mm-tile-stale-link:hover { text-decoration: underline; }
 .mm-tile-links {
   margin-top: var(--space-6);
   padding-top: var(--space-4);
