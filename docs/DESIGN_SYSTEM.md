@@ -148,7 +148,7 @@ Existing and wanted:
 | `ActivityGlyph` | the shape of live work: working pulse, subagent orbit, shell-run prompt `›_` | **exists: ChatSignals, ShellRows, Chat details rail, sidebar project rollup, composer activity cluster** |
 | `CodeMark` | the project's quiet `›_` glyph: its chats work in code mode (linked repository that exists); decorative, the project's accessible name carries the repository | **exists: sidebar project row, project page title and rail, Home chip and chat-row project line** |
 | `AppIcon` | the SVG icon set (see Rule S4) | **exists** |
-| `TabBar` | a tablist: tab styling, count pills, and the roving-tabindex keyboard contract | **exists, all 3 call sites** |
+| `TabBar` | a tablist: tab styling, count pills, and the roving-tabindex keyboard contract | removed: the three bars became plain sections; reintroduce it before adding a second tablist |
 | `TierLabel` | a priority tier heading with its hairline rule | wanted |
 | `CountTile` | one number + label, urgency-ordered (project stats, lane summary) | wanted — pattern now used in 2 places |
 | `KeyBadge` | the `1`–`9` workspace shortcut badge | wanted — currently drawn in 3 places |
@@ -377,7 +377,6 @@ reported as an error, not a failure, and does not fail the file count.
 Storybook imports the production components and `styles/app.css`, without the
 application bootstrap or an engine. Inventory coverage is an exact
 owner → state → story-ID contract, not migration or fidelity completion.
-The existing four TabBar mappings remain unchanged.
 
 | Production owner | State | Story ID |
 |---|---|---|
