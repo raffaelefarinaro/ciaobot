@@ -1019,7 +1019,7 @@ class ScheduleDispatcher:
         stream_origin = "schedule"
         if loop_owned:
             prompt = loop_wake.loop_wake_prompt(
-                entry, now=datetime.now(UTC), managed_mcp=True,
+                entry, now=datetime.now(UTC),
             )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is

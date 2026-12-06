@@ -3499,7 +3499,6 @@ class CiaoControlPlane:
             previous_attempts=self._previous_attempts(workspace, record.id),
             instructions=note,
             task_rules=rules,
-            managed_mcp=True,
         )
         attempt_id = uuid.uuid4().hex
         # Two revisions are in play from here, and they are not the same one. The
@@ -4501,7 +4500,6 @@ class CiaoControlPlane:
             task_id=document.record.id,
             detail=attempt.detail,
             updates=pending,
-            managed_mcp=True,
         )
         running = self._attempt_call(
             workspace, lambda store: store.reopen(attempt.attempt_id)

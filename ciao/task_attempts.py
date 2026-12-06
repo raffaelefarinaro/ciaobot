@@ -1359,19 +1359,11 @@ MAX_INSTRUCTIONS_CHARS = 4000
 #: a prompt. The newest notes are kept and the rest are named as left out.
 MAX_PROGRESS_PROMPT_CHARS = 20000
 
-#: How the agent says how far it got (#1064). One command, named in full in
-#: every prompt, because a turn that ends without it is read as unfinished.
-REPORT_COMMAND = (
-    "ciao task report {task_id} --outcome done|blocked|needs_input --summary-file <file.md>"
-)
+#: How the agent says how far it got (#1064), named in full in every prompt,
+#: because a turn that ends without it is read as unfinished.
 MCP_REPORT_COMMAND = (
     "the ciaobot MCP task_report tool with task_id `{task_id}`, outcome "
     "`done`, `blocked`, or `needs_input`, and a Markdown summary"
-)
-PROGRESS_COMMAND = (
-    "ciao task get {task_id}\n"
-    "  ciao task add-update {task_id} --revision <the revision that get returned> "
-    "--text-file <file.md>"
 )
 MCP_PROGRESS_COMMAND = (
     "call the ciaobot MCP task_get tool with task_id `{task_id}`, then call "
@@ -1381,7 +1373,7 @@ MCP_PROGRESS_COMMAND = (
 
 #: The instruction, in full. Explicit about the two things a finishing agent gets
 #: wrong: the turn's end is not the report, and closing the task is the user's
-#: gesture. ``{report}`` is :data:`REPORT_COMMAND` for this task.
+#: gesture. ``{report}`` is :data:`MCP_REPORT_COMMAND` for this task.
 DELEGATION_INSTRUCTION = (
     "You have been handed one task from this workspace's task board. Do the work "
     "the task describes.\n"
@@ -1392,7 +1384,7 @@ DELEGATION_INSTRUCTION = (
     "- `blocked`: you cannot go on (missing access, a failing dependency, a "
     "decision that is not yours).\n"
     "- `needs_input`: you need an answer from the user before you can go on.\n"
-    "The summary file is Markdown: what you did, where the results are, and what "
+    "The summary is Markdown: what you did, where the results are, and what "
     "is left. It is saved on the task and is what the next attempt starts from. "
     "A turn that ends without a report is shown to the user as unfinished.\n"
     "\n"
@@ -1467,7 +1459,6 @@ def build_prompt(
     instructions: str = "",
     updates: tuple[TaskUpdate, ...] = (),
     task_rules: str = "",
-    managed_mcp: bool = False,
 ) -> str:
     """The user prompt for one delegated task.
 
@@ -1494,13 +1485,10 @@ def build_prompt(
     *task_rules* is the pre-fenced standing guidance from ``Task-Rules.md``. It is
     not part of the work, and the description and instructions outrank it.
     """
-    instruction = DELEGATION_INSTRUCTION
-    if managed_mcp:
-        instruction = instruction.replace("The summary file is Markdown:", "The summary is Markdown:")
     header = [
-        instruction.format(
-            report=(MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id),
-            progress=(MCP_PROGRESS_COMMAND if managed_mcp else PROGRESS_COMMAND).format(task_id=task_id),
+        DELEGATION_INSTRUCTION.format(
+            report=MCP_REPORT_COMMAND.format(task_id=task_id),
+            progress=MCP_PROGRESS_COMMAND.format(task_id=task_id),
         ),
         "",
         f"Title: {title}",
@@ -1612,7 +1600,6 @@ def build_resume_prompt(
     task_id: str,
     detail: str = "",
     updates: tuple[TaskUpdate, ...] = (),
-    managed_mcp: bool = False,
 ) -> str:
     """The continuation prompt for resuming one attempt in its own chat.
 
@@ -1634,16 +1621,13 @@ def build_resume_prompt(
         "the task done — the user reviews the result and closes it themselves.",
         "",
         "Before you end your turn, report how far you got with "
-        + (MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id)
+        + MCP_REPORT_COMMAND.format(task_id=task_id)
         + ". A turn that ends without a report is shown as unfinished.",
+        "",
+        "When you reach a milestone, hit a blocker, or finish a distinct step, "
+        "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
+        + ". A progress note does not complete the task.",
     ]
-    if managed_mcp:
-        lines += [
-            "",
-            "When you reach a milestone, hit a blocker, or finish a distinct step, "
-            "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
-            + ". A progress note does not complete the task.",
-        ]
     if updates:
         lines += ["", *_progress_lines(updates)]
     return "\n".join(lines)

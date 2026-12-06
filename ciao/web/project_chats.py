@@ -6473,7 +6473,6 @@ class ProjectChatManager:
             shared_brain_block=shared_block,
             permission_mode=chat.mode,
             core=self._core_for_chat(chat),
-            managed_mcp=True,
         )
         if capsule:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
@@ -6540,7 +6539,6 @@ class ProjectChatManager:
             linked_repo_line=repo_line,
             shared_brain_block=shared_block,
             core=self._core_for_chat(chat),
-            managed_mcp=True,
         )
         if not capsule:
             return ""

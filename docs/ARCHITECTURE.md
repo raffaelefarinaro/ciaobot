@@ -766,21 +766,15 @@ processes and stops them when the turn ends, while their terminal notification
 is delayed until a later turn resumes the session. Keeping these calls in the
 active turn makes the real shell result part of the same streamed response.
 
-Managed MCP chats get the task-board rules from the core's `<ciaobot_managed_tools>` block (the
-capsule repeats a short `task_board:` line only when no core is sent). Otherwise
-the capsule carries **one** line about the task board, `TASK_BOARD_HINT`
-(#1040): the `ciao task list | get | delegate` recipe, the rule that an agent
-fetches the tasks this turn needs rather than the whole board, and the rule that
-only the user marks a task done. It is a constant in the same file rather than a
-derived fact, so `context_digest` cannot see it and the stable block is not
-re-sent because of it; it rides the stable facts because a provider session reads
-it on its first turn and needs it no more than that. It deliberately carries no
-task title, date or body: a task record is the user's own Markdown, and #1002
-keeps `Workspace/Tasks/` out of recall, review and curation precisely because it
-is bookkeeping rather than a note — a capsule that quoted records would leak it
-into every model context with none of those filters around it. The board itself is
-a delegated child (`POST /api/tasks/{id}/delegate`), so a turn that was handed
-one already has its text.
+Managed MCP chats get the task-board rules from the core's `<ciaobot_managed_tools>` block;
+the capsule repeats a short constant `task_board:` line only when no core is sent
+(#1040). It names the MCP tools, the rule that an agent fetches the tasks this
+turn needs rather than the whole board, and the rule that only the user marks a
+task done. Being a constant, `context_digest` cannot see it, and it rides the
+stable facts. It deliberately carries no task title, date or body: a task record
+is the user's own Markdown, and #1002 keeps `Workspace/Tasks/` out of recall,
+review and curation. A delegated child (`POST /api/tasks/{id}/delegate`) already
+has its task's text.
 
 The stable block also carries one `ciao_path=` line (`capsule.engine_ciao_line`):
 the shell line `tool_path.engine_path_export()` builds (`export PATH=<engine bin

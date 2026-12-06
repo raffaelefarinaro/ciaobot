@@ -400,9 +400,8 @@ def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
 
     args = dict(title="Task", status="todo", due="", project_id="", task_id="abc",
                 task_revision="rev", relative_path="task.md", body="Work")
-    for prompt in (build_prompt(**args, managed_mcp=True),
-                   build_resume_prompt(title="Task", state="stopped", task_id="abc",
-                                       managed_mcp=True)):
+    for prompt in (build_prompt(**args),
+                   build_resume_prompt(title="Task", state="stopped", task_id="abc")):
         assert "task_report" in prompt
         assert "Markdown" in prompt
         assert "ciao task report" not in prompt
@@ -410,7 +409,6 @@ def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
         assert "task_get" in prompt
         assert "task_add_update" in prompt
         assert "expected_revision" in prompt
-    assert "ciao task report" in build_prompt(**args)
 
 
 @pytest.mark.asyncio

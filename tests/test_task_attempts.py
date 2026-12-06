@@ -960,7 +960,7 @@ def test_the_prompt_asks_for_a_report_strips_the_log_and_hands_over_earlier_atte
         task_revision=REVISION, relative_path="Workspace/Tasks/t.md", body=body,
         previous_attempts=(earlier,),
     )
-    assert f"ciao task report {TASK_ID} --outcome done|blocked|needs_input" in prompt
+    assert f"task_report tool with task_id `{TASK_ID}`" in prompt
     assert "old line" not in prompt
     assert "Do the thing." in prompt
     assert "Earlier attempts" in prompt

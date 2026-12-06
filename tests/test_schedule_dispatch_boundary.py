@@ -2193,7 +2193,7 @@ async def test_a_loop_owned_run_does_not_wait(
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now, managed_mcp: "wake")
+    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now: "wake")
     entry = dataclasses.replace(_entry(), owner_chat_id="chat-1")
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await asyncio.wait_for(
