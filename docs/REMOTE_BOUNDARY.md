@@ -82,7 +82,8 @@ carried by the session.
   are tagged `agent_send` and never count as a person-typed turn. Turns an
   agent starts are limited to 3 hops in a row from a person, 10
   turn-starting calls per run (a turn plus the wakes, resumes and retries
-  that continue it), and the calling chat's permission mode, and
+  that continue it), and the calling chat's permission mode (which also
+  bars changing a higher-mode chat's model or project, or stopping it), and
   never count as typed by the person; a schedule, loop or webhook an agent
   arms runs at that depth too, and is capped like a loop (agent schedules:
   10 per workspace, 5-minute minimum interval, paused after 288 runs; agent

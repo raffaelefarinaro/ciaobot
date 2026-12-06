@@ -1594,3 +1594,27 @@ async def test_a_project_name_that_names_no_folder_is_refused_in_both_doors(tmp_
     assert created == [400] * len(names)
     assert patched == 400
 
+
+
+# ---- a lower-mode chat cannot reconfigure or stop a higher-mode one -------------------
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("chat_update", {"model": "haiku"}),
+    ("chat_update", {"provider": "opencode"}),
+    ("chat_update", {"project_id": "Home"}),
+    ("chat_stop", {}),
+], ids=["model", "provider", "project", "stop"])
+async def test_a_chat_cannot_reconfigure_or_stop_a_chat_with_a_higher_mode(tmp_path, monkeypatch, tool, args) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    before = world.pcm.get_chat(world.target.chat_id)
+    snapshot = (before.model, before.provider, before.project_id)
+    async with _session(world) as session:
+        refused = await _call(session, tool, {"chat_id": world.target.chat_id, **args})
+        renamed = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "title": "Renamed"})
+    assert refused["error"]["code"] == "mode_ceiling_refused"
+    after = world.pcm.get_chat(world.target.chat_id)
+    assert (after.model, after.provider, after.project_id) == snapshot
+    assert renamed["ok"] is True, renamed  # a title stays open: it changes nothing the chat runs with

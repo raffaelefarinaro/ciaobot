@@ -728,7 +728,8 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
                           project_id: str | None = None) -> dict[str, Any]:
     """Update a chat in this workspace (omit chat_id for this chat): title,
     same-backend model settings, project. `mode` can only be lowered; only the
-    user raises it (`chat_needs_action` permission_mode).
+    user raises it (`chat_needs_action` permission_mode). Model settings and
+    project cannot change on a chat with a higher mode than this one.
     """
     return await service._invoke(
         "chat_update",
@@ -917,7 +918,8 @@ async def _op_chat_delete(service: CiaoMcpService, chat_id: str = "") -> dict[st
 
 
 async def _op_chat_stop(service: CiaoMcpService, chat_id: str) -> dict[str, Any]:
-    """Stop another chat's turn in this workspace; this chat cannot stop itself."""
+    """Stop another chat's turn in this workspace; this chat cannot stop itself,
+    nor a chat with a higher mode than this one."""
     return await service._invoke(
         "chat_stop", lambda cp, p: cp.chat_stop(p, chat_id),
         mutating=True, managed_write=True, allow_unattended=True,

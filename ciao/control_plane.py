@@ -1957,6 +1957,10 @@ class CiaoControlPlane:
         _bounded(title)
         target = self._chat(principal, chat_id)
         chat_id = str(target.chat_id)
+        if any(value is not None for value in (provider, model, thinking_level, project_id)):
+            # What a chat runs with is not a lower-mode chat's to change. A
+            # title and a lowered mode stay open.
+            self._require_mode_ceiling(principal, target)
         if project_id is not None:
             # A name resolves the same way it does on `chat_create`; the
             # ownership check still runs against the resolved id.
@@ -2407,7 +2411,9 @@ class CiaoControlPlane:
         )
 
     async def chat_stop(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        chat_id = str(target.chat_id)
+        self._require_mode_ceiling(principal, target)
         if chat_id == principal.chat_id:
             raise ControlPlaneError(
                 "self_stop_forbidden",
