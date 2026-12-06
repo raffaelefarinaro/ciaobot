@@ -42,7 +42,7 @@ def _chat(**overrides: object) -> SimpleNamespace:
         archived=False,
         mode="auto",
         user_turn_count=1,
-        user_turn_origin={"0": ""},
+        user_turn_origin={"0": ""}, user_turn_hops={},
         user_turn_unattended={},
         helper={},
     )
@@ -310,7 +310,7 @@ def test_a_plan_chat_cannot_start_a_loop(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("origin", ["", "retry", "schedule", "loop", "webhook", "background_run"])
 def test_turn_origin_does_not_change_loop_permissions(tmp_path: Path, origin: str) -> None:
-    plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
+    plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin}, user_turn_hops={})})
     assert _start(plane)["ok"] is True
 
 

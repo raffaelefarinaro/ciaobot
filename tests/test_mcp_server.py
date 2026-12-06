@@ -637,7 +637,7 @@ class _ChatCreatePcm:
                 mode=self.parent_mode,
                 # The turn fields every real chat carries; an update that changes what a schedule runs reads them.
                 user_turn_count=1,
-                user_turn_origin={"0": ""},
+                user_turn_origin={"0": ""}, user_turn_hops={},
                 user_turn_unattended={},
                 helper={},
             )
@@ -651,13 +651,16 @@ class _ChatCreatePcm:
             to_dict=lambda local=True: {"chat_id": "chat-new", "project_id": project_id},
         )
 
-    def queue_message(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> bool:
-        assert _evidence_excluded
+    def queue_message(self, chat_id: str, text: str, *, origin: str, unattended: bool, hops: int,
+                      _evidence_excluded: bool = False) -> bool:
+        # The first turn is the agent's text, never the person's.
+        assert _evidence_excluded and origin == "agent_send" and hops >= 1
         self.queued.append((chat_id, text))
         return False
 
-    def start_stream(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> None:
-        assert _evidence_excluded
+    def start_stream(self, chat_id: str, text: str, *, origin: str, unattended: bool, hops: int,
+                     _evidence_excluded: bool = False) -> None:
+        assert _evidence_excluded and origin == "agent_send" and hops >= 1
         self.started.append((chat_id, text))
 
 
@@ -721,7 +724,7 @@ def _chat_create_principal(**overrides) -> McpPrincipal:
 def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -748,7 +751,7 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -777,7 +780,7 @@ def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
                            mode="plan" if change == "plan" else "auto", user_turn_count=1,
-                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""},
+                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""}, user_turn_hops={},
                            user_turn_unattended={"0": change == "unattended"}, helper={})
     pcm.get_chat = lambda chat_id: None if change == "missing" else chat
     if change == "idle":
@@ -794,7 +797,7 @@ def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path
 def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -814,7 +817,7 @@ def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
 def test_schedule_draft_rejects_invalid_fields(tmp_path: Path, fields: dict) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, _ = _schedule_control_plane(tmp_path, pcm)
@@ -1439,7 +1442,7 @@ def _interval_control_plane(tmp_path: Path):
             project_id="project-work",
             # The turn fields every real chat carries; an interval create reads them.
             user_turn_count=1,
-            user_turn_origin={"0": ""},
+            user_turn_origin={"0": ""}, user_turn_hops={},
             user_turn_unattended={},
             helper={},
         )

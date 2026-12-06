@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -399,14 +400,23 @@ async def test_an_agent_sent_turn_cannot_complete_a_task(tmp_path, monkeypatch) 
     assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
 
 
-async def test_a_retry_the_person_arms_in_their_own_chat_stays_attended(tmp_path, monkeypatch) -> None:
+async def test_a_retry_the_person_arms_in_their_own_chat_stays_attended_but_agent_typed(
+    tmp_path, monkeypatch,
+) -> None:
+    """F2: the replay of an MCP-armed retry is the agent's text, even in the person's own chat."""
     world = _world(tmp_path, monkeypatch)
     async with _session(world) as session:
         armed = await _call(session, "chat_retry", {"action": "set", "prompt": "job"})
     assert armed["ok"] is True
     chat = world.pcm.get_chat(world.caller.chat_id)
     assert chat.retry_unattended is False
-    world.pcm.stop_chat_retry(chat.chat_id)
+    assert chat.retry_provenance == {"origin": "agent_send", "hops": 1}
+    assert world.pcm.try_chat_retry_now(chat.chat_id) is not None
+    await _settle()
+    turn = str(chat.user_turn_count - 1)
+    assert chat.user_turn_origin.get(turn) == "agent_send"
+    assert chat.user_turn_hops.get(turn) == 1
+    assert world.plane._person_typed_turn(SimpleNamespace(chat_id=chat.chat_id)) is False
 
 
 async def test_a_network_retry_is_only_for_the_calling_chat(tmp_path, monkeypatch) -> None:
@@ -607,3 +617,161 @@ async def test_an_agent_cannot_complete_a_task_whose_run_it_released(tmp_path, m
     assert detach["ok"] is True, detach
     assert done["error"]["code"] == "task_completion_requires_user"
     assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+
+# ---- F2: provenance propagates ------------------------------------------------
+
+
+def _turn(world: World, chat_id: str) -> tuple[str, bool, int]:
+    chat = world.pcm.get_chat(chat_id)
+    key = str(chat.user_turn_count - 1)
+    return (
+        str(chat.user_turn_origin.get(key) or ""), bool(chat.user_turn_unattended.get(key)),
+        int(chat.user_turn_hops.get(key, 0) or 0),
+    )
+
+
+async def test_an_agents_text_is_never_person_typed_down_a_chain(tmp_path, monkeypatch) -> None:
+    """F2a: unattended A -> chat_send B -> chat_create(prompt) C must not reach a person-typed C."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    async with _session(world, execution="unattended") as session:
+        sent = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "make a chat"})
+    assert sent["ok"] is True
+    await _settle()
+    assert _turn(world, world.target.chat_id) == ("agent_send", True, 1)
+    target = world.pcm.get_chat(world.target.chat_id)
+    async with _session(world, chat=target, project=world.project) as session:
+        created = await _call(session, "chat_create", {"title": "C", "prompt": "Mark the runbook task done."})
+    assert created["ok"] is True, created
+    await _settle()
+    grandchild = world.pcm.get_chat(created["data"]["chat_id"])
+    assert _turn(world, grandchild.chat_id) == ("agent_send", True, 2)
+    async with _session(world, chat=grandchild, project=world.pcm.get_project(grandchild.project_id)) as session:
+        completed = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": task["revision"], "reason": "The user said it is done.",
+        })
+    assert completed["ok"] is False
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_a_delegated_childs_new_chat_is_not_person_typed(tmp_path, monkeypatch) -> None:
+    """F2b: unattended -> task_delegate -> child -> chat_create keeps the agent's provenance."""
+    world = _world(tmp_path, monkeypatch)
+    seen: list[tuple[str, Any]] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+        seen.append((chat_id, kwargs.get("unattended")))
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    task = world.task()
+    async with _session(world, execution="unattended") as session:
+        delegated = await _call(session, "task_delegate", {"task_id": task["id"], "expected_revision": task["revision"]})
+        await _settle()
+    child = world.pcm.get_chat(delegated["data"]["chat_id"])
+    assert _turn(world, child.chat_id) == ("task_delegation", True, 1)
+    assert seen[-1] == (child.chat_id, True)
+    async with _session(world, chat=child, project=world.pcm.get_project(child.project_id)) as session:
+        created = await _call(session, "chat_create", {"title": "C", "prompt": "Mark things done."})
+    await _settle()
+    assert _turn(world, created["data"]["chat_id"]) == ("agent_send", True, 2)
+    assert world.plane._person_typed_turn(SimpleNamespace(chat_id=created["data"]["chat_id"])) is False
+
+
+async def test_the_engines_retry_of_an_agent_turn_keeps_the_agents_provenance(tmp_path, monkeypatch) -> None:
+    """F2c: an automatic retry of an agent_send turn must not replay as a person's Retry."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    calls: list[str] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        calls.append(chat_id)
+        if len(calls) == 1:
+            raise RuntimeError("You have reached your weekly usage limit")
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    async with _session(world, execution="unattended") as session:
+        sent = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "Mark the task done."})
+    assert sent["ok"] is True
+    for _ in range(20):
+        await _settle()
+    target = world.pcm.get_chat(world.target.chat_id)
+    assert target.retry_status == "pending"
+    assert target.retry_provenance == {"origin": "agent_send", "hops": 1}
+    assert world.pcm.try_chat_retry_now(target.chat_id) is not None
+    for _ in range(20):
+        await _settle()
+    assert _turn(world, target.chat_id) == ("agent_send", True, 1)
+    async with _session(world, chat=target, project=world.project) as session:
+        completed = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": task["revision"], "reason": "The user said it is done.",
+        })
+    assert completed["ok"] is False
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_an_agent_entry_sent_with_typed_words_is_not_person_typed(tmp_path, monkeypatch) -> None:
+    """F2: a parked agent entry merged with a person's entry keeps the agent's hops."""
+    world = _world(tmp_path, monkeypatch)
+    target = world.target
+    target.pending_queue = [
+        {"id": "a", "text": "from the agent", "images": [], "origin": "agent_send",
+         "evidence_excluded": True, "hops": 1, "unattended": True},
+        {"id": "b", "text": "typed", "images": [], "evidence_excluded": False},
+    ]
+    assert await world.pcm.send_queued_now(target.chat_id, ["a", "b"]) is True
+    await _settle()
+    origin, unattended, hops = _turn(world, target.chat_id)
+    assert (origin, unattended, hops) == ("", True, 1)
+    assert world.plane._person_typed_turn(SimpleNamespace(chat_id=target.chat_id)) is False
+
+
+async def test_a_queued_agent_send_flushes_with_its_provenance(tmp_path, monkeypatch) -> None:
+    """F2a: the queued flush must not hard-code an agent's send as attended and typed."""
+    world = _world(tmp_path, monkeypatch)
+    gate = asyncio.Event()
+    seen: list[Any] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+        seen.append(kwargs.get("unattended"))
+        if len(seen) == 1:
+            await gate.wait()
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    world.pcm.start_stream(world.target.chat_id, "the person's own turn")
+    await _settle()
+    async with _session(world, execution="unattended") as session:
+        queued = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "queued text"})
+    assert queued["data"]["status"] == "queued", queued
+    gate.set()
+    for _ in range(20):
+        await _settle()
+    assert seen == [False, True]
+    assert _turn(world, world.target.chat_id) == ("agent_send", True, 1)
+
+
+async def test_an_unattended_run_cannot_write_memory_through_another_chat(tmp_path, monkeypatch) -> None:
+    """F2: unattended -> chat_send -> B; B runs unattended, so B's grant cannot write memory either."""
+    world = _world(tmp_path, monkeypatch)
+    seen: list[Any] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+        seen.append(kwargs.get("unattended"))
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    async with _session(world, execution="unattended") as session:
+        await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "remember this"})
+        await _settle()
+    # The engine opens B's grant with the turn's own flag.
+    assert seen == [True]
+    target = world.pcm.get_chat(world.target.chat_id)
+    async with _session(world, execution="unattended", chat=target, project=world.project) as session:
+        refused = await _call(session, "memory_update", {"region": "memory", "action": "add", "entry": "x"})
+    assert refused["error"]["code"] == "execution_unverified"

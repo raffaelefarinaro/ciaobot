@@ -227,6 +227,17 @@ McpPrincipal = AgentPrincipal
 # and the adapter's mode map in ciao.providers.acp.agents.
 _MODE_RANK = MODE_RANK
 
+
+@dataclass(frozen=True, slots=True)
+class TurnProvenance:
+    """Who a turn's text comes from: a person (the default) or an agent ``hops`` away."""
+
+    unattended: bool = False
+    hops: int = 0
+
+
+_PERSON_TURN = TurnProvenance()
+
 # The detail an agent's detach leaves on the attempt it stops, so a later agent
 # completion of the same task can tell the run was released without a review.
 _AGENT_DETACH_DETAIL = "detached by the agent"
@@ -1094,7 +1105,24 @@ class CiaoControlPlane:
             return False
         current_turn = str(max(0, int(chat.user_turn_count) - 1))
         origin = str(chat.user_turn_origin.get(current_turn) or "")
+        if int(chat.user_turn_hops.get(current_turn, 0) or 0) > 0:
+            # An agent wrote this turn's text, whatever it displays as.
+            return False
         return origin in self._PERSON_TURN_ORIGINS
+
+    def _agent_turn(self, principal: AgentPrincipal) -> TurnProvenance:
+        """The provenance of a turn this caller's tool call starts in some chat.
+
+        One hop further from a person than the turn asking, and unattended when
+        that turn is: an agent's text is never a person's, and a run nobody is
+        watching cannot start one somebody is.
+        """
+        chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
+        hops = 1
+        if chat is not None:
+            current_turn = str(max(0, int(chat.user_turn_count) - 1))
+            hops += int(chat.user_turn_hops.get(current_turn, 0) or 0)
+        return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
 
     def _require_person_typed_turn(self, principal: AgentPrincipal, what: str) -> None:
         """Refuse *what* unless the person asked for it in this chat themselves."""
@@ -1810,6 +1838,9 @@ class CiaoControlPlane:
                     or getattr(source_project, "archived", False)):
                 raise ControlPlaneError("chat_not_found", "The source chat is unavailable.")
         project = self._resolve_project(principal, project_id)
+        text = (prompt or "").strip()
+        # Checked before the chat exists, so a refused prompt creates nothing.
+        turn = self._agent_turn(principal) if text else _PERSON_TURN
         requested_mode = mode
         mode = self._child_mode(principal, mode)
         try:
@@ -1825,13 +1856,18 @@ class CiaoControlPlane:
         if requested_mode and requested_mode != mode:
             result["mode_clamped"] = True
             result["requested_mode"] = requested_mode
-        text = (prompt or "").strip()
         if text:
             try:
-                if self.pcm.queue_message(chat.chat_id, text, _evidence_excluded=True):
+                if self.pcm.queue_message(
+                    chat.chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
+                    _evidence_excluded=True,
+                ):
                     result["send_status"] = "queued"
                 else:
-                    self.pcm.start_stream(chat.chat_id, text, _evidence_excluded=True)
+                    self.pcm.start_stream(
+                        chat.chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
+                        _evidence_excluded=True,
+                    )
                     result["send_status"] = "started"
             except Exception:
                 if not report_launch_failure:
@@ -1916,12 +1952,19 @@ class CiaoControlPlane:
         text = prompt.strip()
         if not text:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
+        turn = self._agent_turn(principal)
         # ``agent_send``: the turn is the calling agent's text, not the user's,
         # so ``_person_typed_turn`` refuses it the actions only a person's own
         # request allows (task completion, archiving, input requests).
-        if self.pcm.queue_message(chat_id, text, origin="agent_send", _evidence_excluded=True):
+        if self.pcm.queue_message(
+            chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
+            _evidence_excluded=True,
+        ):
             return _ok({"chat_id": chat_id, "status": "queued"})
-        self.pcm.start_stream(chat_id, text, origin="agent_send", _evidence_excluded=True)
+        self.pcm.start_stream(
+            chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
+            _evidence_excluded=True,
+        )
         return _ok({"chat_id": chat_id, "status": "started"})
 
     def chat_delete_review(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
@@ -2091,7 +2134,10 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
             if chat_id != principal.chat_id:
                 raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
-            armed: str = self.pcm.arm_network_retry(chat_id, prompt)
+            turn = self._agent_turn(principal)
+            armed: str = self.pcm.arm_network_retry(
+                chat_id, prompt, provenance={"origin": "agent_send", "hops": turn.hops},
+            )
             if armed == "not_found":
                 raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
             if armed == "no_prompt":
@@ -2105,17 +2151,19 @@ class CiaoControlPlane:
             chat = self.pcm.get_chat(chat_id)
             return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
         if action == "set":
-            # The replay is tagged ``retry``, which reads as the person's own
-            # request. It is that only when the person typed the turn arming it
-            # in that same chat; any other retry (another chat, or a scheduled,
+            # The replay is the agent's text, so it is never person-typed. It
+            # runs attended only when the person typed the turn arming it in
+            # that same chat; any other retry (another chat, or a scheduled,
             # webhook, delegated or agent-sent turn) replays unattended.
+            turn = self._agent_turn(principal)
             unattended = not (
                 chat_id == principal.chat_id
                 and not self._unattended_turn(principal)
                 and self._person_typed_turn(principal)
             )
             chat = self.pcm.set_chat_retry(
-                chat_id, prompt, image_refs=[], reason="mcp", unattended=unattended
+                chat_id, prompt, image_refs=[], reason="mcp", unattended=unattended,
+                _provenance={"origin": "agent_send", "hops": turn.hops},
             )
             if chat is None:
                 raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
@@ -3452,6 +3500,7 @@ class CiaoControlPlane:
         mode: str | None = None,
         provider: str | None = None,
         model: str | None = None,
+        turn: TurnProvenance = _PERSON_TURN,
     ) -> dict[str, Any]:
         """Hand one task to the agent as an ordinary chat, exactly once.
 
@@ -3645,7 +3694,7 @@ class CiaoControlPlane:
             workspace,
             lambda store: store.bind_revision(attempt.attempt_id, linked.revision),
         )
-        stream, refusal = self._launch_turn(chat.chat_id, prompt, origin="task_delegation")
+        stream, refusal = self._launch_turn(chat.chat_id, prompt, origin="task_delegation", turn=turn)
         if stream is not None:
             self._note_updates_seen(workspace, attempt.attempt_id, document.body)
         if stream is None:
@@ -3857,7 +3906,9 @@ class CiaoControlPlane:
         except Exception:  # noqa: BLE001 — an archive must never fail on this
             logger.exception("delegation: could not settle the attempt for %s chat %s", how, chat_id)
 
-    def _launch_turn(self, chat_id: str, prompt: str, *, origin: str = "") -> tuple[Any, str]:
+    def _launch_turn(
+        self, chat_id: str, prompt: str, *, origin: str = "", turn: TurnProvenance = _PERSON_TURN
+    ) -> tuple[Any, str]:
         """``start_stream`` with the default attendance: the stream, or ``(None, why)``.
 
         The single call site for a delegated turn, and the reason this block is
@@ -3871,7 +3922,9 @@ class CiaoControlPlane:
         started" on its own tells the operator nothing about which turn or why.
         """
         try:
-            return self.pcm.start_stream(chat_id, prompt, origin=origin), ""
+            return self.pcm.start_stream(
+                chat_id, prompt, origin=origin, unattended=turn.unattended, hops=turn.hops
+            ), ""
         except Exception as exc:  # noqa: BLE001 — a failed launch is an outcome
             logger.exception("delegation: could not start the turn in chat %s", chat_id)
             return None, str(exc) or type(exc).__name__
@@ -4397,6 +4450,7 @@ class CiaoControlPlane:
         actor: Actor = "user",
         reason: str | None = None,
         mode: str | None = None,
+        turn: TurnProvenance = _PERSON_TURN,
     ) -> dict[str, Any]:
         """One lifecycle gesture on one attempt: ``stop``, ``resume``, ``retry`` or ``detach``.
 
@@ -4456,9 +4510,9 @@ class CiaoControlPlane:
         if verb == "stop":
             return await self._attempt_stop(workspace, attempt, actor=actor)
         if verb == "resume":
-            return self._attempt_resume(workspace, attempt, actor=actor)
+            return self._attempt_resume(workspace, attempt, actor=actor, turn=turn)
         if verb == "retry":
-            return self._attempt_retry(workspace, attempt, actor=actor, mode=mode)
+            return self._attempt_retry(workspace, attempt, actor=actor, mode=mode, turn=turn)
         if verb == "detach":
             return await self._attempt_detach(workspace, attempt, actor=actor, reason=note)
         raise ControlPlaneError(
@@ -4529,7 +4583,7 @@ class CiaoControlPlane:
         return _attempt_payload(settled, self._task_with_attempt(workspace, document))
 
     def _attempt_resume(
-        self, workspace: str, attempt: TaskAttempt, *, actor: Actor
+        self, workspace: str, attempt: TaskAttempt, *, actor: Actor, turn: TurnProvenance = _PERSON_TURN
     ) -> dict[str, Any]:
         """Continue the same chat under the same attempt."""
         if attempt.state not in RESUMABLE_STATES:
@@ -4567,7 +4621,7 @@ class CiaoControlPlane:
         running = self._attempt_call(
             workspace, lambda store: store.reopen(attempt.attempt_id)
         )
-        stream, refusal = self._launch_turn(attempt.chat_id, prompt, origin="task_resume")
+        stream, refusal = self._launch_turn(attempt.chat_id, prompt, origin="task_resume", turn=turn)
         if stream is None:
             self._settle_interrupted(
                 workspace,
@@ -4593,7 +4647,8 @@ class CiaoControlPlane:
         }
 
     def _attempt_retry(
-        self, workspace: str, attempt: TaskAttempt, *, actor: Actor, mode: str | None = None
+        self, workspace: str, attempt: TaskAttempt, *, actor: Actor, mode: str | None = None,
+        turn: TurnProvenance = _PERSON_TURN,
     ) -> dict[str, Any]:
         """Start a new attempt for the same task, in a fresh chat.
 
@@ -4621,6 +4676,7 @@ class CiaoControlPlane:
             project_id=None,
             actor=actor,
             mode=mode,
+            turn=turn,
         )
         return {**outcome, "retried": True}
 
@@ -4768,6 +4824,7 @@ class CiaoControlPlane:
                 project_id=project_id,
                 actor="agent",
                 mode=self._child_mode(principal, None),
+                turn=self._agent_turn(principal),
             )
         )
 
@@ -4785,7 +4842,9 @@ class CiaoControlPlane:
         awaitable result, so the envelope is unchanged for every caller.
         """
         workspace = self._workspace(principal)
-        if str(action or "").strip() == "resume":
+        verb = str(action or "").strip()
+        turn = self._agent_turn(principal) if verb in ("resume", "retry") else _PERSON_TURN
+        if verb == "resume":
             attempt = self._attempt_call(workspace, lambda store: store.get(attempt_id))
             chat = self.pcm.get_chat(attempt.chat_id) if attempt is not None else None
             if chat is not None:
@@ -4797,6 +4856,7 @@ class CiaoControlPlane:
                 action,
                 actor="agent",
                 mode=self._child_mode(principal, None),
+                turn=turn,
             )
         )
 

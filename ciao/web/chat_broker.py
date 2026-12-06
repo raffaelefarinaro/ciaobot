@@ -82,6 +82,9 @@ def edit_pending_list(
             item["images"] = list(images or [])
             item.pop("origin", None)
             item.pop("prompt_parts", None)
+            # The person rewrote it, so it is their message now.
+            item.pop("unattended", None)
+            item.pop("hops", None)
             return True
     return False
 
@@ -132,7 +135,17 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["send_id"] = str(entry["send_id"])
     if entry.get("send_ids"):
         flushed["send_ids"] = list(entry["send_ids"])
+    if entry.get("unattended") is True:
+        flushed["unattended"] = True
+    if hops := entry_hops(entry):
+        flushed["hops"] = hops
     return flushed
+
+
+def entry_hops(entry: dict) -> int:
+    """How many agent hops the queued text is from a person's own message (0 = typed)."""
+    hops = entry.get("hops")
+    return hops if isinstance(hops, int) and not isinstance(hops, bool) and hops > 0 else 0
 
 
 def excludes_queue_evidence(entry: dict) -> bool:
@@ -892,6 +905,8 @@ class ChatStream:
         send_id: str = "",
         *,
         evidence_excluded: bool = False,
+        unattended: bool = False,
+        hops: int = 0,
     ) -> str:
         """Queue a user message to flush after this stream finishes.
 
@@ -914,6 +929,10 @@ class ChatStream:
         entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
+        if unattended:
+            entry["unattended"] = True
+        if hops > 0:
+            entry["hops"] = hops
         self._pending.append(entry)
         return resolved_id
 

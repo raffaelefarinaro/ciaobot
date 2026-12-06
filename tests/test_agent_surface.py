@@ -210,7 +210,7 @@ def _task_service(tmp_path: Path, *, mode: str = "auto"):
         def __init__(self) -> None:
             self.chat = SimpleNamespace(
                 mode=mode, user_turn_count=1, user_turn_unattended={},
-                user_turn_origin={}, helper={},
+                user_turn_origin={}, user_turn_hops={}, helper={},
             )
 
         def _workspace_vault_root(self, workspace: str) -> Path:

@@ -1119,7 +1119,7 @@ async def test_only_active_initial_care_execution_can_update_memory(tmp_path) ->
     stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
     chat = SimpleNamespace(
         project_id="project", provider="provider", user_turn_count=1,
-        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"},
+        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"}, user_turn_hops={},
         turn_reference=lambda index: (index, "turn-id"),
     )
     stops = [0]
@@ -1177,7 +1177,7 @@ async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended
     pcm = _work_project_pcm()
     chat = SimpleNamespace(
         chat_id="chat-1", project_id="project-1", provider="opencode", archived=False,
-        mode="auto", user_turn_count=1, user_turn_origin={"0": "schedule" if unattended else ""},
+        mode="auto", user_turn_count=1, user_turn_origin={"0": "schedule" if unattended else ""}, user_turn_hops={},
         user_turn_unattended={"0": unattended}, helper={},
     )
     pcm.get_chat = lambda _: chat
@@ -1229,7 +1229,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -1686,7 +1686,10 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, _ = _service(tmp_path)
     pcm = _work_project_pcm()
-    source = SimpleNamespace(chat_id="chat-1", project_id="project-1", mode="normal", archived=False)
+    source = SimpleNamespace(
+        chat_id="chat-1", project_id="project-1", mode="normal", archived=False,
+        user_turn_count=1, user_turn_hops={}, user_turn_unattended={},
+    )
     pcm.get_chat = lambda chat_id: source if chat_id == "chat-1" else None
     service.bind(_chat_create_control_plane(pcm, workspaces=("personal", "work")))
     token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="provider")

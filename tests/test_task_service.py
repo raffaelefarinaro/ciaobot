@@ -61,7 +61,7 @@ class _Pcm:
                 archived=False,
                 user_turn_count=1,
                 user_turn_unattended={},
-                user_turn_origin={},
+                user_turn_origin={}, user_turn_hops={},
                 helper={},
             )
         }

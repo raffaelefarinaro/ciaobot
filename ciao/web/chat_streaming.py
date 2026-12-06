@@ -69,6 +69,7 @@ from ciao.web.chat_broker import (
     EventsHub,
     ExecutionIdentity,
     apply_file_touches_to_payload,
+    entry_hops,
     event_to_json,
     excludes_queue_evidence,
     transcript_input_origin,
@@ -1306,7 +1307,10 @@ class ChatStreaming:
                     if attachment:
                         merged_images.append(attachment)
 
-                turn_unattended = False
+                # An agent's queued send keeps the unattended flag and hops of
+                # the run that sent it; a person's queued message has neither.
+                turn_unattended = next_pending.get("unattended") is True
+                turn_hops = entry_hops(next_pending)
                 turn_index2: int | None = None
                 sent_at_iso2 = ""
                 queued_send_id = str(next_pending.get("send_id") or "")
@@ -1350,6 +1354,10 @@ class ChatStreaming:
                         }
                         if turn_origin:
                             chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
+                        if turn_unattended:
+                            chat_meta2.user_turn_unattended[str(turn_index2)] = True
+                        if turn_hops:
+                            chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
