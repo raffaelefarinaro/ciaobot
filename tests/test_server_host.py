@@ -644,15 +644,6 @@ NATIVE_ARCHS_LINE = "arm64 x86_64\n"
 NATIVE_CODE_DIRECTORY = "v=20500 size=400 flags=0x10000(runtime) hashes=4+3 location=embedded"
 NATIVE_NO_RUNTIME_FLAGS = "v=20500 size=400 flags=0x0(none) hashes=4+3 location=embedded"
 NATIVE_ENTITLEMENTS = {"com.apple.security.automation.apple-events": True}
-NATIVE_ENTITLEMENTS_XML = (
-    '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-    "<plist version=\"1.0\">\n<dict>\n"
-    "\t<key>com.apple.security.automation.apple-events</key>\n\t<true/>\n"
-    "</dict>\n</plist>\n"
-)
-
 # Unique values that must never appear in an error message or in CLI output.
 SENTINEL_IDENTITY = "Developer ID Application: SENTINELIDENTITY4F7A (ABCDE12345)"
 SENTINEL_PROFILE = "SENTINELPROFILE9C2D"

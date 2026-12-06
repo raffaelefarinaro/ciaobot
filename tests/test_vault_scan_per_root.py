@@ -212,15 +212,6 @@ def test_a_node_id_outside_every_vault_is_refused(tmp_path: Path) -> None:
 # -- re-home detection, in both layouts --------------------------------------
 
 
-def _person(root: Path, rel: str, tags: list[str]) -> None:
-    path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tag_line = "tags: [" + ", ".join(tags) + "]\n" if tags else ""
-    path.write_text(
-        f"---\ntype: person\n{tag_line}---\n# {path.stem}\n", encoding="utf-8"
-    )
-
-
 def _linked(path: Path, title: str, related: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(f'  - "{ref}"\n' for ref in related)
@@ -343,5 +334,3 @@ def test_a_broken_ref_is_reported_rather_than_forgotten(tmp_path: Path) -> None:
     assert ida.related == []
     assert ida.related_external == []
     assert ida.related_unresolved == ["work/People/Nobody"]
-
-

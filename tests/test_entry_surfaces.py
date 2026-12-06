@@ -54,53 +54,7 @@ def _person_note(*, related: str = "", updated: str = "2026-09-29") -> str:
     )
 
 
-def _entry(text: str, relative: str, prefix: str):
-    """The parsed entry whose text starts with ``prefix``, or a loud failure.
-
-    Parsed with the same coordinates every other reader in these tests uses, so
-    the identity it mints is the one the vault's check state is keyed by — an
-    identity minted with a different `note_path` is a different key that resolves
-    to nothing, which is exactly the silent failure the workspace coordinate is
-    there to prevent.
-    """
-    from ciao import note_entries as ne
-
-    for entry in ne.parse_note_entries(
-        text, note_path=relative, workspace="personal"
-    ).entries:
-        if entry.text.startswith(prefix):
-            return entry
-    raise AssertionError(f"no entry starting {prefix!r}")
-
-
 # --- vault review ----------------------------------------------------------
-
-
-def _review_vault(
-    tmp_path: Path, *, related: str = "People/Bob.md", updated: str = "2026-09-29"
-) -> Path:
-    people = tmp_path / "People"
-    people.mkdir(parents=True)
-    (people / "Bob.md").write_text(
-        textwrap.dedent(
-            """\
-            ---
-            type: person
-            updated: 2026-09-29
-            tags: [person]
-            ---
-            # Bob
-
-            - Works at Radix
-            """
-        ),
-        encoding="utf-8",
-    )
-    (people / "Alice.md").write_text(
-        _person_note(related=related, updated=updated), encoding="utf-8"
-    )
-    (tmp_path / "Workspace").mkdir(exist_ok=True)
-    return tmp_path
 
 
 # --- the memory map --------------------------------------------------------

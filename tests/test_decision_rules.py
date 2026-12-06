@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import date
 from pathlib import Path
@@ -14,30 +13,6 @@ from ciao import decision_rules as dr
 from ciao import task_decisions
 
 TODAY = date(2026, 10, 20)
-SIDECAR = "Memory-Proposals.dismissed.jsonl"
-
-
-def _memory(
-    vault: Path,
-    rows: list[dict[str, Any]],
-) -> None:
-    folder = vault / "Workspace"
-    folder.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for row in rows:
-        entry = {
-            "text": row.get("text", "a fact"),
-            "kind": row.get("kind", "memory"),
-            "via": row.get("via", "pwa"),
-            "outcome": row.get("outcome", ""),
-            "reason": row.get("reason", ""),
-        }
-        stamp = row.get("ts", "2026-10-01T10:00:00+00:00")
-        entry["promoted_at" if row.get("action") == "accepted" else "dismissed_at"] = stamp
-        lines.append(json.dumps(entry))
-    (folder / SIDECAR).write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def _task(vault: Path, **fields: Any) -> None:
     values: dict[str, Any] = {
         "kind": "delete",
@@ -57,13 +32,6 @@ def _task(vault: Path, **fields: Any) -> None:
 
 def _group(section: dict[str, Any], key: str) -> dict[str, Any]:
     return next(g for g in section["groups"] if g["key"] == key)
-
-
-def _dismissals(count: int, **extra: Any) -> list[dict[str, Any]]:
-    return [
-        {"action": "dismissed", "text": f"fact {i}", "ts": f"2026-10-{i + 1:02d}T10:00:00+00:00", **extra}
-        for i in range(count)
-    ]
 
 
 def test_task_digest_uses_actor_user_only(tmp_path: Path) -> None:
@@ -136,37 +104,6 @@ def test_free_text_reasons_list_user_reasons_before_agent_ones(tmp_path: Path) -
     assert all(f["by"] == "agent" for f in free[1:])
 
 
-def _rule(key: str, verdict: str, cite: str) -> str:
-    return f"- **{verdict.title()}** things — e.g. {cite} <!-- rule:{key} verdict={verdict} -->"
-
-
-def _seed_rule_file(vault: Path, verdict: str) -> None:
-    """A rules file written by hand, as an earlier week's pass would have left it."""
-    path = vault / "Workspace" / dr.MEMORY_RULES_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "<!-- ciao:rules:start source=0123456789abcdef -->\n"
-        f"- **Rule** old <!-- rule:kind:memory verdict={verdict} -->\n<!-- ciao:rules:end -->\n",
-        encoding="utf-8",
-    )
-
-
-def _write_memory_rule(tmp_path: Path, verdict: str = "drop") -> str:
-    section = dr.build_digest(tmp_path, today=TODAY)["memory"]
-    cite = _group(section, "kind:memory")["examples"][0]["cite"]
-    body = _rule("kind:memory", verdict, cite)
-    dr.write_managed(tmp_path, "memory", body, today=TODAY)
-    return body
-
-
-def _themes(count: int) -> tuple[list[dict[str, Any]], list[str]]:
-    rows = [
-        {"action": "dismissed", "reason": f"reason number {i}", "ts": f"2026-10-{i + 1:02d}T10:00:00+00:00"}
-        for i in range(count)
-    ]
-    return rows, [f'2026-10-{i + 1:02d} "reason number {i}"' for i in range(count)]
-
-
 def test_load_for_prompt_absent_empty_or_malformed_returns_empty(tmp_path: Path) -> None:
     assert dr.load_for_prompt(tmp_path, dr.TASK_RULES_NAME) == ""
     path = tmp_path / "Workspace" / dr.TASK_RULES_NAME
@@ -204,12 +141,6 @@ def test_chip_constants_match_the_typescript_lists() -> None:
         return tuple(re.findall(r"'([^']+)'", block.group(1)))
 
     assert parse("decisionReasons.ts", "REASON_CHIPS") == dr.TASK_REASON_CHIPS
-
-
-def _refuses(vault: Path, kind: str, body: str, code: str) -> None:
-    with pytest.raises(dr.RulesError) as info:
-        dr.write_managed(vault, kind, body, today=TODAY)
-    assert info.value.code == code
 
 
 def test_load_for_prompt_rejects_an_unknown_name(tmp_path: Path) -> None:

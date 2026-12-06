@@ -48,46 +48,6 @@ class FakeConfig:
         return self._vaults[name]
 
 
-def _install_registry(config: "FakeConfig", *workspaces: object) -> bytes:
-    """Write authoritative registry bytes containing these workspace links."""
-    rows = []
-    for workspace in workspaces:
-        rows.append(
-            {
-                "name": workspace.name,
-                "vault_root": workspace.vault_root,
-                "shared_brains": [
-                    {
-                        "name": link.name,
-                        "path": link.path,
-                        "identity": link.identity,
-                        "lifetime_id": link.lifetime_id,
-                        "kind": link.kind,
-                        "sharing_policy": link.sharing_policy,
-                        "sharing_generation": link.sharing_generation,
-                        "sharing_consent": (
-                            {
-                                "generation": link.sharing_consent.generation,
-                                "identity": link.sharing_consent.identity,
-                                "lifetime_id": link.sharing_consent.lifetime_id,
-                                "granted_at": link.sharing_consent.granted_at,
-                            }
-                            if link.sharing_consent is not None
-                            else None
-                        ),
-                    }
-                    for link in workspace.shared_brains
-                ],
-            }
-        )
-    payload = json.dumps(rows).encode()
-    path = config.state_path.parent / "workspaces.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
-    config._workspace_registry_bytes = payload
-    return payload
-
-
 def make_checkout(path: Path, origin_url: str | None = None) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
@@ -1769,17 +1729,6 @@ async def test_queued_git_update_rechecks_registry_after_folder_adoption(tmp_pat
                 {"path": str(checkout), "kind": "folder"}
             ]}]))
     assert (await waiting)["reason"] == "registry_changed"
-
-
-def _child_merge_journal(state_path: str, lifetime: str, barrier) -> None:
-    import multiprocessing
-    from types import SimpleNamespace
-
-    from ciao import shared_brain
-
-    barrier.wait(timeout=10)
-    config = SimpleNamespace(state_path=Path(state_path))
-    shared_brain.merge_sharing_revocations(config, {(lifetime, 1)})
 
 
 @pytest.mark.asyncio

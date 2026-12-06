@@ -1174,16 +1174,6 @@ def _stored_workspace(tmp_path: Path, name: str) -> dict:
     return next(w for w in stored if w["name"] == name)
 
 
-def _reload_config(tmp_path: Path) -> CiaoConfig:
-    return CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(tmp_path / ".runtime"),
-        }
-    )
-
-
 def test_a_stored_scope_is_ignored_and_dropped_on_save(tmp_path: Path) -> None:
     """A stored file-access scope is not a setting: load ignores it and the next save drops it."""
     runtime = tmp_path / ".runtime"

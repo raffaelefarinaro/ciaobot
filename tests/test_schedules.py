@@ -8,15 +8,10 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from ciao.schedules import ScheduleManager, ScheduleStore, normalize_days_of_week
-
-
-def _zurich(dt_utc: datetime) -> datetime:
-    return dt_utc.astimezone(ZoneInfo("Europe/Zurich"))
 
 
 @pytest.fixture

@@ -705,12 +705,6 @@ def _replied(chat: ChatInfo, text: str, status: str = "success") -> None:
     chat.last_response_status = status
 
 
-def _enable_sharing(manager: ProjectChatManager) -> None:
-    manager._config.workspaces["work"] = WorkspaceConfig(
-        name="work", vault_root="work", shared_brains=[SharedBrainLink("notes", "/synthetic", "team")]
-    )
-
-
 class _TerminalProvider:
     """A provider whose pass ends on a scripted result.
 
@@ -748,24 +742,6 @@ class _SilentProvider(_TerminalProvider):
         del request
         await asyncio.Event().wait()
         yield  # pragma: no cover - unreachable: the wait never returns
-
-
-class _DrainingProvider:
-    """A between-turns drain that answers with a scripted result."""
-
-    #: Stands in for the chat's ProviderService; no live implementation behind it.
-    provider = None
-
-    can_drain = True
-
-    background_work_outstanding = False
-
-    def __init__(self, events: list[StreamEvent]) -> None:
-        self._events = events
-
-    async def drain_events(self) -> AsyncGenerator[StreamEvent, None]:
-        for event in self._events:
-            yield event
 
 
 async def _await_detached(manager: ProjectChatManager) -> None:
@@ -947,27 +923,6 @@ def test_prompt_still_formats_every_placeholder() -> None:
 # the only honest record of such a finding is the structured `origins` link.
 # These tests pin the second candidate path, its gate, and the two destinations
 # that are not an edit to a file this workspace owns.
-
-
-def _write_learnings(tmp_path: Path, text: str = "## Active\n") -> Path:
-    """A ``Workspace/Learnings.md`` in the vault, which is the lesson route's gate."""
-    path = tmp_path / "memory-vault" / "work" / "Workspace" / "Learnings.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _rendered_chat_lesson_routing() -> str:
-    """The lesson section as a chat pass renders it, for the phrase checks above."""
-    return memory_pass.LESSON_ROUTING_PROMPT.substitute(
-        inventory="notes, web-research",
-        routing=memory_pass.DRAFT_COMMAND,
-        source="conversation",
-        evidence="transcript",
-        sighting="Run `ciao memory learn --text-file FILE --source chat-1` using the exact source chat id; do not use it as a completion id or invent another id.",
-    )
-
-
 
 
 def test_pass_asks_for_no_skill_review_when_the_conversation_used_no_skill(
@@ -2403,12 +2358,6 @@ def test_approved_task_summary_is_fenced_and_cannot_close_its_fence() -> None:
 
 
 # ── Prompt examples and wording (#1463) ─────────────────────────────────────
-
-
-def _example_file(tmp_path: Path, text: str) -> str:
-    path = tmp_path / "payload.json"
-    path.write_text(text, encoding="utf-8")
-    return str(path)
 
 
 def test_memory_pass_prompt_calls_the_transcript_data() -> None:

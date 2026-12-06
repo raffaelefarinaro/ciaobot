@@ -584,27 +584,3 @@ def test_a_preview_of_a_sighting_already_counted_is_a_no_op(tmp_path: Path) -> N
 
 
 # ---- the curation reader ---------------------------------------------------
-
-
-def _age_the_only_entry(vault: Path, last_seen: str) -> None:
-    """Move the one entry's last-seen date, leaving its identity alone.
-
-    Written by hand rather than by the writer, because a test that aged an entry
-    through the same path the worklist reads could not tell a reader working
-    from the model from one working from a stale private regex.
-    """
-    from ciao.learning_records import METADATA_MARKER, parse_learnings
-
-    path = vault / "Workspace" / "Learnings.md"
-    document = parse_learnings(path.read_text(encoding="utf-8"), workspace=vault.name)
-    entry = document.entries[0]
-    assert entry.record is not None
-    assert entry.record.last_seen is not None
-    # Both ends of the range, because a run that only moved last-seen would
-    # produce a line whose first-seen is in the future of its last-seen — which
-    # the parser rightly refuses to read.
-    aged = entry.source_text.replace(entry.record.last_seen.isoformat(), last_seen)
-    assert aged != entry.source_text
-    assert METADATA_MARKER in aged
-    text = path.read_text(encoding="utf-8")
-    path.write_text(text[: entry.start] + aged + text[entry.end :], encoding="utf-8")
