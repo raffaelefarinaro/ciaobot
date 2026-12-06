@@ -40,6 +40,54 @@ enum Notifications {
     }
 }
 
+/// What the presentation decision needs to know about the app at the moment a
+/// notification is about to be shown.
+struct ForegroundSnapshot: Equatable {
+    /// The scene is `active`: on screen and taking touches. Not `inactive`
+    /// (app switcher, Notification Centre or Control Centre pulled over it).
+    var sceneIsActive: Bool
+    /// The server whose page the web view shows.
+    var selectedServer: UUID?
+    /// That page has loaded; until then the connecting screen covers it.
+    var pageIsReady: Bool
+    /// A native screen (server list, add server) covers the page.
+    var pageIsCovered: Bool
+}
+
+/// A result the app is already showing must not also become a banner, a
+/// Notification Centre entry or a sound on this device: the page in the web
+/// view raises its own toast and unread marker for it. That holds only while
+/// the person can see that page, so a notification is silenced when the scene
+/// is active and the loaded, uncovered page belongs to the server the
+/// notification came from. Another saved server's result has no in-app
+/// surface (the web view shows one server), so it is presented, as is anything
+/// that is not a chat result, and everything while the app is inactive or in
+/// the background.
+///
+/// The decision is taken when iOS asks how to present, so it reflects the
+/// screen at delivery time and never affects another device. The app icon
+/// badge is set from the chat feed, not from notifications, so it is unchanged.
+enum ForegroundPresentationPolicy {
+    static let shown: UNNotificationPresentationOptions = [.banner, .list, .sound]
+
+    static func isShowingInApp(notificationServer: UUID?, _ snapshot: ForegroundSnapshot) -> Bool {
+        guard let notificationServer else { return false }
+        return snapshot.sceneIsActive
+            && snapshot.selectedServer == notificationServer
+            && snapshot.pageIsReady
+            && !snapshot.pageIsCovered
+    }
+
+    static func options(notificationServer: UUID?, _ snapshot: ForegroundSnapshot) -> UNNotificationPresentationOptions {
+        isShowingInApp(notificationServer: notificationServer, snapshot) ? [] : shown
+    }
+
+    /// The server a posted notification belongs to, from its payload.
+    static func server(in userInfo: [AnyHashable: Any]) -> UUID? {
+        (userInfo["server"] as? String).flatMap(UUID.init(uuidString:))
+    }
+}
+
 final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationCenterDelegate()
 
@@ -56,7 +104,9 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        let server = ForegroundPresentationPolicy.server(in: notification.request.content.userInfo)
+        let snapshot = await MainActor.run { AppModel.shared.foregroundSnapshot }
+        return ForegroundPresentationPolicy.options(notificationServer: server, snapshot)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

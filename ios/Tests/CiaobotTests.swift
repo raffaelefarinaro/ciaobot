@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import Ciaobot
 
@@ -133,5 +134,44 @@ final class ChatTierTests: XCTestCase {
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04T10:00:00"), ISO8601DateFormatter().date(from: "2026-12-04T10:00:00Z"))
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04"), ISO8601DateFormatter().date(from: "2026-12-04T00:00:00Z"))
         XCTAssertNil(ChatSummary.parseTimestamp("soon"))
+    }
+}
+
+final class ForegroundPresentationPolicyTests: XCTestCase {
+    private let server = UUID()
+
+    private func snapshot(active: Bool = true, selected: UUID? = nil, ready: Bool = true, covered: Bool = false) -> ForegroundSnapshot {
+        ForegroundSnapshot(sceneIsActive: active, selectedServer: selected ?? server, pageIsReady: ready, pageIsCovered: covered)
+    }
+
+    func testActiveSceneShowingTheServerPresentsNothing() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot()), [])
+    }
+
+    func testInactiveOrBackgroundScenePresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(active: false)),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testAnotherServersResultPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(selected: UUID())),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testPageStillLoadingOrFailedPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(ready: false)),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testPageCoveredByANativeScreenPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(covered: true)),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testNotificationWithoutAServerPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: nil, snapshot()),
+                       ForegroundPresentationPolicy.shown)
+        XCTAssertNil(ForegroundPresentationPolicy.server(in: ["server": "not-a-uuid"]))
+        XCTAssertEqual(ForegroundPresentationPolicy.server(in: ["server": server.uuidString, "chat": "c1"]), server)
     }
 }
