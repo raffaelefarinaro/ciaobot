@@ -40,6 +40,9 @@ class _FakePCM:
     def queue_background_followup(self, *_args, **_kwargs):
         return None
 
+    def queue_message(self, *_args, **_kwargs):
+        return False
+
     def start_stream(self, chat_id, prompt, images=None):
         self.stream_started = {
             "chat_id": chat_id,

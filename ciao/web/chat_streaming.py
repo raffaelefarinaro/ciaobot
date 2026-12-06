@@ -615,6 +615,24 @@ class ChatStreaming:
         except OSError:
             logger.exception("chat registry save failed at turn end for %s", chat_id)
 
+    def _next_queued(self, chat_id: str, stream: ChatStream) -> dict | None:
+        """Claim one sendable entry, removing blank or over-ceiling chips."""
+        entry = stream.drain_one()
+        skipped = False
+        while entry is not None and (
+            not (str(entry.get("text", "")).strip() or entry.get("images"))
+            or self._host.park_over_mode_ceiling(chat_id, entry)
+        ):
+            stream.finish_drain_one(entry)
+            skipped = True
+            entry = stream.drain_one()
+        if skipped:
+            # The claimed chip clears only on its own user_echo.
+            remaining = stream.pending if entry is None else [entry, *stream.pending]
+            waiting = stream.waiting() if stream.waiting is not None else []
+            stream.publish({"type": "queue_state", "queue": public_queue(remaining, waiting)})
+        return entry
+
     async def drive(
         self,
         *,
@@ -652,6 +670,29 @@ class ChatStreaming:
         last_error_text = ""
         had_provider_progress = False
         repo_hints: list[str] = []
+        repo_loc: dict[str, Any] | None = None
+        refresh_attempted = False
+        refresh_cancelled = False
+
+        async def refresh_location() -> None:
+            nonlocal repo_loc, refresh_attempted, refresh_cancelled
+            refresh_attempted = True
+            repo_loc = None
+            current = asyncio.current_task()
+            if chat_meta is None or (current is not None and current.cancelling()):
+                return
+            try:
+                repo_loc = await asyncio.wait_for(
+                    self._host.refresh_repo_location(chat_id, repo_hints),
+                    repo_location.REFRESH_TIMEOUT_S,
+                )
+            except TimeoutError:
+                logger.warning("repo location refresh timed out for %s", chat_id)
+            except asyncio.CancelledError:
+                refresh_cancelled = True
+            except Exception:  # noqa: BLE001 — location is advisory; never block turn end
+                logger.exception("repo location refresh failed for %s", chat_id)
+
         withdrawn = await self._await_predecessor(chat_id, stream)
         # A compaction is a command, never a chip; only the first pass can be
         # withdrawn, so the flag is consumed there.
@@ -674,6 +715,7 @@ class ChatStreaming:
 
         try:
             while True:
+                refresh_attempted = False
                 turn_assistant_text = ""
                 turn_answer_text = ""
                 # True only once this turn produced a successful terminal (or a
@@ -1213,37 +1255,9 @@ class ChatStreaming:
                             stream.publish_queue_state(cm_park.pending_queue)
                     break
 
-                if (
-                    not had_error and not stream.user_stopped
-                ):
+                if not had_error and not stream.user_stopped:
                     self._host._defer_live_background_followups(chat_id, stream)
-                next_pending = stream.drain_one()
-                skipped_blank = False
-                while next_pending is not None and (
-                    not (str(next_pending.get("text", "")).strip() or next_pending.get("images"))
-                    # An agent's send parks if the chat was raised above its sender meanwhile.
-                    or self._host.park_over_mode_ceiling(chat_id, next_pending)
-                ):
-                    # A follow-up with neither text nor images has nothing to
-                    # send. Continuing the turn loop with it would re-run the
-                    # previous prompt (#1102), so take the next entry instead.
-                    # Blank text alone is sendable when images ride along: the
-                    # turn goes out with an empty prompt and those images
-                    # rather than dropping them without a word (#1112).
-                    skipped_blank = True
-                    stream.finish_drain_one(next_pending)
-                    next_pending = stream.drain_one()
-                if skipped_blank:
-                    # Keep the entry we are about to run (or park) in the list:
-                    # its chip clears on its own user_echo.
-                    remaining = stream.pending
-                    if next_pending is not None:
-                        remaining = [next_pending, *remaining]
-                    waiting = stream.waiting() if stream.waiting is not None else []
-                    stream.publish({
-                        "type": "queue_state",
-                        "queue": public_queue(remaining, waiting),
-                    })
+                next_pending = self._next_queued(chat_id, stream)
                 # A user Stop holds the whole queue: what is queued is parked
                 # on the chat with its chips, not run. (The task board's Stop
                 # and Detach, #1103, are the same rule.)
@@ -1259,25 +1273,32 @@ class ChatStreaming:
                 # it and resumes the same session with the changed MCP servers,
                 # plugins and skills. Consumed whatever happens; a queued user
                 # message runs on the fresh provider instead of a hidden turn.
+                reloaded = False
                 if reload_requested and not park_rest:
                     reloaded = await self._host.reload_provider(chat_id)
                     if not reloaded:
                         logger.info(
                             "Provider reload skipped for chat %s: still in use", chat_id
                         )
-                    elif next_pending is None and not had_error:
-                        current_prompt = RELOAD_CONTINUE_PROMPT
-                        current_images = None
-                        current_turn_index = None
-                        compact = False
-                        hidden_turn = True
-                        current_origin = "reload"
-                        stream.foreground_origin = current_origin
-                        stream.archive_prompt_parts = ()
-                        continue
-                # Stop can arrive while provider reload is awaiting. The
-                # earlier snapshot was consumed before that await, so recheck
-                # before deciding whether the drained entry runs or parks.
+                if next_pending is None and not (had_error or park_rest or stream.user_stopped):
+                    # Both reload and repository discovery yield while this
+                    # stream owns new sends. Recheck settlement and the FIFO
+                    # after the last await, before closing that admission.
+                    await refresh_location()
+                    if not (refresh_cancelled or stream.user_stopped):
+                        self._host._defer_live_background_followups(chat_id, stream)
+                        next_pending = self._next_queued(chat_id, stream)
+                        if reloaded and next_pending is None:
+                            current_prompt = RELOAD_CONTINUE_PROMPT
+                            current_images = None
+                            current_turn_index = None
+                            compact = False
+                            hidden_turn = True
+                            current_origin = "reload"
+                            stream.foreground_origin = current_origin
+                            stream.archive_prompt_parts = ()
+                            continue
+                # Stop can arrive during either await.
                 if stream.user_stopped:
                     park_rest = True
                     stream.user_stopped = False
@@ -1406,6 +1427,7 @@ class ChatStreaming:
             if terminal_succeeded and not (had_error or question_paused or compact or not_started):
                 completed_execution = execution
         finally:
+            stream.accepting_queue = False
             snippet_saved_on: ChatInfo | None = None
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
@@ -1469,26 +1491,9 @@ class ChatStreaming:
                 # request was delivered. Keep the persisted card until the response
                 # endpoint returns success or an authoritative stale result.
                 self._save_at_turn_end(chat_id)
-            repo_loc: dict[str, Any] | None = None
-            refresh_cancelled = False
             current = asyncio.current_task()
-            if chat_meta is not None and not (
-                current is not None and current.cancelling()
-            ):
-                try:
-                    # The whole refresh is bounded, lock wait and git included.
-                    repo_loc = await asyncio.wait_for(
-                        self._host.refresh_repo_location(chat_id, repo_hints),
-                        repo_location.REFRESH_TIMEOUT_S,
-                    )
-                except TimeoutError:
-                    logger.warning("repo location refresh timed out for %s", chat_id)
-                except asyncio.CancelledError:
-                    # Finish the stream, publish done and run the rest of turn end
-                    # first; re-raise at the end of the finally.
-                    refresh_cancelled = True
-                except Exception:  # noqa: BLE001 — location is advisory; never block turn end
-                    logger.exception("repo location refresh failed for %s", chat_id)
+            if not refresh_attempted:
+                await refresh_location()
             # A reload failure, cancellation, or other exception can interrupt
             # the await after drain_one removed an entry. Park it on teardown so
             # its send id remains owned and the user's message is not lost.

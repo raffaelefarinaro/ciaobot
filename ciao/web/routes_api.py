@@ -150,6 +150,7 @@ from ciao.web.memory_pass import (
 from ciao.web.project_chats import (
     _ALLOWED_IMAGE_EXTENSIONS,
     ChatPinConflictError,
+    ChatTurnClosingError,
     ChatInfo,
     ProjectChatManager,
     ProjectOrderError,
@@ -2877,8 +2878,13 @@ async def chat_prompt(request: Request) -> JSONResponse:
 
     try:
         draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
-        if not pcm.queue_background_followup(chat_id, prompt, images or None):
+        if not (
+            pcm.queue_background_followup(chat_id, prompt, images or None)
+            or pcm.queue_message(chat_id, prompt, images or None)
+        ):
             pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
+    except ChatTurnClosingError as exc:
+        return JSONResponse({"error": str(exc), "retryable": True}, status_code=409)
     except Exception as exc:
         logger.exception("Failed to start stream for %s", chat_id)
         return JSONResponse({"error": str(exc)}, status_code=500)

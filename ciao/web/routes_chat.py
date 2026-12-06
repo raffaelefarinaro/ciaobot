@@ -30,7 +30,7 @@ from ciao.web.auth import authorize_websocket
 from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
 from ciao.web.connection_tracker import ConnectionTracker
 from ciao.models import ImageAttachment
-from ciao.web.project_chats import ChatInfo, RestartDrainingError
+from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, RestartDrainingError
 
 logger = logging.getLogger(__name__)
 
@@ -560,6 +560,15 @@ async def ws_chat(websocket: WebSocket) -> None:
                             chat_id, text, images=images or None, send_id=send_id,
                             **origin_kwargs, **draft_intent,
                         )
+                except ChatTurnClosingError as exc:
+                    try:
+                        await websocket.send_json({
+                            "type": "error", "message": str(exc), "retryable": True,
+                            **({"send_id": send_id} if send_id else {}),
+                        })
+                    except (WebSocketDisconnect, RuntimeError):
+                        break
+                    continue
                 except RestartDrainingError as exc:
                     # Not a chat failure — the server is draining for
                     # restart. Tell the client so it can show the restart

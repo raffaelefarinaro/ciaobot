@@ -37,6 +37,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web import routes_chat
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import SEND_ID_HISTORY_TURNS, ProjectChatManager
+from ciao.web.routes_api import chat_prompt
 from ciao.web.routes_chat import ws_chat
 from tests.session import signed_in
 from tests.test_start_stream_enospc_repro import admission_case, storage_fault
@@ -87,6 +88,79 @@ def _finish_socket_probe(ws, manager, probe):
         if tasks:
             await asyncio.wait_for(asyncio.gather(*tasks), 5)
     ws.portal.call(finish)
+
+
+@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("terminal", ["stop", "error"])
+def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatch, transport, terminal):
+    manager, chat, _ = admission_case
+    entered, finish_turn = asyncio.Event(), asyncio.Event()
+    refreshing, finish_refresh = asyncio.Event(), asyncio.Event()
+    retry_entered = asyncio.Event()
+    calls = []
+
+    async def run(chat_id, prompt, **kwargs):
+        calls.append(prompt)
+        if prompt == "initial":
+            entered.set()
+            await finish_turn.wait()
+        else:
+            retry_entered.set()
+        failed = prompt == "initial" and terminal == "error"
+        yield ResultEvent(type="result", result="invalid command" if failed else "ok", is_error=failed)
+
+    async def refresh(*args):
+        refreshing.set()
+        await finish_refresh.wait()
+
+    monkeypatch.setattr(manager, "stream_chat", run)
+    monkeypatch.setattr(manager, "refresh_repo_location", refresh)
+    manager._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: None, can_drain=False,
+                                                       background_work_outstanding=False)
+    app = _storage_app(manager)
+    app.add_route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"])
+    message = {"type": "message", "text": "retry me", "send_id": "same-id"}
+
+    async def reach_teardown():
+        stream = manager.start_stream(chat.chat_id, "initial")
+        drive = manager._streaming.drive_task(chat.chat_id)
+        await asyncio.wait_for(entered.wait(), 2)
+        if terminal == "stop":
+            asyncio.create_task(manager.stop_chat(chat.chat_id))
+            await asyncio.sleep(0)
+            assert stream.user_stopped
+        finish_turn.set()
+        await asyncio.wait_for(refreshing.wait(), 2)
+        assert not stream.accepting_queue
+        return drive
+
+    with signed_in(TestClient(app)) as client, client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        drive = ws.portal.call(reach_teardown)
+        try:
+            if transport == "http":
+                response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
+                assert response.status_code == 409 and response.json()["retryable"] is True
+            else:
+                ws.send_json(message)
+                frames = _frames_until(ws, lambda frames: frames[-1].get("retryable")
+                                       or frames[-1].get("message") == "thinking")
+                assert frames[-1]["type"] == "error" and frames[-1]["send_id"] == "same-id"
+            assert not manager.has_pending_send(chat.chat_id, "same-id")
+            assert manager.find_turn_by_send_id(chat.chat_id, "same-id") is None
+        finally:
+            ws.portal.call(finish_refresh.set)
+            ws.portal.call(asyncio.wait_for, drive, 2)
+
+        if transport == "http":
+            response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
+            assert response.status_code == 200
+        else:
+            ws.send_json(message)
+            _frames_until(ws, lambda frames: frames[-1].get("message") == "thinking")
+            ws.send_json(message)
+            _frames_until(ws, lambda frames: frames[-1].get("duplicate") is True)
+        ws.portal.call(asyncio.wait_for, retry_entered.wait(), 2)
+        assert calls == ["initial", "retry me"]
 
 
 @pytest.mark.parametrize("draft", [False, True])
