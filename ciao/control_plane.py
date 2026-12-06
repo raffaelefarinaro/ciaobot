@@ -333,7 +333,7 @@ def _bounded_message(row: dict[str, Any], max_chars: int | None) -> dict[str, An
 
 
 #: One store refusal becomes one application error code. The codes are what the
-#: agent CLI's ``error.code`` and the session routes' status mapping read, so
+#: managed tools' ``error.code`` and the session routes' status mapping read, so
 #: this table is the only place a ``TaskBoardError.code`` is given a meaning;
 #: a store code with no row here surfaces as ``task_read_failed`` rather than a
 #: silent default.
@@ -546,7 +546,7 @@ def _utc_now() -> datetime:
 #: One store refusal becomes one application error code, as ``_TASK_ERROR_CODES``
 #: does for the task store. A store code with no row here surfaces as
 #: ``webhook_store_unreadable`` rather than a silent default, because every code
-#: in this table is one the agent CLI's ``error.code`` and a session route's
+#: in this table is one the managed tools' ``error.code`` and a session route's
 #: status mapping can already act on.
 _WEBHOOK_ERROR_CODES: dict[str, tuple[str, bool]] = {
     # WebhookStoreError.code -> (ControlPlaneError code, retryable)
@@ -887,7 +887,7 @@ class CiaoControlPlane:
 
         The id is what the surface documents, but an agent that has just read a
         chat list back reaches for the title it saw — the single most common
-        argument mistake on the CLI surface. Resolution is deliberately narrow:
+        argument mistake an agent makes. Resolution is deliberately narrow:
         case-insensitive, exact (no prefix or substring), archived chats
         excluded, and scoped by ``_workspace_chats`` to the principal's own
         workspace, so it can never name a chat the caller could not already
@@ -1639,28 +1639,6 @@ class CiaoControlPlane:
             "href": f"/project/{quote(project.project_id, safe='')}",
         })
 
-    def project_delete(self, principal: AgentPrincipal, project_id: str = "") -> dict[str, Any]:
-        project = self._resolve_project(principal, project_id)
-        pid = project.project_id
-        current_chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
-        # No vault flag: an agent cannot silently remove a folder of memory.
-        # A vault-backed project is refused here; the user deletes it in the
-        # app, where the removal is confirmed.
-        if current_chat is not None and current_chat.project_id == pid:
-            return self._defer_until_chat_idle(
-                principal,
-                "project_delete",
-                lambda: {
-                    "deleted": self.pcm.delete_project(pid)["deleted"],
-                    "project_id": pid,
-                },
-            )
-        with _lifecycle_conflicts():
-            return _ok({
-                "deleted": self.pcm.delete_project(pid)["deleted"],
-                "project_id": pid,
-            })
-
     def chats_list(
         self,
         principal: AgentPrincipal,
@@ -2166,30 +2144,6 @@ class CiaoControlPlane:
         target = chat_id.strip()
         return principal.chat_id if not target or target.lower() in {"this", "this chat", "current", "self"} else target
 
-    async def chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
-        target_id = self._archive_target(principal, chat_id)
-        chat = self._chat(principal, target_id)
-        # `_chat` also accepts a title, so take the id back from the chat it
-        # resolved rather than from what the caller typed.
-        target_id = str(chat.chat_id)
-        project = self._project(principal, chat.project_id)
-
-        async def _archive() -> dict[str, Any]:
-            with _lifecycle_conflicts():
-                outcome = await self.pcm.archive_chat(target_id)
-            if outcome is not None:
-                await self.pcm.run_archive_postprocess(target_id, outcome, chat, project)
-            return {
-                "chat_id": target_id,
-                "archived_to": str(outcome.path) if outcome else None,
-            }
-
-        if target_id == principal.chat_id:
-            # Archiving the calling chat tears down its own tool caller, so it
-            # still waits for this turn to finish before anything happens.
-            return self._defer_until_chat_idle(principal, "chat_archive", _archive)
-        return _ok(await _archive())
-
     def request_managed_chat_archive(self, principal: AgentPrincipal, chat_id: str = "") -> dict[str, Any]:
         """Capture the attached turn synchronously under the MCP admission guard."""
         from ciao.workspaces import (
@@ -2261,17 +2215,6 @@ class CiaoControlPlane:
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
 
-    def chat_delete(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
-
-        def _delete() -> dict[str, Any]:
-            with _lifecycle_conflicts():
-                return {"chat_id": chat_id, "deleted": self.pcm.delete_chat(chat_id)}
-
-        if chat_id == principal.chat_id:
-            return self._defer_until_chat_idle(principal, "chat_delete", _delete)
-        return _ok(_delete())
-
     async def chat_stop(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
         chat_id = self._chat_id(principal, chat_id)
         if chat_id == principal.chat_id:
@@ -2284,7 +2227,7 @@ class CiaoControlPlane:
     # ---- tasks -----------------------------------------------------------
     #
     # One workspace-scoped task service with two callers. The agent operations
-    # (``ciao task …``) enter through the ``task_*`` wrappers below, which scope
+    # (the managed task tools) enter through the ``task_*`` wrappers below, which scope
     # the call to the principal's own workspace and act as ``actor="agent"``;
     # the session routes in ``ciao/web/routes_tasks.py`` enter through the same
     # ``workspace_task_*`` methods with a validated workspace name and
@@ -3276,9 +3219,9 @@ class CiaoControlPlane:
 
         The decision is recorded in the workspace's decision log with the
         optional ``reason``; that row outlives the deleted file. An over-long or
-        non-string reason is refused before anything is deleted. This method
-        keeps the reason optional because the PWA's own delete does; the agent
-        wrapper :meth:`task_delete` requires one.
+        non-string reason is refused before anything is deleted. The PWA's
+        own delete is the only caller; agents ask through
+        :meth:`task_delete_review` instead.
         """
         clean = str(task_id or "").strip()
         note = _clean_reason(reason)
@@ -4915,39 +4858,6 @@ class CiaoControlPlane:
             "title": task["title"],
             "href": f"/tasks/{task['id']}?reviewDelete={task['revision']}&reviewWorkspace={quote(workspace, safe='')}",
         })
-
-    def task_delete(
-        self,
-        principal: AgentPrincipal,
-        task_id: str,
-        *,
-        expected_revision: str,
-        reason: str,
-    ) -> dict[str, Any]:
-        """Permanently remove one task in the calling chat's workspace.
-
-        Only the task record goes; its chats and running work stay where they
-        are. The store still requires the revision the caller read. Deletion is
-        attended-only: an unattended scheduled turn cannot permanently remove
-        the user's record. The agent does it only when the user clearly asked,
-        and must say why in the user's words: a missing reason is refused before
-        anything is read or removed.
-        """
-        self._require_person_typed_turn(principal, "Task deletion")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ControlPlaneError(
-                "invalid_task",
-                "a reason is required: say why the user asked to delete it",
-            )
-        return _ok(
-            self.workspace_task_delete(
-                self._workspace(principal),
-                task_id,
-                expected_revision=expected_revision,
-                reason=reason,
-                actor="agent",
-            )
-        )
 
     def task_action(
         self,

@@ -98,30 +98,30 @@ async def test_mcp_reload_keeps_attendance_plan_scope_and_busy_guards(tmp_path: 
     def grant(*, unattended: bool) -> str:
         token, _ = service.registry.issue(
             chat_id=chat.chat_id, project_id=project.project_id,
-            workspace="work", provider="claude", audience="mcp", fresh=True,
+            workspace="work", provider="claude", fresh=True,
         )
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=unattended)
         return token
 
     unattended = grant(unattended=True)
-    status, result = await dispatcher.dispatch(unattended, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(unattended, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "execution_unverified"
     token = grant(unattended=False)
     chat.mode = "plan"
-    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "plan_mode_read_only"
     chat.mode = "auto"
-    status, result = await dispatcher.dispatch(token, "chat_reload", {"chat_id": "missing"}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {"chat_id": "missing"})
     assert status == 422 and result["error"]["code"] == "chat_not_found"
     provider = _FakeProvider()
     provider.background_work_outstanding = True
     pcm._providers[chat.chat_id] = provider  # type: ignore[assignment]
-    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "chat_busy"
     provider.background_work_outstanding = False
     chat.pending_question = '{"request_id": "q-1"}'
-    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "chat_busy"
 
 
@@ -177,11 +177,11 @@ async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> 
     service.bind(plane)
     token, _ = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id,
-        workspace="work", provider="claude", audience="mcp",
+        workspace="work", provider="claude",
     )
     dispatcher = AgentDispatcher(service)
     assert service.registry.mark_discovered(token)
-    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "execution_unverified"
     assert service.registry.begin_execution(token, unattended=False)
 
@@ -197,10 +197,10 @@ async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> 
     pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
     stream = pcm.start_stream(chat.chat_id, "initial")
     await asyncio.wait_for(entered.wait(), timeout=5)
-    status, result = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 200 and result["data"]["reload"] == "after_turn"
     assert stream.reload_continue
     service.registry.revoke(token)
-    status, _ = await dispatcher.dispatch(token, "chat_reload", {}, surface="mcp")
+    status, _ = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 401
     gate.set()

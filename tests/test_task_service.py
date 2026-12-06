@@ -535,7 +535,7 @@ def test_a_malformed_id_is_never_removed_as_a_path(tmp_path: Path) -> None:
 # It removes one record, not a cascade: no chat, turn or completion is touched.
 
 
-def test_agent_task_delete_removes_only_the_requested_record(tmp_path: Path) -> None:
+def test_task_delete_removes_only_the_requested_record(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     doomed = plane.task_create(principal, title="Remove me", body="Temporary.")["data"]
@@ -548,14 +548,11 @@ def test_agent_task_delete_removes_only_the_requested_record(tmp_path: Path) -> 
         chat_id="chat-1",
     )
 
-    removed = plane.task_delete(
-        principal, doomed["id"], expected_revision=linked["revision"], reason="user asked"
+    removed = plane.workspace_task_delete(
+        "personal", doomed["id"], expected_revision=linked["revision"], reason="user asked", actor="user"
     )
 
-    assert removed == {
-        "ok": True,
-        "data": {"id": doomed["id"], "deleted": True},
-    }
+    assert removed["id"] == doomed["id"] and removed["deleted"] is True
     tasks = _tasks_dir(plane, "personal")
     assert not (tasks / f"{doomed['id']}.md").exists()
     assert (tasks / f"{keeper['id']}.md").is_file()
@@ -565,7 +562,7 @@ def test_agent_task_delete_removes_only_the_requested_record(tmp_path: Path) -> 
     assert chat.archived is False
 
 
-def test_agent_task_delete_refuses_an_unattended_turn(tmp_path: Path) -> None:
+def test_agent_task_delete_review_refuses_an_unattended_turn(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Not from a schedule")["data"]
@@ -576,22 +573,19 @@ def test_agent_task_delete_refuses_an_unattended_turn(tmp_path: Path) -> None:
     chat.user_turn_unattended = {"1": True}
 
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(
-            principal, created["id"], expected_revision=created["revision"], reason="user asked"
-        )
+        plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
     assert excinfo.value.code == "unattended_forbidden"
     assert path.read_bytes() == before
 
-    # The guard reads the current turn: an attended turn may still delete.
+    # The guard reads the current turn: an attended turn gets the review link,
+    # and the review itself removes nothing.
     chat.user_turn_unattended = {}
-    removed = plane.task_delete(
-        principal, created["id"], expected_revision=created["revision"], reason="user asked"
-    )
-    assert removed["data"] == {"id": created["id"], "deleted": True}
-    assert not path.exists()
+    review = plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
+    assert review["data"]["state"] == "review_required"
+    assert path.read_bytes() == before
 
 
-def test_agent_task_delete_is_workspace_scoped(tmp_path: Path) -> None:
+def test_agent_task_delete_review_is_workspace_scoped(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     personal = _principal("personal")
     work = _principal("work")
@@ -601,30 +595,26 @@ def test_agent_task_delete_is_workspace_scoped(tmp_path: Path) -> None:
     outside.write_text("not a task\n", encoding="utf-8")
 
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(
-            personal, theirs["id"], expected_revision=theirs["revision"], reason="user asked"
-        )
+        plane.task_delete_review(personal, theirs["id"], expected_revision=theirs["revision"])
     assert excinfo.value.code == "task_not_found"
     assert plane.task_get(work, theirs["id"])["data"]["title"] == "Work"
 
     for task_id in ("../keep-me", "chat-1"):
         with pytest.raises(ControlPlaneError) as excinfo:
-            plane.task_delete(
-                personal, task_id, expected_revision=mine["revision"], reason="user asked"
-            )
+            plane.task_delete_review(personal, task_id, expected_revision=mine["revision"])
         assert excinfo.value.code == "task_invalid", task_id
     assert outside.read_text(encoding="utf-8") == "not a task\n"
     assert plane.task_get(personal, mine["id"])["data"]["title"] == "Personal work"
 
 
-def test_agent_task_delete_requires_current_revision(tmp_path: Path) -> None:
+def test_task_delete_requires_current_revision(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Guard me")["data"]
     path = _tasks_dir(plane, "personal") / f"{created['id']}.md"
 
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(principal, created["id"], expected_revision="  ", reason="user asked")
+        plane.workspace_task_delete("personal", created["id"], expected_revision="  ", reason="user asked", actor="user")
     assert excinfo.value.code == "task_invalid"
     assert path.is_file()
 
@@ -635,21 +625,21 @@ def test_agent_task_delete_requires_current_revision(tmp_path: Path) -> None:
         changes={"due": "2026-10-05"},
     )["data"]
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(
-            principal, created["id"], expected_revision=created["revision"], reason="user asked"
+        plane.workspace_task_delete(
+            "personal", created["id"], expected_revision=created["revision"], reason="user asked", actor="user"
         )
     assert excinfo.value.code == "task_revision_conflict"
     assert excinfo.value.retryable is True
     assert path.is_file()
 
-    removed = plane.task_delete(
-        principal, created["id"], expected_revision=updated["revision"], reason="user asked"
+    removed = plane.workspace_task_delete(
+        "personal", created["id"], expected_revision=updated["revision"], reason="user asked", actor="user"
     )
-    assert removed["data"] == {"id": created["id"], "deleted": True}
+    assert removed["id"] == created["id"] and removed["deleted"] is True
     assert not path.exists()
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(
-            principal, created["id"], expected_revision=updated["revision"], reason="user asked"
+        plane.workspace_task_delete(
+            "personal", created["id"], expected_revision=updated["revision"], reason="user asked", actor="user"
         )
     assert excinfo.value.code == "task_not_found"
 
@@ -831,18 +821,6 @@ def test_delete_without_a_reason_still_records_a_row_with_an_empty_reason(tmp_pa
     ]
 
 
-def test_agent_delete_with_a_reason_records_actor_agent_via_cli(tmp_path: Path) -> None:
-    plane = _world(tmp_path)
-    principal = _principal()
-    created = plane.task_create(principal, title="Agent removes")["data"]
-    plane.task_delete(
-        principal, created["id"], expected_revision=created["revision"], reason="user asked"
-    )
-    rows = read_decisions(plane.config.workspace_vault_root("personal"))
-    assert len(rows) == 1
-    assert (rows[0]["actor"], rows[0]["via"], rows[0]["reason"]) == ("agent", "cli", "user asked")
-
-
 def test_delete_with_a_stale_revision_records_nothing(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     created = _create(plane, "personal", title="Stale")
@@ -888,33 +866,6 @@ def test_a_failing_decision_append_does_not_fail_the_delete(
 
 
 # ── Agent delete and complete take the user's reason (#2068, #2069) ───────
-
-
-def test_agent_task_delete_needs_a_reason_and_keeps_the_task_without_one(
-    tmp_path: Path,
-) -> None:
-    plane = _world(tmp_path)
-    principal = _principal()
-    created = plane.task_create(principal, title="Keep until asked")["data"]
-    path = _tasks_dir(plane, "personal") / f"{created['id']}.md"
-    for reason in ("", "   \n"):
-        with pytest.raises(ControlPlaneError) as excinfo:
-            plane.task_delete(
-                principal, created["id"], expected_revision=created["revision"], reason=reason
-            )
-        assert excinfo.value.code == "invalid_task"
-        assert "reason is required" in str(excinfo.value)
-        assert path.is_file()
-    assert read_decisions(plane.config.workspace_vault_root("personal")) == []
-
-    plane.task_delete(
-        principal, created["id"], expected_revision=created["revision"],
-        reason="  It is a duplicate, drop it.  ",
-    )
-    rows = read_decisions(plane.config.workspace_vault_root("personal"))
-    assert [(r["kind"], r["actor"], r["reason"]) for r in rows] == [
-        ("delete", "agent", "It is a duplicate, drop it.")
-    ]
 
 
 def test_agent_complete_with_a_reason_closes_records_and_captures_privately(tmp_path: Path) -> None:
@@ -1072,9 +1023,7 @@ def test_agent_delete_and_complete_refuse_a_turn_the_person_did_not_type(
     chat.user_turn_count = 1
     chat.user_turn_origin = {"0": origin}
     with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete(
-            principal, created["id"], expected_revision=created["revision"], reason="Said so."
-        )
+        plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
     assert excinfo.value.code == "unattended_forbidden"
     assert "ask" in str(excinfo.value)
     with pytest.raises(ControlPlaneError) as excinfo:
@@ -1123,10 +1072,8 @@ def test_agent_delete_and_complete_allow_a_typed_or_retried_turn(
         expected_revision=first["revision"], reason="Said so.",
     )
     assert done["data"]["status"] == "done"
-    removed = plane.task_delete(
-        principal, second["id"], expected_revision=second["revision"], reason="Said so."
-    )
-    assert removed["data"]["deleted"] is True
+    review = plane.task_delete_review(principal, second["id"], expected_revision=second["revision"])
+    assert review["data"]["state"] == "review_required"
 
 
 @pytest.mark.parametrize("kind", ["memory_pass"])
@@ -1138,9 +1085,7 @@ def test_agent_delete_and_complete_refuse_an_engine_helper_chat(
     created = plane.task_create(principal, title="Not from a helper")["data"]
     plane.pcm.get_chat("chat-1").helper = {"kind": kind}
     for call in (
-        lambda: plane.task_delete(
-            principal, created["id"], expected_revision=created["revision"], reason="x"
-        ),
+        lambda: plane.task_delete_review(principal, created["id"], expected_revision=created["revision"]),
         lambda: plane.task_action(
             principal, "complete", created["id"],
             expected_revision=created["revision"], reason="x",

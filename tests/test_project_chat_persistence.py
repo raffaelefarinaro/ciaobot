@@ -181,7 +181,7 @@ def test_build_agent_request_attaches_scoped_mcp(tmp_path: Path) -> None:
     assert request.managed_mcp is not None
     assert request.managed_mcp.url.endswith("/agent/mcp")
     principal = manager._mcp_service.registry.principal_for_token(
-        request.managed_mcp.bearer, audience="mcp"
+        request.managed_mcp.bearer
     )
     assert principal is not None
     assert (principal.chat_id, principal.project_id, principal.workspace) == (

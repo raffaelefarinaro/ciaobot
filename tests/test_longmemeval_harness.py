@@ -724,7 +724,7 @@ def test_native_extractor_real_acp_grant_and_cleanup(
                 log = read_calls(calls)
                 creation = next(c for c in log if c["method"] == "session/new")
                 token = creation["params"]["mcpServers"][0]["headers"][0]["value"].removeprefix("Bearer ")
-                assert await engine.pcm._mcp_service.registry.verify_token(token, audience="mcp") is None
+                assert await engine.pcm._mcp_service.registry.verify_token(token) is None
                 update = next(c for c in log if c["method"] == "mcp/memory_update")
                 assert update["params"]["result"]["ok"] is True, update
                 assert "fake test" in HARNESS.regions_block(engine.guide)

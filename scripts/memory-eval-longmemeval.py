@@ -732,7 +732,7 @@ class CommandProvider:
     memory-pass prompt, the turn's environment, and the tools the engine would
     deny. The command runs in the workspace's agent root, where the seeded
     `AGENTS.md` and skills are. This command adapter does not transport the
-    managed MCP attachment or supply legacy agent CLI credentials.
+    managed MCP attachment.
     """
 
     current_session_id = None

@@ -100,13 +100,13 @@ async def test_managed_loop_start_and_stop_require_active_execution(tmp_path: Pa
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     dispatcher = AgentDispatcher(service)
-    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp")
+    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude")
     token, _ = service.registry.issue(**scope)
     assert service.registry.mark_discovered(token)
     args = {"every": "5m", "prompt": "check the build", "max_runs": 3}
 
     async def call(op: str, arguments: dict) -> dict:
-        return (await dispatcher.dispatch(token, op, arguments, surface="mcp"))[1]
+        return (await dispatcher.dispatch(token, op, arguments))[1]
 
     assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
     assert service.registry.begin_execution(token, unattended=unattended)
@@ -139,12 +139,12 @@ async def test_managed_loop_start_rejects_missing_source_chat(tmp_path: Path) ->
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     token, _ = service.registry.issue(
-        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude"
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=False)
     _, result = await AgentDispatcher(service).dispatch(
-        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}
     )
     assert result["ok"] is False
     assert result["error"]["code"] == "chat_not_found"
@@ -167,12 +167,12 @@ async def test_managed_loop_start_rejects_stale_source_scope(tmp_path: Path, sta
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     token, _ = service.registry.issue(
-        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude"
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=False)
     _, result = await AgentDispatcher(service).dispatch(
-        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}
     )
     assert result["ok"] is False
     assert not store.list_entries()
@@ -404,7 +404,7 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
         assert registry.begin_execution(token, unattended=True)
 
         async def call(name, args, bearer=token):
-            return (await dispatcher.dispatch(bearer, name, args, surface="mcp"))[1]
+            return (await dispatcher.dispatch(bearer, name, args))[1]
 
         try:
             observed["foreign"] = await call("loop_stop", {"loop_id": foreign.schedule_id})
@@ -414,7 +414,7 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
             })
             wrong, _ = registry.issue(
                 chat_id=chat.chat_id, project_id=project.project_id, workspace=WORK,
-                provider="opencode", audience="mcp",
+                provider="opencode",
             )
             assert registry.mark_discovered(wrong)
             assert registry.begin_execution(wrong, unattended=True)

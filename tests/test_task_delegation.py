@@ -971,15 +971,12 @@ async def test_a_deleted_task_is_not_recreated_when_its_linked_turn_ends(
     current = _get_task(plane, task["id"])
     assert path.is_file()
 
-    # The agent wrapper, not the lower PWA service: the deletion has to hold
-    # against the live attempt that still points at this task.
-    removed = plane.task_delete(
-        _principal(), task["id"], expected_revision=current["revision"], reason="user asked"
+    # The deletion has to hold against the live attempt that still points at
+    # this task.
+    removed = plane.workspace_task_delete(
+        "personal", task["id"], expected_revision=current["revision"], reason="user asked", actor="user"
     )
-    assert removed == {
-        "ok": True,
-        "data": {"id": task["id"], "deleted": True},
-    }
+    assert removed["id"] == task["id"] and removed["deleted"] is True
     assert not path.exists()
 
     # A follow-up turn in the delegated chat re-attaches through the same

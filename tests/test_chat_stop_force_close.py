@@ -73,7 +73,7 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
     chat = pcm.create_chat(project.project_id, title="stop-mcp")
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="work", provider="fake", audience="mcp")
+                                      workspace="work", provider="fake")
     assert registry.mark_discovered(token)
     assert registry.begin_execution(token, unattended=False)
     attachment = ManagedMcpAttachment("http://127.0.0.1/mcp", principal.token_id, token, registry)
@@ -102,7 +102,7 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
         await asyncio.wait_for(entered.wait(), 2)
         assert not registry.input_allowed(token)
         newer, _ = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                  workspace="work", provider="fake", audience="mcp", fresh=True)
+                                  workspace="work", provider="fake", fresh=True)
         assert registry.mark_discovered(newer)
         assert registry.begin_execution(newer, unattended=False)
         turn_release.set()

@@ -49,13 +49,13 @@ async def test_managed_webhook_lifecycle_uses_the_same_mode(tmp_path, unattended
     pcm.get_project = lambda project_id: SimpleNamespace(workspace="personal") if project_id == "project-1" else None
     dispatcher = AgentDispatcher(service)
     token, _ = service.registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude", audience="mcp",
+        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude",
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=unattended)
 
     async def call(operation, **arguments):
-        return (await dispatcher.dispatch(token, operation, arguments, surface="mcp"))[1]
+        return (await dispatcher.dispatch(token, operation, arguments))[1]
 
     created = (await call("webhook_create", name="Disposable trigger", instructions=_INSTRUCTIONS))["data"]
     assert created["trigger"]["enabled"] is False
@@ -130,7 +130,7 @@ def _token(service, chat_id: str = "chat-1", workspace: str = "personal") -> str
     """A discovered, attended MCP grant for a chat in *workspace*."""
     token, _ = service.registry.issue(
         chat_id=chat_id, project_id=f"project-{workspace}", workspace=workspace,
-        provider="claude", audience="mcp", fresh=True,
+        provider="claude", fresh=True,
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=False)

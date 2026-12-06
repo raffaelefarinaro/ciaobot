@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from unittest.mock import AsyncMock
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
@@ -137,9 +136,9 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert repeated == token
     assert repeated_principal == principal
     assert principal.workspace == "personal"
-    assert registry.status()["active_sessions"] == 1
+    assert len(registry._by_token) == 1
     assert registry.revoke_chat("chat-1") == 1
-    assert registry.status()["active_sessions"] == 0
+    assert registry._by_token == {}
 
 
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
@@ -162,16 +161,12 @@ def test_registry_reissues_when_workspace_or_project_changes() -> None:
     assert moved.workspace == "work"
     assert moved.project_id == "project-work"
     assert principal.workspace == "personal"
-    assert registry.status()["active_sessions"] == 1
+    assert list(registry._by_token) == [moved_token]
 
 
-def test_hot_loop_operations_dispatch_on_cli_only(tmp_path: Path) -> None:
-    """S5 removed the hot-loop group from the MCP catalog but the dispatcher
-    must still run them as `ciao memory …` / `ciao vault …` / `ciao file …`."""
-
+def test_hot_loop_operations_are_registered(tmp_path: Path) -> None:
     hot_loop = {"memory_status", "memory_update", "vault_search", "file_surface"}
     service, _ = _service(tmp_path)
-    # Each is a dispatcher operation the CLI routes to.
     assert hot_loop <= set(service.operation_table)
 
 
@@ -220,13 +215,13 @@ def test_vault_search_telemetry_keeps_only_relative_result_paths(tmp_path: Path)
 
 def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
     service, _control_plane = _service(tmp_path)
-    names = set(service.status()["tools"])
+    names = set(service.operation_table)
 
     # The retired loop tools are gone for good; interval cadence lives on the
     # unified `schedule` tool.
     assert not ({"loops_list", "loop", "loop_action"} & names)
 
-    # Tools migrated to the ciao CLI, PWA, or the provider's native tools are gone.
+    # Tools migrated to the PWA or the provider's native tools are gone.
     assert not (
         {
             "memory_read",
@@ -248,40 +243,6 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
             "project_complete",
             "project_restore",
             "project_delete",
-            # Migrated to `ciao <noun> <verb>` in S2 (rare admin group): still
-            # control-plane operations, just no longer MCP tools.
-            "context_get",
-            "project",
-            "project_action",
-            "projects_list",
-            "project_get",
-            "workspaces_list",
-            # Migrated to `ciao chat …` in S3 (chat lifecycle group): still
-            # control-plane operations, just no longer MCP tools.
-            "chats_list",
-            "chat_get",
-            "chat_create",
-            "chat_update",
-            "chat_send",
-            "chat_continue",
-            "chat_retry",
-            "chat_handover",
-            "chat_archive",
-            "chat_delete",
-            "chat_stop",
-            # Migrated to `ciao schedule …` in S4 (schedules): still
-            # control-plane operations, just no longer MCP tools.
-            "schedules_list",
-            "schedule",
-            "schedule_action",
-            # Migrated to `ciao memory …` / `ciao vault …` / `ciao file …` in
-            # S5 (hot loop): still control-plane operations, just no longer MCP
-            # tools. The MCP catalog is now empty.
-            "memory_status",
-            "memory_update",
-            "vault_search",
-            "vault_review",
-            "file_surface",
             # Moved to PWA Settings / skill / native Glob.
             "workspace_update",
             "workspace_delete",
@@ -289,7 +250,7 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
             # Retired with the critique feature; the name stays here so a
             # reintroduced MCP tool fails this absence assertion.
             "adversarial_review",
-            # Deleted rather than migrated to the CLI (D-03): never called,
+            # Deleted (D-03): never called,
             # and the PWA owns both (POST /api/workspaces, /api/chats/{id}/fork).
             "vault_expand",
             "workspace_create",
@@ -424,7 +385,6 @@ def _schedule_token(service: CiaoMcpService) -> str:
         project_id="project-1",
         workspace="personal",
         provider="opencode",
-        audience="mcp",
         fresh=True,
     )
     assert service.registry.mark_discovered(token)
@@ -441,7 +401,7 @@ def _dispatcher_call(service: CiaoMcpService, name: str, arguments: dict) -> dic
     from ciao.agent_surface import AgentDispatcher
 
     status, envelope = asyncio.run(
-        AgentDispatcher(service).dispatch(_schedule_token(service), name, arguments, surface="mcp")
+        AgentDispatcher(service).dispatch(_schedule_token(service), name, arguments)
     )
     return {"status": status, "envelope": envelope}
 
@@ -601,9 +561,8 @@ async def _assert_current_project_action_is_deferred(action: str) -> None:
     assert pcm.deleted == (["project-1"] if action == "project_delete" else [])
 
 
-def test_current_project_complete_and_delete_are_deferred() -> None:
+def test_current_project_complete_is_deferred() -> None:
     asyncio.run(_assert_current_project_action_is_deferred("project_complete"))
-    asyncio.run(_assert_current_project_action_is_deferred("project_delete"))
 
 
 def test_deferred_action_waits_for_provider_background_work() -> None:
@@ -769,11 +728,6 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
     chat.project_id = "project-2"
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), title="Moved")
-
-
-def test_schedule_draft_operation_is_mcp_only() -> None:
-    operation = next(op for op in mcp_server.OPERATIONS if op.name == "schedule_draft")
-    assert operation.cli_exposed is False
 
 
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
@@ -1538,29 +1492,7 @@ def test_unknown_frequency_is_refused(tmp_path: Path) -> None:
     assert excinfo.value.code == "invalid_frequency"
 
 
-@pytest.mark.asyncio
-async def test_chat_archive_defaults_to_caller_chat() -> None:
-    from ciao.config import CiaoConfig
-
-    config = CiaoConfig.from_env({"PWA_AUTH_TOKEN": "t"})
-    archived_calls = []
-
-    async def _archive_chat(cid: str) -> SimpleNamespace:
-        archived_calls.append(cid)
-        return SimpleNamespace(path=Path("/tmp/chat.md"))
-
-    fake_pcm = SimpleNamespace(
-        archive_chat=_archive_chat,
-        run_archive_postprocess=AsyncMock(return_value=None),
-        active_chat_ids=lambda: set(),
-    )
-    control_plane = CiaoControlPlane(
-        config,
-        project_chat_manager=fake_pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-    control_plane._chat = lambda p, cid: SimpleNamespace(chat_id=cid, project_id="p1")
-    control_plane._project = lambda p, pid: SimpleNamespace(name="Project")
+def test_chat_archive_target_defaults_to_caller_chat() -> None:
     principal = McpPrincipal(
         token_id="t1",
         chat_id="chat-active-123",
@@ -1568,23 +1500,9 @@ async def test_chat_archive_defaults_to_caller_chat() -> None:
         workspace="personal",
         provider="claude",
     )
-
-    # Calling chat_archive with empty or "this chat" targets principal.chat_id
-    res1 = await control_plane.chat_archive(principal, "")
-    assert res1["ok"] is True
-    assert res1["data"]["deferred"] is True
-    assert res1["data"]["chat_id"] == "chat-active-123"
-
-    res2 = await control_plane.chat_archive(principal, "this chat")
-    assert res2["ok"] is True
-    assert res2["data"]["deferred"] is True
-    assert res2["data"]["chat_id"] == "chat-active-123"
-
-    # Calling with specific another chat archives that chat directly
-    res3 = await control_plane.chat_archive(principal, "chat_other_999")
-    assert res3["ok"] is True
-    assert res3["data"]["chat_id"] == "chat_other_999"
-    assert "chat_other_999" in archived_calls
+    for target in ("", "  ", "this chat", "This", "current", "self"):
+        assert CiaoControlPlane._archive_target(principal, target) == "chat-active-123"
+    assert CiaoControlPlane._archive_target(principal, "chat_other_999") == "chat_other_999"
 
 
 def test_project_and_chat_resolution_defaults() -> None:
@@ -1738,17 +1656,10 @@ def test_tools_list_reports_the_whole_catalog(tmp_path: Path) -> None:
     service, _control_plane = _service(tmp_path)
 
     assert set(service.operation_table) == {op.name for op in mcp_server.OPERATIONS}
-    assert set(service.status()["tools"]) == set()
-    assert service.status()["tool_count"] == 0
 
 
-def test_auto_approved_policy_matches_tool_annotations() -> None:
-    """The agent CLI ask/allow split must track the annotations on the operations.
-
-    Every ``_READ``/``_WRITE`` operation is allow-class, every ``_DESTRUCTIVE``
-    one is ask-class. The argv split is enforced in ``tests/test_agent_surface.py``; this keeps the operation table itself
-    intact as the shared source.
-    """
+def test_operation_table_declares_destructive_operations() -> None:
+    """The operation table declares at least one destructive operation."""
     declared = [(op.name, op.annotations) for op in mcp_server.OPERATIONS]
     assert declared, "no operations in the shared table"
 

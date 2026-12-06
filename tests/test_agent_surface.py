@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from unittest.mock import AsyncMock
 
 from ciao.agent_surface import AgentDispatcher
 from tests.test_mcp_server import _service
@@ -53,8 +52,7 @@ def _client(service) -> _McpClient:
 def _token(service, chat_id: str = "chat-1", workspace: str = "personal", *, unattended: bool = False) -> str:
     """A discovered MCP grant with an open execution window (attended by default)."""
     token, _ = service.registry.issue(
-        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude",
-        audience="mcp", fresh=True,
+        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude", fresh=True,
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=unattended)
@@ -64,7 +62,7 @@ def _token(service, chat_id: str = "chat-1", workspace: str = "personal", *, una
 def _post(client: _McpClient, token: str, op: str, arguments: dict | None = None) -> _Response:
     status, envelope = asyncio.run(
         AgentDispatcher(client.service).dispatch(
-            token, op, arguments if arguments is not None else {}, surface="mcp",
+            token, op, arguments if arguments is not None else {},
         )
     )
     return _Response(status, envelope)
@@ -778,28 +776,7 @@ def test_chat_update_resolves_both_the_chat_title_and_the_project_name(tmp_path:
     assert pcm.updated == [("chat-1", {"title": "Renamed", "project_id": "project-2"})]
 
 
-def test_chat_archive_archives_the_chat_a_title_resolved_to(tmp_path: Path) -> None:
-    """`chat_archive` echoes and archives an id, so a title must be resolved first."""
-    from ciao.control_plane import McpPrincipal
-
-    _service_, plane, pcm = _names_service(tmp_path)
-    archived: list[str] = []
-
-    async def _archive(chat_id: str):
-        archived.append(chat_id)
-        return SimpleNamespace(path=Path("/tmp/chat.md"))
-
-    pcm.archive_chat = _archive
-    pcm.run_archive_postprocess = AsyncMock(return_value=None)
-    principal = McpPrincipal(
-        token_id="t", chat_id="chat-2", project_id="project-2", workspace="personal", provider="claude"
-    )
-    result = asyncio.run(plane.chat_archive(principal, "Morning briefing"))
-    assert result["data"]["chat_id"] == "chat-1"
-    assert archived == ["chat-1"]
-
-
-def test_chat_delete_archive_and_handover_turn_a_teardown_refusal_into_a_tool_error(
+def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(
     tmp_path: Path,
 ) -> None:
     from ciao.control_plane import ControlPlaneError, McpPrincipal
@@ -810,26 +787,15 @@ def test_chat_delete_archive_and_handover_turn_a_teardown_refusal_into_a_tool_er
     def _refuse(*_args, **_kwargs):
         raise ChatTeardownConflict(_TEARDOWN_CONFLICT)
 
-    async def _refuse_async(*_args, **_kwargs):
-        raise ChatTeardownConflict(_TEARDOWN_CONFLICT)
-
-    pcm.delete_chat = _refuse
     pcm.handover_chat = _refuse
-    pcm.archive_chat = _refuse_async
     principal = McpPrincipal(
         token_id="t", chat_id="chat-2", project_id="project-2", workspace="personal", provider="claude"
     )
-    calls = [
-        lambda: plane.chat_delete(principal, "chat-1"),
-        lambda: plane.chat_handover(principal, "chat-1", provider="claude", model="sonnet"),
-        lambda: asyncio.run(plane.chat_archive(principal, "chat-1")),
-    ]
-    for call in calls:
-        with pytest.raises(ControlPlaneError) as refused:
-            call()
-        assert refused.value.code == "chat_busy"
-        assert refused.value.retryable is True
-        assert str(refused.value) == _TEARDOWN_CONFLICT
+    with pytest.raises(ControlPlaneError) as refused:
+        plane.chat_handover(principal, "chat-1", provider="claude", model="sonnet")
+    assert refused.value.code == "chat_busy"
+    assert refused.value.retryable is True
+    assert str(refused.value) == _TEARDOWN_CONFLICT
 
 
 # ── release-gate fixes (v0.18.0) ───────────────────────────────────────────
@@ -1037,7 +1003,6 @@ def _offer_token(service, chat, project, workspace: str = "personal") -> str:
         project_id=project.project_id,
         workspace=workspace,
         provider="claude",
-        audience="mcp",
         fresh=True,
     )
     assert service.registry.mark_discovered(token)

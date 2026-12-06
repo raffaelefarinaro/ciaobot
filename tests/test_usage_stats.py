@@ -343,7 +343,7 @@ def test_compute_rejects_unknown_range(tmp_path: Path) -> None:
         compute_usage_stats(_sources(tmp_path), 14, now=NOW, tz=UTC)
 
 
-# ── engine wiring: registry snapshot, route, control plane, CLI ──────────
+# ── engine wiring: registry snapshot, route, control plane ──────────────
 
 
 def _engine(tmp_path: Path, workspaces: tuple[str, ...] = ("work",)):

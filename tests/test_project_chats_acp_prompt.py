@@ -46,14 +46,14 @@ def test_normal_request_attaches_a_fresh_managed_mcp_grant(tmp_path: Path) -> No
     assert request.managed_mcp is not None
     assert request.managed_mcp.url == "http://127.0.0.1:18443/agent/mcp"
     assert manager._mcp_service.registry.principal_for_token(
-        request.managed_mcp.bearer, audience="mcp"
+        request.managed_mcp.bearer
     ).chat_id == chat.chat_id
     next_request = manager.build_agent_request(chat, prompt="again")
     assert next_request.managed_mcp is not None
     assert next_request.managed_mcp.generation != request.managed_mcp.generation
     assert manager._mcp_service.registry.revoke(request.managed_mcp.bearer)
     assert manager._mcp_service.registry.principal_for_token(
-        next_request.managed_mcp.bearer, audience="mcp"
+        next_request.managed_mcp.bearer
     ) is not None
     probe = manager.build_agent_request(chat, prompt="probe", require_mcp=False)
     assert probe.managed_mcp is None

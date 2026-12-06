@@ -27,7 +27,7 @@ cannot silently overwrite what is on disk now.
 
 **Completing is the user's act, and this is the user's session.** The browser
 route acts as ``actor="user"``, so ``complete`` works here; the same operation
-through the agent CLI acts as ``actor="agent"`` and is refused by the store.
+from a managed agent tool acts as ``actor="agent"`` and is refused by the store.
 Nothing here relaxes that rule — it changes who is calling.
 """
 
@@ -552,7 +552,7 @@ async def task_complete(request: Request) -> JSONResponse:
     """Mark one task done, at ``expected_revision``.
 
     Reachable here because this is the signed-in user's own session; the same
-    operation through the agent CLI is refused by the store. A task whose turn is
+    operation from a managed agent tool is refused by the store. A task whose turn is
     still in flight is refused too — stop or detach it first. A task whose attempt
     has a result waiting for review is the exception the delegation block handles
     itself: approving Done releases the linkage and closes the task in one

@@ -262,7 +262,7 @@ class ChatActionsRuntime:
         project = self._pcm.get_project(chat.project_id) if chat is not None else None
         provider = self._pcm._providers.get(chat_id)
         live = (
-            service.registry.principal_for_chat(chat_id, scope.principal.provider, audience="mcp")
+            service.registry.principal_for_chat(chat_id, scope.principal.provider)
             if service else None
         )
         active = self._pcm._broker.get(chat_id)
@@ -288,7 +288,7 @@ class ChatActionsRuntime:
         project = self._pcm.get_project(chat.project_id) if chat is not None else None
         provider = self._pcm._providers.get(principal.chat_id)
         service = self._pcm._mcp_service
-        live = service.registry.principal_for_chat(principal.chat_id, principal.provider, audience="mcp") if service else None
+        live = service.registry.principal_for_chat(principal.chat_id, principal.provider) if service else None
         return bool(
             stream is not None and stream is self._pcm._broker.get(principal.chat_id)
             and chat is not None and not chat.archived and project is not None

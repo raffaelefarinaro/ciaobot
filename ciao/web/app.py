@@ -496,7 +496,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # state-changing routes require the `expected_revision` the caller
         # read, so a card drawn from an older read is a 409 rather than a
         # silent overwrite, and `/complete` acts as the signed-in user — the
-        # same operation through the agent CLI is refused by the store.
+        # same operation from a managed agent tool is refused by the store.
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),
         # Literal `complete` precedes the `{task_id}` pattern so it is not

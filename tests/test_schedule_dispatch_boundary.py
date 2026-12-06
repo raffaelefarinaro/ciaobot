@@ -604,7 +604,7 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         assert chat is not None and stream is not None
         token, principal = service.registry.issue(
             chat_id=chat_id, project_id=chat.project_id, workspace="personal",
-            provider=chat.provider, audience="mcp", fresh=True,
+            provider=chat.provider, fresh=True,
         )
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=True)
@@ -621,7 +621,7 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         async def update():
             return await dispatcher.dispatch(token, "memory_update", {
                 "region": "memory", "action": "add", "entry": "scheduler integration",
-            }, surface="mcp")
+            })
         if case == "busy-registry":
             with acquire_workspace_registry(config):
                 _, result = await update()

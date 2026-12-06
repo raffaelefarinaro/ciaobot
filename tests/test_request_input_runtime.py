@@ -15,7 +15,7 @@ from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
 from tests.test_chat_actions_runtime import make_manager
-from tests.test_agent_surface import _offer_service, _offer_chat, _offer_token, _client, _post
+from tests.test_agent_surface import _offer_service, _offer_chat
 
 
 @pytest.mark.asyncio
@@ -124,7 +124,7 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
     assert manager.actions_runtime.request_input(followup_principal, "Second", fields)["action_id"] != receipt["action_id"]
     cp = CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
     with pytest.raises(ControlPlaneError) as error:
-        cp.task_delete(principal, "task", expected_revision="revision", reason="delete it")
+        cp.task_delete_review(principal, "task", expected_revision="revision")
     assert error.value.code == "unattended_forbidden"
 
 
@@ -152,10 +152,9 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
 
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
-    cli_token = _offer_token(service, chat, project)
     token, principal = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id, workspace="personal",
-        provider="claude", audience="mcp",
+        provider="claude",
     )
     manager._mcp_service = service
     chat.user_turn_count = 1
@@ -168,8 +167,6 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
     description = OPERATIONS_BY_NAME["request_input"].description
     assert all(word in description for word in ("single", "multi", "text", "choices", "required", "min", "max"))
     args = {"question": "Choose", "fields": [{"id": "a", "label": "Name", "kind": "text", "required": True}]}
-    with _client(service) as client:
-        assert _post(client, cli_token, "request_input", args).status_code == 404
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
@@ -184,7 +181,7 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
                     assert denied["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     result = (await session.call_tool("request_input", args)).structuredContent
-    assert service.registry.principal_for_chat(chat.chat_id, "claude", audience="mcp") == principal
+    assert service.registry.principal_for_chat(chat.chat_id, "claude") == principal
     assert result["ok"] is True
     assert result["data"]["status"] == "pending"
     assert result["data"]["action_id"] == manager.chat_action_payloads(chat.chat_id)[0]["id"]

@@ -1263,7 +1263,7 @@ async def test_surfaced_touch_resolves_against_the_chat_agent_root(
             ToolUseEvent(
                 type="tool_use",
                 tool_name="shell",
-                tool_input="ciao file surface memory-vault/x.html",
+                tool_input="memory-vault/x.html",
                 tool_use_id="call_1",
                 file_touches=[
                     {"file_path": "memory-vault/x.html", "action": "surfaced"}
