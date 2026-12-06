@@ -952,7 +952,14 @@ class CiaoControlPlane:
             chat = self._chat_by_title(principal, resolved_id)
         if chat is None:
             raise ControlPlaneError("chat_not_found", f"Chat '{resolved_id}' was not found.")
-        return chat, self._project(principal, chat.project_id)
+        try:
+            return chat, self._project(principal, chat.project_id)
+        except ControlPlaneError as exc:
+            if exc.code == "project_not_found":
+                # A chat in another workspace must read like no chat at all,
+                # not name its project as the missing thing.
+                raise ControlPlaneError("chat_not_found", f"Chat '{resolved_id}' was not found.") from exc
+            raise
 
     def _chat(self, principal: AgentPrincipal, chat_id: str | None = None) -> Any:
         return self._chat_scope(principal, chat_id)[0]

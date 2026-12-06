@@ -1993,7 +1993,7 @@ def test_a_needs_action_refuses_a_chat_in_another_workspace(tmp_path: Path) -> N
     with _client(service) as client:
         response = _post(client, token, "chat_needs_action", {"kind": "command", "params": {"command": "ls -la"}})
     assert response.status_code == 422
-    assert response.json()["error"]["code"] == "project_not_found"
+    assert response.json()["error"]["code"] == "chat_not_found"
 
 
 def test_a_needs_action_resolves_only_an_exact_chat_id(tmp_path: Path) -> None:
