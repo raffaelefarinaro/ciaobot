@@ -30,7 +30,6 @@ from typing import Any, Literal
 
 from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.redact import redact_text
-from ciao.vault_index import temp_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -413,6 +412,8 @@ def write_region(guide: Path, region: str, entries: list[str]) -> None:
 def _write_text_atomically(path: Path, text: str) -> None:
     """Replace a guide without exposing a half-written memory file."""
     import tempfile
+
+    from ciao.vault_index import temp_prefix
 
     mode = path.stat().st_mode if path.exists() else None
     fd, raw_name = tempfile.mkstemp(

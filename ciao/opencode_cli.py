@@ -20,14 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
 from ciao.os_support.processes import ProcessTree, bounded_output, tree_spawn_options
-from ciao.providers.acp.connection import agent_base_env
 from ciao.tool_path import prepend_engine_path, resolve_tool
 
 if TYPE_CHECKING:
     import subprocess
+
+    import httpx
 
 
 # The lowest OpenCode CLI version Ciaobot will run. Every message below is
@@ -220,6 +219,8 @@ def opencode_version_line(binary: str, *, timeout: float = 5.0) -> str:
     PATH), so a ``#!/usr/bin/env node`` shim finds node under a minimal launchd PATH.
     """
     import subprocess
+
+    from ciao.providers.acp.connection import agent_base_env
 
     env = agent_base_env(())
     env["PATH"] = prepend_engine_path(env.get("PATH"))
@@ -447,6 +448,8 @@ def _read_loaded_inventory(
     load-complete signal; an empty list or partial skills must not be shown as
     the inventory. All-None means unknown (never loaded, exited, or unreadable).
     """
+    import httpx
+
     params = {"location[directory]": location}
 
     def rows(path: str) -> list[dict[str, Any]] | None:
@@ -484,6 +487,10 @@ def _read_loaded_inventory(
 def _fetch_inventory_rows(binary: str, *, timeout: float = _INVENTORY_TIMEOUT) -> _InventoryRows:
     """Spawn a private `opencode serve` in home, read the inventory, stop it."""
     import subprocess
+
+    import httpx
+
+    from ciao.providers.acp.connection import agent_base_env
 
     port = _free_port()
     password = secrets.token_urlsafe(24)

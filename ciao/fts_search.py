@@ -570,7 +570,7 @@ def _parse_title(text: str, filename_stem: str) -> str:
     m = FRONTMATTER_RE.match(text)
     if m:
         try:
-            fm = yaml.safe_load(m.group(1))
+            fm = yaml.load(m.group(1), Loader=vault_index.SAFE_YAML_LOADER)  # noqa: S506
             if isinstance(fm, dict):
                 title = fm.get("title") or fm.get("name")
                 if title:
@@ -596,7 +596,7 @@ def _search_opted_out(text: str) -> bool:
     if not match:
         return False
     try:
-        fm = yaml.safe_load(match.group(1))
+        fm = yaml.load(match.group(1), Loader=vault_index.SAFE_YAML_LOADER)  # noqa: S506
     except yaml.YAMLError:
         return False
     return isinstance(fm, dict) and fm.get("search") is False

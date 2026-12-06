@@ -777,6 +777,24 @@ def _reply_plain_text(text: str) -> str:
     return "\n\n".join(blocks)
 
 
+def _copy_payload(value: Any) -> Any:
+    """``copy.deepcopy`` for the registry payload, about 3x faster.
+
+    The payload is JSON-shaped, so dicts, lists and scalars are copied by hand
+    and anything else falls back to ``copy.deepcopy``. Every registry save
+    snapshots the whole payload, which held the event loop for tens of
+    milliseconds with a few thousand chats.
+    """
+    kind = type(value)
+    if kind is dict:
+        return {key: _copy_payload(item) for key, item in value.items()}
+    if kind is list:
+        return [_copy_payload(item) for item in value]
+    if kind is str or kind is int or kind is bool or kind is float or value is None:
+        return value
+    return copy.deepcopy(value)
+
+
 @contextmanager
 def _state_file_lock(path: Path) -> Iterator[None]:
     """Serialize read/merge/write cycles across overlapping server processes."""
@@ -1820,7 +1838,7 @@ class ProjectChatManager:
             len(self._projects),
             len(self._chats),
         )
-        self._last_local_payload = copy.deepcopy(self._state_payload())
+        self._last_local_payload = _copy_payload(self._state_payload())
         # The data-root grant is gone. It is not a field this process owns, so
         # the merge would otherwise keep the stored key forever. Putting it on
         # the baseline makes the next save delete it.
@@ -1987,6 +2005,9 @@ class ProjectChatManager:
             if not isinstance(before, dict):
                 merged[key] = dict(record)
                 continue
+            if record == before:
+                # One C-level compare instead of a per-field loop over every chat.
+                continue
 
             changed = {
                 field: value
@@ -2086,6 +2107,17 @@ class ProjectChatManager:
                 key for key in after.keys() & before.keys() if after[key] != before[key]
             ),
             "deleted": sorted(before.keys() - after.keys()),
+        }
+
+    @staticmethod
+    def _rebased_map(current: Any, baseline: Any, summary: dict[str, list[str]]) -> Any:
+        """The next baseline for one map: copied where changed, shared where equal."""
+        if not isinstance(current, dict) or not isinstance(baseline, dict):
+            return _copy_payload(current)
+        changed = set(summary["added"]) | set(summary["updated"])
+        return {
+            key: _copy_payload(record) if key in changed or key not in baseline else baseline[key]
+            for key, record in current.items()
         }
 
     @staticmethod
@@ -2195,7 +2227,13 @@ class ProjectChatManager:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         stopped_recovery = False
         committed = False
-        next_baseline = copy.deepcopy(current)
+        # Records the summary found unchanged equal their baseline copies, which
+        # nothing else holds, so only added and updated records are copied.
+        next_baseline = {
+            **current,
+            "projects": self._rebased_map(current_projects, baseline_projects, project_mutations),
+            "chats": self._rebased_map(current_chats, baseline_chats, chat_mutations),
+        }
         cleared: dict[str, Any] = {}
 
         @contextmanager
