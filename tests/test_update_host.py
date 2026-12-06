@@ -11,7 +11,6 @@ the change, and they are not to be edited to accommodate one.
 from __future__ import annotations
 
 import plistlib
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -514,23 +513,10 @@ def test_mac_update_host_stop_engine_runs_the_wait_it_is_given() -> None:
     assert host.stop_engine() is True
 
 
-def test_mac_update_host_interrupt_signals_are_term_and_hup() -> None:
-    host = MacUpdateHost(launchctl=lambda args: subprocess.CompletedProcess(args, 0), uid=501)
-
-    # The two ways a ten-minute drain really ends besides Ctrl-C: the terminal
-    # closing, and a supervisor stopping the process.
-    assert host.interrupt_signals() == (signal.SIGTERM, signal.SIGHUP)
-
-
-def test_mac_update_host_env_python_and_uv_candidates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+def test_mac_update_host_env_python(tmp_path: Path) -> None:
     host = MacUpdateHost(launchctl=lambda args: subprocess.CompletedProcess(args, 0), uid=501)
 
     assert host.env_python(tmp_path / "env") == tmp_path / "env" / "bin" / "python"
-    assert host.uv_candidates() == [str(home / ".local" / "bin" / "uv")]
 
 
 def test_mac_update_host_redirect_detached_stdio_writes_nothing(
@@ -803,10 +789,6 @@ class FakeHost:
         self._record("env_python", env.name)
         return self._mac.env_python(env)
 
-    def find_staged_python(self, tool_dir: Path) -> Path:
-        self._record("find_staged_python")
-        raise AssertionError("staging is not exercised by these host tests")
-
     def install_env(
         self, op: Any, staged: Path, live: Path, *, bin_dir: Path, wheel: Path
     ) -> None:
@@ -817,12 +799,6 @@ class FakeHost:
 
     def after_env_restored(self, live: Path, *, bin_dir: Path, wheel: Path) -> None:
         self._record("after_env_restored", live.name)
-
-    def uv_candidates(self) -> list[str]:
-        return self._mac.uv_candidates()
-
-    def interrupt_signals(self) -> tuple[signal.Signals, ...]:
-        return self._mac.interrupt_signals()
 
     def redirect_detached_stdio(self, root: Path) -> None:
         self._record("redirect_detached_stdio")

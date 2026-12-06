@@ -2,85 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from dataclasses import dataclass
 
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(slots=True)
-class UpgradeResult:
-    """One upgrade command result."""
-
-    command: list[str]
-    changed: bool
-    success: bool
-    stdout: str
-    stderr: str
-    before_version: str
-    after_version: str
-
-
-def _extract_version(text: str) -> str:
-    """Extract a concise version from CLI output.
-
-    Handles multi-line ``pip show`` output by pulling the ``Version:`` field,
-    and falls back to the full (stripped) text for single-line outputs like
-    ``claude --version``.
-    """
-    for line in text.splitlines():
-        if line.startswith("Version:"):
-            return line.split(":", 1)[1].strip()
-    return text.strip()
-
-
-async def read_version(command: list[str]) -> str:
-    """Read a CLI version string."""
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _stderr = await process.communicate()
-        return _extract_version(stdout.decode(errors="replace"))
-    except FileNotFoundError:
-        return ""
-
-
-async def run_upgrade(
-    install_command: list[str],
-    version_command: list[str],
-) -> UpgradeResult:
-    """Run one CLI upgrade and infer whether it changed."""
-    before = await read_version(version_command)
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *install_command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await process.communicate()
-    except FileNotFoundError:
-        return UpgradeResult(
-            command=install_command, changed=False, success=False,
-            stdout="", stderr="command not found", before_version=before, after_version=before,
-        )
-    after = await read_version(version_command)
-    success = process.returncode == 0
-    stdout_text = stdout.decode(errors="replace")
-    changed = success and before != after
-    return UpgradeResult(
-        command=install_command,
-        changed=changed,
-        success=success,
-        stdout=stdout_text,
-        stderr=stderr.decode(errors="replace"),
-        before_version=before,
-        after_version=after,
-    )
 
 
 def install_custom_skills(cwd: str) -> int:

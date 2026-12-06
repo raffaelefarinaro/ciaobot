@@ -1063,31 +1063,6 @@ _SKILL_INPUT_KEYS = ("skill", "skill_name", "name", "id")
 #: line cannot carry inside a field, so the split back out is exact.
 _SKILL_LIST_SEP = "\t"
 
-#: The rendered per-turn evidence line and the heading that anchors it. The
-#: renderer numbers its turns from one, so a heading that does not is not one of
-#: its own and carries no anchor a proposal could cite.
-_ARCHIVE_TURN_RE = re.compile(r"^## Turn ([1-9]\d*)\s*$")
-_ARCHIVE_SKILLS_RE = re.compile(r"^- Skills: (?P<names>.+)$")
-
-#: The keys of the metadata block the renderer writes under every turn heading,
-#: in the order it writes them: the four values each turn has, then the image
-#: count. What follows them is the evidence line, and only when the turn used a
-#: skill — nothing else. A block carrying them whole is the renderer's own and
-#: nothing else, so a ``## Turn N`` somebody *typed* — inside the renderer's own
-#: prose fence, where all user and assistant text lives — is not a heading this
-#: reader can open a block from.
-_ARCHIVE_META_KEYS = (
-    "- Time",
-    "- Input kind",
-    "- Mode",
-    "- Effective model",
-    "- Images",
-)
-
-#: The sub-heading the renderer writes immediately after a turn's metadata
-#: block, so the block is bound to a turn as a whole: a paste that happens to
-#: carry the keys does not also carry the line the renderer writes next.
-
 
 def turn_skills(turn: dict[str, Any]) -> tuple[str, ...]:
     """The skills this turn used, in first-seen order and deduplicated.
@@ -1161,56 +1136,6 @@ def _skill_name_from_summary(summary: str) -> str:
     if match is not None:
         return match.group(1)
     return text.split()[0] if text.split() else ""
-
-
-def _rendered_turn_skills(lines: list[str], start: int) -> list[str] | None:
-    """The skills one rendered turn's metadata block records, or ``None``.
-
-    ``lines[start]`` is the line after a ``## Turn N`` heading. What the
-    renderer writes there is the metadata block — one blank line under the
-    heading, the keys of :data:`_ARCHIVE_META_KEYS` in order, the evidence line
-    when the turn used a skill — and then its own ``### User`` or ``### Notice`` sub-heading,
-    which is the only line in the file that may follow the block. A block that
-    is not all of that is not a turn's.
-
-    That is what keeps pasted text out. The renderer writes user and assistant
-    text *raw* inside a ``text`` fence, so a pasted document, a
-    pasted transcript or a snippet is prose that happens to hold a ``## Turn
-    N`` and a ``- Skills:`` line — and prose that opens a fence of its own,
-    closes one, or leaves one unbalanced decides nothing here. The heading and
-    the evidence line are recognised by the block they sit in, which a paste
-    does not bring with it. A paste of an archive copied byte for byte is the
-    one thing that still reads as evidence, and the backstop for that is
-    upstream: the pass intersects what this returns with the workspace's own
-    catalog (``ciao.web.memory_pass.MemoryPassCoordinator._reviewable_skills``).
-    """
-    index = start
-    if index < len(lines) and not lines[index].strip():
-        index += 1
-    meta: list[str] = []
-    while index < len(lines) and lines[index].startswith("- "):
-        meta.append(lines[index])
-        index += 1
-    keys = [row.partition(":")[0] for row in meta[: len(_ARCHIVE_META_KEYS)]]
-    if keys != list(_ARCHIVE_META_KEYS):
-        return None
-    names: list[str] = []
-    for row in meta[len(_ARCHIVE_META_KEYS) :]:
-        # Optional renderer-owned metadata follows the fixed keys.
-        if row.removeprefix(_ARCHIVE_FOREGROUND_ORIGIN) in _ARCHIVE_FOREGROUND_NOTICES:
-            continue
-        match = _ARCHIVE_SKILLS_RE.match(row)
-        if match is None:
-            return None
-        for part in match.group("names").split(_SKILL_LIST_SEP):
-            name = part.strip()
-            if name:
-                names.append(name)
-    if index < len(lines) and not lines[index].strip():
-        index += 1
-    if index >= len(lines) or lines[index].rstrip() not in ("### User", "### Notice"):
-        return None
-    return names
 
 
 #: The opening fence the renderer writes around a user or assistant message.
@@ -1463,85 +1388,6 @@ def transcript_has_human_turn(path: Path | str) -> bool:
         if any(not is_unattended_turn(user) for user in users):
             return True
     return False
-
-
-def read_archive_skills(path: Path | str) -> dict[str, tuple[int, ...]]:
-    """The skills an archived transcript records, mapped to the turns using them.
-
-    The read side of what :meth:`TranscriptStore._render_markdown` writes, in
-    this module so the two shapes cannot drift: a writer and a reader that each
-    hold their own format is how an evidence line ends up parsed as something
-    else. Turn numbers are the archive's own ``## Turn N`` anchors, which is
-    what a proposal cites.
-
-    Only the renderer's own metadata region is read, and a region is read
-    whole: a ``## Turn N`` counts only when the block it introduces is the one
-    the renderer writes (:func:`_rendered_turn_skills`), and a ``- Skills:``
-    line is read only out of such a block, so no evidence line can outlive the
-    turn it was written under. A ``## Turn N`` or a ``- Skills:`` line in the
-    middle of a fenced block is a user or an assistant talking *about* a
-    transcript, not one: pasting an old transcript, a document or a snippet
-    would otherwise fabricate both a skill and the turn it is cited under,
-    which is the integrity the evidence line exists to give. Nothing here is
-    read on the strength of a fence, so a paste that opens one, closes one,
-    leaves one unbalanced, or writes its own ``### Heading`` mid-block costs
-    the reader nothing.
-
-    Names are split on a tab, which a skill directory name may not contain
-    (:func:`ciao.skills_inventory._check_skill_name` allows a comma), so a name
-    that legally holds one round-trips as the one name it is instead of two
-    that never existed.
-
-    An archive this cannot read yields no skills, not an error: the file is
-    evidence for a proposal, and a missing one means there is nothing to file
-    against.
-    """
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return {}
-    used: dict[str, list[int]] = {}
-    lines = text.splitlines()
-    index = 0
-    while index < len(lines):
-        heading = _ARCHIVE_TURN_RE.match(lines[index])
-        index += 1
-        if heading is None:
-            continue
-        names = _rendered_turn_skills(lines, index)
-        if names is None:
-            continue
-        turn = int(heading.group(1))
-        for name in names:
-            used.setdefault(name, []).append(turn)
-    return {name: tuple(turns) for name, turns in used.items()}
-
-
-def archive_turn_line(text: str, turn: int) -> int | None:
-    """The 1-based line of one turn's ``## Turn N`` heading, or ``None``.
-
-    A filed fact names the turn it came from, and the file viewer jumps by
-    line. Without this, "from this archive" opens a transcript that may hold
-    hundreds of turns at its first line, which shows a reader the source
-    without showing them the source.
-
-    A ``## Turn N`` counts only when the block under it is the one the renderer
-    writes (:func:`_rendered_turn_skills`), for the reason that function gives:
-    user and assistant text is written raw inside a ``text`` fence, so a
-    document, note or pasted snippet can carry a heading that looks identical.
-    Returning a line for that would point a reader at the wrong place and call
-    it evidence, which is worse than returning nothing and opening the file at
-    the top.
-    """
-    lines = text.split("\n")
-    for index, line in enumerate(lines):
-        match = _ARCHIVE_TURN_RE.match(line)
-        if match is None or int(match.group(1)) != turn:
-            continue
-        if _rendered_turn_skills(lines, index + 1) is None:
-            continue
-        return index + 1
-    return None
 
 
 # ── CLI JSONL transcript extraction ──────────────────────────────────────

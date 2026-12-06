@@ -33,7 +33,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 class FakeConfig:
-    """The config surface ``validate_brain_path`` reads."""
+    """The config surface ``overlaps_protected`` reads."""
 
     def __init__(self, root: Path, vaults: dict[str, Path] | None = None) -> None:
         self.workspace_root = root / "install"
@@ -416,28 +416,7 @@ def test_validate_refuses_install_vault_and_runtime_overlap(root: Path, where: s
         "runtime": config.state_path.parent,
     }[where]
     make_checkout(target)
-    with pytest.raises(ValueError, match="outside the Ciaobot install"):
-        sb.validate_brain_path(config, str(target))
-
-
-def test_validate_refuses_non_checkout_and_subfolder(root: Path) -> None:
-    config = FakeConfig(root)
-    plain = root / "plain"
-    plain.mkdir()
-    with pytest.raises(ValueError):
-        sb.validate_brain_path(config, str(plain))
-    top = make_checkout(root / "repo")
-    with pytest.raises(ValueError):
-        sb.validate_brain_path(config, str(top / "sub"))
-
-
-def test_validate_returns_resolved_sibling_and_empty(root: Path) -> None:
-    config = FakeConfig(root)
-    sibling = make_checkout(root / "sibling")
-    assert sb.validate_brain_path(config, str(sibling)) == str(sibling.resolve())
-    assert sb.validate_brain_path(config, "") == ""
-    with pytest.raises(ValueError, match="control character"):
-        sb.validate_brain_path(config, str(sibling) + "\n")
+    assert sb.overlaps_protected(config, str(target.resolve()))
 
 
 def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Path) -> None:

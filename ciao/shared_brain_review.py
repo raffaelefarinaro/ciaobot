@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -664,19 +663,3 @@ def registered_rotation_keys(workspace: WorkspaceConfig) -> set[str]:
 def enabled_links(workspace: WorkspaceConfig) -> tuple[SharedBrainLink, ...]:
     """The operator-enabled sources a care run can inspect."""
     return tuple(link for link in workspace.shared_brains if link.enabled)
-
-
-def source_proof(secret: bytes, run_id: str, workspace: str, link: SharedBrainLink, path: str) -> str:
-    """Authenticate a sampled source path before reopening any file."""
-    message = json.dumps((
-        run_id, workspace, link.lifetime_id, link.identity, link.kind, link.name,
-        link.path, path,
-    )).encode()
-    return hmac.digest(secret, message, "sha256").hex()
-
-
-def evidence_proof(secret: bytes, run_id: str, workspace: str, link: SharedBrainLink, note: EvidenceNote) -> str:
-    """Private run-scoped proof for this exact link, source inode and content."""
-    source = source_proof(secret, run_id, workspace, link, note.path)
-    message = json.dumps((source, note.digest, note.root_identity, note.file_identity, note.file_version)).encode()
-    return source + hmac.digest(secret, message, "sha256").hex()

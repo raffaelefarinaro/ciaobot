@@ -1925,20 +1925,6 @@ def active_workspace_vault_root(env: Mapping[str, str]) -> Path | None:
     return Path(config.agent_vault_root(active)).resolve()
 
 
-def active_workspace_index_is_ciao_owned(env: Mapping[str, str]) -> bool | None:
-    """Ownership decision for the active workspace's aggregate index, if known."""
-    active = str(env.get("CIAO_ACTIVE_WORKSPACE", "") or "").strip()
-    if not active:
-        return None
-    source = installed_workspace_env(env)
-    if not source.get("PWA_AUTH_TOKEN", "").strip():
-        source["PWA_AUTH_TOKEN"] = "vault-root"
-    config = CiaoConfig.from_env(source, export=False)
-    if config.workspace(active) is None:
-        return None
-    return config.ciao_owned_vault_index(active)
-
-
 @dataclass(frozen=True)
 class ConnectedWorkspace:
     link: SharedBrainLink | None

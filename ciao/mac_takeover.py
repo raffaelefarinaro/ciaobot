@@ -190,7 +190,6 @@ STATE_ROLLED_BACK = "rolled_back"
 
 _APPLY_STATES = (STATE_STARTED, STATE_STOPPING, STATE_PLIST_REMOVED, STATE_POINTER_WRITTEN)
 _KNOWN_STATES = frozenset((*_APPLY_STATES, STATE_HEALTHY, STATE_FINISHED, STATE_ROLLED_BACK))
-_STATE_ORDER = {name: index for index, name in enumerate(_APPLY_STATES)}
 
 #: Proofs whose candidate may be a symlink at the top level (the shim and the
 #: uv tool symlink are links by design; everything else must be a real file).

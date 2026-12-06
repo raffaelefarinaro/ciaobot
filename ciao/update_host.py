@@ -24,7 +24,6 @@ import os
 import plistlib
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import zipfile
@@ -171,10 +170,6 @@ class UpdateHost(Protocol):
         """The interpreter inside ``env``."""
         ...
 
-    def find_staged_python(self, tool_dir: Path) -> Path:
-        """The interpreter of the one environment staging built in ``tool_dir``."""
-        ...
-
     def install_env(
         self, op: Operation, staged: Path, live: Path, *, bin_dir: Path, wheel: Path
     ) -> None:
@@ -189,14 +184,6 @@ class UpdateHost(Protocol):
 
     def after_env_restored(self, live: Path, *, bin_dir: Path, wheel: Path) -> None:
         """Repair whatever names ``live``, after a rollback put it back."""
-        ...
-
-    def uv_candidates(self) -> list[str]:
-        """The well-known locations of the ``uv`` the installer used."""
-        ...
-
-    def interrupt_signals(self) -> tuple[signal.Signals, ...]:
-        """The signals that end an update the way a terminal does."""
         ...
 
     def redirect_detached_stdio(self, root: Path) -> None:
@@ -863,27 +850,6 @@ class MacUpdateHost:
         """A POSIX tool env's interpreter: ``<env>/bin/python``."""
         return env / "bin" / "python"
 
-    def find_staged_python(self, tool_dir: Path) -> Path:
-        """The interpreter of the one tool env ``uv`` built in ``tool_dir``.
-
-        Read off the directory rather than spelled out: a tool env is named after
-        the *distribution* (``ciaobot``), not the wheel file, and the rule uv
-        normalises that name by is uv's business, not the transaction's. The tool
-        dir belongs to one staging run and is emptied before it, so anything in it
-        is what this run just installed — and an amount other than one is a
-        refusal, because the record's ``env_python`` has to name the env the apply
-        moves.
-        """
-        try:
-            found = sorted({path.parent.parent for path in tool_dir.glob("*/bin/python")})
-        except OSError as exc:
-            raise _update_error(f"could not read the staged tool directory: {exc}") from exc
-        if len(found) != 1:
-            raise _update_error(
-                f"expected one staged tool environment in {tool_dir}, found {len(found)}"
-            )
-        return self.env_python(found[0])
-
     def install_env(
         self, op: Operation, staged: Path, live: Path, *, bin_dir: Path, wheel: Path
     ) -> None:
@@ -979,19 +945,6 @@ class MacUpdateHost:
         """
 
     # ── the tools this host needs ───────────────────────────────────
-
-    def uv_candidates(self) -> list[str]:
-        """The installer's well-known ``uv``: ``~/.local/bin/uv``.
-
-        ``PATH`` and the receipt's own value are tried by the caller first; this
-        is the last resort, the one path a machine that installed Ciaobot
-        without help will have.
-        """
-        return [str(Path.home() / ".local" / "bin" / "uv")]
-
-    def interrupt_signals(self) -> tuple[signal.Signals, ...]:
-        """``SIGTERM`` and ``SIGHUP``: the two ways a ten-minute drain really ends."""
-        return (signal.SIGTERM, signal.SIGHUP)
 
     def redirect_detached_stdio(self, root: Path) -> None:
         """Nothing to do: each job's plist names its own log file.

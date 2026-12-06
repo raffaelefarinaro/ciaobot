@@ -66,7 +66,6 @@ from ciao.web.routes_api import (
     admin_restart,
     admin_snapshot,
     admin_skills,
-    admin_status,
     skill_import,
     chat_archive,
     chat_continue,
@@ -101,7 +100,6 @@ from ciao.web.routes_api import (
     handover_merge,
     image_blob,
     local_handback,
-    local_preflight,
     local_resync,
     local_status,
     local_backup_run,
@@ -186,7 +184,6 @@ from ciao.web.routes_node import (
 )
 from ciao.web.routes_push import (
     push_public_key,
-    push_status,
     push_subscribe,
     push_subscription_check,
     push_unsubscribe,
@@ -616,7 +613,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/push/public-key", push_public_key, methods=["GET"]),
         Route("/api/push/subscribe", push_subscribe, methods=["POST"]),
         Route("/api/push/unsubscribe", push_unsubscribe, methods=["POST"]),
-        Route("/api/push/status", push_status, methods=["GET"]),
         Route("/api/push/subscription", push_subscription_check, methods=["GET"]),
         # Webhook trigger management (A2). The literal `rotate` segment
         # precedes the bare `{trigger_id}` pattern so rotation is not read
@@ -641,7 +637,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/webhooks/{trigger_id}", webhook_delete, methods=["DELETE"]),
         # Per-device working-branch flow: commit-to-main + agent-merged handover
         Route("/api/local/status", local_status, methods=["GET"]),
-        Route("/api/local/preflight", local_preflight, methods=["GET"]),
         Route("/api/local/handback", local_handback, methods=["POST"]),
         Route("/api/local/resync", local_resync, methods=["POST"]),
         # The unattended five-minute memory backup: status, the owner's
@@ -665,7 +660,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/admin/drain", admin_drain, methods=["POST"]),
         Route("/api/admin/drain/cancel", admin_drain_cancel, methods=["POST"]),
         Route("/api/admin/restart-blockers", admin_restart_blockers, methods=["GET"]),
-        Route("/api/admin/status", admin_status, methods=["GET"]),
         # The engine's verified start-at-sign-in state, and the switch for it.
         # Session-protected like every other /api route, and deliberately not
         # in the public or loopback-only allowlists: it is a change to a

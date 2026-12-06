@@ -92,14 +92,6 @@ class OpencodeSettings:
     default_model: str = ""
 
 
-def opencode_default_model(config: object) -> str:
-    """The operator's opencode default model, or ``""`` when there is none."""
-    settings = getattr(config, "opencode", None)
-    if settings is None:
-        return ""
-    return str(getattr(settings, "default_model", "") or "")
-
-
 def resolve_opencode_binary(env: Mapping[str, str] | None = None) -> str | None:
     """Absolute path to the opencode CLI, or None when it is not installed."""
     source: Mapping[str, str] = {**os.environ, **env} if env else os.environ

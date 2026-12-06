@@ -26,7 +26,7 @@ from typing import Any, Literal, cast
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from ciao import decision_rules, vault_index
+from ciao import decision_rules
 from ciao.async_reads import keyed_lock, run_read
 from ciao.execution_modes import MODE_RANK
 from ciao.fts_search import (
@@ -1450,33 +1450,6 @@ class CiaoControlPlane:
 
     # ---- vault ---------------------------------------------------------
 
-    def _entity_index_root(self, principal: AgentPrincipal) -> Path:
-        """The vault whose INDEX.md covers this chat. See vault_index_refresh."""
-        workspace = self._workspace(principal)
-        if workspace:
-            try:
-                return Path(self.config.agent_vault_root(workspace))
-            except (AttributeError, ValueError):
-                pass
-        return Path(self.config.vault_root)
-
-    def _index_stamp(self, principal: AgentPrincipal) -> str:
-        """Workspace to stamp on scanned entries, or "" to infer from the path.
-
-        The workspace name, because a root's vault holds exactly one workspace and
-        its first segment is a folder name.
-        """
-        workspace = self._workspace(principal)
-        if not workspace:
-            return ""
-        try:
-            rooted = Path(self.config.agent_vault_root(workspace)) != Path(
-                self.config.vault_root
-            )
-        except (AttributeError, ValueError):
-            return ""
-        return workspace if rooted else ""
-
     def _search_key_base(self) -> Path:
         """The install root, which every stored search key is relative to.
 
@@ -1590,103 +1563,6 @@ class CiaoControlPlane:
         except ConnectedIndexBusy as exc:
             raise ControlPlaneError("connected_index_busy", str(exc), retryable=True) from exc
         return _ok(rows)
-
-    async def vault_index_refresh(self, principal: AgentPrincipal) -> dict[str, Any]:
-        """Rebuild the entity index covering this chat, and its search index.
-
-        The index root is ``agent_vault_root(workspace)``, which is the vault whose
-        INDEX.md this chat's entity lookup reads: this root's own index, which
-        needs no prefix because the root holds one vault.
-
-        Deliberately not ``_workspace_vault_root``: before the migration that is
-        a subtree of the shared vault, and writing an index there produced one
-        whose paths no filter recognised while leaving the real one stale.
-
-        The FTS index stays workspace-scoped: it backs ``vault_search``, whose
-        isolation boundary is ``_vault_root(principal)``.
-
-        The scan and both SQLite index passes run together in a bounded worker;
-        the worker opens and closes its own connection so it never crosses
-        threads. Scope is resolved on the calling thread first.
-        """
-        workspace = self._workspace(principal)
-        runtime_dir = self._search_runtime_dir()
-        registration = ConnectedRegistration.capture(runtime_dir) if runtime_dir else None
-        search_root = self._vault_root(principal)
-        index_root = self._entity_index_root(principal)
-        stamp = self._index_stamp(principal)
-        base = self._search_key_base()
-        adopted_vault_check = getattr(self.config, "adopted_workspace_vault", None)
-        adopted_vault = bool(adopted_vault_check(workspace)) if callable(adopted_vault_check) else False
-        ownership_check = getattr(self.config, "vault_index_ownership", None)
-        owns_index = getattr(self.config, "ciao_owned_vault_index", None)
-        if callable(ownership_check):
-            managed_index = ownership_check(workspace) == "ciao"
-        else:
-            managed_index = bool(owns_index(workspace)) if callable(owns_index) else not adopted_vault
-        namespace: str | None
-        if adopted_vault:
-            # For an adopted folder, the aggregate must be indexed under the
-            # original root so local paths and Markdown links keep resolving.
-            search_root = index_root
-            namespace = adopted_vault_key_prefix(index_root, workspace)
-        else:
-            namespace = None if managed_index else adopted_vault_key_prefix(search_root, workspace)
-
-
-        def _refresh() -> tuple[int, int, int]:
-            runtime_dir = self._search_runtime_dir()
-            if runtime_dir is None:
-                raise OSError("private index staging directory is unavailable")
-            if managed_index:
-                entries = vault_index.scan_vault(index_root, workspace=stamp, strict=True)
-                vault_index.write_index_file(
-                    entries,
-                    index_root / "INDEX.md",
-                    replace_existing=managed_index,
-                    authorize=(
-                        (lambda: ownership_check(workspace) == "ciao")
-                        if callable(ownership_check) else None
-                    ),
-                    ownership_runtime=runtime_dir,
-                    registration_runtime=runtime_dir,
-                )
-            # Install-owned database (SYS-03), resolved inside the worker.
-            db_path = connected_db_path(runtime_dir, search_root, self.config.index_source_roots()) if namespace else get_db_path(runtime_dir)
-            connection = (connected_index_connection(db_path) if namespace
-                          else contextlib.closing(sqlite3.connect(db_path)))
-            with connection as conn:
-                # Same database-file write lock as vault_search: an index
-                # refresh and a search can land on the same SQLite file, so the
-                # write phase is serialized per database.
-                with contextlib.nullcontext() if namespace else keyed_lock(f"fts-index:{db_path}"):
-                    init_db(conn)
-                    if namespace is None:
-                        indexed, removed = index_vault(conn, search_root, path_base=base)
-                    else:
-                        assert registration is not None
-                        entries, indexed, removed = refresh_connected_index(
-                            conn, search_root, workspace, base, namespace, registration
-                        )
-            return len(entries), indexed, removed
-
-        try:
-            if registration is not None:
-                registration.verify()
-                if namespace:
-                    registration.authorize(search_root, workspace, base, self.config.vault_root)
-            key = f"vault_index_refresh:{index_root}:{search_root}:{base}:{stamp}:{namespace}:{registration}"
-            notes, indexed, removed = await run_read(key, _refresh)
-        except ConnectedWorkspaceChanged as exc:
-            raise ControlPlaneError("workspace_changed", str(exc), retryable=True) from exc
-        except ConnectedIndexBusy as exc:
-            raise ControlPlaneError("connected_index_busy", str(exc), retryable=True) from exc
-        return _ok({
-            "notes": notes,
-            "fts_indexed": indexed,
-            "fts_removed": removed,
-            "markdown_index": "refreshed" if managed_index else "preserved_unmanaged",
-        })
 
     # ---- vault review --------------------------------------------------
 
@@ -6123,17 +5999,6 @@ class CiaoControlPlane:
         return _ok({"stopped": deleted, "id": wanted})
 
     # ---- workspace files/assets ---------------------------------------
-
-    def workspace_file_read(self, principal: AgentPrincipal, path: str) -> dict[str, Any]:
-        root = Path(self.config.workspace_root).resolve()
-        target = self._safe_relative(root, path, must_exist=True)
-        if not target.is_file() or target.stat().st_size > 2 * 1024 * 1024:
-            raise ControlPlaneError("unsupported_file", "File must be a text file no larger than 2 MiB.")
-        try:
-            content = target.read_text(encoding="utf-8")
-        except UnicodeDecodeError as exc:
-            raise ControlPlaneError("binary_file", "Binary files are not returned through MCP.") from exc
-        return _ok({"path": target.relative_to(root).as_posix(), "content": content})
 
     def workspace_file_write(self, principal: AgentPrincipal, path: str, content: str) -> dict[str, Any]:
         root = Path(self.config.workspace_root).resolve()

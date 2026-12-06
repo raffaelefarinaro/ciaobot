@@ -187,9 +187,6 @@ class _Session:
     note_generation: int = 0
 
 
-AGENT_SESSION_AUTH_POLL_S = 0.25
-
-
 class AgentSessionRegistry:
     """In-memory verifier for short-lived managed-process bearer tokens."""
 

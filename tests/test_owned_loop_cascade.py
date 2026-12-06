@@ -309,17 +309,6 @@ def test_archiving_a_workspace_ends_its_loops_and_archives_no_loop_row(
     assert not any(e.owner_chat_id for e in store.list_entries())
 
 
-def test_an_empty_chat_with_a_stray_loop_takes_the_loop_with_it(tmp_path: Path) -> None:
-    pcm, store = _make_manager(tmp_path)
-    project = pcm.create_project("Holder", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="New Chat")
-    mine = _loop(store, chat.chat_id)
-
-    assert chat.chat_id in pcm._cleanup_empty_chats()
-
-    assert mine.schedule_id not in _ids(store)
-
-
 # ── dispatch never re-homes a loop ──────────────────────────────────────
 
 
@@ -582,19 +571,6 @@ def test_a_disk_error_does_not_abort_a_chat_delete(
     _broken_store(store, monkeypatch)
 
     assert pcm.delete_chat(chat.chat_id) is True
-
-    assert pcm.get_chat(chat.chat_id) is None
-
-
-def test_a_disk_error_does_not_abort_the_empty_chat_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pcm, store = _make_manager(tmp_path)
-    project = pcm.create_project("Holder", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="New Chat")
-    _broken_store(store, monkeypatch)
-
-    assert chat.chat_id in pcm._cleanup_empty_chats()
 
     assert pcm.get_chat(chat.chat_id) is None
 

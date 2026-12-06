@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 RESTART_DRAIN_MESSAGE = (
     "Ciaobot is waiting for active chats to finish before restarting"
 )
-_FILE_REF_PREFIX = "ciao-drop:"
 _FILE_REF_TTL_SECONDS = 10 * 60
 _FILE_REF_MAX_ENTRIES = 256
 _FILE_REF_PATTERN = re.compile(r"ciao-drop:(drop_[0-9a-f]{32})")
@@ -654,7 +653,6 @@ def _retry_cap(kind: str) -> int | None:
     return None
 
 
-_LEGACY_MODEL_BUCKETS = {"work", "personal"}
 # ── Idle provider reaping ────────────────────────────────────────────────
 # `self._providers` is keyed by chat id and, before this, was only ever
 # emptied by a lifecycle event (session reset, handover, archive, delete).
@@ -709,8 +707,6 @@ _PROVIDER_REAP_INTERVAL_SECONDS = 120.0
 # does NOT report it as reclaimed.
 _PROVIDER_DISCONNECT_MAX_ATTEMPTS = 3
 
-
-_ANTHROPIC_MODEL_BUCKETS = {"work", "anthropic"}
 
 # Markdown's ASCII punctuation set: every character that can open a link, an
 # image, an HTML tag or emphasis once a message is rendered as Markdown. A
@@ -4705,38 +4701,6 @@ class ProjectChatManager:
             return False
         return True
 
-    def _cleanup_empty_chats(self, except_chat_id: str | None = None) -> list[str]:
-        """Delete any empty chats. Returns the list of deleted chat_ids.
-
-        Emits a ``chat_deleted`` event per removed chat so open tabs can
-        drop the entry from the sidebar without refetching.
-        """
-        empty_ids = [
-            cid
-            for cid, chat in self._chats.items()
-            if cid != except_chat_id and self._is_empty_chat(chat)
-        ]
-        for cid in empty_ids:
-            chat = self._chats.pop(cid, None)
-            if chat is None:
-                continue
-            self._drop_owned_loops(cid, "empty")
-            # No session, no images, no transcript -> nothing else to clean
-            # up. Still cancel any in-flight provider just in case.
-            self._cancel_between_turns_drain(cid)
-            provider = self._pop_provider(cid)
-            if provider:
-                asyncio.ensure_future(provider.disconnect())
-            logger.info("Cleaned up empty chat %s", cid)
-            self._events.publish({
-                "type": "chat_deleted",
-                "chat_id": cid,
-                "project_id": chat.project_id,
-                "reason": "empty",
-            })
-        if empty_ids:
-            self._save()
-        return empty_ids
     def update_chat(
         self,
         chat_id: str,
@@ -6525,17 +6489,6 @@ class ProjectChatManager:
                 return candidate
         return None
 
-    def _vault_root_for_chat(self, chat_id: str) -> Path | None:
-        """The vault folder of a chat's owning workspace, or None when unresolvable."""
-        chat = self._chats.get(chat_id)
-        project = self._projects.get(chat.project_id) if chat is not None else None
-        if project is None:
-            return None
-        try:
-            return Path(self._config.workspace_vault_root(project.workspace))
-        except ValueError:
-            return None
-
     def _agent_root_for_chat(self, chat_id: str) -> Path:
         """Resolve the agent root for a chat's owning workspace.
 
@@ -7011,20 +6964,6 @@ class ProjectChatManager:
         project = self._projects.get(chat.project_id)
         workspace = project.workspace if project else None
         return self._config.claude_settings_for_workspace(workspace)
-
-    def schedule_default_model(
-        self, project_id: str | None, provider: str | None = None
-    ) -> str:
-        """Pick the default model for a new schedule.
-
-        Mirrors ``create_chat``'s provider-default lookup. ``provider``,
-        when given, resolves against that provider's own default instead
-        of the workspace's default provider (see
-        ``CiaoConfig.default_model_for_workspace``).
-        """
-        project = self._projects.get(project_id) if project_id else None
-        workspace = project.workspace if project else None
-        return self._config.default_model_for_workspace(workspace, provider)
 
     def schedule_default_provider(self, project_id: str | None) -> str:
         project = self._projects.get(project_id) if project_id else None
@@ -12113,10 +12052,6 @@ class ProjectChatManager:
             allow_dir,
         )
         return ref
-
-    def remove_file_refs(self, refs: list[str] | tuple[str, ...]) -> None:
-        for ref in refs:
-            self._file_refs.pop(ref, None)
 
     def expand_file_refs(self, prompt: str, chat_id: str) -> str:
         self._prune_file_refs()

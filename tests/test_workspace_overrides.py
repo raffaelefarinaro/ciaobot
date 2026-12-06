@@ -251,7 +251,6 @@ def test_schedule_routing_uses_the_workspace_override(tmp_path: Path) -> None:
 
     provider, model, workspace = manager.schedule_effective_routing(entry())
     assert (provider, model, workspace) == ("claude", "opus", "work")
-    assert manager.schedule_default_model(work.project_id) == "opus"
 
     # The shape main._resolve_schedule_target gives prepare_schedule_chat.
     mode = config.default_mode_for_provider(provider, workspace)
