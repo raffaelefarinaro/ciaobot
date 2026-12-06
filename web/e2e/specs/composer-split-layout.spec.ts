@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate } from '../support/app'
 
 async function composerGeometry(bar: Locator) {
   return bar.evaluate(el => {
@@ -95,6 +95,27 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
 
 test.describe('short touch viewport', () => {
   test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true })
+
+  test('a growing draft with an image keeps Send above the phone keyboard', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await isolate(page, `composer-keyboard-${info.project.name}-${info.workerIndex}`)
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+    await page.route('**/api/chats/beta-chat-1/images', route => route.fulfill({ json: [{ ref: 'img_draft' }] }))
+    await page.route('**/api/images/img_draft', route => route.fulfill({ contentType: 'image/png', body: png }))
+    await boot(page, '/chat/beta-chat-1', COMPOSER)
+    await attachComposerFile(page, { name: 'example.png', mimeType: 'image/png', buffer: png })
+    const draft = page.locator(COMPOSER)
+    await expect(draft).toHaveValue('[Image 1] ')
+    await draft.focus()
+    await page.setViewportSize({ width: 390, height: 405 })
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    await draft.fill('[Image 1] ' + 'Please keep this draft and its attachment together. '.repeat(16))
+    const send = page.getByRole('button', { name: 'Send message' })
+    await expect(send).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('.image-ref-chip')).toBeInViewport({ ratio: 1 })
+    await expect(draft).toBeFocused()
+    await page.screenshot({ path: info.outputPath('composer-keyboard.png') })
+  })
 
   test('a live question folds the composer and leaves its primary action tappable', async ({ page }, info) => {
     await isolate(page, `composer-fold-${info.project.name}-${info.workerIndex}`)
