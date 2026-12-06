@@ -102,37 +102,12 @@ def publish_new_from_fd(source_fd: int, directory_fd: int, name: str) -> None:
         raise OSError(errno.ENOTSUP, "descriptor-based publication is unavailable")
 
 
-def effective_uid() -> int:
-    """The effective user id that owns files this process may publish."""
-    return os.geteuid()
-
-
-def effective_gid() -> int:
-    """The effective group id a published file defaults to."""
-    return os.getegid()
-
-
 def write_all(fd: int, data: bytes) -> None:
     """Write every byte of *data* to *fd*, raising ``OSError`` on a short failure."""
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
         view = view[written:]
-
-
-def flush_descriptor(fd: int) -> None:
-    """Flush *fd*'s data to stable storage."""
-    os.fsync(fd)
-
-
-def chown_group(fd: int, gid: int) -> None:
-    """Give the open file *gid* as its group, leaving the owner unchanged."""
-    os.fchown(fd, -1, gid)
-
-
-def chmod_descriptor(fd: int, mode: int) -> None:
-    """Set the open file's permission bits exactly."""
-    os.fchmod(fd, mode)
 
 
 def descriptor_posix_acl_blob(fd: int) -> bytes | None:
