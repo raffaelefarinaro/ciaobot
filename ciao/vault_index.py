@@ -563,12 +563,17 @@ def _coerce_list(value) -> list[str]:
     return [str(value)]
 
 
+# libyaml's parser with the safe constructor: what yaml.safe_load builds, about
+# 2x faster over a whole-vault scan. Pure Python only where PyYAML lacks libyaml.
+SAFE_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 def _parse_frontmatter(text: str) -> dict:
     m = FRONTMATTER_RE.match(text)
     if not m:
         return {}
     try:
-        data = yaml.safe_load(m.group(1))
+        data = yaml.load(m.group(1), Loader=SAFE_YAML_LOADER)  # noqa: S506 - a safe loader
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
