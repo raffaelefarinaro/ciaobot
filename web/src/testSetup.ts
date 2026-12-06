@@ -20,3 +20,13 @@ if (typeof window !== 'undefined') {
 if (typeof Element !== 'undefined' && typeof Element.prototype.scrollTo !== 'function') {
   Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, writable: true, value: () => {} })
 }
+
+// ChatTranscriptTurns only draws ChatPanel's settled turns from ChatPanel's own
+// slot (it is a render boundary, not a widget), so a shallow mount of ChatPanel
+// keeps it real; stubbing it would drop the whole transcript.
+if (typeof window !== 'undefined') {
+  const { config } = await import('@vue/test-utils')
+  config.global.stubs = { ...config.global.stubs, ChatTranscriptTurns: false }
+}
+
+export {}

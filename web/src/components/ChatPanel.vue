@@ -221,8 +221,10 @@
           >{{ starter }}</button>
         </div>
       </section>
-      <template v-if="!blockingHistoryLoad">
-      <template v-for="(item, i) in renderItems" :key="item.key">
+      <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
+           the live turn's clock tick, which re-render ChatPanel, skip them. -->
+      <ChatTranscriptTurns v-if="!blockingHistoryLoad" :items="renderItems">
+      <template #default="{ item, i }">
         <!-- Reasoning trace: intermediate assistant text + tool calls grouped.
              Rendering lives in ChatTurnActivity; ChatPanel keeps the open/closed
              map, the markdown cache and the file-viewer wiring. -->
@@ -498,7 +500,7 @@
           <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
         </div>
       </template>
-      </template>
+      </ChatTranscriptTurns>
 
       <div v-if="store.unknownRecoveryOutcomes[chat.chat_id] || store.recoveryOutcomeStorageUnavailable" class="message-wrap" role="alert">
         The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
@@ -1498,6 +1500,7 @@ import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
 import { latestContextUsage } from '../lib/contextUsage'
 import ChatTurnActivity from './ChatTurnActivity.vue'
+import ChatTranscriptTurns from './ChatTranscriptTurns.vue'
 import ChatLoopChip from './ChatLoopChip.vue'
 import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
@@ -4176,8 +4179,8 @@ let assistantCacheTargets: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
 // Bumped on every cache clear and read by each renderer before its lookup: a
 // cache hit reads nothing else reactive, so without it a component that drew
-// from the cache, and is not re-rendered for some other reason, would keep the
-// stale rendering.
+// from the cache (ChatTranscriptTurns, which ChatPanel re-renders no longer
+// reach) would keep the stale rendering.
 const mdCacheEpoch = ref(0)
 // Rendered output depends on the known-file-path set (for linkification), so
 // drop the cache whenever that set actually changes — keying on text alone is
