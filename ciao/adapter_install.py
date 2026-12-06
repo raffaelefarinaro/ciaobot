@@ -105,9 +105,6 @@ else:
 # How far up from a machine-wide adapter's bin to look for its package.json.
 _PACKAGE_SEARCH_DEPTH = 6
 
-# A state is the first failing check, in this order, or "ready".
-STATES = ("cli_missing", "node_missing", "node_old", "adapter_missing", "adapter_outdated", "ready")
-
 # Guards the in-process "attempted" and "failure" records. Installs themselves are serialized by
 # the per-adapter file lock, so Claude and Codex installs do not wait on each other.
 _STATE_LOCK = threading.Lock()

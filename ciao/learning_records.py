@@ -358,20 +358,6 @@ def is_learning_source_id(value: str) -> bool:
         and _IDENTIFIER_RE.fullmatch(value) is not None
     )
 
-#: What a request identifier may contain. Narrow on purpose: it is cited on a
-#: learnings line as ``req:<id>`` and has to survive a round trip through a
-#: one-line Markdown bullet's ``_(request: …)_`` tail, so a newline, a ``)`` or a
-#: backtick is refused at the door rather than mangled into another citation.
-REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-
-#: Longest statement one learning may carry. Same bound as a queued fact.
-MAX_LEARNING_CHARS = 240
-
-#: Stored sightings per learning. A sighting past this is refused, never folded
-#: in by dropping an old identity: a dropped identity could be replayed and
-#: counted again.
-MAX_LEARNING_OBSERVATIONS = 64
-
 # The two structured shapes are matched with the writer's own `-` marker, not
 # with any bullet marker: `* [2024-05-01] …` is prose someone typed, and reading
 # it as a legacy entry would invent a first-seen date the owner never wrote.

@@ -41,7 +41,6 @@ ActionState = Literal["open", "working", "waiting", "done", "failed"]
 ActionOrigin = Literal["engine", "agent"]
 
 ACTION_KINDS: tuple[str, ...] = get_args(ActionKind)
-ACTION_STATES: tuple[str, ...] = get_args(ActionState)
 
 #: The kinds an agent may raise with `ciao chat needs-action`. `limit` is the
 #: engine's own and is never agent-raisable.

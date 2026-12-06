@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 MANIFEST_NAME = "ciaobot-engine-manifest.json"
-SIGNATURE_NAME = MANIFEST_NAME + ".sig"
 SCHEMA_VERSION = 1
 # The release signing key, generated with the app updater back when the release
 # also shipped Ciaobot.app and every consumer of a signature trusted this one
