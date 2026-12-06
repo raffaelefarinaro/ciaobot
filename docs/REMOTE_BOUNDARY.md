@@ -91,8 +91,8 @@ carried by the session.
   or re-enables it. A run the person did not type creates at most 20
   chats, tasks and projects (`create_limit`). A `chat_create` model must be
   a configured id (for a provider with its own catalog, a well-formed one),
-  and a project name must name a vault folder: no path separators, control
-  characters or dot-only names, in the app and through MCP alike. Managed
+  and a project name must name a vault folder: no path separators, control,
+  invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
   `chat_delete` and `project_action delete` only return the item's address
   for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial

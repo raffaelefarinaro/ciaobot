@@ -128,21 +128,27 @@ def _project_reference_key(value: str) -> str:
 
 
 PROJECT_NAME_MAX_CHARS = 120
+_REFUSED_NAME_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 def check_project_name(name: str) -> str:
     """Return the trimmed name, or raise ValueError when it names no vault folder.
 
-    Refused: empty, over ``PROJECT_NAME_MAX_CHARS``, a control character or path
-    separator, only dots, or nothing left once slugified.
+    Refused: empty, over ``PROJECT_NAME_MAX_CHARS``, a path separator, a control
+    or invisible format character or a line/paragraph separator (``Cc``, ``Cf``,
+    ``Zl``, ``Zp``: U+202E and U+200B spoof how a name reads), only dots, or
+    nothing left once slugified. Checked on create and rename only, so a row
+    stored before a rule existed still loads.
     """
     clean = name.strip() if isinstance(name, str) else ""
     if not clean:
         raise ValueError("Project name is required.")
     if len(clean) > PROJECT_NAME_MAX_CHARS:
         raise ValueError(f"A project name is at most {PROJECT_NAME_MAX_CHARS} characters.")
-    if any(ch in "/\\" or unicodedata.category(ch) == "Cc" for ch in clean) or not clean.strip("."):
-        raise ValueError("A project name cannot contain path separators, control characters or only dots.")
+    if any(ch in "/\\" or unicodedata.category(ch) in _REFUSED_NAME_CATEGORIES for ch in clean) or not clean.strip("."):
+        raise ValueError(
+            "A project name cannot contain path separators, control, invisible or line-break characters, or only dots."
+        )
     if not _project_reference_key(clean):
         raise ValueError("A project name needs at least one letter or digit.")
     return clean

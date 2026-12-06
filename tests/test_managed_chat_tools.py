@@ -1675,3 +1675,48 @@ async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monk
         peer = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
     assert _code(peer) == "OK"  # a chat at or below the caller's mode may still be lowered
 
+async def test_a_project_name_with_invisible_or_line_characters_is_refused(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    names = ["safe‮txt.exe", "a​b", "a b", "a b"]
+    async with _session(world, execution="unattended") as session:
+        codes = [_code(await _call(session, "project", {"action": "create", "name": name})) for name in names]
+    assert codes == ["invalid_name"] * len(names)
+    # A row stored before the rule stays loadable and usable.
+    project = world.project
+    project.name = "Old​name"
+    world.pcm._save()
+    reloaded = ProjectChatManager(
+        world.pcm._config,
+        state_store=world.pcm._state,
+        transcript_store=world.pcm._transcripts,
+        path=world.pcm._path,
+    )
+    again = reloaded.get_project(project.project_id)
+    assert again is not None and again.name == "Old​name"
+    assert reloaded.update_project(project.project_id, context="still works") is not None
+
+
+async def test_a_damaged_run_count_on_an_agent_schedule_loads_as_the_cap(tmp_path, monkeypatch) -> None:
+    from ciao import schedules
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        agent = await _call(session, "schedule", _interval(5, "agent"))
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    async with _session(world) as session:
+        person = await _call(session, "schedule", _interval(5, "person"))
+    ids = {agent["data"]["schedule_id"]: "agent", person["data"]["schedule_id"]: "person"}
+    path = manager._store._path
+    for damaged in ("x", -5):
+        data = json.loads(path.read_text())
+        for row in data["schedules"]:
+            if row.get("schedule_id") in ids:
+                row["run_count"] = damaged
+        path.write_text(json.dumps(data))
+        loaded = {ids[e.schedule_id]: e.run_count for e in manager.list_entries() if e.schedule_id in ids}
+        expected_person = -1 if damaged == "x" else -5
+        assert loaded == {"agent": schedules.AGENT_SCHEDULE_MAX_RUNS, "person": expected_person}, damaged
+

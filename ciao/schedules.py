@@ -2562,6 +2562,10 @@ class ScheduleStore:
         # count reads as deep enough that its runs cannot start agent turns.
         if not _is_plain_int(entry.agent_hops) or entry.agent_hops < 0:
             entry.agent_hops = _UNREADABLE_AGENT_HOPS
+        # An agent schedule's damaged count fails closed at its run cap, so it
+        # pauses instead of running uncounted; a person's row keeps -1.
+        if is_agent_routine(entry) and (not _is_plain_int(entry.run_count) or entry.run_count < 0):
+            entry.run_count = AGENT_SCHEDULE_MAX_RUNS
         try:
             entry.command = normalize_schedule_command(entry.command)
         except ValueError:
