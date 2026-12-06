@@ -1334,8 +1334,7 @@ async def _op_task_report(service: CiaoMcpService, task_id: str, outcome: str,
 
 
 async def _op_task_attempt_action(service: CiaoMcpService, attempt_id: str,
-                                 action: str,
-                                 reason: str | None = None) -> dict[str, Any]:
+                                 action: str) -> dict[str, Any]:
     """One lifecycle action on a delegation attempt.
 
     action:
@@ -1344,25 +1343,21 @@ async def _op_task_attempt_action(service: CiaoMcpService, attempt_id: str,
         "resume" — continue the same chat and attempt; only for an attempt that
             did not finish (a `ready_for_review` result awaits the user).
         "retry"  — start a new attempt in a new chat, keeping the old as history.
-        "detach" — stop the turn if running and clear the linkage, so the user
-            can complete the task.
-
-    reason: optional, `detach` of a result ready for review only: why, in the
-        user's words if given. Stored, never acted on.
+        "detach" — stop the turn if running and clear the linkage. A result
+            ready for review is the user's to approve or release on the board,
+            and a task whose run an agent released is completed by the user.
     """
     dispatch = {
         "stop": lambda cp, p: cp.task_attempt_action(p, attempt_id, "stop"),
         "resume": lambda cp, p: cp.task_attempt_action(p, attempt_id, "resume"),
         "retry": lambda cp, p: cp.task_attempt_action(p, attempt_id, "retry"),
-        "detach": lambda cp, p: cp.task_attempt_action(p, attempt_id, "detach", reason=reason),
+        "detach": lambda cp, p: cp.task_attempt_action(p, attempt_id, "detach"),
     }
     op = dispatch.get(action)
     if op is None:
         raise ControlPlaneError(
             "invalid_action", "action must be stop, resume, retry, or detach."
         )
-    if reason is not None and action != "detach":
-        raise ControlPlaneError("invalid_action", "reason is only recorded by detach.")
     # `_DESTRUCTIVE`: `stop` ends a turn that cannot be resumed, so the whole
     # operation is ask-class rather than allow-class.
     return await service._invoke(

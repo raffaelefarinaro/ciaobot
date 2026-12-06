@@ -906,25 +906,6 @@ def test_project_lookup_hides_foreign_ids(
     assert missing.value.code == "project_not_found"
 
 
-# ── Decision reasons (#1726) ─────────────────────────────────────────
-
-
-def test_mcp_task_attempt_action_refuses_a_reason_on_non_detach(tmp_path: Path) -> None:
-    service = _task_service(tmp_path)
-    token = _token(service)
-    with _client(service) as client:
-        response = _post(
-            client,
-            token,
-            "task_attempt_action",
-            {"attempt_id": "b" * 32, "action": "stop", "reason": "x"},
-        )
-    # A refusal raised inside the op itself reaches the agent as a sanitized tool error.
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "invalid_action"
-    assert "reason" not in response.json()["error"]["message"]
-
-
 # ── The suggested terminal command (#1842) ─────────────────────────────────
 #
 # An offer is *guidance*: the command the assistant proposes so the user can

@@ -3031,15 +3031,14 @@ async def test_approving_with_a_stale_revision_records_nothing(tmp_path: Path) -
     assert _get_task(plane, reviewed["id"])["attempt_id"] == attempt_id
 
 
-async def test_agent_detach_of_a_review_ready_attempt_records_actor_agent(
+async def test_agent_detach_of_a_review_ready_attempt_is_left_to_the_user(
     tmp_path: Path,
 ) -> None:
     plane, _pcm, _reviewed, attempt_id = await _review_ready(tmp_path)
-    await plane.task_attempt_action(_principal(), attempt_id, "detach", reason="user asked")
-    rows = _decisions(plane)
-    assert len(rows) == 1
-    assert (rows[0]["kind"], rows[0]["actor"], rows[0]["via"]) == ("reject", "agent", "cli")
-    assert rows[0]["reason"] == "user asked"
+    with pytest.raises(ControlPlaneError) as excinfo:
+        await plane.task_attempt_action(_principal(), attempt_id, "detach")
+    assert excinfo.value.code == "task_review_requires_user"
+    assert _decisions(plane) == []
 
 
 async def test_agent_completion_of_a_review_ready_task_records_no_approve_row(

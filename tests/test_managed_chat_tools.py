@@ -564,3 +564,46 @@ async def test_a_deferred_action_does_not_run_after_the_user_pressed_stop(tmp_pa
                 break
     assert world.plane._deferred_actions[deferred["data"]["action_id"]]["status"] == "cancelled"
     assert world.pcm.get_project(world.project.project_id) is not None
+
+
+async def test_an_agent_cannot_release_a_result_and_then_complete_the_task(tmp_path, monkeypatch) -> None:
+    """F6: detach-then-complete must not stand in for the user's review on the board."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    attempt_id = delegated["attempt"]["attempt_id"]
+    world.plane._attempt_call("personal", lambda store: store.update_state(attempt_id, "ready_for_review"))
+    async with _session(world) as session:
+        detach = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "detach"})
+        current = await _call(session, "task_get", {"task_id": task["id"]})
+        done = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": current["data"]["revision"], "reason": "done",
+        })
+    assert detach["error"]["code"] == "task_review_requires_user"
+    assert done["error"]["code"] == "task_completion_requires_user"
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_an_agent_cannot_complete_a_task_whose_run_it_released(tmp_path, monkeypatch) -> None:
+    """F6: an agent that stops and releases a running attempt cannot then complete the task."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    attempt_id = delegated["attempt"]["attempt_id"]
+    async with _session(world) as session:
+        detach = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "detach"})
+        current = await _call(session, "task_get", {"task_id": task["id"]})
+        done = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": current["data"]["revision"], "reason": "done",
+        })
+    assert detach["ok"] is True, detach
+    assert done["error"]["code"] == "task_completion_requires_user"
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"

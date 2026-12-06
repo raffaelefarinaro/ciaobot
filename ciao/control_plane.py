@@ -227,6 +227,10 @@ McpPrincipal = AgentPrincipal
 # and the adapter's mode map in ciao.providers.acp.agents.
 _MODE_RANK = MODE_RANK
 
+# The detail an agent's detach leaves on the attempt it stops, so a later agent
+# completion of the same task can tell the run was released without a review.
+_AGENT_DETACH_DETAIL = "detached by the agent"
+
 RELOAD_OWN_NOTE = (
     "The provider restarts when this turn ends and the conversation continues "
     "automatically with the reloaded MCP servers, plugins and skills. End your turn "
@@ -2975,6 +2979,16 @@ class CiaoControlPlane:
                     "this task is linked to a chat or a delegated run; the user "
                     "approves those on the board, so ask them to.",
                 )
+            newest = self._attempt_call(
+                workspace, lambda store: store.newest_by_task().get(current.record.id)
+            )
+            if newest is not None and newest.detail == _AGENT_DETACH_DETAIL:
+                # An agent released the run; completing now would skip the review.
+                raise ControlPlaneError(
+                    "task_completion_requires_user",
+                    "an agent released this task's delegated run; the user approves "
+                    "it on the board, so ask them to.",
+                )
             resolution = note
         elif verb == "complete":
             reviewed = self.workspace_task_complete_reviewed(
@@ -4664,6 +4678,12 @@ class CiaoControlPlane:
         turn is stopped or anything is written.
         """
         was_review = attempt.state == "ready_for_review" and attempt.is_live
+        if was_review and actor == "agent":
+            raise ControlPlaneError(
+                "task_review_requires_user",
+                "this delegated result is waiting for the user's review; ask them to "
+                "approve or release it on the board.",
+            )
         if reason and not was_review:
             raise ControlPlaneError(
                 "invalid_action",
@@ -4756,7 +4776,6 @@ class CiaoControlPlane:
         principal: AgentPrincipal,
         attempt_id: str,
         action: str,
-        reason: str | None = None,
     ) -> dict[str, Any]:
         """Stop, resume, retry or detach one delegation attempt in this workspace.
 
@@ -4777,7 +4796,6 @@ class CiaoControlPlane:
                 attempt_id,
                 action,
                 actor="agent",
-                reason=reason,
                 mode=self._child_mode(principal, None),
             )
         )
