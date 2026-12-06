@@ -1555,21 +1555,31 @@ def _as_int(value: Any) -> int:
 
 
 def _read_transcript(path: Path) -> list[dict[str, Any]]:
-    try:
-        data: Any = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    turns = data.get("turns", []) if isinstance(data, dict) else []
-    return [turn for turn in turns if isinstance(turn, dict)]
+    from ciao.transcripts import read_transcript_file
+
+    turns = read_transcript_file(path).get("turns", [])
+    return [turn for turn in turns if isinstance(turn, dict)] if isinstance(turns, list) else []
 
 
 def _transcripts(runtime: Path) -> list[Path]:
-    return sorted((runtime / "transcripts").glob("*/*.json"), key=lambda p: (p.parent.name, p.name))
+    """The base path of every live transcript (a transcript may so far be only its turn log)."""
+    from ciao.transcripts import live_transcript_files
+
+    root = runtime / "transcripts"
+    chats = sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []
+    return [base for chat in chats for base in live_transcript_files(chat)]
+
+
+def _transcript_mtime(path: Path) -> float:
+    from ciao.transcripts import turn_log_path
+
+    times = [candidate.stat().st_mtime for candidate in (path, turn_log_path(path)) if candidate.exists()]
+    return max(times, default=0.0)
 
 
 def answer_from_transcripts(runtime: Path) -> str:
     """Every turn's response across every transcript, the most recently written chat last."""
-    paths = sorted(_transcripts(runtime), key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
+    paths = sorted(_transcripts(runtime), key=_transcript_mtime)
     parts: list[str] = []
     for path in paths:
         for turn in _read_transcript(path):

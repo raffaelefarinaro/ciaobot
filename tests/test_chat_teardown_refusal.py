@@ -277,8 +277,9 @@ async def test_archive_refusal_preserves_real_live_transcript(tmp_path: Path, mo
         ctx=ctx, response_text="kept", effective_model="sonnet", session_id="session",
         usage={}, quota={}, input_kind="text", provider=chat.provider,
     )
-    current = pcm._transcripts.current_path(ctx, chat.provider)
-    assert current.exists()
+    def current_exists() -> bool:
+        return pcm._transcripts.has_current(ctx, chat.provider)
+    assert current_exists()
     reading, release = threading.Event(), threading.Event()
     real_read = pcm._read_archive_inputs
 
@@ -298,7 +299,7 @@ async def test_archive_refusal_preserves_real_live_transcript(tmp_path: Path, mo
         with pytest.raises(ChatTeardownConflict):
             await asyncio.wait_for(archiving, 5)
         assert not chat.archived
-        assert current.exists(), "refused archive consumed the live transcript"
+        assert current_exists(), "refused archive consumed the live transcript"
     finally:
         release.set()
         pcm._streaming._pre_entry.pop(chat.chat_id, None)
@@ -320,7 +321,8 @@ async def test_archive_consumes_live_transcript_only_after_commit(
         ctx=ctx, response_text="kept", effective_model="sonnet", session_id="session",
         usage={}, quota={}, input_kind="text", provider=chat.provider,
     )
-    current = pcm._transcripts.current_path(ctx, chat.provider)
+    def current_exists() -> bool:
+        return pcm._transcripts.has_current(ctx, chat.provider)
     if case == "save_failure":
         def fail_save():
             raise OSError("save failed")
@@ -347,7 +349,7 @@ async def test_archive_consumes_live_transcript_only_after_commit(
     else:
         assert await pcm.archive_chat(chat.chat_id) is not None
         assert chat.archived
-    assert current.exists() is (case != "success")
+    assert current_exists() is (case != "success")
     if case == "late_send":
         await pcm.stop_chat(chat.chat_id)
 

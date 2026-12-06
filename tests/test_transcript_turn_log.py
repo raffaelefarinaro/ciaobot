@@ -1,0 +1,323 @@
+"""Live transcripts as a base JSON plus an append-only turn log (constant-time turns)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ciao import transcripts as transcripts_module
+from ciao.config import CiaoConfig
+from ciao.models import AgentRequest, ChatContext
+from ciao.sessions import StateStore
+from ciao.transcripts import (
+    TranscriptStore,
+    live_transcript_files,
+    parse_archive_turns,
+    read_transcript_file,
+    turn_log_path,
+)
+from ciao.web.project_chats import ProjectChatManager
+
+CTX = ChatContext(chat_id=1)
+
+
+def _store(tmp_path: Path) -> TranscriptStore:
+    return TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+
+
+def _record(store: TranscriptStore, prompt: str, *, ctx: ChatContext = CTX, provider: str = "claude",
+            label: str = "") -> None:
+    request = AgentRequest(prompt=prompt, model="sonnet", mode="bypass", resume_session=None, images=[])
+    store.record_turn(
+        request, ctx=ctx, response_text=f"reply to {prompt}", effective_model="sonnet",
+        session_id="session", usage={"input_tokens": "2"}, quota={}, input_kind="text",
+        provider=provider, context_label=label,
+    )
+
+
+def _prompts(transcript: dict) -> list[str]:
+    return [turn["prompt"] for turn in transcript.get("turns", [])]
+
+
+def _legacy_base(store: TranscriptStore, prompts: list[str], ctx: ChatContext = CTX) -> Path:
+    """A transcript exactly as 1.x/2.0 wrote it: one JSON document, no turn ids."""
+    path = store.current_path(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "provider": "claude", "started_at": "2026-01-01T00:00:00+00:00", "selected_model": "opus",
+        "session_id": "old", "context_key": ctx.key, "context_label": "Old chat",
+        "turns": [{"timestamp": "2026-01-01T00:00:00+00:00", "prompt": p, "response": f"old {p}",
+                   "usage": {"input_tokens": "1"}, "effective_model": "opus"} for p in prompts],
+    }, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def test_a_turn_appends_to_the_log_and_leaves_the_base_alone(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["one", "two"])
+    before = base.read_bytes()
+
+    _record(store, "three")
+
+    assert base.read_bytes() == before
+    log = turn_log_path(base)
+    assert log.name == "claude.turns.jsonl" and len(log.read_bytes().splitlines()) == 1
+    transcript = store._load_current(CTX)
+    assert _prompts(transcript) == ["one", "two", "three"]
+    # The base's own header survives; the new turn updates what a rewrite updated.
+    assert transcript["context_label"] == "Old chat"
+    assert transcript["started_at"] == "2026-01-01T00:00:00+00:00"
+    assert transcript["session_id"] == "session" and transcript["selected_model"] == "sonnet"
+
+
+def test_an_old_format_transcript_round_trips_unchanged(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["one", "two"])
+    legacy = json.loads(base.read_text(encoding="utf-8"))
+
+    assert store._load_current(CTX) == legacy
+    assert store.peek_turn_count(CTX) == 2
+    store.compact(CTX)  # nothing pending: the file is not rewritten
+    assert json.loads(base.read_text(encoding="utf-8")) == legacy
+
+
+def test_first_turn_builds_the_header_and_a_real_title_replaces_the_placeholder(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _record(store, "first", label="New Chat")
+    _record(store, "second", label="Real title")
+    _record(store, "third", label="Later title")
+
+    transcript = store._load_current(CTX)
+    assert transcript["provider"] == "claude" and transcript["context_key"] == CTX.key
+    assert transcript["context_label"] == "Real title"
+    assert _prompts(transcript) == ["first", "second", "third"]
+    assert not store.current_path(CTX).exists() and store.has_current(CTX)
+
+
+def test_every_reader_sees_base_plus_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store(tmp_path)
+    _legacy_base(store, ["old"])
+    _record(store, "new")
+    base = store.current_path(CTX)
+
+    assert [row["content"] for row in store.current_messages(CTX) if row["role"] == "user"] == ["old", "new"]
+    assert store.peek_turn_count(CTX) == 2
+    assert [(key, provider, _prompts(data)) for key, provider, data in store.all_current_transcripts()] == [
+        (CTX.key, "claude", ["old", "new"])
+    ]
+    assert live_transcript_files(base.parent) == [base]
+    assert _prompts(read_transcript_file(base)) == ["old", "new"]
+
+    from evals import task_eval
+
+    assert task_eval._transcripts(tmp_path / ".runtime") == [base]
+    assert [t["prompt"] for t in task_eval._read_transcript(base)] == ["old", "new"]
+
+    from ciao import usage_stats
+
+    now = datetime.now(UTC)
+    chat = SimpleNamespace(live_transcript_dir=base.parent, archive_dirs=[])
+    sources = SimpleNamespace(chats=[chat])
+    events = usage_stats._turn_events(sources, now - timedelta(days=3650), now + timedelta(days=1))
+    assert len(events) == 2
+
+    archive = store.archive_session(ctx=CTX, active_model="sonnet", last_effective_model="sonnet",
+                                    session_id="session")
+    assert archive is not None
+    assert [t["user"] for t in parse_archive_turns(archive.read_text(encoding="utf-8"))] == ["old", "new"]
+    assert not store.has_current(CTX) and not turn_log_path(base).exists()
+
+
+def test_a_log_only_transcript_is_found_by_listing_and_search(tmp_path: Path) -> None:
+    from ciao.web.transcript_service import search_workspace_chats
+
+    store = _store(tmp_path)
+    ctx = ChatContext.for_web("one")
+    _record(store, "the needle is here", ctx=ctx)
+    base = store.current_path(ctx)
+    assert not base.exists()
+
+    chat = SimpleNamespace(chat_id="one", project_id="p", provider="claude", archived=False, archive_path="",
+                           helper={}, title="Saved", created_at="2026-01-01", last_activity_at="2026-01-02")
+    project = SimpleNamespace(workspace="work", kind="", is_system=False, is_auto=False, name="Project")
+    config = SimpleNamespace(
+        workspace_root=tmp_path, vault_root=tmp_path / "vault", logs_root=tmp_path / "Logs",
+        workspace=lambda name: SimpleNamespace(vault_root="vault/work"),
+        workspace_vault_root=lambda name: tmp_path / "vault" / name,
+        agent_root=lambda name: tmp_path / name, chats_root=lambda name: tmp_path / "Logs" / "Chats",
+    )
+    manager = SimpleNamespace(_chats={"one": chat}, _projects={"p": project}, _config=config,
+                              _transcripts=store, workspace_scope=lambda workspace: ({"p"}, {"one"}),
+                              _parse_transcript_messages=lambda _text: [])
+
+    result = search_workspace_chats(manager, "work", "needle", None)
+
+    assert [item["chat_id"] for item in result["items"]] == ["one"]
+    assert "needle" in result["items"][0]["snippet"]
+
+
+def test_a_torn_last_record_is_ignored_and_the_next_turn_starts_clean(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _record(store, "one")
+    log = turn_log_path(store.current_path(CTX))
+    with log.open("ab") as handle:
+        handle.write(b'{"id": "torn", "turn": {"prompt": "half')  # crash mid-append
+
+    assert _prompts(store._load_current(CTX)) == ["one"]
+    _record(store, "two")
+    assert _prompts(store._load_current(CTX)) == ["one", "two"]
+
+
+def test_compaction_equals_base_plus_log_and_a_crash_before_unlink_duplicates_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _store(tmp_path)
+    _legacy_base(store, ["a", "b"])
+    for prompt in ("c", "d", "e"):
+        _record(store, prompt)
+    base = store.current_path(CTX)
+    merged = store._load_current(CTX)
+    log_bytes = turn_log_path(base).read_bytes()
+
+    store.compact(CTX)
+
+    assert not turn_log_path(base).exists()
+    assert json.loads(base.read_text(encoding="utf-8")) == merged
+    # A crash between the base replace and the log unlink leaves the old log
+    # behind: every record in it is already in the base by id.
+    turn_log_path(base).write_bytes(log_bytes)
+    assert store._load_current(CTX) == merged
+
+
+def test_the_log_is_compacted_once_it_outgrows_the_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transcripts_module, "TURN_LOG_COMPACT_MIN_BYTES", 1)
+    store = _store(tmp_path)
+    _legacy_base(store, ["old"])
+    base = store.current_path(CTX)
+    compactions = 0
+    for index in range(40):
+        _record(store, f"turn {index}")
+        if not turn_log_path(base).exists():
+            compactions += 1
+    assert 0 < compactions < 40
+    assert _prompts(store._load_current(CTX)) == ["old", *[f"turn {i}" for i in range(40)]]
+
+
+def test_an_older_engine_reads_the_base_and_its_rewrite_loses_no_logged_turn(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _record(store, "one")
+    _record(store, "two")
+    store.compact_all()  # engine shutdown
+    base = store.current_path(CTX)
+    # What a 2.0 engine sees after a clean shutdown: every turn, in the base.
+    assert _prompts(json.loads(base.read_text(encoding="utf-8"))) == ["one", "two"]
+
+    _record(store, "three")  # the new engine crashes before compacting this
+    old = json.loads(base.read_text(encoding="utf-8"))
+    old["turns"].append({"prompt": "written by 2.0", "response": "r"})  # 2.0's full rewrite
+    base.write_text(json.dumps(old, indent=2, sort_keys=True), encoding="utf-8")
+
+    assert _prompts(store._load_current(CTX)) == ["one", "two", "written by 2.0", "three"]
+
+
+def test_partial_turn_recovery_is_idempotent_through_the_log(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    journal = tmp_path / "turn-1.jsonl"
+    journal.write_text("{}\n", encoding="utf-8")
+    assert store.record_partial_turn(CTX, provider="claude", prompt="p", response_text="r", journal_path=journal)
+    journal.write_text("{}\n", encoding="utf-8")
+    assert not store.record_partial_turn(CTX, provider="claude", prompt="p", response_text="r",
+                                         journal_path=journal)
+    assert _prompts(store._load_current(CTX)) == ["p"]
+
+
+def _manager(tmp_path: Path) -> ProjectChatManager:
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    config = CiaoConfig(pwa_auth_token="t", workspace_root=tmp_path, state_path=runtime / "state.json",
+                        media_root=runtime / "media")
+    return ProjectChatManager(config, state_store=StateStore(config.state_path, tmp_path, config.media_root),
+                              transcript_store=TranscriptStore(runtime, tmp_path / "transcripts"),
+                              path=runtime / "web_projects.json")
+
+
+def test_fork_handover_and_archive_of_a_chat_with_a_pending_log(tmp_path: Path) -> None:
+    from ciao.web.transcript_service import _assemble_chat_messages
+
+    manager = _manager(tmp_path)
+    project = manager.create_project("Logs", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Pending", provider="claude")
+    ctx = ChatContext.for_web(chat.chat_id)
+    _legacy_base(manager._transcripts, ["from the base"], ctx=ctx)
+    _record(manager._transcripts, "from the log", ctx=ctx)
+    assert turn_log_path(manager._transcripts.current_path(ctx)).exists()
+
+    rows = asyncio.run(_assemble_chat_messages(manager, manager._config, chat))
+    assert [row["content"] for row in rows if row["role"] == "user"] == ["from the base", "from the log"]
+
+    fork = manager.fork_chat(chat.chat_id, messages=rows, turn_index=1)
+    assert [m["content"] for m in fork.handover_messages if m["role"] == "user"] == [
+        "from the base", "from the log"
+    ]
+    handed = manager.handover_chat(chat.chat_id, provider="opencode", model="opencode/big-pickle",
+                                   messages=rows)
+    assert handed is not None
+    assert [m["content"] for m in handed.handover_messages if m["role"] == "user"] == [
+        "from the base", "from the log"
+    ]
+
+    archive = manager._transcripts.archive_session(ctx=ctx, active_model="sonnet",
+                                                   last_effective_model="sonnet", session_id="s")
+    assert archive is not None
+    assert [t["user"] for t in parse_archive_turns(archive.read_text(encoding="utf-8"))] == [
+        "from the base", "from the log"
+    ]
+    assert not manager._transcripts.has_current(ctx)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_random_record_compact_crash_sequences_match_a_simple_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int,
+) -> None:
+    rng = random.Random(seed)
+    monkeypatch.setattr(transcripts_module, "TURN_LOG_COMPACT_MIN_BYTES", rng.choice([1, 2000, 10**9]))
+    store = _store(tmp_path)
+    model: list[str] = []
+    base = store.current_path(CTX)
+    log = turn_log_path(base)
+    if rng.random() < 0.5:
+        legacy = [f"legacy {i}" for i in range(rng.randint(1, 4))]
+        _legacy_base(store, legacy)
+        model.extend(legacy)
+    for step in range(rng.randint(5, 40)):
+        action = rng.random()
+        if action < 0.55:
+            prompt = f"turn {seed}-{step}"
+            _record(store, prompt)
+            model.append(prompt)
+        elif action < 0.65:
+            store.compact(CTX)
+        elif action < 0.75 and log.exists() and log.stat().st_size:
+            # A crash mid-append: a torn fragment of a record that never committed.
+            with log.open("ab") as handle:
+                handle.write(b'{"id": "x' + bytes(rng.randint(0, 30)))
+        elif action < 0.8 and log.exists():
+            # A crash after a compaction's replace, before its unlink.
+            saved = log.read_bytes()
+            store.compact(CTX)
+            log.write_bytes(saved)
+        elif action < 0.83:
+            store._delete_current(CTX)
+            model.clear()
+        elif action < 0.9:
+            store = _store(tmp_path)  # a restart
+        assert _prompts(store._load_current(CTX)) == model, (seed, step)
+    store.compact_all()
+    assert not log.exists()
+    assert _prompts(read_transcript_file(base)) == model

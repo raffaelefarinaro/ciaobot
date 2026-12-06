@@ -50,7 +50,8 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
     attachment = service.attachment_for_chat(chat, project)
     token = attachment.bearer
     ctx = ChatContext.for_web(chat_id)
-    current = pcm._transcripts.current_path(ctx, chat.provider)
+    def live_transcript() -> str:
+        return json.dumps(pcm._transcripts._load_current(ctx, chat.provider), sort_keys=True)
     first_entered, finish_first = asyncio.Event(), asyncio.Event()
     second_entered, finish_second = asyncio.Event(), asyncio.Event()
     rendering, finish_render = asyncio.Event(), threading.Event()
@@ -125,7 +126,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         chat.archive_path = prior_archive_path
         pcm._save()
     record("Archive this chat", "Final reply")
-    live_bytes = current.read_bytes()
+    live_bytes = live_transcript()
     first = pcm.start_stream(chat_id, "Archive this chat")
     app = create_app(config, mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
@@ -167,7 +168,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                         result = await session.call_tool("chat_archive", {"chat_id": "this chat"})
                         receipt = result.structuredContent["data"]
                         assert receipt["deferred"] and receipt["status"] == "queued"
-                        assert not chat.archived and current.read_bytes() == live_bytes
+                        assert not chat.archived and live_transcript() == live_bytes
                         action = plane._deferred_actions[receipt["action_id"]]
         if case == "queue_then_remove":
             assert pcm.queue_message(chat_id, "New request", entry_id="new-entry")
@@ -182,7 +183,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             if case == "send_during_render":
                 second = pcm.start_stream(chat_id, "New request")
                 await asyncio.wait_for(second_entered.wait(), 5)
-                live_bytes = current.read_bytes()
+                live_bytes = live_transcript()
                 finish_second.set()
                 await wait_until(lambda: second.done)
             elif case == "stop_during_render":
@@ -201,7 +202,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         if case in {"success", "collision_success"}:
             assert action["status"] == "completed"
             assert chat.archived and stored["archived"]
-            assert not current.exists()
+            assert not pcm._transcripts.has_current(ctx, chat.provider)
             archive, = postprocessed
             assert "Final reply" in archive.read_text()
             assert stored["archive_path"] == archive.relative_to(config.workspace_root).as_posix()
@@ -211,7 +212,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         else:
             assert action["status"] == "failed"
             assert not chat.archived and not stored["archived"]
-            assert current.read_bytes() == live_bytes
+            assert live_transcript() == live_bytes
             assert not postprocessed
             if prior_archive is None:
                 assert not archives

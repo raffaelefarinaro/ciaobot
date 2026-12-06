@@ -1502,8 +1502,14 @@ async def _run_server_locked(
     async def _shutdown_children() -> None:
         await _shutdown_providers()
 
+    async def _compact_transcripts() -> None:
+        # After the providers stop no turn is recorded, so every turn log can be
+        # folded into its base: an older engine started next reads every turn.
+        await asyncio.to_thread(transcripts.compact_all)
+
     app.state.shutdown_callbacks = [
         _shutdown_children,
+        _compact_transcripts,
         _shutdown_vault_reads,
         _shutdown_backup,
     ]

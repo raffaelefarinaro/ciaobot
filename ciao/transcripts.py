@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -388,6 +389,136 @@ def _coerce_int(value: Any) -> int | None:
         return None
 
 
+# ── Live transcript storage ────────────────────────────────────────────────
+#
+# A chat's live transcript is ``<provider>.json`` (the base, the format every
+# release has written) plus ``<provider>.turns.jsonl`` beside it: an append-only
+# log with one record per turn recorded since the base was last written. A turn
+# costs one appended line instead of a rewrite of the whole transcript; the log
+# is folded into the base (compacted) once it outgrows it, before an archive,
+# and at engine shutdown. Every reader goes through ``read_transcript_file`` (or
+# ``merge_transcript``), which applies the log onto the base.
+#
+# Each record carries a ``journal_id`` that its turn keeps in the base after a
+# compaction, so a record already in the base is skipped: a crash between the
+# base replace and the log unlink cannot duplicate a turn. A crash mid-append
+# leaves a last line without its newline; readers ignore it and the next append
+# starts on a fresh line, so later records are never glued onto it.
+#
+# An engine older than this format reads only the base: it sees every turn up
+# to the last compaction (always all of them after a clean shutdown), and a
+# rewrite of the base by it keeps the ids, so log records it never saw are
+# appended again when this engine reads the transcript.
+
+TURN_LOG_SUFFIX = ".turns.jsonl"
+#: Fold the log into the base once it is this large and larger than the base,
+#: which keeps a compaction's cost amortized to a constant per turn.
+TURN_LOG_COMPACT_MIN_BYTES = 256 * 1024
+
+
+def turn_log_path(base: Path) -> Path:
+    """The append-only turn log that sits beside the base transcript ``base``."""
+    return base.with_name(base.stem + TURN_LOG_SUFFIX)
+
+
+def parse_turn_log(raw: bytes) -> list[dict[str, Any]]:
+    """The complete records of a turn log; a torn or malformed line is skipped."""
+    records: list[dict[str, Any]] = []
+    lines = raw.split(b"\n")
+    # The segment after the last newline is either empty or a torn append.
+    for line in lines[:-1]:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("turn"), dict) and record.get("id"):
+            records.append(record)
+    return records
+
+
+def merge_transcript(base: object, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Apply turn-log ``records`` onto a decoded ``base`` transcript (not mutated)."""
+    transcript: dict[str, Any] = dict(base) if isinstance(base, dict) else {}
+    if not records:
+        return transcript
+    turns = transcript.get("turns")
+    turns = list(turns) if isinstance(turns, list) else []
+    if transcript:
+        transcript["turns"] = turns
+    seen = {turn.get("journal_id") for turn in turns if isinstance(turn, dict) and turn.get("journal_id")}
+    for record in records:
+        if record["id"] in seen:
+            continue
+        seen.add(record["id"])
+        if not transcript:
+            init = record.get("init")
+            transcript = dict(init) if isinstance(init, dict) else {}
+            turns = []
+            transcript["turns"] = turns
+        label = record.get("context_label")
+        if label and transcript.get("context_label") in ("", None, DEFAULT_CHAT_TITLE):
+            transcript["context_label"] = label
+        updates = record.get("set")
+        if isinstance(updates, dict):
+            transcript.update({key: value for key, value in updates.items() if key != "turns"})
+        turns.append(record["turn"])
+    return transcript
+
+
+def read_transcript_file(base: Path) -> dict[str, Any]:
+    """A live transcript: the base at ``base`` with its turn log applied.
+
+    ``{}`` when neither exists. An unreadable base reads as empty, as it always
+    has; an unreadable log reads as no log.
+    """
+    data: object = {}
+    try:
+        data = read_json_dict(base)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
+        data = {}
+    try:
+        raw = turn_log_path(base).read_bytes()
+    except OSError:
+        raw = b""
+    return merge_transcript(data, parse_turn_log(raw) if raw else [])
+
+
+def live_transcript_files(directory: Path) -> list[Path]:
+    """The base path of every live transcript in one chat's directory.
+
+    A transcript may so far exist only as its turn log, so the base path is
+    returned whether or not the base file exists.
+    """
+    stems: set[str] = set()
+    try:
+        for entry in directory.iterdir():
+            name = entry.name
+            if name.endswith(TURN_LOG_SUFFIX):
+                stems.add(name[: -len(TURN_LOG_SUFFIX)])
+            elif name.endswith(".json") and entry.is_file():
+                stems.add(name[: -len(".json")])
+    except OSError:
+        return []
+    return [directory / f"{stem}.json" for stem in sorted(stems) if stem]
+
+
+def _write_atomically(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` durably: temp file, fsync, rename."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class TranscriptStore:
     """Persist in-progress provider sessions and archive them on demand."""
 
@@ -396,6 +527,9 @@ class TranscriptStore:
         self._archive_root = archive_root
         self._archive_root_for: Callable[[str], Path] | None = None
         self._v1_migrated = False
+        # Serializes appends and compactions: a streaming turn end and a
+        # partial-turn fold in one process must not interleave records.
+        self._write_lock = threading.RLock()
 
     def set_archive_root_resolver(self, resolver: Callable[[str], Path]) -> None:
         """Route each chat's archive to the root *resolver* names for its key.
@@ -424,26 +558,19 @@ class TranscriptStore:
         origin: str = "",
         foreground_origin: str = "",
     ) -> None:
-        transcript = self._load_current(ctx, provider)
-        if not transcript:
-            transcript = {
-                "provider": provider,
-                "started_at": _now_iso(),
-                "selected_model": request.model,
-                "session_id": session_id or request.resume_session or "",
-                "context_key": ctx.key,
-                "context_label": context_label,
-                "turns": [],
-            }
-        # A turn recorded before auto-title landed (the provider-error path
-        # records turn 1 under the placeholder) must not pin the placeholder on
-        # the archive: a real title replaces it.
-        if context_label and transcript.get("context_label") in ("", None, DEFAULT_CHAT_TITLE):
-            transcript["context_label"] = context_label
-        transcript["updated_at"] = _now_iso()
-        transcript["selected_model"] = request.model
+        # Appended, not rewritten: the record says how to build the transcript
+        # when it is the first turn, and what to update on the existing one.
+        init = {
+            "provider": provider,
+            "started_at": _now_iso(),
+            "selected_model": request.model,
+            "session_id": session_id or request.resume_session or "",
+            "context_key": ctx.key,
+            "context_label": context_label,
+        }
+        updates: dict[str, Any] = {"updated_at": _now_iso(), "selected_model": request.model}
         if session_id:
-            transcript["session_id"] = session_id
+            updates["session_id"] = session_id
         # Record where the human display text starts, without copying it. An
         # injected delimiter or file expansion must never become Queue evidence.
         prompt = request.visible_prompt
@@ -461,7 +588,7 @@ class TranscriptStore:
             )
             if parts:
                 prompt = "\n\n".join(text for _, text in parts)
-        transcript.setdefault("turns", []).append(
+        turn = (
             {
                 "timestamp": _now_iso(),
                 "input_kind": input_kind,
@@ -488,7 +615,10 @@ class TranscriptStore:
                 **({"origin": origin} if origin else {}),
             }
         )
-        self._save_current(ctx, transcript, provider)
+        # A turn recorded before auto-title landed (the provider-error path
+        # records turn 1 under the placeholder) must not pin the placeholder on
+        # the archive: the reader lets a real title replace it.
+        self._append_turn(ctx, provider, turn, init=init, updates=updates, context_label=context_label)
 
     def open_turn_journal(self, ctx: ChatContext, provider: str = "claude") -> TurnJournal:
         """Create a crash journal for one in-flight turn of this chat."""
@@ -514,7 +644,7 @@ class TranscriptStore:
         Returns whether a turn was actually appended, so the caller's count
         reports recoveries rather than journals seen.
 
-        Idempotent on the journal's own name. `_save_current` and the unlink
+        Idempotent on the journal's own name. `_append_turn` and the unlink
         below are two steps: a death between them - or an unlink that simply
         raises - leaves a journal whose turn is ALREADY durable, and the next
         startup folded it in again, duplicating the prompt and the reply after
@@ -535,17 +665,14 @@ class TranscriptStore:
                     # outlived its own unlink.
                     self._drop_journal(journal_path)
                     return False
-        if not transcript:
-            transcript = {
-                "provider": provider,
-                "started_at": started_at or _now_iso(),
-                "selected_model": "",
-                "session_id": "",
-                "context_key": ctx.key,
-                "turns": [],
-            }
-        transcript["updated_at"] = _now_iso()
-        transcript.setdefault("turns", []).append(
+        init = {
+            "provider": provider,
+            "started_at": started_at or _now_iso(),
+            "selected_model": "",
+            "session_id": "",
+            "context_key": ctx.key,
+        }
+        turn = (
             {
                 "timestamp": started_at or _now_iso(),
                 "input_kind": "recovered",
@@ -567,7 +694,7 @@ class TranscriptStore:
                 "recovered_from": source,
             }
         )
-        self._save_current(ctx, transcript, provider)
+        self._append_turn(ctx, provider, turn, init=init, updates={"updated_at": _now_iso()})
         self._drop_journal(journal_path)
         return True
 
@@ -824,12 +951,10 @@ class TranscriptStore:
         for ctx_dir in transcripts_root.iterdir():
             if not ctx_dir.is_dir():
                 continue
-            for f in ctx_dir.glob("*.json"):
-                try:
-                    data = json.loads(f.read_text(encoding="utf-8"))
-                    results.append((ctx_dir.name, f.stem, data))
-                except (json.JSONDecodeError, OSError):
-                    continue
+            for base in live_transcript_files(ctx_dir):
+                data = read_transcript_file(base)
+                if data:
+                    results.append((ctx_dir.name, base.stem, data))
         return results
 
 
@@ -848,28 +973,99 @@ class TranscriptStore:
 
     def _load_current(self, ctx: ChatContext, provider: str = "claude") -> dict[str, Any]:
         path = self._current_path(ctx, provider)
-        if not path.exists():
+        if not path.exists() and not turn_log_path(path).exists():
             self._maybe_migrate_v1()
-            path = self._current_path(ctx, provider)
-            if not path.exists():
-                return {}
-        try:
-            data = read_json_dict(path)
-            return data
-        except json.JSONDecodeError:
-            return {}
+        return read_transcript_file(path)
 
-    def _save_current(
-        self, ctx: ChatContext, payload: dict[str, Any], provider: str = "claude"
-    ) -> None:
+    def has_current(self, ctx: ChatContext, provider: str = "claude") -> bool:
+        """Whether a live transcript exists, as a base, a turn log or both."""
         path = self._current_path(ctx, provider)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8", newline="")
+        return path.exists() or turn_log_path(path).exists()
+
+    def _append_turn(
+        self,
+        ctx: ChatContext,
+        provider: str,
+        turn: dict[str, Any],
+        *,
+        init: dict[str, Any],
+        updates: dict[str, Any],
+        context_label: str = "",
+    ) -> None:
+        """Append one turn record to the chat's turn log, durably, then maybe compact."""
+        record_id = uuid.uuid4().hex
+        record: dict[str, Any] = {
+            "id": record_id,
+            "init": init,
+            "set": updates,
+            "turn": {**turn, "journal_id": record_id},
+        }
+        if context_label:
+            record["context_label"] = context_label
+        line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        path = self._current_path(ctx, provider)
+        log = turn_log_path(path)
+        with self._write_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a+b") as handle:
+                end = handle.seek(0, os.SEEK_END)
+                if end:
+                    handle.seek(end - 1)
+                    if handle.read(1) != b"\n":
+                        # A torn last record: start this one on its own line.
+                        line = b"\n" + line
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+                log_size = handle.tell()
+            try:
+                base_size = path.stat().st_size
+            except OSError:
+                base_size = 0
+            if log_size >= TURN_LOG_COMPACT_MIN_BYTES and log_size >= base_size:
+                self._compact_path(path)
+
+    def compact(self, ctx: ChatContext, provider: str = "claude") -> None:
+        """Fold the chat's turn log into its base transcript."""
+        self._compact_path(self._current_path(ctx, provider))
+
+    def compact_all(self) -> int:
+        """Fold every pending turn log into its base; returns how many were folded.
+
+        Run at engine shutdown so an older engine started next reads every turn.
+        """
+        root = self._runtime_root / "transcripts"
+        folded = 0
+        try:
+            logs = sorted(root.glob(f"*/*{TURN_LOG_SUFFIX}"))
+        except OSError:
+            return 0
+        for log in logs:
+            try:
+                self._compact_path(log.with_name(log.name[: -len(TURN_LOG_SUFFIX)] + ".json"))
+                folded += 1
+            except OSError:
+                logger.exception("Failed compacting transcript turn log %s", log)
+        return folded
+
+    def _compact_path(self, path: Path) -> None:
+        log = turn_log_path(path)
+        with self._write_lock:
+            if not log.exists():
+                return
+            merged = read_transcript_file(path)
+            if merged:
+                _write_atomically(path, json.dumps(merged, indent=2, sort_keys=True))
+            # Every record is now in the base by id, so a crash before this
+            # unlink only leaves records the next read skips.
+            log.unlink(missing_ok=True)
 
     def _delete_current(self, ctx: ChatContext, provider: str = "claude") -> None:
         path = self._current_path(ctx, provider)
-        if path.exists():
-            path.unlink()
+        with self._write_lock:
+            turn_log_path(path).unlink(missing_ok=True)
+            if path.exists():
+                path.unlink()
 
     # ── V1 migration ──────────────────────────────────────────────────────
 

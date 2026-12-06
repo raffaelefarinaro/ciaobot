@@ -32,7 +32,13 @@ from ciao import job_runs
 from ciao.models import ChatContext
 from ciao.task_board import TaskBoardError, TaskBoardStore
 from ciao.task_resolution import parse_completions
-from ciao.transcripts import parse_archive_turns
+from ciao.transcripts import (
+    live_transcript_files,
+    merge_transcript,
+    parse_archive_turns,
+    parse_turn_log,
+    turn_log_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -311,19 +317,29 @@ def _turn_events(
 
     for chat in sources.chats:
         if chat.live_transcript_dir.is_dir():
-            for live in sorted(chat.live_transcript_dir.glob("*.json")):
-                if not _modified_since(live, start):
+            for live in live_transcript_files(chat.live_transcript_dir):
+                log = turn_log_path(live)
+                if not (_modified_since(live, start) or _modified_since(log, start)):
                     continue
                 try:
                     data = json.loads(live.read_text(encoding="utf-8"))
                 except FileNotFoundError:
-                    continue
+                    data = {}
                 except OSError:
                     _failed(failures, "transcripts")
                     continue
                 except ValueError:
-                    # Corrupt content is permanent, not transient: cache the day as read.
+                    # Corrupt content is permanent, not transient: read it as empty,
+                    # as every transcript reader does.
+                    data = {}
+                try:
+                    raw = log.read_bytes()
+                except FileNotFoundError:
+                    raw = b""
+                except OSError:
+                    _failed(failures, "transcripts")
                     continue
+                data = merge_transcript(data, parse_turn_log(raw))
                 turns = data.get("turns") if isinstance(data, dict) else None
                 for turn in turns if isinstance(turns, list) else []:
                     if isinstance(turn, dict):

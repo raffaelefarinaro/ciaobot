@@ -186,7 +186,7 @@ def _half_archived_manager(tmp_path: Path, provider: str, *, blob: bool):
     archive.mkdir(parents=True)
     (archive / "2026-01-01.md").write_text("# archived", encoding="utf-8")
     manager._transcripts = SimpleNamespace(
-        current_path=lambda ctx, p="claude": tmp_path / "missing.md",
+        has_current=lambda ctx, p="claude": False,
         archive_dir=lambda ctx, p="claude": archive,
     )
     manager._config = SimpleNamespace(
