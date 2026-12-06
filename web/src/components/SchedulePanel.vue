@@ -1960,7 +1960,6 @@ function closeSchedule() {
   margin: 0;
 }
 
-
 .scroll-body {
   flex: 1;
   overflow-y: auto;
@@ -1990,17 +1989,6 @@ function closeSchedule() {
   color: var(--fg2);
   font-size: var(--text-sm);
 }
-.meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--space-3);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--border);
-  margin-bottom: var(--space-4);
-  font-size: var(--text-sm);
-  color: var(--fg2);
-}
-.meta-grid strong { color: var(--fg); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.5px; }
 .system-workspace-control {
   display: grid;
   grid-template-columns: minmax(180px, 320px) 1fr;
@@ -2096,7 +2084,6 @@ function closeSchedule() {
 @media (pointer: coarse) {
   .text-link { min-height: var(--touch); min-width: var(--touch); }
 }
-.edit-form { display: flex; flex-direction: column; gap: var(--space-3); }
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -2255,7 +2242,6 @@ function closeSchedule() {
 @media (max-width: 640px) {
   .system-workspace-control { grid-template-columns: 1fr; }
 }
-
 
 /* ── Overview ─────────────────────────────────────────────────────
    The sections themselves (.ov-section, .ov-head, .ov-item and the row

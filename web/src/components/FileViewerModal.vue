@@ -1742,7 +1742,6 @@ watch(
   .fv-meta-fields dd { margin-bottom: 6px; }
 }
 
-
 .fv-md {
   font-size: var(--text-base);
   line-height: 1.65;
@@ -1868,123 +1867,6 @@ watch(
 }
 .fv-comment-trigger:hover { filter: none; opacity: 0.9; }
 .fv-comment-trigger-icon { flex: none; }
-/* History list */
-.fv-empty {
-  padding: 24px;
-  color: var(--fg2);
-  text-align: center;
-}
-.fv-history-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.fv-history-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.fv-history-line {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.fv-history-seq {
-  font-weight: 600;
-  color: var(--fg);
-  font-family: var(--font);
-}
-.fv-history-action {
-  color: var(--accent);
-  font-size: 12px;
-}
-.fv-history-tool {
-  color: var(--fg2);
-  font-size: 11px;
-}
-.fv-history-ts {
-  color: var(--fg2);
-  font-size: 11px;
-  margin-left: auto;
-  white-space: nowrap;
-}
-.fv-history-actions {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-/* Diff view */
-.fv-diff-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-.fv-diff-picker {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.fv-diff-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--fg2);
-}
-.fv-diff-label select {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--fg);
-  padding: 3px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-}
-.fv-diff-arrow {
-  color: var(--fg2);
-}
-.fv-diff-pre {
-  flex: 1;
-  margin: 0;
-  padding: 12px 18px;
-  overflow: auto;
-  font-family: var(--font, monospace);
-  font-size: 12px;
-  line-height: 1.5;
-  background: var(--bg);
-}
-.fv-diff-line {
-  display: block;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.fv-diff-skip,
-.fv-diff-empty {
-  color: var(--fg2);
-}
-.fv-diff-ins {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
-}
-.fv-diff-del {
-  background: rgba(248, 113, 113, 0.16);
-  color: #fca5a5;
-}
-:root.theme-light .fv-diff-ins {
-  background: rgba(34, 197, 94, 0.15);
-  color: #15803d;
-}
-:root.theme-light .fv-diff-del {
-  background: rgba(248, 113, 113, 0.15);
-  color: #b91c1c;
-}
 
 /* Edit mode */
 .fv-edit-shell {

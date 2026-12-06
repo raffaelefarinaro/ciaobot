@@ -283,18 +283,4 @@ defineExpose({ show, close, clearPendingClose, onTargetOver, onTargetOut, pinFro
   .pop-btn-edit,
   .pop-btn-remove { min-height: var(--touch); }
 }
-.pop-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-.pop-thumb {
-  height: 36px;
-  width: 36px;
-  object-fit: cover;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
 </style>

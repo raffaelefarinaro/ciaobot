@@ -1371,8 +1371,6 @@ onUnmounted(() => {
   color: var(--error-text);
 }
 
-
-
 .prompt-submit {
   flex-shrink: 0;
   background: var(--accent);
@@ -1603,16 +1601,6 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.vault-derived-hint code {
-  color: var(--fg2);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-family: inherit;
-  font-size: var(--text-xs);
-  word-break: break-all;
-}
 .link-btn {
   background: none;
   border: none;
@@ -1897,12 +1885,6 @@ onUnmounted(() => {
 }
 .btn-small:hover {
   background: var(--bg3);
-}
-
-.checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .wizard-footer {
