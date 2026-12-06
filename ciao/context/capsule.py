@@ -77,17 +77,16 @@ def engine_ciao_line() -> str:
 LINKED_REPO_RULES = (
     "Code-work rules for this linked repository:\n"
     "- The repository's instructions file named below governs code conventions, tests and git there; follow it.\n"
-    "- Your working directory is the Ciaobot workspace, not the repository. Run repository commands inside it "
-    "(`cd <path> && ...` or `git -C <path> ...`).\n"
+    "- Your working directory is the Ciaobot workspace, not the repository: run repository commands with "
+    "`cd <path> && ...` or `git -C <path> ...`.\n"
     "- This is a shared checkout. Run `git status` before changing anything and leave changes you did not make alone. "
     "Commit or push only when the user asks or the repository's instructions say so.\n"
     "- A repository-specific learning (convention, test command, trap) goes into the repository's instructions file, "
     "in that file's style; say in your reply that you changed it.\n"
-    "- Project decisions and status go in the project note (canonical_doc), not the repository.\n"
-    "- Never write vault content into the repository, and never put code details into the vault.\n"
-    "- End a turn that changed code with the files you changed and the branch they are on.\n"
-    "- Only code and files the repository owns (including its AGENTS.md) go in the repository. Notes, plans, "
-    "reports, drafts and artifacts go in the project's Ciaobot folder (canonical_doc's folder), as usual."
+    "- Only code and files the repository owns (including its AGENTS.md) go in the repository, and no code details go "
+    "in the vault. Project decisions and status go in the project note (canonical_doc); notes, plans, reports, drafts "
+    "and artifacts go in its folder.\n"
+    "- End a turn that changed code with the files you changed and the branch they are on."
 )
 
 def render_linked_repo_block(

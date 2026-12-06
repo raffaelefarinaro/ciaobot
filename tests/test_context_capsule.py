@@ -377,7 +377,8 @@ def test_an_unlinked_project_prefix_has_no_repo_block(tmp_path: Path) -> None:
 
 
 def test_the_linked_repo_rules_keep_notes_out_of_the_repo() -> None:
-    assert "Notes, plans, reports, drafts and artifacts" in LINKED_REPO_RULES
+    assert "notes, plans, reports, drafts and artifacts go in its folder" in LINKED_REPO_RULES
+    assert "no code details go in the vault" in LINKED_REPO_RULES
 
 
 def _prime(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]
