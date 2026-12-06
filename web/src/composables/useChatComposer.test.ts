@@ -6,7 +6,7 @@
 // attachment paths are all reachable from plain refs and a stub store.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { effectScope, nextTick, ref } from 'vue'
 import { renumberImageRefs, useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
 import { recordSentPrompt, readChatDraft, writeChatDraft } from '../lib/chatDrafts'
 import type { FormPoster, UploadProgressHandler } from '../lib/chatAttachments'
@@ -424,11 +424,15 @@ describe('useChatComposer attachments', () => {
       const ref = `drop_${'e'.repeat(32)}`
       const { postMessage, hostWindow } = nativeHost({ grantId: GRANT, names: ['data/'] })
       const fetchImpl = vi.fn(async () => jsonResponse({
-        file_refs: [{ ref, name: 'data/', kind: 'folder', outside: true }], image_refs: [], errors: [],
+        file_refs: [{ ref, name: 'data/', path: '/fixtures/data set', kind: 'folder', outside: true },
+          { ref, name: 'notes.md', path: '/fixtures/notes.md' }], errors: [{ filename: 'missing', error: 'not found' }],
       })) as unknown as typeof fetch
       const postForm = fakePostForm({ file_refs: [] })
       const { composer, store } = makeComposer({ fetchImpl, postForm, hostWindow })
       expect(composer.dropHost).toBe('native')
+      composer.draft.value = 'Read this please'
+      const el = attachTextarea(composer, composer.draft.value)
+      el.setSelectionRange(5, 9)
 
       await composer.handleDrop(dropEvent([textFile('data')]), 'in-place')
 
@@ -436,12 +440,46 @@ describe('useChatComposer attachments', () => {
       expect(postForm).not.toHaveBeenCalled()
       const [, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
       expect(JSON.parse(init.body as string)).toMatchObject({ grant_id: GRANT, chat_id: CHAT_ID, mode: 'in_place' })
-      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'data/', inPlace: true, outside: true, sensitive: false }])
-      // The chip already labels the path, so a successful attachment is quiet.
+      expect(composer.draft.value).toBe('Read `/fixtures/data set` `/fixtures/notes.md` please')
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use missing', 'not found')
+      expect(store.addPendingFiles).not.toHaveBeenCalled()
       expect(store.pushToast).not.toHaveBeenCalled()
     })
 
-    it('says nothing extra for a path inside the chat folders', async () => {
+    it.each([true, false])('delivers a late picker to its original draft (reopened: %s)', async reopened => {
+      let finish!: (reply: { grantId: string; names: string[] }) => void
+      const grant = new Promise(resolve => { finish = resolve })
+      const liveId = ref(CHAT_ID)
+      const { hostWindow } = nativeHost(grant)
+      const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ path: '/fixtures/a.txt' }] }))
+      const first = effectScope()
+      const { composer } = first.run(() => makeComposer({ chatId: liveId, hostWindow, fetchImpl }))!
+      composer.draft.value = 'A Z'
+      const el = attachTextarea(composer, composer.draft.value)
+      el.setSelectionRange(2, 2)
+      const pending = composer.pickInPlace()
+      first.stop()
+      liveId.value = 'other'
+      writeChatDraft('other', 'unrelated')
+      const second = effectScope()
+      const active = reopened ? second.run(() => makeComposer())?.composer : undefined
+      if (active) {
+        expect(active.inPlacePending.value).toBe(1)
+        active.draft.value = 'newer text'
+      }
+      finish({ grantId: GRANT, names: ['a.txt'] })
+      await pending
+      expect(JSON.parse((fetchImpl.mock.calls as unknown as [string, RequestInit][])[0][1].body as string).chat_id).toBe(CHAT_ID)
+      expect(readChatDraft(CHAT_ID)).toBe(reopened ? 'newer text `/fixtures/a.txt` ' : 'A `/fixtures/a.txt` Z')
+      if (active) {
+        expect(active.draft.value).toBe(readChatDraft(CHAT_ID))
+        expect(active.inPlacePending.value).toBe(0)
+      }
+      expect(readChatDraft('other')).toBe('unrelated')
+      second.stop()
+    })
+
+    it('reports a missing validated path instead of inserting a display name', async () => {
       const ref = `drop_${'f'.repeat(32)}`
       const { hostWindow } = nativeHost({ grantId: GRANT, names: ['notes.md'] })
       const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ ref, name: 'notes.md', outside: false }] })) as unknown as typeof fetch
@@ -449,7 +487,8 @@ describe('useChatComposer attachments', () => {
 
       await composer.handleDrop(dropEvent([textFile('notes.md')]), 'in-place')
 
-      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'notes.md', inPlace: true, outside: false, sensitive: false }])
+      expect(store.addPendingFiles).not.toHaveBeenCalled()
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use notes.md', expect.any(String))
       expect(store.pushToast).not.toHaveBeenCalled()
     })
 
@@ -465,7 +504,7 @@ describe('useChatComposer attachments', () => {
       expect(postForm).toHaveBeenCalled()
     })
 
-    it('keeps the validated path on the chip and warns about a secrets folder', async () => {
+    it('inserts the validated path and warns about a secrets folder', async () => {
       const ref = `drop_${'b'.repeat(32)}`
       const { hostWindow } = nativeHost({ grantId: GRANT, names: ['id_ed25519'] })
       const fetchImpl = vi.fn(async () => jsonResponse({
@@ -475,9 +514,8 @@ describe('useChatComposer attachments', () => {
 
       await composer.handleDrop(dropEvent([textFile('id_ed25519')]), 'in-place')
 
-      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [
-        { ref, name: 'id_ed25519', inPlace: true, path: '/Users/me/.ssh/id_ed25519', outside: true, sensitive: true },
-      ])
+      expect(composer.draft.value).toBe('`/Users/me/.ssh/id_ed25519` ')
+      expect(store.addPendingFiles).not.toHaveBeenCalled()
       expect(store.pushToast).toHaveBeenCalledTimes(1)
       expect(store.pushToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'id_ed25519 is in a folder that holds secrets' }))
     })
@@ -509,11 +547,12 @@ describe('useChatComposer attachments', () => {
     it('picks files in the app panel, and a cancelled panel is silent', async () => {
       const ref = `drop_${'a'.repeat(32)}`
       const picked = nativeHost({ grantId: GRANT, names: ['a.txt'] })
-      const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ ref, name: 'a.txt', outside: false }] })) as unknown as typeof fetch
+      const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ ref, name: 'a.txt', path: '/fixtures/a.txt', outside: false }] })) as unknown as typeof fetch
       const first = makeComposer({ fetchImpl, hostWindow: picked.hostWindow })
       await first.composer.pickInPlace()
       expect(picked.postMessage).toHaveBeenCalledWith({ op: 'pick' })
-      expect(first.store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'a.txt', inPlace: true, outside: false, sensitive: false }])
+      expect(first.composer.draft.value).toBe('`/fixtures/a.txt` ')
+      expect(first.store.addPendingFiles).not.toHaveBeenCalled()
 
       const cancelled = nativeHost(null)
       const second = makeComposer({ fetchImpl: vi.fn() as unknown as typeof fetch, hostWindow: cancelled.hostWindow })

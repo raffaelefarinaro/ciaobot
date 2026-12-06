@@ -1,12 +1,13 @@
-import { ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import type { UploadProgressHandler } from '../lib/chatAttachments'
 import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropZone, type NativeDropGrant } from '../lib/nativeDrop'
 
 interface ComposerInputOptions {
   files: (files: File[]) => void | Promise<void>
-  native: (grant: NativeDropGrant, mode: 'import' | 'in_place') => void | Promise<void>
+  native: (grant: NativeDropGrant) => void | Promise<void>
+  beginInPlace: () => (grant: NativeDropGrant) => void | Promise<void>
+  inPlacePending?: Ref<number>
   error: (title: string, detail: string) => void
-  workspace?: () => string | undefined
   hostWindow?: Parameters<typeof dropHost>[0]
 }
 
@@ -17,6 +18,7 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   const host = dropHost(hostWindow)
   const dragOver = ref(false)
   const hoverZone = ref<DropZone | null>(null)
+  const inPlacePending = options.inPlacePending ?? ref(0)
 
   async function handleFileSelect(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement
@@ -37,16 +39,19 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   }
 
   async function useInPlace(op: 'grant' | 'pick'): Promise<void> {
-    const workspace = options.workspace?.()
+    const applyGrant = options.beginInPlace()
+    inPlacePending.value++
     try {
       const grant = await requestNativeDropGrant(op, hostWindow)
       if (!grant) {
         if (op === 'grant') throw new Error('The app did not see the dropped files. Drop them again.')
         return
       }
-      if (workspace === options.workspace?.()) await options.native(grant, 'in_place')
+      await applyGrant(grant)
     } catch (error) {
       options.error('Could not use the file in place', error instanceof Error ? error.message : String(error))
+    } finally {
+      inPlacePending.value--
     }
   }
 
@@ -70,7 +75,7 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
       options.error('Could not attach file', detail.error || 'The native file-drop grant was missing.')
       return
     }
-    void options.native({ grantId: detail.grantId, names: detail.names || [] }, 'import')
+    void options.native({ grantId: detail.grantId, names: detail.names || [] })
   }
 
   async function handleDrop(event: DragEvent, zone: DropZone | null = null): Promise<void> {
@@ -108,9 +113,18 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   }
 
   return {
-    dropHost: host, dragOver, hoverZone, handleFileSelect, handlePaste,
+    dropHost: host, dragOver, hoverZone, inPlacePending, handleFileSelect, handlePaste,
     handleDrop, pickInPlace, handleNativeFileDragEnter, handleNativeFileDragLeave, handleNativeFileDrop,
   }
+}
+
+export function composerInsertion(text: string, token: string, start = text.length, end = start) {
+  const before = text.slice(0, start)
+  const prefix = before && !/\s$/.test(before) ? ' ' : ''
+  const inserted = `${before}${prefix}${token}`
+  const after = text.slice(end)
+  const separator = /^\s/.test(after) ? '' : ' '
+  return { text: inserted + separator + after, caret: inserted.length + 1 }
 }
 
 export function resizeComposerInput(input?: HTMLTextAreaElement): void {

@@ -1795,12 +1795,12 @@ def _tidy_desktop_drop_grants(grant_dir: Path) -> None:
 
 
 def _consume_desktop_drop_grant(
-    request: Request, grant_id: str, *, cap_total_bytes: bool = True
+    request: Request, grant_id: str, *, in_place: bool
 ) -> list[Path]:
     """Consume a native-app grant and return only its explicitly dropped paths.
 
-    ``cap_total_bytes`` bounds what an import will copy; a drop used in place
-    copies nothing, so it skips the byte cap (the path count still applies).
+    Imports validate the total bytes before copying; in-place grants validate
+    each path separately after consumption (the path count applies to both).
     """
     try:
         canonical_id = str(UUID(grant_id))
@@ -1876,6 +1876,10 @@ def _consume_desktop_drop_grant(
         raise ValueError("invalid desktop drop grant")
 
     paths = [Path(path) for path in raw_paths]
+    if in_place:
+        # In-place validation reports failures per item; a vanished file must
+        # not prevent the remaining paths from reaching the draft.
+        return paths
     total_bytes = 0
     for path in paths:
         if not path.is_absolute() or not path.exists():
@@ -1885,7 +1889,7 @@ def _consume_desktop_drop_grant(
         except OSError as exc:
             raise ValueError("a dropped file is no longer available") from exc
         total_bytes += size
-        if cap_total_bytes and total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
+        if total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
             raise ValueError("desktop drop is too large")
     return paths
 
@@ -1972,9 +1976,8 @@ def _inside_chat_roots(config, pcm, chat, path: Path) -> bool:
 def _desktop_drop_in_place(request: Request, pcm, chat, paths: list[Path]) -> JSONResponse:
     """Reference each dropped path where it is: no bytes are read or copied.
 
-    Folders are allowed. The response carries opaque references and display
-    names only; the absolute path is expanded server-side into the provider
-    prompt, as for any other drop.
+    Folders are allowed. A chat receives opaque references as well as paths;
+    Home has no chat to register against and receives paths only.
     """
     config = request.app.state.config
     runtime_root = Path(os.path.realpath(config.state_path.parent))
@@ -1992,17 +1995,18 @@ def _desktop_drop_in_place(request: Request, pcm, chat, paths: list[Path]) -> JS
             continue
         name = _drop_display_name(raw)
         sensitive = _secret_folder_path(real)
-        file_refs.append({
-            "ref": pcm.register_file_ref(chat.chat_id, real, allow_dir=is_dir),
+        entry: dict[str, Any] = {
             "name": f"{name}/" if is_dir else name,
             "kind": "folder" if is_dir else "file",
-            # The validated real path, for the chip to send as it is: an opaque
-            # ref expires (10 min, or an engine restart) while a chip waits.
+            # The editable draft uses the path independently of the ref's lifetime.
             # Only a loopback peer reaches this branch.
             "path": str(real),
-            "outside": sensitive or not _inside_chat_roots(config, pcm, chat, real),
             "sensitive": sensitive,
-        })
+        }
+        if chat is not None:
+            entry["ref"] = pcm.register_file_ref(chat.chat_id, real, allow_dir=is_dir)
+            entry["outside"] = sensitive or not _inside_chat_roots(config, pcm, chat, real)
+        file_refs.append(entry)
     return JSONResponse({"file_refs": file_refs, "image_refs": [], "errors": errors, "notices": []})
 
 
@@ -2037,7 +2041,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             )
         try:
             paths = _consume_desktop_drop_grant(
-                request, grant_id, cap_total_bytes=mode == "import"
+                request, grant_id, in_place=mode == "in_place"
             )
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
@@ -2048,8 +2052,8 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             pcm = getattr(request.app.state, "project_chat_manager", None)
             if pcm is None:
                 return JSONResponse({"error": "project chat manager unavailable"}, status_code=503)
-            chat = pcm.get_chat(chat_id)
-            if chat is None:
+            chat = pcm.get_chat(chat_id) if chat_id else None
+            if chat_id and chat is None:
                 return JSONResponse({"error": "chat not found"}, status_code=404)
             return _desktop_drop_in_place(request, pcm, chat, paths)
 

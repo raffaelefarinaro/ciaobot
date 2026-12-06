@@ -813,7 +813,7 @@ heading bars and project indentation as the loaded sidebar.
   grant, the file picker, and *Use in place*: `lib/nativeDrop.ts` reads the
   host from the Mac app's `ciaobotNativeDrop` handler, asks it for a grant
   and picks the drop zone from the drop's coordinates). These composables import no store and register no
-  lifecycle hook: ids arrive as getters, the store arrives as the
+  component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
   anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. `ChatTurnActivity.vue` owns the rendering of one completed turn's
@@ -838,15 +838,15 @@ heading bars and project indentation as the loaded sidebar.
   connected to another host offers copy only, with the paperclip opening its
   file picker directly; the [native bridge](../mac/docs/reference.md) and
   [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
-  An in-place chip labels that no copy was made and names an outside path in
-  its tooltip; an ordinary successful in-place attachment raises no toast, and
+  The validated paths are inserted as editable text at the selection in the
+  original draft; a successful insertion raises no toast, and
   the credentials-folder warning still does. Reading an outside path still
   follows the chat's permission mode; use the specific secrets-folder notice
   for known credential folders.
   Home and chat render the same composer surface, attachment menu, file chips
-  and drop zones. Home adds the project selector and holds files and native
-  grants until the first Send has a chat to attach them to. If an attachment
-  fails or a path is flagged for credential review, Home opens the chat with
+  and drop zones. Home adds the project selector and holds copies until the
+  first Send has a chat to attach them to. If an attachment
+  fails, Home opens the chat with
   the text still unsent.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
