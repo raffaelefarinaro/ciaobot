@@ -5514,9 +5514,8 @@ class ProjectChatManager:
         project: ProjectInfo | None,
         archive_path: Path,
         doc_path: str,
-        focus: dict[str, str] | None = None,
     ) -> str | None:
-        return self._memory_pass.enqueue(source, project, archive_path, doc_path, focus)
+        return self._memory_pass.enqueue(source, project, archive_path, doc_path)
 
     def attempt_store(self, workspace: str) -> TaskAttemptStore:
         return self._memory_pass.attempt_store(workspace)

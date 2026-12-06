@@ -87,8 +87,7 @@ def _classify_file(path: Path) -> str:
 # convention".
 _VAULT_FOLDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
-# Bounds a saved resolution or closure note: one too long to fit a memory-pass
-# helper or a project closure is refused, not truncated.
+# Bounds a project's closure note: one too long is refused, not truncated.
 MEMORY_PASS_RESOLUTION_MAX = 8000
 
 # A board task id / attempt id in a `task_delegation` helper, and the SHA-256 hex
@@ -699,21 +698,6 @@ def _normalize_memory_pass_helper(value: dict[str, Any]) -> dict[str, Any]:
         "state": state,
         "archive_policy": "when_clean",
     }
-    # A pass may carry a focus (#1069): "approved_task" is a delegated task the
-    # user approved as done correctly, and the pass extracts how it was done. An
-    # unknown focus is dropped, not refused — the pass is still a pass.
-    if value.get("focus") == "approved_task":
-        normalized["focus"] = "approved_task"
-        normalized["task_title"] = str(value.get("task_title") or "")[:200]
-        normalized["task_summary"] = str(value.get("task_summary") or "")[:4000]
-        normalized["completion_id"] = str(value.get("completion_id") or "")[:64]
-        normalized["completed_at"] = str(value.get("completed_at") or "")[:64]
-        # Over-length is dropped, not sliced: a cut resolution reads as the user's words.
-        resolution = str(value.get("user_resolution") or "")
-        normalized["user_resolution"] = (
-            resolution if len(resolution) <= MEMORY_PASS_RESOLUTION_MAX else ""
-        )
-        normalized["task_path"] = str(value.get("task_path") or "")[:512]
     return normalized
 
 
