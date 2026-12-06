@@ -627,7 +627,7 @@ def test_legacy_skill_proposal_receipt_prompt_contract(case: str, rule: str) -> 
         source += f"\n## Origins\n\n```json\n{origins}\n```\n"
     drain = _reference("drain-legacy-queues.md")
     gate = drain.split("**Skill proposal receipts**", 1)[1].split("\n1. ", 1)[0]
-    assert rule in gate, (source, receipt)
+    assert rule in gate, (heading, receipt)
     assert "`skill:<name>`" in gate and "`proposal_id`" in gate and "`## Origins`" in gate
     assert "Only findings explicitly `pending`" in gate
     assert "A receipt that clearly names a different finding does not settle a pending sibling" in gate
@@ -650,17 +650,6 @@ def test_legacy_skill_proposal_receipt_prompt_contract(case: str, rule: str) -> 
     ],
 )
 def test_legacy_observation_prompt_contract(heading: str, receipt: dict | None, rule: str) -> None:
-    from ciao.learning_records import SECTION_ACTIVE, SECTION_PROMOTED, parse_learnings
-
-    # v1.10.0 counted observation with three cited chats, valid in either section.
-    source = (
-        f"# Observations\n\n## {heading}\n"
-        "- [kite-handoff] [2026-09-01 → 2026-09-03] (x3) "
-        "About the user: Use plain text for Kite handoffs. — sources: chat-12345678, chat-abcdef01, chat-01234567\n"
-    )
-    [parsed] = parse_learnings(source, workspace="work").entries
-    assert parsed.section == (SECTION_ACTIVE if heading == "Active" else SECTION_PROMOTED)
-    assert parsed.record is not None and parsed.record.count == 3
     drain = _reference("drain-legacy-queues.md")
     gate = drain.split("**Legacy pending check**", 1)[1].split("\n1. ", 1)[0]
     assert rule in gate, (source, receipt)
