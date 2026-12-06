@@ -5592,149 +5592,16 @@ async def workspace_open(request: Request) -> Response:
     return JSONResponse({"ok": True, "path": str(resolved)})
 
 
-# ── File snapshots / history ─────────────────────────────────────────────
-#
-# The PWA renders a History and Diff tab on every file card. These routes
-# back those tabs. The capture path lives in ``project_chats.py`` (broker
-# event loop hooks ``SnapshotStore.schedule_capture`` on file-touch tool
-# calls); these routes are read-only views over the same store.
-#
-# Path sandboxing: snapshots are keyed by ``chat_id`` and ``file_path`` as
-# supplied by the agent — we don't re-validate the path here because the
-# store URL-encodes it into a single directory component and lookups are
-# purely string-keyed. There's no filesystem traversal possible from the
-# store side. Reading a snapshot's blob also stays inside the store, never
-# the original path.
-
-def _resolve_chat_for_snapshots(request: Request):
-    """Shared lookup: return (pcm, chat, chat_id, file_path) or a Response."""
-    pcm = request.app.state.project_chat_manager
-    chat_id = request.query_params.get("chat_id", "").strip()
-    file_path = request.query_params.get("file_path", "").strip()
-    if not chat_id or not file_path:
-        return JSONResponse({"error": "missing chat_id or file_path"}, status_code=400)
-    chat = pcm.get_chat(chat_id)
-    if chat is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-    return pcm, chat, chat_id, file_path
-
-
-async def file_history(request: Request) -> Response:
-    """List snapshots for ``(chat_id, file_path)``. Newest last."""
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    snapshots = pcm.snapshots.list_snapshots(chat_id=chat_id, file_path=file_path)
-    return JSONResponse({"snapshots": snapshots})
-
-
-async def file_content(request: Request) -> Response:
-    """Return the content of one snapshot.
-
-    Query: ``chat_id``, ``file_path``, ``seq`` (int). 404 if the snapshot
-    doesn't exist. 413 if the snapshot was recorded as truncated (file was
-    bigger than ``MAX_SNAPSHOT_BYTES`` at capture time).
-    """
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    try:
-        seq = int(request.query_params.get("seq", "0"))
-    except ValueError:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if seq <= 0:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-
-    result = pcm.snapshots.read_snapshot(
-        chat_id=chat_id, file_path=file_path, seq=seq,
-    )
-    if result is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    content, meta = result
-    if meta.get("truncated"):
-        return JSONResponse(
-            {"error": "snapshot was too large to capture", "meta": meta},
-            status_code=413,
-        )
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        return JSONResponse({"error": "binary snapshot, use workspace-binary"}, status_code=415)
-    return JSONResponse({"content": text, "meta": meta})
-
-
-async def file_restore(request: Request) -> Response:
-    """Restore a snapshot's content to disk. Writes a new snapshot to mark
-    the restore so the history stays append-only and the user can undo by
-    restoring the previous version again.
-
-    Body: ``{"chat_id": str, "file_path": str, "seq": int}``.
-    Returns: ``{"ok": true, "restored_seq": int, "new_seq": int}``.
-    """
-    pcm = request.app.state.project_chat_manager
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "bad json"}, status_code=400)
-    chat_id = str(body.get("chat_id", "")).strip()
-    file_path = str(body.get("file_path", "")).strip()
-    try:
-        seq = int(body.get("seq", 0))
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if not chat_id or not file_path or seq <= 0:
-        return JSONResponse({"error": "missing chat_id, file_path, or seq"}, status_code=400)
-    if pcm.get_chat(chat_id) is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-
-    # Resolve the write target. There is no workspace sandbox: restoration
-    # writes wherever the snapshot's recorded path points. Relative paths
-    # anchor to the primary workspace root.
-    config = request.app.state.config
-    roots = _allowed_roots(config)
-    try:
-        candidate = Path(file_path).expanduser()
-        resolved = candidate.resolve() if candidate.is_absolute() else (roots[0] / candidate).resolve()
-    except (OSError, ValueError):
-        return JSONResponse({"error": "bad path"}, status_code=400)
-
-    snap = pcm.snapshots.read_snapshot(chat_id=chat_id, file_path=file_path, seq=seq)
-    if snap is None:
-        return JSONResponse({"error": "snapshot not found"}, status_code=404)
-    content, meta = snap
-    if meta.get("truncated"):
-        return JSONResponse({"error": "snapshot was truncated, cannot restore"}, status_code=409)
-
-    try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_bytes(content)
-    except OSError as exc:
-        return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    # Capture the restored state as a new snapshot so history stays linear.
-    new_meta = await pcm.snapshots.capture(
-        chat_id=chat_id, file_path=file_path, action="restored", tool="Restore",
-    )
-    new_seq = new_meta.seq if new_meta else 0
-    return JSONResponse({"ok": True, "restored_seq": seq, "new_seq": new_seq})
-
-
 async def workspace_file_write(request: Request) -> Response:
     """Write user-edited content back to a workspace file from the in-PWA
-    editor (FileViewerModal edit mode). Snapshots the result so the edit is
-    auditable alongside agent edits.
+    editor (FileViewerModal edit mode).
 
-    Body: ``{"chat_id": str, "path": str, "content": str, "expected_content": str}``.
-    ``chat_id`` determines which chat's history the snapshot lands in; if
-    omitted the write still goes through but no snapshot is recorded.
+    Body: ``{"path": str, "content": str, "expected_content": str}``.
     ``expected_content`` (optional) makes the save conditional: the file must
     exist and hold exactly that text, else 409 ``file_changed`` and nothing is
     written. A proposal's Reject and its Undo send the text they read, so an
     edit made in between is never overwritten.
     """
-    pcm = request.app.state.project_chat_manager
     config = request.app.state.config
     try:
         body = await request.json()
@@ -5742,7 +5609,6 @@ async def workspace_file_write(request: Request) -> Response:
         return JSONResponse({"error": "bad json"}, status_code=400)
     raw_path = str(body.get("path", "")).strip()
     content = body.get("content", "")
-    chat_id = str(body.get("chat_id", "")).strip()
     expected = body.get("expected_content")
     if not raw_path or not isinstance(content, str):
         return JSONResponse({"error": "missing path or content"}, status_code=400)
@@ -5783,19 +5649,7 @@ async def workspace_file_write(request: Request) -> Response:
         resolved.write_text(content, encoding="utf-8", newline="")
     except OSError as exc:
         return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    snap_meta = None
-    if chat_id and pcm.get_chat(chat_id) is not None:
-        snap_meta = await pcm.snapshots.capture(
-            chat_id=chat_id,
-            file_path=str(resolved),
-            action="edited",
-            tool="PWAEdit",
-        )
-    return JSONResponse({
-        "ok": True,
-        "snapshot": snap_meta.to_dict() if snap_meta else None,
-    })
+    return JSONResponse({"ok": True})
 
 
 # ── Schedules ───────────────────────────────────────────────────────────

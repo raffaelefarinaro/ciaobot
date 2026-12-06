@@ -271,7 +271,6 @@ ciao/                          Python backend (Starlette).
     memory_pass.py             Legacy attended memory-pass chat lifecycle. App-owned Memory projects and archived pass state remain readable; the queue pump and new turns are disabled.
     restart_resume.py          Resume after restart (#2128): the process token a turn stamps on ChatInfo.turn_owner, the "Continue after restart" prompt and the skip rules; ProjectChatManager.resume_interrupted_turns runs them at boot.
     transcript_service.py      The chat transcript's read path: stored provider messages -> the rows the PWA renders. Ownership boundary: `routes_api.py` owns the HTTP surface of a chat, this module owns everything between what a provider stored and what the transcript shows. That is the per-message rules (which blocks an assistant message contributes, which tool calls earn a file card and which lose it when the call failed, which user turns are the CLI talking to itself rather than the human, which injected context is stripped back off a prompt), the per-session renderers (the Claude session JSONL, an ACP session journal), the assembly that stitches a chat's sessions, handover messages and durable-transcript metadata into one chronological list (`_assemble_chat_messages`), and the last shaping step before the wire (`_prune_rows_for_wire`). It imports no Starlette and takes no `Request`: callers pass the manager, the config and the chat. `routes_api.py` imports it as a module, not by name, so a test that patches one helper has the handlers see the patch. `tests/test_transcript_service_contract.py` pins the route table, the no-transport rule and the golden row payloads. A hidden continuation (`ciao chat reload`, or the legacy code-mode one in older transcripts) is still filtered before it renders, but first the reader annotates the existing preceding answer row `phase: "final_answer"` (`_mark_preceding_answer`); it never inserts a row, notice or user-turn index, so absolute wire indices and pagination stay stable. Archive/sessionless readers and live streaming are not changed. What counts as a CLI-synthesized user record is not decided here: that table is `ciao/cli_envelopes.py`. The renderer asks it whether a record is an envelope *before* asking for a task-notification summary, so a record that opens with a notification and carries anything after the closing tag still becomes a status line, while a human message quoting an envelope keeps its prose. A first notification that is a provider-native shell (`cli_envelopes.native_task_run`: Bash `run_in_background`, Monitor) becomes a `system` row with `origin: "background_run"` whose text is `background_notice.format_finished_runs`, so the PWA draws the background-run card; subagent completions keep the status line.
-    file_snapshots.py          SnapshotStore: append-only file snapshots behind the file viewer.
     artifact_bridge.py         Comment bridge injected into /api/workspace-html responses: a thin in-frame agent that reports selections, forwarded keystrokes and Alt+Clicks over postMessage and paints comment highlights (CSS Custom Highlight API); the page owns the Comment button and composer.
     push.py                    PushManager: Web Push publishing, and cross-device read-clear controls.
     managed_memory_queue.py    Signed-session API for listing or discarding captured evidence, staging user-authored proposals and showing grouped decisions and Care outcomes. A separate revision-checked confirmation creates one new typed note.
@@ -441,7 +440,7 @@ memory-vault/<workspace>/      Standard per-workspace durable markdown memory: M
 <workspace>/Logs/Chats/  That workspace's derived transcript archive (per-workspace since the logs split).
 Logs/                          Shared logs root: archives from before the split that no registered chat claims, loose Chats/*.md, CLI/, Telegram/, Meetings/. Read by every archive reader, never written for a registered chat.
 .archived-workspaces/<name>-<YYYYMMDD-HHMMSS>/  Workspaces archived from Settings → Workspace: the moved folder, untouched, plus `archive.json` for a restore. Outside every vault scan target and excluded by name from the index, search and lint walkers, so nothing in it reaches an agent.
-  .runtime/                      Local state: schedules.json, web_projects.json, MCP/provider tool telemetry JSONL, server.lock, job runs/errors, snapshots/, transcripts/, state.json. Not committed.
+  .runtime/                      Local state: schedules.json, web_projects.json, MCP/provider tool telemetry JSONL, server.lock, job runs/errors, transcripts/, state.json. Not committed.
 secrets/                       OAuth credentials (gitignored).
 ```
 
@@ -590,7 +589,7 @@ viewers cannot preview (`.doc`, `.rtf`, `.epub` and the rest) are served by
 
 The control plane has CLI and managed MCP transports. `CiaoControlPlane` wraps the
 existing project/chat, schedule,
-subagent, vault, memory, file-history, workspace-health, local-session, and
+subagent, vault, memory, workspace-health, local-session, and
 lifecycle managers; `CiaoMcpService` only performs bearer authentication,
 operation dispatch (via the `AgentDispatcher`), plan-mode mutation policy,
 stable error envelopes, and
@@ -942,22 +941,14 @@ The client side of that probe is `web/src/composables/useFileMentions.ts`, and o
 Write/Edit/MultiEdit/NotebookEdit tool calls are tagged with `file_touch` by
 `ciao/web/chat_broker.py` and surface as standalone `_filecard` entries on
 reload, rendered as inline clickable preview cards that open `FileViewerModal`
-(see `PWA_API.md` → "File-touch cards" for the WS + `/messages` contract). On
-every file-touch event the broker also schedules a debounced content snapshot
-via `ProjectChatManager.snapshots` (`ciao/web/file_snapshots.py`,
-`SnapshotStore`), which writes append-only per-(chat, file) copies under
-`.runtime/snapshots/<chat_id>/<urlencoded_path>/NNNN.snap` plus a sibling
-`meta.json`. The PWA reads these back via `/api/file-history`,
-`/api/file-content`, and `/api/file-restore` to power the FileViewerModal's
-Preview / History / Diff tabs and one-click restore; `/api/vault/backlinks`
-lists the notes linking to a markdown note, using the same relative/path/stem
-link resolution as the preview, but the modal has no Backlinks tab that calls
-it. Preview renders text/markdown, images, PDF/PPTX (via a binary preview), and
-HTML artifacts; diagrams live inside HTML artifacts as inline SVG. History/Diff
-remain text-snapshot based. An in-modal Edit mode posts user-edited text content
-via `POST /api/workspace-file`, which captures a `tool="PWAEdit"` snapshot, and
-guards dirty edits against close, reload, or opening another file. Snapshots are
-wiped on chat delete and preserved on archive.
+(see `PWA_API.md` → "File-touch cards" for the WS + `/messages` contract).
+`/api/vault/backlinks` lists the notes linking to a markdown note, using the
+same relative/path/stem link resolution as the preview, but the modal has no
+Backlinks tab that calls it. Preview renders text/markdown, images, PDF/PPTX
+(via a binary preview), and HTML artifacts; diagrams live inside HTML artifacts
+as inline SVG. An in-modal Edit mode posts user-edited text content via
+`POST /api/workspace-file` and guards dirty edits against close, reload, or
+opening another file.
 
 Archived chats are read-only but can be continued into a new active chat via the "Continue in new chat" button (calling `POST /api/chats/{chat_id}/continue`). A header "files touched" chip in `ChatPanel.vue` summarizes the dedupped set of files written/edited in the chat and links each entry back to the modal.
 

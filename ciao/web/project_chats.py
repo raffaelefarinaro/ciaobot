@@ -395,7 +395,6 @@ from ciao.web.document_conversion import (
     is_anydoc_document,
     is_natively_readable,
 )
-from ciao.web.file_snapshots import SnapshotStore
 
 logger = logging.getLogger(__name__)
 # A finished shell's notice is held this long before Ciaobot sends its own wake. The window
@@ -1570,14 +1569,6 @@ class ProjectChatManager:
         self._mcp_service: Optional["CiaoMcpService"] = None
         self._broker = ChatStreamBroker()
         self._events = EventsHub()
-        # Per-(chat, file) content snapshots taken on Write/Edit/MultiEdit/
-        # NotebookEdit. Backs the file viewer's History and Diff tabs and the
-        # `restore` action. See ciao/web/file_snapshots.py for the storage
-        # layout and dedup behaviour. The runtime root is wherever the
-        # state file lives — `.runtime/` by default, but overridable via
-        # ``CIAO_RUNTIME_ROOT`` for ops.
-        snapshots_dir = Path(config.state_path).parent / "snapshots"
-        self._snapshots = SnapshotStore(snapshots_dir)
         # Optional callbacks set by the web app (push, focus tracking).
         # `notify_result(chat_id, snippet)` is called when a turn finishes
         # successfully; the app uses it to dispatch web push to unfocused
@@ -5686,10 +5677,6 @@ class ProjectChatManager:
         self._state.delete_context(ctx)
         self._transcripts.delete_current(ctx, chat.provider)
         self._unlink_chat_images(chat)
-        # Drop file snapshots so we don't accumulate dead history forever.
-        # Archive intentionally keeps them: archived chats are read-only but
-        # their history viewer should still work.
-        self._snapshots.delete_chat(chat_id)
         self._delete_archived_transcript(chat_id)
         self._save(reason="user_chat_delete")
         self._events.publish({
@@ -8255,11 +8242,6 @@ class ProjectChatManager:
     def events(self) -> EventsHub:
         """Cross-chat awareness pub/sub (drives /ws/events)."""
         return self._events
-
-    @property
-    def snapshots(self) -> SnapshotStore:
-        """File snapshot store. PWA routes read this for History and Diff."""
-        return self._snapshots
 
     def active_stream_chat_ids(self) -> list[str]:
         """Chats currently driving an in-flight broker stream."""

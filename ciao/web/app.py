@@ -88,9 +88,6 @@ from ciao.web.routes_api import (
     chat_new_session,
     chats_mark_all_read,
     usage_stats_endpoint,
-    file_content,
-    file_history,
-    file_restore,
     create_project,
     create_project_chat,
     create_schedule,
@@ -498,10 +495,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/welcome/open-folder", welcome_open_folder, methods=["POST"]),
         Route("/api/welcome/dismiss", welcome_dismiss, methods=["POST"]),
         Route("/api/libreoffice-status", libreoffice_status_endpoint, methods=["GET"]),
-        # File snapshots — History and Diff tabs in the file viewer.
-        Route("/api/file-history", file_history, methods=["GET"]),
-        Route("/api/file-content", file_content, methods=["GET"]),
-        Route("/api/file-restore", file_restore, methods=["POST"]),
         # Schedules
         Route("/api/schedules", list_schedules, methods=["GET"]),
         Route("/api/schedules", create_schedule, methods=["POST"]),
