@@ -830,3 +830,16 @@ async def test_rearming_an_agent_retry_keeps_its_spent_attempts(tmp_path, monkey
     assert target.retry_attempts == 3
     assert world.pcm.try_chat_retry_now(target.chat_id) is None
     assert world.started == []
+
+
+# ---- lows ----------------------------------------------------------------------
+
+
+async def test_a_superseded_grant_can_no_longer_act(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    service = world.pcm._mcp_service
+    async with _session(world, execution="unattended") as session:
+        service.attachment_for_chat(world.caller, world.caller_project)
+        stale = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "x"})
+    assert stale["error"]["code"] == "execution_unverified"
+    assert world.started == []

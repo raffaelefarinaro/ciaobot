@@ -1021,7 +1021,8 @@ async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monk
     elif state == "attachment_replaced":
         stream.managed_mcp = service.attachment_for_chat(chat, project)
         assert stream.managed_mcp.bearer != token
-        assert service.registry.input_allowed(token)
+        # The superseded grant can no longer act.
+        assert not service.registry.input_allowed(token)
     elif state == "same_grant_replaced":
         stream.managed_mcp = replace(stream.managed_mcp)
         assert stream.managed_mcp.bearer == token

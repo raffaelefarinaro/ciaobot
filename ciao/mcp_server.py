@@ -163,6 +163,11 @@ class AgentSessionRegistry:
                 return existing.token, existing.principal
             elif existing is not None and existing.expires_at <= now:
                 self.revoke(existing.token)
+            elif existing is not None:
+                # Superseded by the next turn's grant: it may still read (a late
+                # background drain), but it can no longer start an execution or
+                # act as one.
+                self.stop_execution(existing.token)
             token = secrets.token_urlsafe(36)
             principal = AgentPrincipal(
                 token_id=secrets.token_hex(8),
