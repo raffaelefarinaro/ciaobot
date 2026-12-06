@@ -208,7 +208,6 @@ from ciao.web.routes_tasks import (
     task_complete,
     task_edit_update,
     task_link_chat,
-    task_resolution_review,
     task_create,
     task_delegate,
     task_delete,
@@ -518,11 +517,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
             "/api/tasks/{task_id}/updates/{update_id}",
             task_edit_update,
             methods=["PATCH"],
-        ),
-        Route(
-            "/api/tasks/{task_id}/resolution-review",
-            task_resolution_review,
-            methods=["POST"],
         ),
         # Delegation (B5). `delegate` hands the task to the agent as one ordinary
         # chat with no attendance bypass and returns the attempt; the attempt

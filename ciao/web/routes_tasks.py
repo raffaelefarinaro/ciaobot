@@ -600,31 +600,6 @@ async def task_complete(request: Request) -> JSONResponse:
     return JSONResponse({"workspace": workspace, "task": task, **order})
 
 
-async def task_resolution_review(request: Request) -> JSONResponse:
-    """Check the saved resolution and direct the reader to the Memory Queue."""
-    plane = _control_plane(request)
-    if plane is None:
-        return _unavailable()
-    body = await _body(request)
-    if isinstance(body, JSONResponse):
-        return body
-    revision = _revision(body)
-    if isinstance(revision, JSONResponse):
-        return revision
-    workspace = _workspace(request.app.state.config, body.get("workspace"))
-    if workspace is None:
-        return _workspace_required()
-    try:
-        result = await plane.workspace_task_resolution_review(
-            workspace,
-            str(request.path_params.get("task_id") or ""),
-            expected_revision=revision,
-        )
-    except ControlPlaneError as exc:
-        return _error(exc)
-    return JSONResponse({"workspace": workspace, **result})
-
-
 async def task_delete(request: Request) -> JSONResponse:
     """Remove one task record, at ``expected_revision``.
 
