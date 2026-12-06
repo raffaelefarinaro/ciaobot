@@ -683,27 +683,15 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
     """Create, update, or restore a project in the active workspace.
 
     action:
-        "create"  — create a project. name is the new project name;
-            context is optional. project_id is ignored.
-        "update"  — update project metadata or its safe vault-folder
-            binding. Omit project_id for the active project. Pass
-            name/context/vault_folder as overrides; None means "keep
-            current value" (the control plane skips None fields).
-        "restore" — restore a completed vault project into the active
-            workspace. stem is the completed-project stem to restore.
+        "create"  — `name` is required; `context` and `repo_path` are optional.
+        "update"  — `project_id` (id or case-insensitive name; omit for the
+            active project). Only the fields you pass change: `name`,
+            `context`, `vault_folder` (a safe vault-folder binding),
+            `repo_path` ("" unlinks).
+        "restore" — restore the completed vault project `stem` into the active
+            workspace.
 
-    Args:
-        name: (create) The new project name. (update) The new name, or
-            empty to keep the current one.
-        context: (create/update) Optional project context string.
-        vault_folder: (update) Safe vault-folder binding, or None to
-            keep the current value.
-        repo_path: (create/update) Absolute path of a local git checkout to
-            link (must be its top level). (update) "" unlinks; None keeps
-            the current link.
-        project_id: (update) Project id or case-insensitive name. Omit
-            for the active project.
-        stem: (restore) The completed-project stem to restore.
+    `repo_path` is the absolute top level of a local git checkout.
     """
     if action == "create":
         if repo_path and _SURFACE_VAR.get() == "mcp":
@@ -740,8 +728,8 @@ async def _op_project_action(service: CiaoMcpService, action: str, project_id: s
     """Run one lifecycle action on a project.
 
     action:
-        "complete" — move a vault-backed project to completed and
-            archive its active project record.
+        "complete" — move a vault-backed project to completed and archive its
+            active project record.
         "delete"   — delete a non-vault-backed project and its chats.
     """
     if action == "complete":
@@ -760,15 +748,14 @@ async def _op_project_action(service: CiaoMcpService, action: str, project_id: s
 
 
 async def _op_workspaces_list(service: CiaoMcpService) -> dict[str, Any]:
-    """List all configured logical workspaces — names, vault roots, and
-    defaults — not just the active one."""
+    """List every configured workspace (names, vault roots and defaults), not just the active one."""
     return await service._invoke("workspaces_list", lambda cp, p: cp.workspaces_list(p))
 
 
 async def _op_repo_candidates(service: CiaoMcpService) -> dict[str, Any]:
     """List git checkouts one level under ~/repos, ~/code, ~/src, ~/dev,
-    ~/Developer and ~/projects, as {roots, candidates: [{path, name, root}]}.
-    Read-only; link one with the project operation's repo_path."""
+    ~/Developer and ~/projects. Read-only; link one with `project`'s repo_path.
+    """
     return await service._invoke("repo_candidates", lambda cp, p: cp.repo_candidates(p))
 
 
@@ -781,9 +768,9 @@ async def _op_chats_list(
 ) -> dict[str, Any]:
     """List active and archived chats in the active workspace or one project.
 
-    Without ``limit`` the reply is the full, unpaged list. With ``limit`` it is
-    one newest-first page (``total``, ``truncated`` and ``next_offset`` say
-    what remains); ``compact`` trims each row to the listing fields.
+    Without ``limit`` the full list; with ``limit`` one newest-first page
+    (``total``, ``truncated`` and ``next_offset`` say what remains).
+    ``compact`` trims each row to the listing fields.
     """
     return await service._invoke(
         "chats_list",
@@ -799,9 +786,8 @@ async def _op_chat_get(
 ) -> dict[str, Any]:
     """Get one chat by ID within the active workspace. Omit to get the calling chat.
 
-    ``messages`` adds that many of the most recent messages (0 for all) and
-    ``message_chars`` caps each message's content. Without ``messages`` only
-    the chat's metadata is returned.
+    Returns metadata only, unless ``messages`` asks for that many of the most
+    recent messages (0 for all), each capped at ``message_chars``.
     """
     return await service._invoke(
         "chat_get",
@@ -812,19 +798,12 @@ async def _op_chat_get(
 async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None, title: str = "New Chat",
                           provider: str | None = None, model: str | None = None,
                           mode: str | None = None, prompt: str | None = None) -> dict[str, Any]:
-    """Create a fresh chat, optionally sending its first prompt in the same call.
+    """Create a fresh chat, optionally starting its first turn.
 
-    Args:
-        project_id: Project id or case-insensitive name. Omit to use the
-            calling chat's own project — you don't need to call
-            projects_list first for the common case of a sub-topic in
-            the current project.
-        provider: Provider override. Omit to inherit the target
-            project's workspace default.
-        model: Model override. Omit to inherit the target project's
-            workspace default.
-        prompt: If given, immediately starts the new chat's first turn
-            with this text — skips a separate chat_send call.
+    `project_id` (id or case-insensitive name) defaults to the calling chat's
+    project. `provider` and `model` default to the target workspace's
+    defaults. `prompt`, if given, starts the first turn now; no chat_send
+    needed.
     """
     return await service._invoke(
         "chat_create",
@@ -901,22 +880,20 @@ async def _op_request_input(
 ) -> dict[str, Any]:
     """Ask for information in the calling attended chat, not consent to an action.
 
-    question is nonempty printable text, trimmed, at most 512 characters.
-    fields is an array of 1–8 closed objects: each has id, label, kind and
-    required (boolean). Kinds are "single", "multi" and "text". Single and
-    multi also require choices, an array of 2–12 closed {id,label} objects.
-    Multi may additionally specify integer min and max: defaults are 1 for
-    required or 0 otherwise, and the number of choices; require
-    0 <= min <= max <= number of choices, and required implies min >= 1.
-    IDs are unique within their field or choice list and contain 1–128 ASCII
-    letters, digits, underscores or hyphens. Labels are nonempty trimmed
-    printable text of at most 256 characters. The complete JSON request must
-    be at most 32 KiB UTF-8. Other properties are refused.
+    question: nonempty printable text, trimmed, at most 512 characters.
+    fields: 1–8 closed objects, each with id, label, kind ("single", "multi"
+    or "text") and required (boolean). Single and multi also need choices:
+    2–12 closed {id,label} objects. Multi may set integer min and max
+    (defaults: 1 if required else 0, and the number of choices), with
+    0 <= min <= max <= number of choices; required implies min >= 1.
+    IDs are unique in their list and 1–128 ASCII letters, digits, underscores
+    or hyphens. Labels are nonempty trimmed printable text, at most 256
+    characters. The whole JSON request is at most 32 KiB UTF-8; other
+    properties are refused.
 
-    Returns {status:"pending", action_id, revision} inside data, not an answer.
-    The user may later answer with choice IDs or short text (at most 2,000
-    characters); the answer arrives in a subsequent conversation turn. This
-    operation never authorizes a separate action.
+    Returns {status:"pending", action_id, revision}, not an answer. The answer
+    (choice IDs or at most 2,000 characters of text) arrives in a later turn
+    and never authorizes a separate action.
     """
     return await service._invoke(
         "request_input", lambda cp, p: cp.request_input(p, question, fields),
@@ -946,12 +923,9 @@ async def _op_chat_needs_action(
     """Ask the user, in the calling chat, to do something only they can do.
 
     ``kind`` is one of command, permission_mode, device_code,
-    system_setting, restart. ``params`` holds that kind's values as
-    strings (for command: ``command``, optional ``note``). Nothing is executed:
-    the request becomes a card the user acts on. There is no chat argument; the
-    request belongs to the calling chat. Values are plain strings on purpose, so
-    a schema constraint can never quote a rejected value. The engine validates
-    them and refuses with a static reason.
+    system_setting, restart. ``params`` holds that kind's values as strings
+    (for command: ``command``, optional ``note``). Nothing is executed: the
+    request becomes a card the user acts on. Invalid values are refused.
     """
     return await service._invoke(
         "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {}),
@@ -978,8 +952,9 @@ async def _op_chat_retry(service: CiaoMcpService, chat_id: str = "", action: str
 async def _op_chat_handover(service: CiaoMcpService, chat_id: str = "", provider: str = "", model: str = "",
                             messages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Continue a chat on a fresh provider session with optional visible
-    history. With provider and model both empty, this just clears the
-    current provider session in place (the former chat_new_session)."""
+    history. With provider and model both empty, this only clears the current
+    provider session in place.
+    """
 
     def _op(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
         if not provider and not model:
@@ -1004,15 +979,11 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
 
 
 async def _op_chat_archive(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
-    """Archive a chat to the vault and trigger normal post-archive processing.
+    """Archive the calling chat to the vault, with normal post-archive processing.
 
-    Managed MCP can only archive the calling chat on a person's typed turn.
-    The receipt queues the archive; it only takes effect if the turn completes
-    successfully without a Stop, newer send, or queued work.
-
-    Args:
-        chat_id: The ID of the chat to archive. Omit or pass empty to
-            archive the calling chat.
+    Managed MCP archives only the calling chat (omit chat_id), on a person's
+    typed turn. The archive takes effect only if the turn then completes
+    without a Stop, newer send, or queued work.
     """
     if _SURFACE_VAR.get() == "mcp":
         return await service._invoke(
