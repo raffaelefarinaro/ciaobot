@@ -913,8 +913,7 @@ export interface WebhookReceipt {
 }
 
 /**
- * `GET /api/webhooks/{id}/receipts?workspace=` and
- * `GET /api/webhooks/receipts?workspace=`.
+ * `GET /api/webhooks/{id}/receipts?workspace=`.
  *
  * `limit` is the cap the read was bounded by, so the UI can say what it is
  * showing instead of implying the list is everything the trigger ever received.

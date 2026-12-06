@@ -231,7 +231,7 @@ async def webhook_delete(request: Request) -> Response:
 # A read surface over the journal the receiver already writes, so a person can
 # see what a trigger received and which chat each event became — including the
 # one stuck `interrupted`, which nothing else will ever report. Two rules hold
-# across both routes and are the reason they are shaped like the management
+# for the route and are the reason it is shaped like the management
 # routes rather than like the ingress one:
 #
 # * **The session decides the workspace, and only then is the journal read.**
@@ -296,27 +296,3 @@ async def webhook_trigger_receipts(request: Request) -> JSONResponse:
     )
 
 
-async def webhook_receipts(request: Request) -> JSONResponse:
-    """List a workspace's recorded events across every trigger, newest first (#1044).
-
-    The workspace-wide companion to :func:`webhook_trigger_receipts`, and it
-    filters on each receipt's own `workspace` rather than on the triggers that
-    exist now — so a receipt whose trigger has since been deleted or retargeted
-    is still listed under the workspace that received it.
-    """
-    workspace, refusal = _requested_workspace(request)
-    if refusal is not None:
-        return refusal
-    try:
-        receipts = await asyncio.to_thread(
-            webhook_receiver(request.app.state.config).recent_receipts, workspace
-        )
-    except WebhookReceiverError as exc:
-        return _receipt_error(exc)
-    return JSONResponse(
-        {
-            "workspace": workspace,
-            "limit": RECEIPTS_HISTORY_LIMIT,
-            "receipts": [receipt.to_public_dict() for receipt in receipts],
-        }
-    )

@@ -230,21 +230,16 @@ signature adapter — the bearer secret is the whole authentication story.
 
 A read surface over the same journal, so "what has this trigger received, and
 which chat did each event become" has an answer that does not require reading a
-JSONL file by hand. Two session-authenticated, workspace-scoped reads, beside the
+JSONL file by hand. One session-authenticated, workspace-scoped read, beside the
 management routes in `ciao/web/routes_webhooks.py`:
 
 - `GET /api/webhooks/{trigger_id}/receipts?workspace=` — one trigger's events,
   beside its `trigger_id`, `trigger_name` and the `limit` it was read with.
-- `GET /api/webhooks/receipts?workspace=` — the same rows for a whole workspace,
-  across every trigger.
 
-Both take the ordinary session cookie like every other `/api/*` route, and both
-answer an unregistered or absent `?workspace=` with a **400** and a trigger that
+It takes the ordinary session cookie like every other `/api/*` route, and it
+answers an unregistered or absent `?workspace=` with a **400** and a trigger that
 is not that workspace's with the same **404** as an unknown id — a history is not
-a way to confirm what another workspace has configured. The workspace-wide read
-filters on each receipt's **own** `workspace` field rather than on the triggers
-that exist now, which is what keeps a receipt readable after its trigger is
-deleted, renamed or retargeted.
+a way to confirm what another workspace has configured.
 
 **The row is a projection, not the journal line.** `WebhookReceipt.to_public_dict`
 is the only shape that leaves the engine: `receipt_id`, `trigger_id`,
