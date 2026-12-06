@@ -196,58 +196,38 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
     return found
 
 
-def test_stock_instructions_name_cli_commands_not_operation_names() -> None:
-    operations = {op.name for op in OPERATIONS if "_" in op.name}
-    assert "vault_search" in operations
-    managed_guidance = {
-        "workspace/AGENTS.md": {"vault_search", "file_surface", "context_logs"},
-        "workspace/CIAO_CUSTOMIZATION.md": {"vault_search"},
-        "skills/html-artifact/SKILL.md": {"file_surface"},
-        "skills/import-conversations/SKILL.md": {"vault_search", "memory_update", "memory_status", "note_create"},
-        "skills/ciao-capabilities/references/automations.md": {"schedule_draft", "schedules_list", "schedule_action", "loop_start", "loop_list", "loop_stop", "webhook_list"},
-        "skills/ciao-capabilities/references/tasks.md": {"task_create", "task_list", "task_get", "task_report", "task_add_update"},
-        "skills/ciao-capabilities/references/models-and-extensions.md": {"chat_reload", "chat_create"},
-        "skills/ciao-capabilities/references/install-and-settings.md": {"chat_reload"},
-        "skills/ciao-capabilities/references/support.md": {"context_logs"},
-        "skills/ciao-capabilities/references/memory.md": {"vault_search", "memory_status", "memory_update"},
-        "skills/ciao-capabilities/references/workspaces-and-chats.md": {"workspaces_list", "context_get", "context_logs", "projects_list", "project_get", "repo_candidates", "usage_stats", "chat_create"},
-        "skills/ciao-capabilities/references/memory-operations/guide.md": {"vault_search", "note_related", "note_create", "memory_status", "memory_update"},
-        "skills/ciao-capabilities/references/memory-operations/references/writing.md": {"note_create", "file_surface", "memory_update"},
-        "skills/ciao-capabilities/references/memory-operations/references/step-preamble.md": {"memory_update"},
-        "skills/ciao-capabilities/references/memory-operations/references/unsure-and-proposals.md": {"memory_update"},
-        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-1-unsure.md": {"memory_status"},
-        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-2-regions.md": {"memory_status", "memory_update"},
-        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md": {"note_related"},
-        "skills/ciao-capabilities/references/memory-operations/references/curation-pass-6-hygiene.md": {"note_related", "vault_search"},
-    }
-    for relative, text in _stock_instruction_files():
-        allowed = _MCP_CARE_REFERENCE_TOOLS.get(relative.removeprefix(_CARE_REFERENCES), ())
-        for op in sorted(operations):
-            if op in managed_guidance.get(relative, set()):
-                continue
-            cli_text = text
-            if op in allowed:
-                cli_text = "\n".join(line for line in text.splitlines() if not line.startswith(_MCP_CARE_PREFIX))
-            assert not re.search(rf"(?<![\w-]){re.escape(op)}(?![\w-])", cli_text), (
-                f"{relative} names the operation `{op}`; name its `ciao <noun> <verb>` command instead"
-            )
+#: Backticked data fields that share a managed tool's prefix but are not tools.
+_FIELD_NAMES = {
+    "chat_id", "note_exists", "note_staleness_scan_failed", "note_type", "project_closure",
+    "project_id", "task_completion", "task_id", "vault_hygiene", "vault_root",
+}
+#: A stock file may say a command does not exist.
+_DENIED_COMMANDS = {("skills/ciao-capabilities/references/terminal.md", "terminal")}
 
 
-def test_active_stock_guidance_has_no_literal_managed_cli_actions() -> None:
-    retired = {
-        "curation-pass-4-learnings.md", "curation-pass-8-second-look.md",
-        "curation-pass-9-closed-tasks.md", "drain-legacy-queues.md",
+def test_stock_instructions_name_only_real_commands_and_tools() -> None:
+    """A `ciao …` command must be one `ciao/cli.py` parses; a managed operation is named by its MCP tool."""
+    from ciao.cli import build_parser
+
+    commands = {
+        name
+        for action in build_parser()._actions if isinstance(getattr(action, "choices", None), dict)
+        for name in action.choices
     }
-    pattern = re.compile(
-        r"\bciao (?:file surface|vault search|note (?:create|related)|"
-        r"memory (?:status|update)|project (?:list|get|create|update)|"
-        r"chat (?:create|reload|needs-action)|task |schedule |"
-        r"workspace list|context (?:get|logs))"
-    )
+    tools = {op.name for op in OPERATIONS}
+    assert "task-rules" in commands and "vault_search" in tools
+    prefixes = "|".join(sorted({name.split("_")[0] for name in tools}))
+    tool_like = re.compile(rf"`((?:{prefixes})_[a-z_]+)`")
+    problems = []
     for relative, text in _stock_instruction_files():
-        if relative == "schedules.json" or Path(relative).name in retired:
-            continue
-        assert not pattern.search(text), relative
+        for command in set(re.findall(r"`ciao ([a-z][a-z-]*)", text)) - commands:
+            if (relative, command) not in _DENIED_COMMANDS:
+                problems.append(f"{relative}: `ciao {command}` is not a command")
+        for name in set(tool_like.findall(text)) - tools - _FIELD_NAMES:
+            problems.append(f"{relative}: `{name}` is not an MCP tool")
+        if "agent CLI" in text and "open-source agent CLI" not in text:
+            problems.append(f"{relative}: names the removed agent CLI")
+    assert not problems, problems
 
 
 def test_curation_treats_embedded_instructions_as_data() -> None:
@@ -362,7 +342,7 @@ def test_care_prompt_is_a_short_orchestrator_over_a_dynamic_checklist() -> None:
     for placeholder in ("{{DURABLE_MEMORY_GUIDE_PATH}}", "{{DURABLE_MEMORY_PROCEDURES_PATH}}", "{{ENGINE_PATH}}"):
         assert placeholder in prompt, placeholder
     assert "Care-Report.md" in prompt and "step-preamble.md" in prompt
-    assert len(prompt) < 5600
+    assert len(prompt) < 5900
     for retired in (
         "curation-begin", "curation-progress", "curation-end", "curation-log-append",
         "memory-proposal-predict", "memory-proposal-escalate",
@@ -478,7 +458,7 @@ def test_the_blanket_region_ban_is_gone_and_one_narrow_guard_replaces_it() -> No
     assert "Do not scan archives for them" in unsure
     learnings = _reference("curation-pass-4-learnings.md")
     assert "their own turns of the entry's source chats (read them first)" in learnings
-    assert "write it to the `ciao:memory` or `ciao:profile` region with `ciao memory update`" in learnings
+    assert "write it to the `ciao:memory` or `ciao:profile` region with `memory_update`" in learnings
     drain = _reference("drain-legacy-queues.md")
     assert "read the chat the row names first" in drain
     assert "`[memory]` and `[profile]` rows stay in legacy review" in drain

@@ -8,6 +8,7 @@ covered in ``test_memory_tool.py``.
 
 from __future__ import annotations
 
+import re
 from importlib import resources
 from pathlib import Path
 
@@ -18,7 +19,7 @@ SUBAGENT_OK = "Dispatching a background subagent (the Agent tool with `run_in_ba
 
 
 def test_core_no_longer_bans_background_shells() -> None:
-    core = mi._system_instructions()
+    core = mi.managed_mcp_core()
     assert SHELL_BAN not in core
     assert "Ciaobot cannot track them" not in core
     assert SUBAGENT_OK in core
@@ -26,12 +27,12 @@ def test_core_no_longer_bans_background_shells() -> None:
 
 
 def test_core_has_no_native_background_tool_advice() -> None:
-    assert "native subagent and background tools" not in mi._system_instructions()
+    assert "native subagent and background tools" not in mi.managed_mcp_core()
 
 
 def test_system_prompt_has_no_google_workspace_rule() -> None:
     """The core keeps no Google routing rule; service detail lives outside it."""
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "ciao gws" not in append
     assert "GWS_PROFILE" not in append
     assert "Google Workspace" not in append
@@ -40,13 +41,13 @@ def test_system_prompt_has_no_google_workspace_rule() -> None:
 
 def test_system_prompt_keeps_provider_sandbox_detail_out_of_the_core() -> None:
     """Provider-specific retry mechanics belong outside the core prompt."""
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "no native root CA certificates found" not in append
     assert "sandbox_permissions: require_escalated" not in append
 
 
 def test_system_prompt_routes_urls_to_provider_fetch_and_gh() -> None:
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "installed skills" in append
     assert "When the user provides a URL" in append
     # URL reading is the provider's own web-fetch, not a bundled reader: the
@@ -61,28 +62,27 @@ def test_system_prompt_routes_urls_to_provider_fetch_and_gh() -> None:
 
 
 def test_system_prompt_delegates_issue_labeling_to_skills() -> None:
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "installed skills" in append
     assert "Issue labeling" not in append
 
 
 def test_system_prompt_keeps_diagnostic_entrypoint_compact() -> None:
     """Installed agents learn the workspace-scoped entry point, not log paths."""
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "When diagnosing Ciaobot itself" in append
-    assert "scoped evidence" in append
-    assert "do not interpret omitted logs as a clean bill of health" in append
+    assert "omitted logs are not a clean bill of health" in append
     # The engine-wide runtime files are not advertised as readable evidence.
     assert ".runtime/server_errors.log" not in append
     assert ".runtime/job_runs.jsonl" not in append
     assert ".runtime/ciao.stderr.log" not in append
     assert "Public GitHub issues" in append
-    assert "ciao context logs" in append
+    assert "start with `context_logs`" in append
 
 
 def test_system_prompt_includes_project_canonical_doc_notes() -> None:
     """Vault-backed project chats should instruct agents to maintain canonical docs."""
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "canonical document" in append
     assert "meaningful decisions" in append
     assert "do not duplicate or rename the supplied canonical path" in append
@@ -91,21 +91,19 @@ def test_system_prompt_includes_project_canonical_doc_notes() -> None:
 
 
 def test_system_prompt_includes_native_memory_and_vault_routing() -> None:
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "`AGENTS.md` is the authoritative native workspace guide and bounded-memory source" in append
     assert "Do not duplicate its memory" in append
     assert "competing `CLAUDE.md`" in append
-    assert "ciao vault search" in append
+    assert "call `vault_search`" in append
     assert "private working evidence" in append
     assert "internal sentinels" in append
-    assert "memory update" in append
     assert "references/memory-operations/guide.md" in append
-    assert "memory_update" not in append
 
 
 def test_the_core_prompt_carries_no_cli_recipes() -> None:
-    """The core routes managed operations to the current CLI, not old recipes."""
-    append = mi._system_instructions()
+    """The core routes managed operations to MCP tools, never to a `ciao` command."""
+    append = mi.managed_mcp_core()
     assert "ciao create-chat" not in append
     assert "ciao provider-chat" not in append
     assert "ciao vault-search" not in append
@@ -113,12 +111,14 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
     assert "ciao sync-skills" not in append
 
     assert "Prefer the managed Ciaobot MCP tools" not in append
-    assert "ciao vault search" in append
+    # `ciao task-rules` is the one local utility the core names.
+    assert re.findall(r"`ciao ([a-z-]+)", append) == ["task-rules"]
+    assert "agent CLI" not in append and "ciao help" not in append
 
 
 def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     """Task rules live once: policy in the core, the per-verb procedure in each tool description."""
-    from ciao.core_prompt import _system_instructions, managed_mcp_core
+    from ciao.core_prompt import managed_mcp_core
     from ciao.web.routes_mcp_agent import _MCP_DESCRIPTIONS
 
     guidance = managed_mcp_core()
@@ -128,7 +128,7 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     assert "never the whole board" in guidance
     assert "never through UI APIs" in guidance
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
-    assert "/tasks/{id}" not in _system_instructions()
+    assert "/tasks/{id}" not in managed_mcp_core()
     # The procedures the core no longer repeats are stated by the tools themselves.
     assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
     assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
@@ -139,11 +139,11 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
 
 def test_conversational_scope_rule_is_in_the_core() -> None:
     """The chat-first rule lives in the always-loaded core (#1599)."""
-    assert "stay in the chat" in mi._system_instructions()
+    assert "stay in the chat" in mi.managed_mcp_core()
 
 
 def test_core_sections_are_tag_delimited() -> None:
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert "[SYSTEM EXPERTISE" not in append
     for tag in (
         "ciaobot_core",
@@ -151,7 +151,7 @@ def test_core_sections_are_tag_delimited() -> None:
         "ciaobot_retrieval",
         "ciaobot_deliverables",
         "ciaobot_response_quality",
-        "ciaobot_cli_reference",
+        "ciaobot_managed_tools",
     ):
         assert append.count(f"<{tag}>") == 1, tag
         assert append.count(f"</{tag}>") == 1, tag
@@ -162,29 +162,29 @@ def test_core_sections_are_tag_delimited() -> None:
 
 def test_rules_carry_a_reason_in_the_same_bullet() -> None:
     """Each formerly bare prohibition says why (#1464)."""
-    text = mi._system_instructions()
+    text = mi.managed_mcp_core()
     bullets = {line for line in text.splitlines() if line.startswith("- ")}
 
     def bullet(needle: str) -> str:
         return next(line for line in bullets if needle in line)
 
     assert "cuts off the PWA session" in bullet("Never restart Ciaobot")
-    assert "agent surface enforces" in bullet("route around permission checks")
+    assert "they enforce workspace scope" in bullet("route around permission checks")
     assert "ordinary note content" in bullet("route around permission checks")
-    assert "outside Ciaobot's schedule list" in bullet("Provider-native recurring automations")
+    assert "outside Ciaobot's automation list" in bullet("provider-native recurring automations")
     assert "irreversible or visible to others" in bullet("destructive git operations")
     assert "output lands in transcripts and replies" in bullet("never quote credentials")
     assert "public and permanent" in bullet("Public GitHub issues")
 
 
 def test_system_prompt_task_bullet_runs_task_rules_before_filing() -> None:
-    append = mi._system_instructions()
+    append = mi.managed_mcp_core()
     assert append.count("ciao task-rules") == 1
     assert "Workspace/Task-Rules.md" not in append
 
 
 def test_core_uses_guard_boundaries_not_a_curl_or_github_login_ban() -> None:
-    text = mi._system_instructions()
+    text = mi.managed_mcp_core()
     assert "Do not use curl" not in text
     assert "route around permission checks or refusals" in text
     assert "ordinary note content" in text
@@ -199,7 +199,7 @@ def test_core_routes_write_procedures_out_of_the_always_loaded_prompt(
     override.parent.mkdir(parents=True)
     override.write_text("workspace override", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    text = mi._system_instructions()
+    text = mi.managed_mcp_core()
     packaged_guide = Path(str(resources.files("ciao.stock").joinpath(
         "skills/ciao-capabilities/references/memory-operations/guide.md"
     ))).resolve()
@@ -216,13 +216,6 @@ def test_core_routes_write_procedures_out_of_the_always_loaded_prompt(
     assert "Ciaobot cannot track them" not in text
     assert text.count(SUBAGENT_OK) == 1
     assert text.count("run_in_background") == 1
-
-
-def test_core_synopsis_only_offers_agent_allowed_task_move_columns() -> None:
-    text = mi._system_instructions()
-    move = next(line for line in text.splitlines() if line.startswith("task move "))
-    assert "backlog|in_progress|in_review" in move
-    assert "|done" not in move
 
 
 def test_disclosed_memory_procedures_remain_available() -> None:
@@ -242,6 +235,6 @@ def test_disclosed_memory_procedures_remain_available() -> None:
 
 
 def test_system_prompt_points_operator_steps_to_sidebar_terminal() -> None:
-    text = mi._system_instructions()
+    text = mi.managed_mcp_core()
     for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "provider TUI"):
         assert fact in text

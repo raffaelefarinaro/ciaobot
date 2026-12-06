@@ -2695,7 +2695,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
-        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
+        from ciao.core_prompt import resolve_prompt_asset_paths
 
         definitions = [
             item for item in data.get("schedules", [])
@@ -2704,8 +2704,6 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
-                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
-                    prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions

@@ -6,7 +6,7 @@ Retired procedures (`curation-pass-4-learnings.md`, `curation-pass-8-second-look
 
 For Managed MCP Care, follow the active checklist and the steps' transport instructions. The general examples do not add operations to the run.
 
-For attended managed MCP turns, use the discoverable `vault_search`, `note_related`, `note_create`, `memory_status` and `memory_update` tools. Follow their scoped authorization and report refusals without CLI fallback. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
+For attended managed MCP turns, use the discoverable `vault_search`, `note_related`, `note_create`, `memory_status` and `memory_update` tools. Follow their scoped authorization and report refusals. Authorized ordinary note edits remain native file edits; bounded region updates use the managed tool.
 
 Write only under the `vault=<path>` root in `<ciao-context>`. Existing notes may have been misfiled by an older curator; their location never overrides the configured vault.
 

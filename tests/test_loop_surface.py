@@ -534,12 +534,11 @@ def test_the_schedule_tool_docstring_no_longer_claims_user_routines_run_in_bypas
     assert "loop_start" in doc
 
 
-def test_the_core_prompt_routes_in_chat_loops_to_ciao_loop() -> None:
-    from ciao.core_prompt import _system_instructions
+def test_the_core_prompt_routes_in_chat_loops_to_loop_start() -> None:
+    from ciao.core_prompt import managed_mcp_core
 
-    append = _system_instructions()
-    assert "ciao loop start" in append
-    assert "loop start|list|stop" in append
+    append = managed_mcp_core()
+    assert "bounded checks in this chat through `loop_start`" in append
     for native in ("CronCreate", "ScheduleWakeup", "/loop"):
         assert native in append, native
 

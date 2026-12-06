@@ -91,9 +91,9 @@ def test_both_providers_declare_schedule_unattended(provider: str) -> None:
 
 
 def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
-    from ciao.core_prompt import _system_instructions
+    from ciao.core_prompt import managed_mcp_core
 
-    core = _system_instructions()
+    core = managed_mcp_core()
     assert "Before durable writes or proposal curation, read `" in core and "memory-operations/guide.md`" in core
     skill = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
     assert "**Categories** section of `<vault>/VOCABULARY.md`" in skill
