@@ -2141,341 +2141,90 @@ describe('unacknowledged send recovery', () => {
 
     // Server proof of receipt: the broker-replayed user_echo.
     const ws = fakeSockets[fakeSockets.length - 1]
-    ws.onmessage?.({ data: JSON.stringify({ type: 'user_echo', text: 'hold my place' }) })
+    ws.onmessage?.({ data: JSON.stringify({ type: 'user_echo', text: 'hold my place', send_id: JSON.parse(sentMessageFrames()[0]).send_id }) })
     expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
   })
 
-  test('resends a provably-lost message once after reconnect with empty history', async () => {
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-resend'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        // Current servers answer with the paginated envelope. The reload no
-        // longer wipes the optimistic bubble on an empty window (see
-        // 'optimistic user bubble reconciliation' above), so this exercises
-        // the resend path on its own terms: the send is simply never
-        // acknowledged (no user_echo, no server-indexed row), so the
-        // unacked-send timer fires and resends it regardless of what the
-        // history reload rendered in the meantime.
-        return Promise.resolve({
-          items: [],
-          total: 0,
-          offset: 0,
-          limit: 50,
-          hasMore: false,
-          nextOffset: null,
-        })
+  test.each(['missing', 'admitted', 'pending'] as const)(
+    'ordinary same-text send reconciles by its own receipt (%s), never by a previous image',
+    async status => {
+      const store = useProjectStore()
+      const chatId = 'repeat-with-new-image'
+      store.activeChatId = chatId
+      store.connectWs(chatId)
+      const text = 'Review this image.'
+      store.sendMessage(chatId, text, { composed: text, imageRefs: ['second.png'], fileComments: [], chatComments: [] })
+      const { send_id } = JSON.parse(sentMessageFrames()[0])
+      const requests: string[][] = []
+      apiGet.mockImplementation(async (path: string) => {
+        if (!path.includes('/messages?')) return []
+        const ids = new URL(path, 'https://test.invalid').searchParams.getAll('send_id')
+        requests.push(ids)
+        return {
+          items: [{ role: 'user', content: text, images: ['first.png'], i: 0, turn_index: 0 }],
+          total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+          send_receipts: status === 'missing' ? {} : { [send_id]: status === 'pending' ? { pending: true } : { turn_index: 1 } },
+        }
+      })
+      // The normal history poll runs before the socket drops, while this is
+      // still the newest ordinary send rather than a released queue frame.
+      await store.loadMessages(chatId)
+      expect(requests[0]).toContain(send_id)
+      vi.useFakeTimers()
+      try {
+        fakeSockets[0].close()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(store.unsentFor(chatId)).toEqual(status === 'missing'
+          ? [{ type: 'message', send_id, text, images: ['second.png'] }]
+          : [])
+        store.retryUnsent(chatId, send_id)
+        expect(sentMessageFrames()).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
       }
-      return Promise.resolve([]) // loadSubagents etc.
-    })
-    apiPost.mockResolvedValue({})
-    store.connectWs(chatId)
+    },
+  )
 
-    store.sendMessage(chatId, 'lost in suspension')
-    expect(sentMessageFrames()).toHaveLength(1)
-    expect(store.messages[chatId]?.some(m => m.role === 'user')).toBe(true)
-
-    // The socket dies like a suspended WKWebView: close fires on an opened
-    // socket for the active chat → auto-reconnect → history reload.
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100) // reconnect delay (50ms) + loadMessages
-      await vi.advanceTimersByTimeAsync(1600) // recovery grace window
-
-      // The lost message was re-sent over the reconnected socket exactly once.
-      const frames = sentMessageFrames()
-      expect(frames).toHaveLength(2)
-      expect(JSON.parse(frames[1]).text).toBe('lost in suspension')
-      // The retry is itself still tracked (attempt 1), not reset.
-      expect(JSON.parse(localStorageData['ciao-unacked-sends'])[chatId]?.attempts).toBe(1)
-      // And the user bubble is back.
-      expect(store.messages[chatId]?.filter(m => m.role === 'user' && m.content === 'lost in suspension')).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  test('a recovery resend of a lost send leaves one bubble', async () => {
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-one-bubble'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        return Promise.resolve({
-          items: [
-            { role: 'user', content: 'try now', turn_index: 13, i: 0 },
-            { role: 'assistant', content: 'The usage limit has been reached', i: 1 },
-          ],
-          total: 2,
-          offset: 0,
-          limit: 50,
-          hasMore: false,
-          nextOffset: null,
-        })
-      }
-      return Promise.resolve([])
-    })
-    apiPost.mockResolvedValue({})
-    await store.loadMessages(chatId)
-    store.connectWs(chatId)
-
-    store.sendMessage(chatId, 'continue')
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-
-      const frames = sentMessageFrames()
-      expect(frames).toHaveLength(2)
-      expect(JSON.parse(frames[1]).send_id).toBe(JSON.parse(frames[0]).send_id)
-      expect(
-        store.messages[chatId]?.filter(m => m.role === 'user').map(m => m.content),
-      ).toEqual(['try now', 'continue'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  test('does not resend when the turn already landed server-side', async () => {
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-landed'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        // Envelope history that already contains the user turn, stamped with
-        // the server-assigned turn_index like every hydrated row: the server
-        // received the frame even though no echo reached the client.
-        return Promise.resolve({
-          items: [
-            { role: 'user', content: 'delivered really', timestamp: '2026-08-22T10:00:00Z', turn_index: 3 },
-          ],
-          total: 1,
-          offset: 0,
-          limit: 50,
-          hasMore: false,
-          nextOffset: null,
-        })
-      }
-      return Promise.resolve([])
-    })
-    apiPost.mockResolvedValue({})
-    store.connectWs(chatId)
-
-    store.sendMessage(chatId, 'delivered really')
-    expect(sentMessageFrames()).toHaveLength(1)
-
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-    } finally {
-      vi.useRealTimers()
-    }
-
-    // No duplicate turn: only the original frame was ever sent, and the
-    // tracking was cleared by the history row.
-    expect(sentMessageFrames()).toHaveLength(1)
-    expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
-  })
-
-  test('surfaces an error bubble when the one automatic retry also fails', async () => {
+  test('two disconnects with unavailable history keep one dismissible draft and no optimistic duplicate', async () => {
     const store = useProjectStore()
     const chatId = 'chat-unacked-twice'
     store.activeChatId = chatId
+    apiGet.mockRejectedValue(new Error('history unavailable'))
     apiPost.mockResolvedValue({})
     store.connectWs(chatId)
-
     store.sendMessage(chatId, 'twice unlucky')
-
-    const emptyEnvelope = () => Promise.resolve({
-      items: [],
-      total: 0,
-      offset: 0,
-      limit: 50,
-      hasMore: false,
-      nextOffset: null,
-    })
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) return emptyEnvelope()
-      return Promise.resolve([])
-    })
-
+    const original = JSON.parse(sentMessageFrames()[0])
     vi.useFakeTimers()
     try {
-      // First drop and recovery.
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(1700)
-      // The resent frame rides the second socket; kill it too. History is
-      // still empty, so the recovery runs again — but must not loop.
-      const sockets = [...fakeSockets]
-      sockets[sockets.length - 1].close()
-      await vi.advanceTimersByTimeAsync(1700)
-      await vi.advanceTimersByTimeAsync(1700)
+      for (let i = 0; i < 2; i++) {
+        fakeSockets.at(-1)!.close()
+        await vi.advanceTimersByTimeAsync(2000)
+      }
+      expect(store.unsentFor(chatId)).toEqual([original])
+      expect(store.messages[chatId]).toEqual([])
+      expect(store.isChatStreaming(chatId)).toBe(false)
+      store.retryUnsent(chatId, original.send_id)
+      expect(sentMessageFrames()).toHaveLength(1)
+      store.dismissUnsent(chatId, original.send_id)
+      expect(store.unsentFor(chatId)).toEqual([])
     } finally {
       vi.useRealTimers()
     }
-
-    const frames = sentMessageFrames()
-    expect(frames).toHaveLength(2) // original + one retry, nothing more
-    const sys = (store.messages[chatId] || []).filter(
-      m => m.role === 'system' && m.content.includes("didn't reach the engine"),
-    )
-    expect(sys).toHaveLength(1)
-    expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
   })
 
-  test('a full page reload restores the pending send from localStorage', async () => {
-    // Simulate the crash the user sees: the send was tracked, then the whole
-    // page reloaded before any ack. restoreState() must resurrect the entry
-    // so the next reconnect of that chat recovers it.
+  test('a pre-ID send survives reload as an uncertain draft, never a fresh submission', () => {
     localStorageData['ciao-unacked-sends'] = JSON.stringify({
       'chat-after-reload': { text: 'survived the refresh', at: Date.now(), attempts: 0 },
     })
     const store = useProjectStore()
     store.restoreState()
-
     const chatId = 'chat-after-reload'
-    store.activeChatId = chatId
-    apiGet.mockResolvedValue([])
-    apiPost.mockResolvedValue({})
     store.connectWs(chatId)
-
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-    } finally {
-      vi.useRealTimers()
-    }
-
-    const frames = sentMessageFrames()
-    expect(frames).toHaveLength(1)
-    expect(JSON.parse(frames[0]).text).toBe('survived the refresh')
-  })
-
-  test('treats a transcript row without turn_index as proof of delivery', async () => {
-    // An archived / transcript-fallback /messages row carries no turn_index,
-    // so the old check ("a delivered row is one with a turn_index") could
-    // never prove delivery: the send was re-sent 1.5s later and the user saw
-    // the same message twice.
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-transcript'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        return Promise.resolve({
-          items: [
-            { role: 'user', content: 'delivered anyway', sent_at: '2026-08-22T10:00:00Z' },
-          ],
-          total: 1,
-          offset: 0,
-          limit: 50,
-          hasMore: false,
-          nextOffset: null,
-        })
-      }
-      return Promise.resolve([])
-    })
-    apiPost.mockResolvedValue({})
-    store.connectWs(chatId)
-
-    store.sendMessage(chatId, 'delivered anyway')
-    expect(sentMessageFrames()).toHaveLength(1)
-
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-    } finally {
-      vi.useRealTimers()
-    }
-
-    // No resend: the transcript row proved the send landed.
-    expect(sentMessageFrames()).toHaveLength(1)
-    expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
-  })
-
-  test('does not resend a send older than 30 s', async () => {
-    // A stale send must not be re-sent on a later reconnect: the turn it
-    // belonged to may have been answered long ago, and a resend now would
-    // repeat the message in a chat that has moved on.
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-stale'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        return Promise.resolve({
-          items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null,
-        })
-      }
-      return Promise.resolve([])
-    })
-    apiPost.mockResolvedValue({})
-    store.connectWs(chatId)
-
-    store.sendMessage(chatId, 'very old message')
-    expect(sentMessageFrames()).toHaveLength(1)
-
-    vi.useFakeTimers()
-    try {
-      // Age the tracked send past the resend window.
-      vi.setSystemTime(Date.now() + 31_000)
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-    } finally {
-      vi.useRealTimers()
-    }
-
-    // No second frame went out.
-    expect(sentMessageFrames()).toHaveLength(1)
-    // The user is told the message did not make it.
-    const notices = (store.messages[chatId] || []).filter(
-      m => m.role === 'system' && m.content.includes("didn't reach the engine"),
-    )
-    expect(notices).toHaveLength(1)
-    expect(JSON.parse(localStorageData['ciao-unacked-sends'] || '{}')[chatId]).toBeUndefined()
-  })
-
-  test('reuses the same send_id when it retries', async () => {
-    // The retry is the same logical send, so it carries the same id: the
-    // engine can tell it apart from a deliberate repeat of the same text.
-    const store = useProjectStore()
-    const chatId = 'chat-unacked-same-id'
-    store.activeChatId = chatId
-    apiGet.mockImplementation((path: string) => {
-      if (path.includes('/messages')) {
-        return Promise.resolve({
-          items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null,
-        })
-      }
-      return Promise.resolve([])
-    })
-    apiPost.mockResolvedValue({})
-    store.connectWs(chatId)
-
-    store.sendMessage(chatId, 'retry me')
-    const firstId = JSON.parse(sentMessageFrames()[0]).send_id
-    expect(firstId).toBeTruthy()
-
-    vi.useFakeTimers()
-    try {
-      fakeSockets[0].close()
-      await vi.advanceTimersByTimeAsync(100)
-      await vi.advanceTimersByTimeAsync(1600)
-    } finally {
-      vi.useRealTimers()
-    }
-
-    const frames = sentMessageFrames()
-    expect(frames).toHaveLength(2)
-    expect(JSON.parse(frames[1]).send_id).toBe(firstId)
+    const drafts = store.unsentFor(chatId)
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].text).toBe('survived the refresh')
+    store.retryUnsent(chatId, drafts[0].send_id)
+    expect(sentMessageFrames()).toEqual([])
   })
 
   test('matches an acknowledgement by send id first, not by text', () => {
@@ -10733,7 +10482,7 @@ describe('retry origin on the wire', () => {
     }
   })
 
-  test('the unacked record keeps the tag and the recovery resends the same id with it', async () => {
+  test('the uncertain draft keeps the original retry tag and ID without sending again', async () => {
     const store = useProjectStore()
     const chatId = 'chat-retry-recovery'
     store.activeChatId = chatId
@@ -10755,13 +10504,8 @@ describe('retry origin on the wire', () => {
       vi.useRealTimers()
     }
 
-    const frames = sentFrames()
-    expect(frames).toHaveLength(2)
-    // The same logical send: the same id, the same tag.
-    expect(frames[1].send_id).toBe(first.send_id)
-    expect(frames[1].origin).toBe('retry')
-    // The attempt count survives the recovery, so the one-retry cap holds.
-    expect(JSON.parse(localStorageData['ciao-unacked-sends'])[chatId]?.attempts).toBe(1)
+    expect(sentFrames()).toEqual([first])
+    expect(store.unsentFor(chatId)).toEqual([first])
   })
 
   test('a persisted unacked retry restores the tag', async () => {
@@ -10788,9 +10532,8 @@ describe('retry origin on the wire', () => {
     }
 
     const frames = sentFrames()
-    expect(frames).toHaveLength(1)
-    expect(frames[0]).toMatchObject({ text: 'survived the refresh', origin: 'retry' })
-    expect(frames[0].send_id).toBe('send-retry-1')
+    expect(frames).toHaveLength(0)
+    expect(store.unsentFor(chatId)).toMatchObject([{ text: 'survived the refresh', origin: 'retry', send_id: 'send-retry-1' }])
   })
 
   test('a persisted unacked send with any other origin is dropped, not defaulted', async () => {
@@ -10819,9 +10562,8 @@ describe('retry origin on the wire', () => {
     }
 
     const frames = sentFrames()
-    expect(frames).toHaveLength(1)
-    expect(frames[0].text).toBe('forged origin')
-    expect('origin' in frames[0]).toBe(false)
+    expect(frames).toHaveLength(0)
+    expect(store.unsentFor(chatId)).toEqual([{ type: 'message', text: 'forged origin', send_id: 'send-forged' }])
   })
 })
 
