@@ -71,13 +71,19 @@ carried by the session.
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
   Schedule, loop, and webhook writes, and the chat, project and task control
-  tools (`chat_update`, `chat_send`, `chat_continue`, `chat_retry`,
-  `chat_handover`, `chat_stop`, `project_action complete`, `task_delegate`,
-  `task_link_chat`, `task_attempt_action`), require a current active execution
+  tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
+  `chat_retry`, `chat_handover`, `chat_stop`, `chat_reload`, `file_surface`,
+  `project` create, `project_action complete`, `task_create`, `task_delegate`,
+  `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
+  require a current active execution
   grant for the grant's own live chat and the same workspace and permission
   mode checks regardless of how the turn started. A chat in another workspace
   answers `chat_not_found`, like one that does not exist. `chat_send` turns
-  are tagged `agent_send` and never count as a person-typed turn. Managed
+  are tagged `agent_send` and never count as a person-typed turn. Turns an
+  agent starts are limited to 3 hops in a row from a person, 10
+  turn-starting calls per turn, and the calling chat's permission mode, and
+  never count as typed by the person; a schedule, loop or webhook an agent
+  arms runs at that depth too. Managed
   `chat_delete` and `project_action delete` only return the item's address
   for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial

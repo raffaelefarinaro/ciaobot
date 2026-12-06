@@ -1283,25 +1283,27 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `project` create (without a linked repository), `chat_create` (including an initial prompt), inactive
-`schedule_draft` proposals, synchronous `memory_update` on the workspace
-guide, and `note_create` in the workspace vault. Memory edits and note creation
+inactive `schedule_draft` proposals, synchronous `memory_update` on the
+workspace guide, and `note_create` in the workspace vault: memory comes only
+from something the person produced, and a draft is a card for the person.
+Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
 lifetime as at issuance. Note creation rechecks the active attended grant and
 note-only generation immediately before its first filesystem mutation, under
 workspace registry ownership. Replacing or finishing the source stream,
 replacing its attachment, and changing chat scope invalidate queued effects;
-Stop prevents an unstarted effect, not one already started. Also permitted are `task_report`
-from the chat that owns the live
-task attempt, `task_add_update` with a current revision and live-attempt
-or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
-person-typed turn.
+Stop prevents an unstarted effect, not one already started.
 An unattended loop wake can also use `loop_stop` for its own scheduler
 dispatch, and cannot stop another loop.
 
 Chat, project and task control tools accept an attended or unattended active
 execution grant (`allow_unattended` in `CiaoMcpService._invoke`), still refused
-in plan mode and limited to the grant's workspace: `chat_update` (mode can only
+in plan mode and limited to the grant's workspace: `task_create`, `project`
+create (without a linked repository), `chat_create` (including an initial
+prompt, which starts at no higher a mode than the caller's), `chat_reload`,
+`file_surface`, `task_report` from the chat that owns the live task attempt,
+`task_add_update` with a current revision and live-attempt or linked-chat
+authority, `chat_update` (mode can only
 be lowered, below both the caller's and the target's own mode), `chat_send`
 (never to the calling chat; the turn is tagged `agent_send`, so it is not a
 person-typed turn and cannot complete tasks, archive itself or raise input
@@ -1310,7 +1312,20 @@ person typed the arming turn in that chat; `kind=network` only for the
 calling chat), `chat_handover`, `chat_stop` (never the calling chat),
 `project_action complete`, `task_delegate`, `task_link_chat` and
 `task_attempt_action`. Task completion keeps its own person-typed and board
-approval rules. `chat_delete` and `project_action delete` delete nothing: like
+approval rules: an agent that stopped or released a delegated run
+(`agent_released` on the attempt, kept across an agent's retry) cannot
+complete that task, and an agent cannot stop a result waiting for review.
+Agent-started turns are bounded: at most 3 hops in a row from a person
+(`agent_hop_limit`), at most 10 turn-starting calls per turn (`turn_start_limit`;
+`chat_send`, prompted `chat_create`, `chat_retry set`, `task_delegate`,
+attempt resume/retry, `loop_start`, `schedule` create and run, and
+`webhook_create`), never above the calling chat's mode (rechecked when a
+queued send flushes or an armed retry fires: an entry whose chat was raised
+above its sender waits for the user instead), and never counted as typed by
+the person. An agent-armed retry counts against its cap until the person
+types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
+depth its runs start at (`agent_hops`): 0 when the person asked for it on a
+turn they typed, otherwise one more than the asking turn. `chat_delete` and `project_action delete` delete nothing: like
 `task_delete`, they return the item's address, where the user confirms deletion
 in the app. `chat_needs_action` raises a card on the calling chat on a
 person-typed, attended turn; the card is the request, and only the user raises

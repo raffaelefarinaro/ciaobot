@@ -1108,6 +1108,8 @@ async def _op_loop_start(
 
     At most three loops per chat and twenty per engine. A loop belongs to this
     chat and is listed in Automations. Plan-mode chats cannot start loops.
+    Counts as an agent-started turn (3 in a row, 10 per turn); its wake-ups
+    run one hop deeper than this turn unless the user asked for it.
     """
     return await service._invoke(
         "loop_start",
@@ -1465,7 +1467,8 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
     Events run in the default new-chat permission mode (Settings → Providers);
     a sender cannot choose it. The reply carries the secret, shown once: only a
     hash is kept, so hand it to the sender now or rotate later. The trigger is
-    created disabled; enable it with webhook_update at its revision.
+    created disabled; enable it with webhook_update at its revision. Counts as
+    an agent-started turn (3 in a row, 10 per turn).
     """
     return await service._invoke(
         "webhook_create",

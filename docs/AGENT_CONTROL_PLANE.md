@@ -134,12 +134,14 @@ aim a loop at another chat. The engine enforces the bounds (one-minute floor,
 24-hour duration, 288 runs, three per chat, twenty engine-wide), ends the loop
 when either bound is reached, and deletes its row.
 
-Loops exist as a separate door because an unattended interval `schedule` would
-escape any bound and run with nobody watching. That path is refused from an
-unattended turn (`unattended_forbidden`). A wake-up is unattended and not
-person-typed, so it cannot start a loop, which stops a loop from spawning
-another. `loop_list` and `loop_stop` stay available from a wake-up, because
-stopping is the point.
+Loops exist as a separate door because they carry their own bounds. A loop,
+schedule or webhook trigger an agent creates records the depth its runs
+start at (`agent_hops`): 0 when the person asked for it on a turn they typed,
+otherwise one more than the asking turn. Creating one counts against the
+turn's budget of 10 turn-starting calls and is refused past 3 agent hops
+(`agent_hop_limit`), so a wake-up can start another loop only until that
+chain reaches the limit. `loop_list` and `loop_stop` stay available from a
+wake-up, because stopping is the point.
 
 ## Requests for the user
 
