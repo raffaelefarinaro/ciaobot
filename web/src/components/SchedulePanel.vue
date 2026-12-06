@@ -926,6 +926,8 @@ function refreshSchedules() {
   store.fetchSchedules().catch(() => {})
 }
 
+// Also the 30 s poll tick: a hidden tab skips it, and becoming visible again
+// refetches at once, so a background tab stops asking for rows nobody sees.
 function onVisibilityChange() {
   if (document.visibilityState === 'visible') refreshSchedules()
 }
@@ -959,8 +961,8 @@ onMounted(() => {
     paneObserver = new ResizeObserver(measure)
     paneObserver.observe(panelEl.value)
   }
-  if (!store.schedulesLoaded) refreshSchedules()
-  pollTimer = window.setInterval(refreshSchedules, 30_000)
+  if (!store.schedulesLoaded && !store.scheduleLoading) refreshSchedules()
+  pollTimer = window.setInterval(onVisibilityChange, 30_000)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('keydown', onEditKeydown, true)
 })

@@ -2076,7 +2076,8 @@ const dockDeferred = computed<DockItem[]>(() => {
 })
 
 onMounted(() => {
-  taskStore.fetchSchedules().catch(() => {})
+  // Join the boot read when it is still in flight rather than repeating it.
+  if (!taskStore.scheduleLoading) taskStore.fetchSchedules().catch(() => {})
 })
 
 const project = computed(() => view.project)
