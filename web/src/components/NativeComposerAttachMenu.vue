@@ -16,7 +16,7 @@
             <button type="button">
               <span class="composer-attach-text">
                 <span class="composer-attach-name">Use in place</span>
-                <span class="composer-attach-detail">Nothing is copied. The agent gets the path of the file or folder on this Mac and reads it there.</span>
+                <span class="composer-attach-detail">Insert the file or folder’s path into your message. Nothing is copied.</span>
               </span>
             </button>
           </DropdownMenuItem>

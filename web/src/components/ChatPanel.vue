@@ -1738,7 +1738,7 @@ const hasComposerContent = computed(() =>
 )
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
-const uploadsInFlight = computed(() => uploads.value.length > 0)
+const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
 // Empty composer while a turn is in flight → stop; otherwise the same

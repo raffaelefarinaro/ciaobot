@@ -60,7 +60,7 @@ tools are not sandboxed and the check is not an enforcement boundary on them.
 | GET, POST | `/api/projects/{project_id}/chats` | List or create project chats. `?archived=1&offset=0&limit=10` returns a paginated compact archive catalog. POST refuses a body carrying a `memory_pass` helper (400) and refuses the app-owned Memory project (400). In the workspace's General project, `{title, memory_capture_id}` opens an unsent Queue draft and adds `draft_prompt` to the create response. The capture must still be available in that workspace (409 otherwise). The chat uses normal workspace defaults. The engine attaches evidence only as provider context on a foreground browser send or `{action:"try_now",schedule_id}` for the current retry. Automatic retries wait for the person. Creating the chat starts no turn and grants no proposal write authority. |
 | GET | `/api/projects/{project_id}/files` | List project files (feeds the composer's @-mention picker) |
 | GET | `/api/repos/candidates` | Git checkouts one level under ~/repos, ~/code, ~/src, ~/dev, ~/Developer, ~/projects: `{roots, candidates: [{path, name, root}]}` |
-| POST | `/api/desktop-drop` | Consume a native app's single-use Finder-drop grant; returns bounded opaque file references. `mode: "in_place"` (the Mac app's *Use in place*, loopback TCP peer only, else 403) copies nothing: each file or folder is referenced where it is, with `kind`, the validated real `path`, `outside` (outside the chat's folders) and `sensitive` (a credentials folder) per reference; the engine's runtime folder is refused |
+| POST | `/api/desktop-drop` | Consume a native app's single-use Finder-drop grant; returns bounded opaque file references. `mode: "in_place"` (the Mac app's *Use in place*, loopback TCP peer only, else 403) copies nothing: each file or folder includes `kind`, the validated real `path` and `sensitive` (a credentials folder); with a chat it also includes an opaque `ref` and `outside` (outside the chat's folders). Without a chat, Home receives paths without opaque references; the engine's runtime folder is refused |
 | GET | `/api/chats` | List all chats; `?active_only=1` returns only active chats plus compact memory-pass source metadata for Home |
 | POST | `/api/chats/search` | Browser-only workspace search of saved chat titles and visible transcript text. Body `{workspace, q, cursor?}` (2–200 trimmed query characters); response has up to 30 plain-text matches and a continuation cursor. Reads are bounded; response is `no-store` |
 | GET | `/api/menubar-chats` | Compact native tray feed; `widget=1` also returns workspace colors and a separate page of chat/project names per workspace. The existing session and loopback rules apply. |
@@ -713,8 +713,9 @@ and 512 MB total. Project-file list responses use workspace-relative viewer
 paths when the vault is nested under the workspace and absolute viewer paths
 when `CIAO_VAULT_ROOT` points elsewhere. The project upload response exposes
 only a bounded relative `path` plus metadata; chat attachment and native-drop
-responses expose bounded `file_refs` (`ciao-drop:drop_<32 hex>`), never an
-absolute path. Each uploaded document yields one reference to the original file
+`import` responses expose bounded `file_refs` (`ciao-drop:drop_<32 hex>`), never an
+absolute path. The loopback-only `in_place` response instead includes validated
+absolute paths, including when Home has no chat. Each uploaded document yields one reference to the original file
 in the project. Native drops in `import` mode likewise copy documents byte for
 byte; neither route generates a Markdown copy. The server expands a reference only while building the provider
 prompt, so the browser never needs the host path. Saved-page `.mht`/`.mhtml`

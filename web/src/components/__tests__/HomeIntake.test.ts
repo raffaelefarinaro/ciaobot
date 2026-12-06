@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -11,9 +11,16 @@ import { useTaskStore } from '../../stores/tasks'
 import type { ChatInfo } from '../../lib/types'
 import { api } from '../../lib/api'
 import { readChatDraft } from '../../lib/chatDrafts'
+import ComposerAttachButton from '../ComposerAttachButton.vue'
 
 const openPicker = vi.hoisted(() => vi.fn())
 const shared = vi.hoisted(() => ({ read: vi.fn(), remove: vi.fn() }))
+const readPaths = vi.hoisted(() => vi.fn())
+
+vi.mock('../../lib/chatAttachments', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/chatAttachments')>(),
+  readDesktopPaths: readPaths,
+}))
 
 vi.mock('../../lib/newChat', async () => ({
   homeNewChatProjectId: (await import('vue')).ref(''),
@@ -26,16 +33,69 @@ vi.mock('../../lib/sharedContent', async (importOriginal) => ({
 }))
 
 describe('HomeIntake', () => {
+  afterEach(() => { delete (window as unknown as { webkit?: unknown }).webkit })
   beforeEach(() => {
     applyKeyboardSettings({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' })
     setActivePinia(createPinia())
     openPicker.mockReset()
     shared.read.mockReset()
     shared.remove.mockReset().mockResolvedValue(undefined)
+    readPaths.mockReset()
     vi.restoreAllMocks()
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     window.history.replaceState({}, '', '/')
+  })
+
+  it('inserts in-place paths at the caret before sending and protects a pending grant', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let resolveGrant!: (value: unknown) => void
+    Object.assign(window, { webkit: { messageHandlers: { ciaobotNativeDrop: {
+      postMessage: () => new Promise(resolve => { resolveGrant = resolve }),
+    } } } })
+    readPaths.mockResolvedValue({ token: '"/tmp/a.txt"', failures: [], notice: undefined })
+    const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'home' } as ChatInfo)
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const wrapper = mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    await input.setValue('Read now')
+    input.element.setSelectionRange(5, 5)
+    wrapper.getComponent(ComposerAttachButton).vm.$emit('in-place')
+    await nextTick()
+    expect(store.hasHomeDraft()).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(create).not.toHaveBeenCalled()
+    resolveGrant({ grantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', names: ['a.txt'] })
+    await flushPromises()
+    expect(input.element.value).toContain('"/tmp/a.txt"')
+    expect(input.element.value.indexOf('"/tmp/a.txt"')).toBeLessThan(input.element.value.indexOf('now'))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledWith('home', expect.stringContaining('"/tmp/a.txt"'))
+    wrapper.unmount()
+  })
+
+  it('keeps edits made while the paths are being resolved', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let resolvePaths!: (value: unknown) => void
+    Object.assign(window, { webkit: { messageHandlers: { ciaobotNativeDrop: {
+      postMessage: async () => ({ grantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', names: ['a.txt'] }),
+    } } } })
+    readPaths.mockImplementation(() => new Promise(resolve => { resolvePaths = resolve }))
+    const wrapper = mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    await input.setValue('Before')
+    wrapper.getComponent(ComposerAttachButton).vm.$emit('in-place')
+    await flushPromises()
+    await input.setValue('Changed')
+    resolvePaths({ token: '"/tmp/a.txt"', failures: [], notice: undefined })
+    await flushPromises()
+    expect(input.element.value).toBe('Changed "/tmp/a.txt" ')
+    wrapper.unmount()
   })
 
   it('protects the mounted Home prompt and staged files from search-draft navigation', async () => {
