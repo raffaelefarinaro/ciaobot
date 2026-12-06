@@ -1690,15 +1690,6 @@ class CiaoMcpService:
     def mcp_url(self) -> str:
         return f"http://127.0.0.1:{int(self.config.pwa_port)}/agent/mcp"
 
-    def credentials_for_chat(self, chat: Any, project: Any) -> tuple[str, str]:
-        token, _principal = self.registry.issue(
-            chat_id=chat.chat_id,
-            project_id=chat.project_id,
-            workspace=project.workspace,
-            provider=chat.provider,
-        )
-        return self.agent_url, token
-
     def attachment_for_chat(self, chat: Any, project: Any) -> ManagedMcpAttachment:
         workspace = self.config.workspace(project.workspace)
         lifetime = workspace.lifetime_id if workspace is not None and workspace._lifetime_persisted else ""

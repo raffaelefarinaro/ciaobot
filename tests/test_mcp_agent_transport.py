@@ -701,7 +701,9 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
     token = stream.managed_mcp.bearer
     ask, get = "memory_queue_question_ask", "memory_queue_question_get"
     dispatcher = AgentDispatcher(service)
-    cli = service.credentials_for_chat(chat, SimpleNamespace(workspace="personal"))[1]
+    cli, _ = service.registry.issue(
+        chat_id=chat.chat_id, project_id=chat.project_id, workspace="personal", provider=chat.provider,
+    )
     for op in (ask, get):
         status, denied = await dispatcher.dispatch(cli, op, {})
         assert status == 404 and denied["error"]["code"] == "unknown_operation"
