@@ -224,9 +224,11 @@ async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     first = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert first == []
     assert "timed out" in caplog.text
-    # A completed timed-out probe is not cached: a later call probes again.
+    # A completed timed-out probe is not cached: a later call probes again, and
+    # an adapter that now answers fills the catalog.
+    (tmp_path / "scenario.json").write_text(json.dumps({"config_options": _OPTIONS}), encoding="utf-8")
     second = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
-    assert second == []
+    assert second == _ROWS
     assert _session_news(calls) == 2
 
 
@@ -247,8 +249,8 @@ async def test_catalog_keeps_rows_when_closing_the_probe_session_fails(
 @pytest.mark.asyncio
 async def test_catalog_keeps_rows_when_the_probe_session_never_closes(monkeypatch, tmp_path: Path) -> None:
     _install(monkeypatch, tmp_path, config_options=_OPTIONS)
-    monkeypatch.setattr(provider_module, "_CATALOG_PROBE_TIMEOUT_S", 5.0)
-    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 6.0)
+    # Only the discard hangs, so only its bound needs to be short.
+    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 0.2)
 
     async def hanging_discard(self) -> None:
         await asyncio.Event().wait()
