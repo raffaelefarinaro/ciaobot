@@ -3,7 +3,7 @@ import { parseTaskHandover } from '../taskHandover'
 
 // The shape ciao/task_attempts.py::build_prompt writes.
 const PROMPT = [
-  'You are working on a task from the board. When you finish, report with `ciao task report ship`.',
+  'You are working on a task from the board. When you finish, report with `task_report`.',
   '',
   'Title: Ship the board',
   'Status: in_progress',

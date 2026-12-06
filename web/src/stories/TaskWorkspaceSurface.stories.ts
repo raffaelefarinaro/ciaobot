@@ -148,7 +148,7 @@ export const BoardEmpty: Story = {
       return found!
     })
     expect(hint.textContent).toContain('No tasks in storybook-sheet yet.')
-    expect(hint.textContent).toContain('ciao task')
+    expect(hint.textContent).toContain('ask Ciaobot to file one in a chat')
     expect(canvasElement.querySelector('.task-filtered-empty')).toBeNull()
     expect(canvasElement.querySelector('.task-lanes')).toBeNull()
     await assertSheetsSettled(canvasElement)
