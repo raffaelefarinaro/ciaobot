@@ -21,7 +21,6 @@ from ciao.context.capsule import (
     render_linked_repo_block,
     render_shared_brain_block,
     shared_brain_line,
-    shared_brain_pass_line,
 )
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -561,7 +560,6 @@ def test_a_path_too_long_to_encode_is_unavailable_not_truncated() -> None:
     path = "/brains/" + "x" * 5000
     assert brain_path_field(path) is None
     assert shared_brain_line("acme", path) == "name=acme unavailable"
-    assert shared_brain_pass_line("acme", path) is None
 
 
 def test_a_path_cannot_imitate_the_markers() -> None:
