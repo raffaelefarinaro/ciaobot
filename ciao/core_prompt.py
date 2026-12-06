@@ -68,8 +68,9 @@ def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
     return "".join(lines)
 
 
+@functools.lru_cache(maxsize=1)
 def managed_mcp_core() -> str:
-    """Render the managed-chat core using the scoped MCP surface."""
+    """Render the managed-chat core using the scoped MCP surface (once per process; it is read several times per turn)."""
     replacements = {
         "- Use `ciao` for managed Ciaobot operations:": "- Use the ciaobot MCP tools for managed Ciaobot operations: they enforce workspace scope, plan mode and unattended checks. If one is unavailable, report the blocker; do not fall back to the agent CLI. Never route around permission checks or refusals through UI APIs or state-file edits. Edit ordinary note content and workspace files with native file tools; follow the installed `ciao-capabilities` reference for memory and vault writes.",
         "- For recall, run `ciao vault search": "- For recall, call `vault_search`, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches while identity or evidence conflicts. On weak or empty results, try two or three reformulations (names, synonyms, distinctive nouns). If evidence is still missing, abstain rather than invent an answer.",
