@@ -1166,3 +1166,71 @@ async def test_an_agent_retry_cap_is_not_reset_by_a_successful_replay(tmp_path, 
     async with _session(world, execution="unattended") as session:
         await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
         assert world.pcm.try_chat_retry_now(world.target.chat_id) is not None
+
+
+# ---- N4: the mode ceiling holds when queued work runs later -------------------------
+
+
+async def test_queued_agent_work_parks_when_the_target_was_raised_meanwhile(tmp_path, monkeypatch) -> None:
+    """A normal chat queues a send and arms a retry on a busy normal chat; the user then raises it to bypass."""
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "normal"
+    gate = asyncio.Event()
+    seen: list[str] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        seen.append(prompt)
+        if prompt == "busy":
+            await gate.wait()
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    world.pcm.start_stream(world.target.chat_id, "busy")
+    await _settle()
+    async with _session(world, execution="unattended") as session:
+        sent = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "agent text"})
+        armed = await _call(session, "chat_retry", {
+            "chat_id": world.target.chat_id, "action": "set", "prompt": "agent retry text",
+        })
+    assert sent["data"]["status"] == "queued", sent
+    assert armed["ok"] is True, armed
+    world.pcm.update_chat(world.target.chat_id, mode="bypass")
+    gate.set()
+    for _ in range(10):
+        await _settle()
+    assert world.pcm.try_chat_retry_now(world.target.chat_id) is None
+    await _settle()
+    assert seen == ["busy"]
+    target = world.pcm.get_chat(world.target.chat_id)
+    assert [entry["text"] for entry in target.pending_queue] == ["agent text", "agent retry text"]
+    assert target.retry_status != "pending"
+    # The user sending a parked entry is their own decision.
+    assert await world.pcm.send_queued_now(target.chat_id, [target.pending_queue[0]["id"]])
+    await _settle()
+    assert seen == ["busy", "agent text"]
+
+
+async def test_queued_agent_work_runs_when_the_target_mode_is_unchanged(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "auto"
+    world.target.mode = "normal"
+    gate = asyncio.Event()
+    seen: list[str] = []
+
+    async def provider_turn(chat_id: str, prompt: str, **_kwargs: Any) -> AsyncIterator[Any]:
+        seen.append(prompt)
+        if prompt == "busy":
+            await gate.wait()
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr(world.pcm, "stream_chat", provider_turn)
+    world.pcm.start_stream(world.target.chat_id, "busy")
+    await _settle()
+    async with _session(world, execution="unattended") as session:
+        await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "agent text"})
+    world.pcm.update_chat(world.target.chat_id, mode="auto")  # raised, but not above the caller
+    gate.set()
+    for _ in range(10):
+        await _settle()
+    assert seen == ["busy", "agent text"]

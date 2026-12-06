@@ -275,6 +275,7 @@ class ChatStreamingHost(Protocol):
 
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None: ...
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool: ...
 
     def _release_recovery_claim(self, chat_id: str) -> None: ...
     def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
@@ -1217,9 +1218,10 @@ class ChatStreaming:
                     self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = stream.drain_one()
                 skipped_blank = False
-                while next_pending is not None and not (
-                    str(next_pending.get("text", "")).strip()
-                    or next_pending.get("images")
+                while next_pending is not None and (
+                    not (str(next_pending.get("text", "")).strip() or next_pending.get("images"))
+                    # An agent's send parks if the chat was raised above its sender meanwhile.
+                    or self._host.park_over_mode_ceiling(chat_id, next_pending)
                 ):
                     # A follow-up with neither text nor images has nothing to
                     # send. Continuing the turn loop with it would re-run the

@@ -367,7 +367,9 @@ from ciao.web.chat_broker import (
     reorder_pending_list,
     shared_origin,
     entry_hops,
+    over_mode_ceiling,
 )
+from ciao.execution_modes import MODE_RANK
 from ciao.web.archive_pipeline import ArchivePipeline
 from ciao.web.chat_streaming import ChatStreaming
 from ciao.web.chat_streaming import StreamOutcome as _StreamOutcome
@@ -526,9 +528,11 @@ def _load_retry_provenance(raw: object) -> dict:
         return {"origin": "agent_send", "hops": 1}
     origin = raw.get("origin")
     hops = raw.get("hops")
+    ceiling = raw.get("mode_ceiling")
     return {
         "origin": origin if origin in TURN_ORIGINS and origin != "retry" else "agent_send",
         "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
+        **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
     }
 
 
@@ -7392,6 +7396,7 @@ class ProjectChatManager:
         *,
         unattended: bool = False,
         hops: int = 0,
+        mode_ceiling: str = "",
         _evidence_excluded: bool = False,
     ) -> bool:
         """Append a user message to the active stream's pending queue.
@@ -7423,6 +7428,7 @@ class ProjectChatManager:
         resolved_id = stream.enqueue(
             text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
             evidence_excluded=_evidence_excluded, unattended=unattended, hops=hops,
+            mode_ceiling=mode_ceiling,
         )
         if chat is not None:
             chat.archive_activity_generation += 1
@@ -7716,6 +7722,8 @@ class ProjectChatManager:
             if not waiting:
                 return False
             moved = {id(e) for e in waiting}
+            for entry in waiting:
+                entry.pop("mode_ceiling", None)  # the user is sending it themselves
             chat.pending_queue = [e for e in chat.pending_queue if id(e) not in moved]
             stream.adopt_waiting(waiting)
             chat.archive_activity_generation += 1
@@ -8839,6 +8847,9 @@ class ProjectChatManager:
             self._clear_chat_retry(chat, status="stopped")
             self._settle_schedule_retry(chat_id, succeeded=False)
             return None
+        if schedule_id is None and over_mode_ceiling(provenance.get("mode_ceiling"), chat.mode):
+            self._park_retry_over_ceiling(chat)
+            return None
         images = self._resolve_retry_images(chat)
         firing_expected = None
         if chat.retry_recovery != "":
@@ -8905,6 +8916,34 @@ class ProjectChatManager:
             if firing_expected is not None:
                 self._release_recovery_claim(chat_id)
             raise
+
+    def _park_retry_over_ceiling(self, chat: ChatInfo) -> None:
+        """Turn an agent's retry into a waiting queue entry: the chat was raised above its sender.
+
+        The user sees it with the other waiting messages and can send it
+        themselves; nothing runs at the higher mode on the agent's word.
+        """
+        provenance = chat.retry_provenance
+        entry = {
+            "id": f"q-retry-{uuid.uuid4().hex[:8]}", "text": chat.retry_prompt,
+            "images": list(chat.retry_image_refs), "origin": str(provenance.get("origin") or "agent_send"),
+            "evidence_excluded": True, "hops": int(provenance.get("hops", 1) or 1),
+            **({"unattended": True} if chat.retry_unattended else {}),
+        }
+        logger.info("chat %s was raised above its agent retry's sender; parking the retry", chat.chat_id)
+        chat.pending_queue = [*chat.pending_queue, entry]
+        self._clear_chat_retry(chat, status="stopped")
+        self._settle_schedule_retry(chat.chat_id, succeeded=False)
+
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool:
+        """Park a queued agent entry instead of flushing it if the chat now ranks above its sender."""
+        chat = self._chats.get(chat_id)
+        if chat is None or not over_mode_ceiling(entry.get("mode_ceiling"), chat.mode):
+            return False
+        logger.info("chat %s was raised above a queued agent send's sender; parking it", chat_id)
+        chat.pending_queue = [*chat.pending_queue, entry]
+        self._save()
+        return True
 
     def _release_recovery_claim(self, chat_id: str) -> None:
         chat = self._chats.get(chat_id)

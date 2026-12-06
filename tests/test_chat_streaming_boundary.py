@@ -419,6 +419,10 @@ class _DriveHost:
         del pending_question
         return ""
 
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool:
+        del chat_id, entry
+        return False
+
 
 class _TurnScriptHost(_DriveHost):
     """Serve one scripted event list per turn of a multi-turn drive."""

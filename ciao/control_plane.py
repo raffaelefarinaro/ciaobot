@@ -1996,7 +1996,7 @@ class CiaoControlPlane:
         # request allows (task completion, archiving, input requests).
         if self.pcm.queue_message(
             chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
-            _evidence_excluded=True,
+            mode_ceiling=self.chat_mode(principal), _evidence_excluded=True,
         ):
             return _ok({"chat_id": chat_id, "status": "queued"})
         self.pcm.start_stream(
@@ -2203,9 +2203,12 @@ class CiaoControlPlane:
                 and not self._unattended_turn(principal)
                 and self._person_typed_turn(principal)
             )
+            # Another chat's retry records this chat's mode: the replay parks
+            # if that chat has been raised above it by then.
+            ceiling = {} if chat_id == principal.chat_id else {"mode_ceiling": self.chat_mode(principal)}
             chat = self.pcm.set_chat_retry(
                 chat_id, prompt, image_refs=[], reason="mcp", unattended=unattended,
-                _provenance={"origin": "agent_send", "hops": turn.hops}, _kind=AGENT_RETRY_KIND,
+                _provenance={"origin": "agent_send", "hops": turn.hops, **ceiling}, _kind=AGENT_RETRY_KIND,
             )
             if chat is None:
                 raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")

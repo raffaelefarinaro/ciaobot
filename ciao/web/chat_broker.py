@@ -18,6 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
+from ciao.execution_modes import MODE_RANK
 from ciao.models import (
     ManagedMcpAttachment,
     AssistantTextDelta,
@@ -139,6 +140,8 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["unattended"] = True
     if hops := entry_hops(entry):
         flushed["hops"] = hops
+    if isinstance(entry.get("mode_ceiling"), str) and entry["mode_ceiling"]:
+        flushed["mode_ceiling"] = entry["mode_ceiling"]
     return flushed
 
 
@@ -146,6 +149,18 @@ def entry_hops(entry: dict) -> int:
     """How many agent hops the queued text is from a person's own message (0 = typed)."""
     hops = entry.get("hops")
     return hops if isinstance(hops, int) and not isinstance(hops, bool) and hops > 0 else 0
+
+
+def over_mode_ceiling(ceiling: object, mode: object) -> bool:
+    """Whether a chat now in *mode* ranks above the *ceiling* its queued agent work was sent under.
+
+    No ceiling (a person's entry, or the chat's own) is never over. An
+    unrecognised chat mode is over: it carries no rank to compare.
+    """
+    if not isinstance(ceiling, str) or not ceiling:
+        return False
+    limit = MODE_RANK.get(ceiling, MODE_RANK["normal"])
+    return MODE_RANK.get(str(mode or "normal"), len(MODE_RANK)) > limit
 
 
 def excludes_queue_evidence(entry: dict) -> bool:
@@ -907,6 +922,7 @@ class ChatStream:
         evidence_excluded: bool = False,
         unattended: bool = False,
         hops: int = 0,
+        mode_ceiling: str = "",
     ) -> str:
         """Queue a user message to flush after this stream finishes.
 
@@ -933,6 +949,10 @@ class ChatStream:
             entry["unattended"] = True
         if hops > 0:
             entry["hops"] = hops
+        if mode_ceiling:
+            # The sending chat's mode: the flush parks the entry if this chat
+            # has been raised above it meanwhile (see over_mode_ceiling).
+            entry["mode_ceiling"] = mode_ceiling
         self._pending.append(entry)
         return resolved_id
 
