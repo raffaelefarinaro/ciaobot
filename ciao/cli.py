@@ -1595,7 +1595,7 @@ def _setup_selected_workspace(
         from ciao.setup_marker import write_setup_marker
 
         written.append(
-            write_setup_marker(root / RUNTIME_DIR_NAME, vault_mode=vault_mode)
+            write_setup_marker(root / RUNTIME_DIR_NAME)
         )
     if generated_password:
         # Home shows the generated password once, on this computer.

@@ -198,7 +198,6 @@ from ciao.web.routes_welcome import (
     welcome_status,
 )
 from ciao.web.routes_onboarding import complete_onboarding, get_onboarding, patch_onboarding
-from ciao.web.routes_api import onboarding_interview
 from ciao.web.routes_service_login import service_login_status, service_login_update
 from ciao.web.routes_tasks import (
     task_add_update,
@@ -568,7 +567,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/menubar-chats", menubar_chats_endpoint, methods=["GET"]),
         Route("/api/setup-status", setup_status_endpoint, methods=["GET"]),
         Route("/api/onboarding", get_onboarding, methods=["GET"]),
-        Route("/api/onboarding/interview", onboarding_interview, methods=["POST"]),
         Route("/api/onboarding", patch_onboarding, methods=["PATCH"]),
         Route("/api/onboarding/complete", complete_onboarding, methods=["POST"]),
         Route("/api/addresses", addresses_endpoint, methods=["GET"]),
