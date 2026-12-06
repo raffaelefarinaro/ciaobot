@@ -224,10 +224,8 @@ edited text or sends mail.
 | GET | `/api/push/public-key` | Read VAPID public key |
 | POST | `/api/push/subscribe` | Store push subscription |
 | POST | `/api/push/unsubscribe` | Remove push subscription |
-| GET | `/api/push/status` | Read push setup status |
 | GET | `/api/push/subscription` | Check one subscription |
 | GET | `/api/local/status` | Workspace git state: `git_repo`, current `branch` (nullable), dirty |
-| GET | `/api/local/preflight` | Git preflight check for dirty files, categories, blockers/warnings |
 | POST | `/api/local/handback` | Commit pending work, pull from origin, push the current branch |
 | POST | `/api/local/resync` | Merge `origin/<branch>` back into the checkout |
 | GET | `/api/local/backup` | Memory-backup status: `state`, `scope`, `branch`, sanitized `remote` and `last_remote`, `enabled`, `interval_s`, last attempt/success, `pending_changes`, `pending_commits`, `reason` (read-only) |
@@ -243,7 +241,6 @@ edited text or sends mail.
 | POST | `/api/admin/drain` | Close admission for new turns ahead of an engine update or workspace move. The body `{"owner": "<operation id>"}` is required (400 `drain owner required` without it; an ownerless client must upgrade) and a drain belongs to one owner (409 for another while it is held). Returns `{draining, active_chat_ids, schedule_work_count}`; a client treats a missing `schedule_work_count` as "not idle" and refuses (loopback-only, no session; used by `ciao update apply` and the workspace move job) |
 | POST | `/api/admin/drain/cancel` | Reopen admission after a drain timed out; the same `owner` body is required and only the owner reopens its drain (409 otherwise); returns `{draining: false}` (loopback-only, no session; used by `ciao update apply` and the workspace move job; if the job that owns a drain died without cancelling, send the cancel with the owner recorded in its operation file, or restart the engine) |
 | GET | `/api/admin/restart-blockers` | Chats a restart/stop would interrupt: `{restart_blockers: [{chat_id, reasons}]}`, reasons ⊂ streaming, background_work, open_question, open_permission (loopback-only without session; session otherwise; used by `ciao service` and Settings → Restart) |
-| GET | `/api/admin/status` | Read admin/deploy status |
 | GET | `/api/service/login` | Whether the engine service starts at the next sign-in, as the machine reports it |
 | PATCH | `/api/service/login` | Turn that start-at-sign-in state on or off for this engine's own service (`{"enabled": bool}`) |
 | GET | `/api/admin/skills` | List skills labelled as custom or stock; merged across every agent root, or one workspace's root with `?workspace=<name>` |

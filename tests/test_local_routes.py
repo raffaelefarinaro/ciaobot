@@ -36,7 +36,6 @@ from ciao.web.routes_api import (
     local_backup_setup_prompt,
     local_backup_status,
     local_handback,
-    local_preflight,
     local_resync,
     local_status,
     list_workspaces,
@@ -48,7 +47,6 @@ _ORIGIN = "https://ciao.example"
 def _routes():
     return [
         Route("/api/local/status", local_status, methods=["GET"]),
-        Route("/api/local/preflight", local_preflight, methods=["GET"]),
         Route("/api/local/handback", local_handback, methods=["POST"]),
         Route("/api/local/resync", local_resync, methods=["POST"]),
         Route("/api/local/backup", local_backup_status, methods=["GET"]),
@@ -164,21 +162,6 @@ def test_local_handback_rejects_non_git_workspace(tmp_path: Path) -> None:
     data = resp.json()
     assert data["ok"] is False
     assert "not a git repository" in data["error"]
-
-
-def test_local_preflight_endpoint(tmp_path: Path) -> None:
-    (tmp_path / "ws").mkdir()
-    _git_init(tmp_path / "ws")
-    client, cookies = _client(tmp_path=tmp_path)
-    resp = client.get("/api/local/preflight", cookies=cookies)
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "branch" in data
-    assert "dirty" in data
-    assert "changed_files" in data
-    assert "deploy_needed" in data
-    assert "blockers" in data
-    assert "warnings" in data
 
 
 def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None:

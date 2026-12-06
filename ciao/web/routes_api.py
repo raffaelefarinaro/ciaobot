@@ -8343,32 +8343,6 @@ async def skill_import(request: Request) -> JSONResponse:
 
 
 
-async def admin_status(request: Request) -> JSONResponse:
-    """Extended status for the settings page."""
-    config = request.app.state.config
-    state = request.app.state.state_store
-
-    branch = ""
-    try:
-        result = await asyncio.to_thread(
-            subprocess.run,
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(config.workspace_root),
-            capture_output=True, text=True, timeout=5,
-        )
-        branch = result.stdout.strip()
-    except Exception:
-        pass
-
-    return JSONResponse({
-        "cost": state.bot_state.cost,
-        "branch": branch,
-        "models": list(CLAUDE_MODELS),
-        "default_model": config.claude_default_model,
-        "default_mode": config.claude_mode,
-    })
-
-
 # ── Local session flow (current-branch sync + conflict-resolution chat) ──
 
 
@@ -8421,16 +8395,6 @@ def _open_merge_chat(request: Request, branch: str) -> dict:
     )
     pcm.start_stream(chat.chat_id, prompt, _evidence_excluded=True)
     return {"ok": True, "chat_id": chat.chat_id, "project_id": project.project_id}
-
-
-async def local_preflight(request: Request) -> JSONResponse:
-    """Git preflight check for dirty changes, file categories, and secrets."""
-    mgr = _local_manager(request)
-    if mgr is None:
-        return JSONResponse(
-            {"error": "local session manager not initialised"}, status_code=500
-        )
-    return JSONResponse(await mgr.preflight())
 
 
 async def local_status(request: Request) -> JSONResponse:
