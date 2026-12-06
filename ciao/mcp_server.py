@@ -1081,119 +1081,59 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
                        schedule_id: str = "", revision: str | None = None) -> dict[str, Any]:
     """Preview, create, or update a Ciaobot schedule (recurring, one-off, or manual-only).
 
-    For incomplete or unconfirmed requests use schedule_draft instead; it
-    offers an inactive editable proposal for the person to review and create.
+    For incomplete or unconfirmed requests use schedule_draft instead.
 
     action:
-        "preview" — validate and compute next_run without saving. Call this
-            before "create" for a new recurring schedule and show the user
-            the resulting next_run, workspace, and project as part of the
-            draft. A missing or invalid next_run means the fields don't
-            validate as given — don't create it yet.
-        "create"  — create a validated schedule. Show the user a concise
-            draft and get confirmation before creating it, unless they
-            already explicitly asked you to apply it — call "preview"
-            first. The draft must include next_run, the target
-            workspace, and the target project. Ask if they want a
-            different workspace/project when that isn't obvious from
-            the request.
-        "update"  — update an existing schedule through validated fields.
-            Field semantics match "create". System schedules (scope=system)
-            only accept enabled/workspace changes — everything else raises
-            system_schedule_read_only. Pass schedule_id to target the
-            schedule; all other fields are optional overrides.
+        "preview" — validate and compute next_run without saving. A missing
+            or invalid next_run means the fields do not validate: do not
+            create yet.
+        "create"  — call "preview" first, then show the user a concise draft
+            with next_run, workspace and project, and get confirmation unless
+            they explicitly asked you to apply it. Ask when the workspace or
+            project is not obvious.
+        "update"  — change `schedule_id`. Only the fields you pass change ("" clears
+            title, provider or model). System schedules (scope=system) accept
+            only enabled/workspace changes (system_schedule_read_only).
+            `revision` (optional, from schedules_list or the last update)
+            refuses the update with schedule_conflict if the schedule changed.
 
-    Every field but action is optional and unset by default:
-    preview/create fall back to the default noted below, update leaves
-    an unset field untouched. Pass a field (including "" to clear a
-    title, provider, or model) only when you mean to change it.
-
-    Field semantics (identical for preview/create; update treats all but
-    schedule_id as optional overrides):
-
-        prompt: The prompt dispatched each run. Start with the goal in
-            3-7 words (becomes the chat-title hint); keep only
-            schedule-specific logic — a fresh project run already
-            inherits canonical docs and skills. Aim for <=1000 chars
-            for a simple check, <=4000 for an aggregation/review. For
-            routine checks, have it exit early with a one-line no-op
-            when there's nothing to report. Supports two placeholders:
-            {{ERROR_LOG}} and {{ISSUE_REPORT}} (recent failed background
-            jobs). A user schedule sees only its own workspace: the
-            error log is replaced by an omission notice, and the issue
-            report contains only failed jobs whose recorded workspace
-            matches the dispatch target — engine-wide logs stay hidden.
-            The report is redacted, bounded and fenced as untrusted data;
-            if the target's workspace changes before execution, it is
-            withheld.
-            A packaged system routine sees the engine-wide report and
-            clears the consumed error log after a clean run; a user
-            schedule never clears it.
-        daily_time: Local HH:MM in `timezone`, default "09:00"
-            (persisted as the legacy field daily_time_utc). Ignored for
-            frequency="interval", which has no time of day.
-        timezone: IANA name, e.g. "Europe/Rome", default "Europe/Zurich"
-            (the same zone the Automations page uses). Omit it for the
-            user's local time; pass one only when the user names another zone.
+    Fields (preview/create use the defaults below):
+        prompt: run each time. Open with the goal in 3-7 words (the chat title
+            hint) and keep only schedule-specific logic: a project run already
+            inherits canonical docs and skills. Aim for <=1000 chars for a
+            check, <=4000 for a review. Exit early with a one-line no-op when
+            nothing needs reporting. {{ERROR_LOG}} and {{ISSUE_REPORT}} insert
+            recent failed background jobs; a user schedule sees only its own
+            workspace's, redacted and fenced as untrusted data.
+        daily_time: local HH:MM in `timezone`, default "09:00"; not for interval.
+        timezone: IANA name, default "Europe/Zurich". Omit it for the user's
+            local time; pass one only when the user names another zone.
         frequency: "daily" | "weekly" | "monthly" | "manual" | "once" |
-            "interval"; default "weekly". Use "interval" for sub-day
-            recurrence that belongs to a project ("every 30 minutes") —
-            see interval_minutes. To check something every N minutes
-            until a time inside this chat, use `ciao loop start`: a
-            loop wakes this chat, ends on its own and is never created
-            from an unattended turn. "interval" from an unattended turn
-            is refused (unattended_forbidden).
-        interval_minutes: interval only — whole minutes between runs,
-            minimum 1, default 10. Combine with project_id for a fresh
-            chat per run. Give the prompt a short fixed no-change
-            response for a no-op run, so repeated runs stay cheap and
-            scannable. A run that comes due while its previous run is
-            still streaming is skipped and retried on the next tick,
-            not queued; intervals missed while the server was down are
-            not replayed.
-        days_of_week: weekly only — lowercase "mon".."sun".
-        day_of_month: 1-31, monthly only.
-        run_at_date: "YYYY-MM-DD", once only, must be in the future.
-        project_id: Project id or case-insensitive name — creates a
-            fresh chat in that project per run. When omitted, defaults
-            to this chat's project and stamps that project's workspace.
-            Preferred for vault-aware automation. Schedules bind to a
-            project and workspace, never to a chat: a chat-bound run
-            posts into one conversation forever (invisible unless you
-            watch that chat) and fails silently once the chat is
-            archived. There is no chat_id parameter.
-        model: Empty inherits the target workspace's default model at
-            dispatch time; override only when necessary.
-        provider: Empty inherits the target workspace's default
-            provider at dispatch time; override only when necessary.
+            "interval"; default "weekly". "interval" is sub-day recurrence for
+            a project and is refused from an unattended turn. For checks every
+            N minutes inside this chat, use loop_start instead.
+        interval_minutes: interval only; whole minutes, minimum 1, default 10.
+            Give the prompt a short fixed no-change reply. A run due while the
+            previous one is still streaming is skipped; missed runs are not
+            replayed.
+        days_of_week: weekly only, lowercase "mon".."sun".
+        day_of_month: monthly only, 1-31.
+        run_at_date: once only, future "YYYY-MM-DD".
+        project_id: id or case-insensitive name; each run opens a fresh chat
+            there. Defaults to this chat's project. Schedules bind to a
+            project, never a chat: there is no chat_id parameter.
+        provider, model: empty inherits the workspace default at dispatch.
         archive_policy: "manual" (default) | "auto".
-        command: Optional shell command run in the workspace before the
-            prompt, with no model turn. Exit 0 with empty stdout records
-            the run as done and opens no chat; otherwise the chat opens
-            with the exit code and output (capped) ahead of the prompt.
+        command: optional shell command run before the prompt. Exit 0 with
+            empty stdout records the run as done with no chat; otherwise the
+            chat opens with the exit code and output ahead of the prompt.
             Setting a new command requires Bypass mode; "" clears it.
-        workspace: Omit in almost every case — the schedule is created
-            in this chat's workspace. Any other name is refused unless
-            it restates this chat's workspace: a schedule is unattended
-            model input that runs with nobody watching, so planting one
-            in another workspace would run there with that workspace's
-            guide, integrations, and file authority and no operator
-            approval. To automate a second
-            workspace, work from a chat scoped to it or ask the
-            operator.
-        schedule_id: (update only) The schedule to update.
-        revision: (update only, optional) The `revision` from schedules_list
-            or the last update. When given, the update is refused with
-            schedule_conflict, changing nothing, if the schedule's editable
-            content changed since; re-read it and retry. Omit it to apply
-            the fields you pass to the current row.
+        workspace: omit. Another workspace is refused: a schedule runs
+            unattended with that workspace's authority. To automate another
+            workspace, work from a chat scoped to it or ask the operator.
 
-    An enabled schedule with a missed latest occurrence (e.g. the
-    server was off, or a run stopped before it finished) runs once on
-    startup; older missed intervals are not replayed, a run that
-    completed is never repeated, and a slot gets one automatic
-    recovery. Interval schedules are excluded from that catch-up:
-    their cadence simply resumes.
+    An enabled schedule that missed its latest occurrence runs once on
+    startup; interval schedules just resume their cadence.
     """
     # Snapshot the caller's arguments before any other local exists.
     # Doing it first is what keeps helper locals out of the payload: a
@@ -1267,18 +1207,14 @@ async def _op_loop_start(
 ) -> dict[str, Any]:
     """Start a loop: this chat wakes every `every`, until `until` or for `max_runs` runs.
 
-    every: "Nm", "Nh" or "NhMm" (whole minutes, 1 minute to 24 hours).
-    until: a duration ("90m", "1h30m") from now, or a wall-clock "HH:MM"
-        (next occurrence, in the Ciaobot default zone). Give exactly one of
-        until or max_runs.
-    max_runs: 1 to 288 wake-ups. The loop also ends one interval after its
-        last run, so a loop never outlives its run cap.
-    prompt: What each wake-up does. Keep it self-contained: each wake-up
-        runs in this chat and sees this chat's history.
+    every: "Nm", "Nh" or "NhMm" (1 minute to 24 hours).
+    until: a duration ("90m", "1h30m") or a wall-clock "HH:MM" (next
+        occurrence, Ciaobot default zone). Give exactly one of until or max_runs.
+    max_runs: 1 to 288 wake-ups.
+    prompt: what each wake-up does; it runs in this chat with its history.
 
-    A chat holds at most three loops and the engine twenty. A loop belongs
-    to this chat only, is never re-homed, and is listed in Automations.
-    Plan-mode chats cannot start loops.
+    At most three loops per chat and twenty per engine. A loop belongs to this
+    chat and is listed in Automations. Plan-mode chats cannot start loops.
     """
     return await service._invoke(
         "loop_start",
@@ -1314,18 +1250,12 @@ async def _op_loop_stop(service: CiaoMcpService, loop_id: str | None = None) -> 
 async def _op_schedule_action(
     service: CiaoMcpService, schedule_id: str, action: str, revision: str | None = None
 ) -> dict[str, Any]:
-    """Run one lifecycle action on a schedule.
+    """Run one lifecycle action on a schedule: "pause", "resume", "run" (dispatch
+    now) or "delete" (destructive; system schedules raise
+    schedule_not_removable).
 
-    action:
-        "pause"  — pause without deleting.
-        "resume" — resume a paused schedule.
-        "run"    — dispatch immediately through the normal chat pipeline.
-        "delete" — delete a removable user schedule (destructive). System
-            schedules (scope=system) cannot be deleted — this raises
-            schedule_not_removable instead.
-
-    revision: optional, for pause/resume/delete — the schedule's `revision`;
-        a mismatch is refused with schedule_conflict and nothing changes.
+    revision: optional for pause/resume/delete; a mismatch is refused with
+        schedule_conflict and nothing changes.
     """
     dispatch = {
         "pause": lambda cp, p: cp.schedule_update(p, schedule_id, revision=revision, enabled=False),

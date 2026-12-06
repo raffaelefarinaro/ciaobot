@@ -6047,7 +6047,7 @@ class CiaoControlPlane:
             message = str(exc)
             if exc.code == "loop_limit_chat":
                 ids = ", ".join(loop.schedule_id for loop in self._own_loops(principal))
-                message = f"{message}. This chat's loops: {ids}. Stop one with `ciao loop stop <id>`."
+                message = f"{message}. This chat's loops: {ids}. Stop one with `loop_stop`."
             raise ControlPlaneError(exc.code, message) from exc
         publish_automations_changed(self.pcm)
         return _ok(self._loop_payload(entry))
