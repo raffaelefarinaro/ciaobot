@@ -92,11 +92,19 @@ export const routes: RouteRecordRaw[] = [
     path: '/widget/tasks/new',
     redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
       ? { name: 'tasks', query: { workspace: to.query.workspace, compose: '1' } }
-      : { name: 'tasks' },
+      : { name: 'widget-workspace-unavailable' },
   },
   {
     path: '/widget/tasks/:taskId([0-9a-f]{32})?',
-    redirect: to => ({ name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }),
+    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
+      ? { name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }
+      : { name: 'widget-workspace-unavailable' },
+  },
+  {
+    path: '/widget/workspace-unavailable',
+    name: 'widget-workspace-unavailable',
+    component: () => import('./components/WidgetWorkspaceUnavailable.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/tasks',
@@ -212,11 +220,18 @@ router.beforeEach(authGuard)
 router.beforeEach(async to => {
   if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
   const workspace = to.query.workspace
-  if (typeof workspace !== 'string' || !workspace) return false
+  if (typeof workspace !== 'string' || !workspace) return { name: 'widget-workspace-unavailable' }
   const { useProjectStore } = await import('./stores/projects')
   const store = useProjectStore()
-  if (!store.bootstrapped) await store.fetchAll()
-  if (!store.workspaceOptions.some(option => option.name === workspace)) return { name: 'tasks' }
+  try {
+    if (store.bootstrapped) await store.fetchWorkspaces()
+    else await store.fetchAll()
+  } catch {
+    return { name: 'widget-workspace-unavailable' }
+  }
+  if (store.workspaceRegistryStatus !== 'ready' || !store.workspaces.some(option => option.name === workspace)) {
+    return { name: 'widget-workspace-unavailable' }
+  }
   if (!await store.switchWorkspace(workspace, { transition: false })) return false
   const { workspace: _scope, ...query } = to.query
   return { name: to.name, params: to.params, query, replace: true }

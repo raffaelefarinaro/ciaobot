@@ -315,6 +315,14 @@ test.describe('a task link in a chat reply', () => {
     expect(writes).toEqual([])
   })
 
+  for (const path of ['/widget/tasks', '/widget/tasks/new', `/widget/tasks/${TASK_ID}`]) {
+    test(`a deleted workspace on ${path} never opens the active board`, async ({ page }) => {
+      await boot(page, `${path}?workspace=deleted`, '.widget-workspace-unavailable')
+      await expect(page.getByRole('heading', { name: 'Workspace unavailable' })).toBeVisible()
+      await expect(page.locator('.task-lanes, #task-create-name, #task-detail-name')).toHaveCount(0)
+    })
+  }
+
   test('a widget task opens its workspace on a cold start', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-active-workspace', 'beta'))
     await boot(page, `/widget/tasks/${TASK_ID}?workspace=alpha`, '.task-detail-page')
