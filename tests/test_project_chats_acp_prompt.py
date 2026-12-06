@@ -75,18 +75,18 @@ def test_candidate_core_changes_restored_session_guidance(
         assert not manager._needs_stable_context(chat)
     assert manager._needs_stable_context(chat)
     prefix = manager._build_prompt_prefix(chat)
-    assert "discoverable ciaobot MCP tools" in prefix
+    assert "<ciaobot_managed_tools>" in prefix
     assert "<ciaobot_cli_reference>" not in prefix
     assert "ciao vault search" not in prefix
     assert "ciao task list" not in prefix
-    assert "only they mark a task done" in prefix
+    assert "Only the user marks a task done" in prefix
     assert "Never route around permission checks" in prefix
     assert "schedule_draft" in prefix
     assert "schedules_list" in prefix
     assert "run, pause, resume, or delete" in prefix
     assert "A prompt update does not run the routine" in prefix
     assert "regardless of how the turn started" in prefix
-    assert manager._stable_context_prefix(chat).find("discoverable ciaobot MCP tools") >= 0
+    assert "<ciaobot_managed_tools>" in manager._stable_context_prefix(chat)
 
 
 def test_candidate_request_keeps_guidance_in_stable_capsule(
@@ -99,14 +99,14 @@ def test_candidate_request_keeps_guidance_in_stable_capsule(
     _as_acp(monkeypatch, chat.provider)
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.prompt.startswith("[CIAO_CONTEXT_BEGIN]")
-    assert "discoverable ciaobot MCP tools" in request.injected_context_prefix
+    assert "<ciaobot_managed_tools>" in request.injected_context_prefix
     assert "do not fall back to the agent CLI" in request.prompt
     assert "ciao task-rules" in request.prompt
     assert "<ciaobot_cli_reference>" not in request.prompt
     _commit_first_turn(manager, chat)
     second = manager.build_agent_request(chat, prompt="again")
-    assert "discoverable ciaobot MCP tools" not in second.prompt
-    assert "discoverable ciaobot MCP tools" in second.stable_context_prefix
+    assert "<ciaobot_managed_tools>" not in second.prompt
+    assert "<ciaobot_managed_tools>" in second.stable_context_prefix
 
 
 def _commit_first_turn(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]

@@ -345,7 +345,9 @@ def build_context_capsule(
     if canonical_doc:
         stable.append(f"canonical_doc={_field(canonical_doc, limit=300)}")
     if managed_mcp:
-        stable.append("task_board: Use the discoverable ciaobot MCP tools to fetch the tasks this turn needs, or the one you were delegated; never the whole board. Delegating hands a task to the agent as one ordinary attended chat, and a finished turn waits for the user — only they mark a task done.")
+        # The managed core carries the task-board rules; repeat them only without it.
+        if not core:
+            stable.append("task_board: Use the ciaobot MCP tools to fetch the tasks this turn needs, or the one you were delegated; never the whole board. Only the user marks a task done.")
     else:
         stable.append(_field(TASK_BOARD_HINT, limit=400))
     stable.append(engine_ciao_line())

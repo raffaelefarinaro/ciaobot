@@ -582,7 +582,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                             assert item.description != source.description
                         elif item.name == "task_action":
                             assert 'action="complete"' in item.description
-                            assert "Linked or delegated tasks require board approval." in item.description
+                            assert "Linked or delegated tasks require board approval" in item.description
                         elif item.name == "task_delete":
                             assert "does not delete the task" in item.description
                         elif item.name not in {"schedule", "schedule_action"}:
@@ -696,7 +696,6 @@ def managed_question_turn(managed_memory_turn):
 
 @pytest.mark.asyncio
 async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn, monkeypatch) -> None:
-    from ciao.core_prompt import managed_mcp_core
     from ciao.memory_queue_intake import registered_queue
     from ciao.memory_queue_question import QuestionConflict
 
@@ -709,7 +708,8 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
         assert op not in dispatcher.operations()
         status, denied = await dispatcher.dispatch(cli, op, {})
         assert status == 404 and denied["error"]["code"] == "unknown_operation"
-        assert op in managed_mcp_core()
+        # MCP-only: routing lives in the tool's own description, not the core.
+        assert op in service.operation_table
 
     config = service.config
     vault = config.workspace_vault_root("personal")

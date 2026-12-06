@@ -142,18 +142,23 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
 
 
 def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
+    """Task rules live once: policy in the core, the per-verb procedure in each tool description."""
     from ciao.core_prompt import managed_mcp_core, unified_core
+    from ciao.web.routes_mcp_agent import _MCP_DESCRIPTIONS
 
     guidance = managed_mcp_core()
-    assert "task_get" in guidance
-    assert "/tasks/{id}" in guidance
-    assert "provider and model" in guidance
-    assert "call task_update at the revision" in guidance
-    assert "use task_action with `complete`" in guidance
-    assert "task_delete to prepare a review link" in guidance
-    assert "or approving linked work" in guidance
-    assert "/tasks/{id}" not in unified_core()
+    assert "Only the user marks a task done" in guidance
+    assert "linked/delegated tasks need the user's board approval" in guidance
+    assert "at the revision task_get returned" in guidance
+    assert "never the whole board" in guidance
+    assert "never through UI APIs" in guidance
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
+    assert "/tasks/{id}" not in unified_core()
+    # The procedures the core no longer repeats are stated by the tools themselves.
+    assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
+    assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
+    assert "does not delete the task" in _MCP_DESCRIPTIONS["task_delete"]
+    assert "provider and model" in _MCP_DESCRIPTIONS["task_delegate"]
 
 
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:

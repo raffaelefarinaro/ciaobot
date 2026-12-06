@@ -28,7 +28,8 @@ _MCP_DESCRIPTIONS = {
     "task_action": (
         "Complete an ordinary task when the person explicitly says it is done. Use "
         'action="complete", the revision from task_get, and the person’s reason. '
-        "Linked or delegated tasks require board approval. For other field edits use task_update."
+        "Linked or delegated tasks require board approval: share task_get's href to the signed-in task editor. "
+        "For other field edits use task_update."
     ),
     "task_delegate": (
         "Direct task delegation is not available through managed MCP. Identify the task "
