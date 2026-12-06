@@ -1356,61 +1356,6 @@ async def test_a_retry_exhausted_before_firing_releases_the_slot(
     assert streams.chat_ids == ids
 
 
-async def test_resume_after_restart(
-    tmp_path: Path, passes_enabled: None, streams: _FakeStreams
-) -> None:
-    manager = _make_manager(tmp_path)
-    archive = tmp_path / "archive.md"
-    archive.write_text("# chat\n", encoding="utf-8")
-    sources = [_source(manager, name) for name in ("First", "Second")]
-    ids = [
-        manager.enqueue_memory_pass(source, None, archive, "") for source in sources
-    ]
-    # The first was running when the process died; the second was still queued.
-    reloaded = _make_manager(tmp_path)
-    reloaded_streams = _FakeStreams()
-    reloaded.start_stream = _bind_recording_stream(reloaded, reloaded_streams)  # type: ignore[method-assign]
-    assert reloaded.get_chat(ids[0]).helper["state"] == "running"
-    assert reloaded.get_chat(ids[1]).helper["state"] == "queued"
-
-    await reloaded.resume_memory_passes()
-
-    # A dead turn is not a clean one: it needs the owner, and its slot is freed
-    # so the queue can move on.
-    assert reloaded.get_chat(ids[0]).helper["state"] == "attention"
-    assert reloaded.get_chat(
-        sources[0].chat_id
-    ).postprocess["steps"]["memory_pass"]["status"] == "attention"
-    assert reloaded_streams.chat_ids == [ids[1]]
-    assert reloaded.get_chat(ids[1]).helper["state"] == "running"
-
-
-async def test_resume_archives_a_pass_left_done_by_a_restart(
-    tmp_path: Path, passes_enabled: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manager = _make_manager(tmp_path)
-    archive = tmp_path / "archive.md"
-    archive.write_text("# chat\n", encoding="utf-8")
-    pass_id = manager.enqueue_memory_pass(_source(manager, "First"), None, archive, "")
-    chat = manager.get_chat(pass_id)
-    assert chat is not None
-    # The process died after the pass settled as done but before archiving.
-    manager._memory_pass._set_state(chat, "done")
-
-    reloaded = _make_manager(tmp_path)
-    reloaded_streams = _FakeStreams()
-    reloaded.start_stream = _bind_recording_stream(reloaded, reloaded_streams)  # type: ignore[method-assign]
-    archived = _stub_archive(reloaded, monkeypatch)
-    assert reloaded.get_chat(pass_id).archived is False
-
-    await reloaded.resume_memory_passes()
-
-    assert archived == [pass_id]
-    assert reloaded.get_chat(pass_id).archived is True
-    assert reloaded.get_chat(pass_id).helper["state"] == "done"
-    assert reloaded_streams.chat_ids == []
-
-
 # ── The terminal turn a pass settles on ────────────────────────────────────
 #
 # `on_turn_finished` above is called directly, which pins the queue but proves

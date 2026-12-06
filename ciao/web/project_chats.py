@@ -5520,9 +5520,6 @@ class ProjectChatManager:
     def attempt_store(self, workspace: str) -> TaskAttemptStore:
         return self._memory_pass.attempt_store(workspace)
 
-    async def resume_memory_passes(self) -> None:
-        await self._memory_pass.resume()
-
     async def _memory_pass_turn_finished(self, chat_id: str) -> bool:
         try:
             finished: bool = await self._memory_pass.on_turn_finished(chat_id)

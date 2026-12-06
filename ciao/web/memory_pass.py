@@ -7,8 +7,11 @@ one running pass per workspace, FIFO, auto-archived when it ends cleanly, left
 open for the owner when it does not, and silent on every notification surface,
 including when it is blocked.
 
-This is the legacy lifecycle. New source events go to the managed Queue;
-startup, the pump and new turns leave the old pass chats read-only.
+This is the legacy lifecycle. New source events go to the managed Queue and
+``MEMORY_PASS_CHATS`` is off, so the pump and new turns leave old pass chats
+read-only. The only caller that still dispatches passes is the LongMemEval
+harness (``scripts/memory-eval-longmemeval.py --ingest curated``), which
+enables its own coordinator and queues benchmark transcripts.
 
 The Memory project holds those passes and nothing else. The pass predicate
 falls back on the project kind — a chat there is silenced whatever its helper
@@ -226,8 +229,7 @@ def is_memory_pass_project(project: ProjectInfo | None) -> bool:
 class MemoryPassCoordinator:
     """Own the Memory project and the one-at-a-time pass queue per workspace.
 
-    Queue and running state live on each memory chat's ``helper``, so a restart
-    can see what was in flight and pick the queue back up.
+    Queue and running state live on each memory chat's ``helper``.
     """
 
     def __init__(self, host: ProjectChatManager) -> None:
@@ -485,45 +487,6 @@ class MemoryPassCoordinator:
         self._set_source_step(source_chat_id, "attention", chat_id)
         self.pump(workspace)
         return False
-
-    async def resume(self) -> None:
-        """Reconcile the queue with a freshly started process.
-
-        A pass recorded as ``running`` was streaming when the previous process
-        died, so nothing is driving it: it needs the owner, not a retry. A pass
-        recorded as ``done`` but not archived was interrupted between settling
-        and archiving, so resume finishes the archive. The queue is otherwise
-        untouched and pumped again.
-        """
-        if not self.dispatch_enabled:
-            return
-        workspaces: set[str] = set()
-        finished: list[ChatInfo] = []
-        for chat in list(self._host._chats.values()):
-            helper = self._helper(chat)
-            if helper.get("kind") != MEMORY_PASS_KIND:
-                continue
-            if chat.archived:
-                continue
-            state = helper.get("state")
-            if state == "running":
-                self._set_state(chat, "attention")
-                self._set_source_step(
-                    str(helper.get("source_chat_id") or ""), "attention", chat.chat_id
-                )
-            elif state == "queued":
-                workspaces.add(self._workspace_of(chat))
-            elif state == "done":
-                finished.append(chat)
-        for chat in finished:
-            try:
-                await self._archive_finished(chat)
-            except Exception:
-                logger.exception(
-                    "Archiving finished memory pass %s failed on resume", chat.chat_id
-                )
-        for workspace in sorted(workspaces):
-            self.pump(workspace)
 
     # ── internals ───────────────────────────────────────────────────────
 

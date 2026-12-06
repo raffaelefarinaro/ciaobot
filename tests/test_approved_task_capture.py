@@ -45,7 +45,7 @@ async def test_approved_task_chat_only_admits_a_new_archive(tmp_path: Path, monk
 
 
 @pytest.mark.asyncio
-async def test_legacy_memory_pass_cannot_resume_or_accept_a_turn(tmp_path: Path, monkeypatch) -> None:
+async def test_legacy_memory_pass_cannot_be_pumped_or_accept_a_turn(tmp_path: Path, monkeypatch) -> None:
     _, _, manager, _ = _app(tmp_path)
     project = manager._memory_pass.ensure_project("work")
     chat = ChatInfo(
@@ -61,7 +61,6 @@ async def test_legacy_memory_pass_cannot_resume_or_accept_a_turn(tmp_path: Path,
         pytest.fail("The retired pass reached chat dispatch")
 
     monkeypatch.setattr(manager, "start_stream", unexpected)
-    await manager.resume_memory_passes()
     manager._memory_pass.pump("work")
     with pytest.raises(ValueError, match="retired memory session is read-only"):
         start(chat.chat_id, "Continue")
