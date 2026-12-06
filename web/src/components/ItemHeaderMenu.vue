@@ -32,12 +32,16 @@
             <DropdownMenuSeparator class="item-menu-sep item-menu-nav" />
             <DropdownMenuItem as-child class="item-menu-nav" @select="requestSheet">
               <button type="button">
-                <span>Notifications</span>
+                <span class="item-menu-label">Notifications</span>
                 <span v-if="inbox.count > 0" class="item-menu-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="historyNav.canBack.value" as-child class="item-menu-nav" @select="historyNav.back">
-              <button type="button">{{ historyNav.backLabel.value }}</button>
+              <!-- The label names the page behind this one, so it can be any
+                   length: it truncates, and the title carries the whole of it. -->
+              <button type="button" :title="historyNav.backLabel.value">
+                <span class="item-menu-label">{{ historyNav.backLabel.value }}</span>
+              </button>
             </DropdownMenuItem>
           </div>
         </DropdownMenuContent>
@@ -130,6 +134,9 @@ function onCloseAutoFocus(event: Event) {
 .item-header-menu {
   z-index: 100;
   min-width: 200px;
+  /* A menu, not a sheet: capped, and never wider than the screen less the 8px
+     the popper keeps from each edge and the safe-area insets. */
+  max-width: min(320px, calc(100vw - 2 * var(--space-2) - var(--safe-left) - var(--safe-right)));
   padding: 4px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -164,7 +171,16 @@ function onCloseAutoFocus(event: Event) {
   color: var(--fg3);
   font-size: var(--text-xs);
 }
+/* One line; a long Back label gives up its tail rather than widening the menu. */
+.item-menu-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .item-menu-count {
+  flex: none;
   margin-left: auto;
   color: var(--fg3);
   font: 600 var(--text-xs) var(--font-mono);
