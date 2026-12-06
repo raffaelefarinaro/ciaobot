@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,36 +135,6 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert registry.status()["active_sessions"] == 1
     assert registry.revoke_chat("chat-1") == 1
     assert registry.status()["active_sessions"] == 0
-
-
-def test_chat_bearer_and_provider_reuse_key_stay_stable_across_turns(
-    tmp_path: Path,
-) -> None:
-    """A retained shell keeps its chat token, so each proposal needs approval."""
-    from ciao.agent_surface import AGENT_TOKEN_ENV
-    from ciao.models import provider_reuse_key
-
-    service, _ = _service(tmp_path)
-    chat = SimpleNamespace(
-        chat_id="chat-1", project_id="project-1", provider="claude",
-        user_turn_count=1, user_turn_ids={"0": "turn-a"},
-    )
-    project = SimpleNamespace(workspace="personal")
-    _url, first = service.credentials_for_chat(chat, project)
-    first_reuse_key = provider_reuse_key(
-        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: first})
-    )
-
-    chat.user_turn_count = 2
-    chat.user_turn_ids["1"] = "turn-b"
-    _url, second = service.credentials_for_chat(chat, project)
-    second_reuse_key = provider_reuse_key(
-        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: second})
-    )
-
-    assert second == first
-    assert second_reuse_key == first_reuse_key
-    assert asyncio.run(service.registry.verify_token(first)) is not None
 
 
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
@@ -326,47 +294,6 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
     )
 
 
-def test_usage_aggregates_telemetry_by_tool(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    records = [
-        {"tool": "memory_read", "status": "ok", "duration_ms": 8, "provider": "claude", "timestamp": "2026-07-19T10:00:00Z"},
-        {"tool": "memory_read", "status": "ok", "duration_ms": 12, "provider": "opencode", "timestamp": "2026-07-19T11:00:00Z"},
-        {"tool": "vault_search", "status": "error", "error_code": "invalid_request", "duration_ms": 40, "provider": "claude", "timestamp": "2026-07-19T09:00:00Z"},
-    ]
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    with service._telemetry_path.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record) + "\n")
-        handle.write("\n")  # blank line is skipped
-        handle.write("{not valid json\n")  # malformed line is skipped
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 3
-    assert usage["total_errors"] == 1
-    assert usage["tool_count"] == len(service.status()["tools"])
-    by_tool = {row["tool"]: row for row in usage["tools"]}
-    assert by_tool["memory_read"]["calls"] == 2
-    assert by_tool["memory_read"]["errors"] == 0
-    assert by_tool["memory_read"]["avg_ms"] == 10
-    assert by_tool["memory_read"]["providers"] == ["claude", "opencode"]
-    assert by_tool["memory_read"]["last_used"] == "2026-07-19T11:00:00Z"
-    assert by_tool["vault_search"]["errors"] == 1
-    # S5 emptied the MCP catalog, so there are no registered-but-never-called
-    # tools to appear with zero counts; the table reflects only telemetry.
-    assert "memory_status" not in by_tool
-    # Sorted by call count descending, so the busiest tool is first.
-    assert usage["tools"][0]["tool"] == "memory_read"
-
-
-def test_usage_endpoint_returns_empty_when_no_telemetry(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    usage = service.usage()
-    assert usage["total_calls"] == 0
-    assert usage["total_errors"] == 0
-    assert all(row["calls"] == 0 for row in usage["tools"])
-
-
 def _bound_telemetry(monkeypatch: pytest.MonkeyPatch, *, keep: int = 5) -> None:
     """Shrink the size guard so a handful of records triggers a trim."""
     monkeypatch.setattr(mcp_server, "TELEMETRY_MAX_BYTES", 512)
@@ -402,185 +329,6 @@ def test_telemetry_log_is_trimmed_once_it_passes_the_size_cap(
     assert len(lines) <= 6
     # Ten times the calls, no growth: that is the point of the guard.
     assert after_560 <= after_60
-    assert service._telemetry_totals_path.is_file()
-
-
-def test_usage_totals_survive_a_telemetry_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-
-    _emit(service, 40)
-    _emit(service, 10, status="error")
-    assert len(service._telemetry_path.read_text(encoding="utf-8").splitlines()) <= 6
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 50
-    assert usage["total_errors"] == 10
-    row = next(item for item in usage["tools"] if item["tool"] == "memory_read")
-    assert row["calls"] == 50
-    assert row["errors"] == 10
-    assert row["avg_ms"] == 10
-    assert row["providers"] == ["opencode"]
-    assert row["last_used"]
-
-
-def test_usage_totals_survive_a_restart_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-    _emit(service, 40)
-    assert len(service._telemetry_path.read_text(encoding="utf-8").splitlines()) <= 6
-
-    # A fresh service over the same runtime directory is what a restart looks
-    # like; the rolled-up counters must come back with it.
-    restarted, _plane = _service(tmp_path)
-
-    assert restarted.usage()["total_calls"] == 40
-
-
-def test_usage_reuses_its_aggregate_until_the_log_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _emit(service, 4)
-    folded: list[str] = []
-    real_fold = mcp_server._fold_telemetry_line
-
-    def counting_fold(tools, line):
-        folded.append(line)
-        return real_fold(tools, line)
-
-    monkeypatch.setattr(mcp_server, "_fold_telemetry_line", counting_fold)
-
-    assert service.usage()["total_calls"] == 4
-    assert len(folded) == 4
-    assert service.usage()["total_calls"] == 4
-    assert len(folded) == 4  # second read served from the cached aggregate
-
-    _emit(service, 1)
-
-    assert service.usage()["total_calls"] == 5
-    assert len(folded) == 9  # a new record invalidates the cache
-
-
-def test_usage_ignores_telemetry_lines_that_are_not_objects(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    service._telemetry_path.write_text(
-        '123\n"text"\n[1, 2]\n{"tool": "memory_read", "status": "ok", "duration_ms": 4}\n',
-        encoding="utf-8",
-    )
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 1
-
-
-def test_usage_window_says_when_nothing_has_been_trimmed(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    _emit(service, 3)
-
-    window = service.usage()["window"]
-
-    assert window["scope"] == "lifetime"
-    assert window["retained_records"] == 3
-    assert window["rolled_up_calls"] == 0
-    assert window["rotated_at"] == ""
-    assert window["max_records"] == mcp_server.TELEMETRY_KEEP_LINES
-    assert "All 3 recorded calls" in window["label"]
-
-
-def test_usage_window_states_the_detail_window_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-
-    _emit(service, 40)
-
-    usage = service.usage()
-    window = usage["window"]
-    retained = [
-        json.loads(line)
-        for line in service._telemetry_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-
-    # Totals stay lifetime; only the detailed records are windowed, and the
-    # label has to say which part of the count is backed by which.
-    assert usage["total_calls"] == 40
-    assert window["scope"] == "lifetime"
-    assert window["retained_records"] == len(retained)
-    assert window["rolled_up_calls"] == 40 - len(retained)
-    assert window["retained_since"] == min(record["timestamp"] for record in retained)
-    assert window["rotated_at"]
-    assert "older calls are counted from the rolled-up totals only" in window["label"]
-    assert str(window["rolled_up_calls"]) in window["label"]
-
-
-def test_usage_window_survives_a_restart_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-    _emit(service, 40)
-    before = service.usage()["window"]
-
-    restarted, _plane = _service(tmp_path)
-    after = restarted.usage()["window"]
-
-    assert after["rolled_up_calls"] == before["rolled_up_calls"]
-    assert after["rotated_at"] == before["rotated_at"]
-    assert after["retained_records"] == before["retained_records"]
-    assert after["label"] == before["label"]
-
-
-def test_usage_over_a_large_log_stays_cheap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    with service._telemetry_path.open("w", encoding="utf-8") as handle:
-        for index in range(mcp_server.TELEMETRY_KEEP_LINES):
-            handle.write(
-                json.dumps(
-                    {
-                        "tool": "memory_read",
-                        "status": "ok",
-                        "duration_ms": 5,
-                        "provider": "claude",
-                        "timestamp": f"2026-07-19T10:00:{index % 60:02d}Z",
-                    }
-                )
-                + "\n"
-            )
-
-    started = time.perf_counter()
-    first = service.usage()
-    cold_seconds = time.perf_counter() - started
-
-    folded: list[str] = []
-    real_fold = mcp_server._fold_telemetry_line
-
-    def counting_fold(tools, line):
-        folded.append(line)
-        return real_fold(tools, line)
-
-    monkeypatch.setattr(mcp_server, "_fold_telemetry_line", counting_fold)
-    warm = service.usage()
-
-    assert first["total_calls"] == mcp_server.TELEMETRY_KEEP_LINES
-    assert warm["total_calls"] == first["total_calls"]
-    # A full-window parse is the worst case the endpoint can face, because
-    # the size guard caps the log at this many records. Generous bound: the
-    # point is that it is bounded work, not a microbenchmark.
-    assert cold_seconds < 2.0
-    # Polling the endpoint again parses nothing at all.
-    assert folded == []
 
 
 def test_tool_arguments_never_reach_the_telemetry_log(tmp_path: Path) -> None:
@@ -622,8 +370,6 @@ def test_tool_call_survives_a_telemetry_write_failure(tmp_path: Path) -> None:
     result = _dispatcher_call(service, "memory_status", {})
 
     assert result["envelope"]["ok"] is True
-    # The reader tolerates it too, rather than turning it into a failed poll.
-    assert service.usage()["total_calls"] == 0
 
 
 def test_telemetry_write_tolerates_an_unserialisable_record(
@@ -1662,7 +1408,7 @@ def test_chat_update_refuses_mode_escalation_and_writes_nothing() -> None:
         control_plane.chat_update(_chat_create_principal(), "", title="X", mode="bypass")
 
     assert excinfo.value.code == "mode_escalation_refused"
-    assert "chat needs-action permission_mode" in str(excinfo.value)
+    assert "Ask the user to raise it themselves" in str(excinfo.value)
     assert calls == []
 
 

@@ -1193,3 +1193,28 @@ def test_connected_search_excludes_note_symlinks_and_resolves_relative_links(tmp
         assert fts_search.search_vault(conn, "Local", path_prefix=namespace)
     finally:
         conn.close()
+
+
+def test_default_tsv_output_keeps_one_field_per_column(tmp_path, capsys):
+    """`ciao vault-index` prints TSV by default, and agents split it on tabs.
+
+    A tab or line break inside a title or tag would shift every later column
+    (or start a bogus row), so each field is flattened to one line of text.
+    """
+    vault = tmp_path / "vault"
+    (vault / "People").mkdir(parents=True)
+    (vault / "People" / "Ann.md").write_text(
+        "---\ntype: person\ntags: [friend, work]\naliases: [Ann]\n---\n# Ann\tSmith\n", encoding="utf-8"
+    )
+    (vault / "People" / "Bob.md").write_text("---\ntype: person\n---\n# Bob\n", encoding="utf-8")
+
+    assert vi.main(["--vault-root", str(vault)]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    rows = [line.split("\t") for line in lines]
+    assert rows[0] == vi.TSV_HEADERS
+    assert all(len(row) == len(vi.TSV_HEADERS) for row in rows), rows
+    by_title = {row[3]: row for row in rows[1:]}
+    assert set(by_title) == {"Ann Smith", "Bob"}
+    assert by_title["Ann Smith"][2] == "person"
+    assert by_title["Ann Smith"][4:6] == ["friend,work", "Ann"]

@@ -11,6 +11,8 @@ import pytest
 
 from package_smoke import run_package_smoke
 
+REPO = Path(__file__).resolve().parents[1]
+
 
 def test_package_smoke_runs_build_install_and_installed_probe(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
@@ -95,84 +97,41 @@ def test_pyproject_ships_both_adapter_lockfiles_with_their_package_json() -> Non
 
 
 @pytest.mark.skipif(importlib.util.find_spec("build") is None, reason="build is required")
-def test_release_wheel_bundles_every_ciao_module(tmp_path: Path) -> None:
-    """Build the release wheel and keep its Python modules aligned with ciao/."""
-    repo = Path(__file__).resolve().parents[1]
-    outdir = tmp_path / "wheels"
-    outdir.mkdir()
+def test_release_wheel_bundles_every_ciao_module_and_stock_skill_file(tmp_path: Path) -> None:
+    """Build the release wheel once and check it ships every ciao module and stock skill file.
 
+    One test on purpose: an isolated ``python -m build`` is the slowest step in the
+    suite, and xdist would run it once per worker if it were split.
+    """
+    outdir = tmp_path / "wheels"
     result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "build",
-            "--wheel",
-            "--outdir",
-            str(outdir),
-        ],
-        cwd=repo,
+        [sys.executable, "-m", "build", "--wheel", "--outdir", str(outdir)],
+        cwd=REPO,
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, f"python -m build failed:\n{result.stdout}\n{result.stderr}"
-
     wheels = sorted(outdir.glob("*.whl"))
     assert wheels, f"no wheel produced in {outdir}"
+    with zipfile.ZipFile(wheels[-1]) as wheel:
+        bundled = set(wheel.namelist())
 
-    ciao_root = repo / "ciao"
+    ciao_root = REPO / "ciao"
     expected_modules = {
-        path.relative_to(repo).as_posix()
+        path.relative_to(REPO).as_posix()
         for path in ciao_root.rglob("*.py")
         if path.name != "__init__.py"
         and not any(part.startswith("_") for part in path.relative_to(ciao_root).parts)
     }
     assert "ciao/insights.py" in expected_modules
-
-    with zipfile.ZipFile(wheels[-1]) as wheel:
-        bundled = set(wheel.namelist())
-
     missing = sorted(expected_modules - bundled)
     assert not missing, f"wheel is missing modules: {missing}"
-    assert "ciao/insights.py" in bundled
 
-
-@pytest.mark.skipif(importlib.util.find_spec("build") is None, reason="build is required")
-def test_release_wheel_bundles_every_stock_skill_file(tmp_path: Path) -> None:
-    """Build the release wheel and assert every file under ciao/stock/skills/ ships."""
-    repo = Path(__file__).resolve().parents[1]
-    outdir = tmp_path / "wheels"
-    outdir.mkdir()
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "build",
-            "--wheel",
-            "--outdir",
-            str(outdir),
-        ],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, f"python -m build failed:\n{result.stdout}\n{result.stderr}"
-
-    wheels = sorted(outdir.glob("*.whl"))
-    assert wheels, f"no wheel produced in {outdir}"
-
-    stock_root = repo / "ciao" / "stock" / "skills"
+    stock_root = ciao_root / "stock" / "skills"
     expected_files = {
-        path.relative_to(repo).as_posix()
-        for path in stock_root.rglob("*")
-        if path.is_file()
+        path.relative_to(REPO).as_posix() for path in stock_root.rglob("*") if path.is_file()
     }
     assert expected_files, "no stock skill files found to assert"
-
-    with zipfile.ZipFile(wheels[-1]) as wheel:
-        bundled = set(wheel.namelist())
-
     missing = sorted(expected_files - bundled)
     assert not missing, f"wheel is missing stock skill files: {missing}"

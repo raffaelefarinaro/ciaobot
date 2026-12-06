@@ -110,22 +110,7 @@ def test_compaction_summary_requires_authoritative_record_flag() -> None:
 
 # ------------------------------------------------- anchoring and greediness
 def test_a_notification_alone_in_a_record_is_recognised() -> None:
-    assert cli_envelopes.task_notification_fields(ONE) == {
-        "task-id": "aaa",
-        "status": "completed",
-        "summary": "First agent done",
-    }
-
-
-def test_a_notification_embedded_in_prose_is_recognised() -> None:
-    """Unanchored: the parser finds a notification wherever the CLI put it.
-
-    The CLI has been seen to append text after the closing tag; anchoring the
-    match to the whole record made the notification invisible to the reader
-    that used ``match``.
-    """
-    embedded = f"Here is what happened:\n{ONE}\nand that is all."
-    assert cli_envelopes.task_notification_fields(embedded) == {
+    assert cli_envelopes.envelope_notification_fields(ONE) == {
         "task-id": "aaa",
         "status": "completed",
         "summary": "First agent done",
@@ -139,7 +124,7 @@ def test_two_notifications_in_one_record_yield_the_first() -> None:
     so ``INNER_TAG_RE`` saw both notifications' fields and the last one won —
     reporting the second agent's status under the first one's identity.
     """
-    assert cli_envelopes.task_notification_fields(TWO) == {
+    assert cli_envelopes.envelope_notification_fields(TWO) == {
         "task-id": "aaa",
         "status": "completed",
         "summary": "First agent done",
@@ -166,7 +151,7 @@ def test_leading_notification_scan_stops_before_shell_output() -> None:
 
 
 def test_plain_prose_carries_no_notification() -> None:
-    assert cli_envelopes.task_notification_fields("hello world") is None
+    assert cli_envelopes.envelope_notification_fields("hello world") is None
 
 
 # -------------------------------------------------- the changed call site

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
 import shutil
 import tempfile
 import threading
@@ -11,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from ciao.skills_inventory import MAX_SKILL_BYTES
+from ciao.web.commands import _parse_frontmatter
 
 # One import at a time per skill name. Two concurrent imports of the SAME
 # skill otherwise interleave between the exists() check and the final rename:
@@ -28,8 +28,6 @@ def _skill_import_lock(name: str) -> threading.Lock:
             lock = threading.Lock()
             _SKILL_IMPORT_LOCKS[name] = lock
         return lock
-
-_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
 # Hard caps on decompressed archive contents. The upload is bounded at 10 MB on
 # the wire, but a highly compressed member can expand far beyond that once
@@ -57,20 +55,6 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)
-
-
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    m = _FRONTMATTER_RE.match(text)
-    if not m:
-        return {}
-    raw = m.group(1)
-    data: dict[str, str] = {}
-    for line in raw.splitlines():
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        data[key.strip()] = value.strip().strip('"\'')
-    return data
 
 
 def validate_skill_zip(

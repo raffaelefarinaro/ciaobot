@@ -19,7 +19,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, TypeVar, cast
 
 from ciao import provider_registry
 from ciao.claude_trim import coerce_claude_trim
@@ -37,7 +37,7 @@ from ciao import shared_brain
 from ciao.model_tiers import is_tier
 from ciao.provider_service import capabilities_for
 from ciao.os_support.files import open_fd, replace_file
-from ciao.os_support.locks import lock_exclusive, lock_shared, unlock
+from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.os_support.private import is_private_descriptor_strict, make_private_dir
 
 if TYPE_CHECKING:
@@ -360,97 +360,6 @@ def authoritative_shared_links(runtime_root: Path) -> tuple[Path, ...] | None:
     return authoritative_shared_links_from_bytes(raw)
 
 
-def restore_registry_entries(
-    runtime_root: Path,
-    prior_entries: list[dict[str, Any]] | None,
-    expected_entries: list[dict[str, Any]] | None,
-    *,
-    owner: WorkspaceRegistryOwnership | None = None,
-    fields: tuple[str, ...] | None = None,
-) -> bool:
-    """Restore only transaction-owned rows after validating ALL expectations.
-
-    Every named expected row must still be present and match the selected
-    fields before any registry byte is written. A mismatch returns False with
-    no partial restoration, leaving concurrent edits untouched.
-    """
-    if expected_entries is None:
-        return False
-    prior_by_name = {
-        str(row.get("name")): row
-        for row in (prior_entries or [])
-        if isinstance(row, dict) and isinstance(row.get("name"), str)
-    }
-    expected_by_name = {
-        str(row.get("name")): row
-        for row in expected_entries
-        if isinstance(row, dict) and isinstance(row.get("name"), str)
-    }
-    own_owner = owner is None
-    if owner is None:
-        owner = acquire_registry_at(runtime_root, blocking=True)
-    try:
-        if owner.current is None:
-            return False
-        try:
-            current = json.loads(owner.current)
-        except (ValueError, TypeError, UnicodeDecodeError):
-            return False
-        if not isinstance(current, list):
-            return False
-        by_name = {
-            str(row.get("name")): row
-            for row in current
-            if isinstance(row, dict) and isinstance(row.get("name"), str)
-        }
-        for name, expected_row in expected_by_name.items():
-            row = by_name.get(name)
-            if row is None:
-                return False
-            if fields is None:
-                if {key: value for key, value in row.items() if key != QUEUE_RETIREMENT_WITNESS} != {
-                    key: value for key, value in expected_row.items() if key != QUEUE_RETIREMENT_WITNESS
-                }:
-                    return False
-            elif not all((key in row) == (key in expected_row) and row.get(key) == expected_row.get(key) for key in fields):
-                return False
-        rewritten: list[dict[str, Any]] = []
-        changed = False
-        for row in current:
-            name = str(row.get("name")) if isinstance(row, dict) else ""
-            if name and name in expected_by_name:
-                prior = prior_by_name.get(name)
-                if prior is None:
-                    changed = True
-                    continue
-                if fields is None:
-                    restored = json.loads(json.dumps(prior))
-                else:
-                    restored = json.loads(json.dumps(row))
-                    for key in fields:
-                        if key in prior:
-                            restored[key] = prior[key]
-                        else:
-                            restored.pop(key, None)
-                rewritten.append(restored)
-                changed = changed or restored != row
-            else:
-                rewritten.append(row)
-        if changed:
-            for row in rewritten:
-                if isinstance(row, dict):
-                    row.pop(QUEUE_RETIREMENT_WITNESS, None)
-            payload = (json.dumps(rewritten, indent=2) + "\n").encode("utf-8")
-            try:
-                owner.replace(payload, expected=owner.current)
-            except WorkspaceRegistryConflict:
-                return False
-    finally:
-        if own_owner:
-            owner.close()
-    return True
-
-
 def persisted_shared_links(raw: bytes, path: str) -> list[tuple[str, dict[str, Any]]]:
     """Collect current Git or folder links whose stored path resolves to ``path``."""
     matches = []
@@ -482,36 +391,6 @@ def persisted_checkout_links(raw: bytes, path: str) -> list[tuple[str, dict[str,
     return matches
 
 
-def patch_shared_brain_lifetime(config: Any, workspace: str, link: Any, *, owner: WorkspaceRegistryOwnership) -> str:
-    """Set only the matching persisted Git row's missing lifetime; reuse a peer token."""
-    raw = read_workspace_registry_bytes(config)
-    if raw is None:
-        raise WorkspaceRegistryConflict("workspace registry is missing")
-    data = json.loads(raw)
-    rows = [row for row in registry_rows(data) if row.get("name") == workspace]
-    if len(rows) != 1 or not isinstance(rows[0].get("shared_brains"), list):
-        raise WorkspaceRegistryConflict("workspace registry entry is missing or ambiguous")
-    links = rows[0]["shared_brains"]
-    matches = [item for item in links if isinstance(item, dict) and item.get("name") == link.name]
-    if len(matches) != 1:
-        raise WorkspaceRegistryConflict("shared brain link is missing or ambiguous")
-    item = matches[0]
-    if (item.get("path"), item.get("kind", "git"), item.get("identity")) != (link.path, "git", link.identity):
-        raise WorkspaceRegistryConflict("shared brain link changed")
-    existing = item.get("lifetime_id")
-    if isinstance(existing, str) and existing:
-        return existing
-    if raw != getattr(config, "_workspace_registry_bytes", None):
-        raise WorkspaceRegistryConflict("workspace registry changed before lifetime initialization")
-    item["lifetime_id"] = link.lifetime_id
-    for row in registry_rows(data):
-        row.pop(QUEUE_RETIREMENT_WITNESS, None)
-    payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-    replace_workspace_registry(config, payload, expected=raw, owner=owner)
-    config._workspace_registry_bytes = payload
-    return str(link.lifetime_id)
-
-
 def workspace_registry_lock(config: Any) -> threading.RLock:
     """Serialize registry snapshots with initialization of legacy link IDs.
 
@@ -524,25 +403,6 @@ def workspace_registry_lock(config: Any) -> threading.RLock:
     key = id(config)
     with _REGISTRY_LOCKS_GUARD:
         return _REGISTRY_LOCKS.setdefault(key, threading.RLock())
-
-
-@contextmanager
-def workspace_registry_file_lock(
-    runtime_root: Path, *, exclusive: bool = True, blocking: bool = True,
-) -> Iterator[None]:
-    """Interprocess barrier for readers and writers of ``workspaces.json``."""
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    lock_root = runtime_root / "locks"
-    lock_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(lock_root, 0o700)
-    lock_path = lock_root / "workspaces-registry.lock"
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        (lock_exclusive if exclusive else lock_shared)(fd, blocking=blocking)
-        yield
-    finally:
-        unlock(fd)
-        os.close(fd)
 
 
 # Every selectable provider is a runtime provider, so the registry is the only

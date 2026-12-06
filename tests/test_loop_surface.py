@@ -287,7 +287,7 @@ def test_a_chat_is_capped_and_the_refusal_names_the_loops_to_stop(tmp_path: Path
     with pytest.raises(ControlPlaneError) as excinfo:
         _start(plane, prompt="one more")
     assert excinfo.value.code == "loop_limit_chat"
-    assert "ciao loop stop" in str(excinfo.value)
+    assert "`loop_stop`" in str(excinfo.value)
     assert all(loop_id in str(excinfo.value) for loop_id in ids)
 
 
@@ -578,19 +578,12 @@ def test_loop_list_and_stop_resolve() -> None:
     assert _resolve("loop", "stop", "sched-1234") == ("loop_stop", {"loop_id": "sched-1234"})
 
 
-def test_loop_operations_are_in_the_operation_table() -> None:
-    from ciao import mcp_server
-
-    for name in ("loop_start", "loop_list", "loop_stop"):
-        assert name in mcp_server.OPERATIONS_BY_NAME, name
-
-
 def test_the_schedule_tool_docstring_no_longer_claims_user_routines_run_in_bypass() -> None:
     from ciao import mcp_server
 
     doc = mcp_server._op_schedule.__doc__ or ""
     assert "execute in bypass" not in doc
-    assert "ciao loop start" in doc
+    assert "loop_start" in doc
 
 
 def test_the_core_prompt_routes_in_chat_loops_to_ciao_loop() -> None:

@@ -120,22 +120,6 @@ def check_server_port(host: str, port: int) -> None:
             sock.close()
 
 
-def port_is_available(port: int, host: str = "") -> bool:
-    """Whether the engine could bind ``port`` right now.
-
-    The probe is the engine's own bind — the same addresses and the same
-    socket options — so its answer is the engine's answer, not an
-    approximation of it. A probe that cannot run at all (an address this
-    platform will not give us) answers "available": the engine's own bind is
-    the authority, and a caller must not refuse an install on a guess.
-    """
-    try:
-        check_server_port(host, port)
-    except OSError:
-        return False
-    return True
-
-
 def record_port_in_use(message: str, path: Path | None = None) -> None:
     """Record why the engine could not start. Best effort, never raises.
 

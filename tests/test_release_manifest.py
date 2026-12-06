@@ -31,8 +31,6 @@ ROOT = Path(__file__).parents[1]
 WHEEL = "ciaobot-1.2.3-py3-none-any.whl"
 SHA_A = "ab" * 32
 
-TEST_TEAM = "TESTTEAM01"
-
 TRUSTED = "timestamp:1\tfile:ciaobot-engine-manifest.json"
 
 

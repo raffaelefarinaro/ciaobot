@@ -18,7 +18,7 @@ SUBAGENT_OK = "Dispatching a background subagent (the Agent tool with `run_in_ba
 
 
 def test_core_no_longer_bans_background_shells() -> None:
-    core = mi.unified_core()
+    core = mi._system_instructions()
     assert SHELL_BAN not in core
     assert "Ciaobot cannot track them" not in core
     assert SUBAGENT_OK in core
@@ -26,7 +26,7 @@ def test_core_no_longer_bans_background_shells() -> None:
 
 
 def test_core_has_no_native_background_tool_advice() -> None:
-    assert "native subagent and background tools" not in mi.unified_core()
+    assert "native subagent and background tools" not in mi._system_instructions()
 
 
 def test_system_prompt_payload_returns_instructions_for_empty() -> None:
@@ -142,18 +142,23 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
 
 
 def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
-    from ciao.core_prompt import managed_mcp_core, unified_core
+    """Task rules live once: policy in the core, the per-verb procedure in each tool description."""
+    from ciao.core_prompt import _system_instructions, managed_mcp_core
+    from ciao.web.routes_mcp_agent import _MCP_DESCRIPTIONS
 
     guidance = managed_mcp_core()
-    assert "task_get" in guidance
-    assert "/tasks/{id}" in guidance
-    assert "provider and model" in guidance
-    assert "call task_update at the revision" in guidance
-    assert "use task_action with `complete`" in guidance
-    assert "task_delete to prepare a review link" in guidance
-    assert "or approving linked work" in guidance
-    assert "/tasks/{id}" not in unified_core()
+    assert "Only the user marks a task done" in guidance
+    assert "linked/delegated tasks need the user's board approval" in guidance
+    assert "at the revision task_get returned" in guidance
+    assert "never the whole board" in guidance
+    assert "never through UI APIs" in guidance
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
+    assert "/tasks/{id}" not in _system_instructions()
+    # The procedures the core no longer repeats are stated by the tools themselves.
+    assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
+    assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
+    assert "does not delete the task" in _MCP_DESCRIPTIONS["task_delete"]
+    assert "provider and model" in _MCP_DESCRIPTIONS["task_delegate"]
 
 
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:

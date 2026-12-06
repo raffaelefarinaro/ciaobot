@@ -250,9 +250,9 @@ def _client(
             Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
             Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
             Route(
-                "/api/workspaces/{name}",
+                "/api/workspaces/{name}/archive",
                 archive_workspace_setting,
-                methods=["DELETE"],
+                methods=["POST"],
             ),
             Route(
                 "/api/settings/providers",
@@ -328,8 +328,8 @@ def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
     assert patch.status_code == 200
     assert config.disallowed_tools_for_workspace("client-a") == [*trim_tool_denies({}), "mcp__example", "Bash"]
 
-    delete = client.delete("/api/workspaces/client-a")
-    assert delete.status_code == 200
+    archived = client.post("/api/workspaces/client-a/archive")
+    assert archived.status_code == 200
     assert config.workspace("client-a") is None
     # One entry, not two: the bootstrap registry is read off the vault, and this
     # fixture's vault has no `work/` directory. It used to manufacture `work`
@@ -1174,16 +1174,6 @@ def _stored_workspace(tmp_path: Path, name: str) -> dict:
     return next(w for w in stored if w["name"] == name)
 
 
-def _reload_config(tmp_path: Path) -> CiaoConfig:
-    return CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(tmp_path / ".runtime"),
-        }
-    )
-
-
 def test_a_stored_scope_is_ignored_and_dropped_on_save(tmp_path: Path) -> None:
     """A stored file-access scope is not a setting: load ignores it and the next save drops it."""
     runtime = tmp_path / ".runtime"
@@ -1618,7 +1608,7 @@ def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp
     assert config.workspace("team").shared_brains == []
     before_archive = client.get(listing).json()["revision"]
     client.app.state.project_chat_manager = pcm
-    assert client.delete(endpoint).status_code == 200
+    assert client.post(endpoint + "/archive").status_code == 200
     assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
     assert config.workspace("team") is None
 
@@ -1840,7 +1830,7 @@ def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatc
     def unexpected(*args, **kwargs):
         pytest.fail("Git ran after the checkout was relinked as a folder")
 
-    for module, seam in ((repo_link, "_git"), (shared_brain, "validate_repo_path"),
+    for module, seam in ((repo_link, "_git"),
                          (shared_brain, "_link_origin"), (shared_brain, "_git"),
                          (shared_brain, "_git_async"), (shared_brain, "run_git"),
                          (shared_brain, "fetched_at")):
@@ -1902,7 +1892,7 @@ def test_workspace_lifetime_persists_and_recreate_gets_a_fresh_one(tmp_path):
     reloaded = CiaoConfig.from_env(env)
     assert reloaded.workspace("client-a").lifetime_id == lifetime
 
-    assert client.delete("/api/workspaces/client-a").status_code == 200
+    assert client.post("/api/workspaces/client-a/archive").status_code == 200
     assert client.post("/api/workspaces", json={"name": "client-a"}).status_code == 201
     assert config.workspace("client-a").lifetime_id
     assert config.workspace("client-a").lifetime_id != lifetime

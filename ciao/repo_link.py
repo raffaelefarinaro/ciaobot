@@ -70,15 +70,21 @@ def validate_repo_path(raw: str, *, exact: bool = False) -> str:
     return str(top.resolve())
 
 
-def repo_state(path: str) -> dict[str, Any]:
-    """Live git state of a linked checkout: `{path, branch, dirty, missing}`."""
+def repo_state(path: str, *, with_dirty: bool = True) -> dict[str, Any]:
+    """Live git state of a linked checkout: `{path, branch, dirty, missing}`.
+
+    ``with_dirty=False`` skips the `git status` walk (reported as not dirty), for
+    callers such as the per-turn context capsule that only need the branch.
+    """
     p = Path(path)
     if not p.is_dir():
         return {"path": path, "branch": "", "dirty": False, "missing": True}
     _code, out = _git(p, "branch", "--show-current")
     branch = out.strip()
-    code, status = _git(p, "--no-optional-locks", "status", "--porcelain")
-    dirty = code == 0 and bool(status.strip())
+    dirty = False
+    if with_dirty:
+        code, status = _git(p, "--no-optional-locks", "status", "--porcelain")
+        dirty = code == 0 and bool(status.strip())
     return {"path": path, "branch": branch, "dirty": dirty, "missing": False}
 
 

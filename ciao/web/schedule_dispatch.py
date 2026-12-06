@@ -572,7 +572,7 @@ class ScheduleDispatcher:
                 from ciao.jsonio import extract_json
 
                 verdict = extract_json(text)
-                if verdict is None:
+                if verdict is None or not isinstance(verdict.get("needs_user"), bool):
                     # Expected degradation, not a fault: the conservative
                     # default below already handles it, so a full traceback in
                     # server_errors.log only pollutes the triage report.
@@ -586,7 +586,7 @@ class ScheduleDispatcher:
                         head,
                     )
                     return True
-                needs_user = bool(verdict.get("needs_user", True))
+                needs_user = verdict["needs_user"] is True
                 run.extra["needs_user"] = needs_user
                 reason = str(verdict.get("reason", "")).strip()
                 if reason:
@@ -1019,7 +1019,7 @@ class ScheduleDispatcher:
         stream_origin = "schedule"
         if loop_owned:
             prompt = loop_wake.loop_wake_prompt(
-                entry, now=datetime.now(UTC), managed_mcp=True,
+                entry, now=datetime.now(UTC),
             )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is
@@ -1470,9 +1470,3 @@ def care_run_end_text(
     else:
         parts.append("open the chat to review")
     return f"Workspace care finished: {', '.join(parts)}."
-
-
-# Keep the shorter name available to callers that describe the lifecycle by
-# its noun rather than its verb.  The manager-facing API remains
-# ``dispatch_schedule`` for compatibility.
-ScheduleDispatch = ScheduleDispatcher

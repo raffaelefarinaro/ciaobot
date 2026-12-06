@@ -7,7 +7,6 @@ the card, and the restart itself stays behind the Settings confirmation.
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +17,6 @@ from ciao.chat_actions import ChatActionError, validate_params
 from ciao.config import CiaoConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web import chat_actions_runtime
 from ciao.web.project_chats import ProjectChatManager
 
 
@@ -77,4 +75,3 @@ async def test_restart_handler_never_restarts(tmp_path: Path) -> None:
     current = manager.get_action(chat.chat_id, action_id)
     assert current is not None
     assert current.state == "open"
-    assert "request_restart" not in inspect.getsource(chat_actions_runtime.RestartHandler)

@@ -18,7 +18,6 @@ import {
   permissionActivityLine,
   normalizeOutputPath,
   outputActionTag,
-  traceSummaryMeta,
 } from './chatActivity'
 import type { ChatMessage } from './types'
 
@@ -562,32 +561,6 @@ describe('buildTurnParts', () => {
       text('Good — updated both files.', { timestamp: '2026-11-09T13:31:41Z' }),
     ]
     expect(findFinalAnswerIndex(buffer)).toBe(1)
-  })
-})
-
-describe('traceSummaryMeta', () => {
-  it('returns "steps" when empty', () => {
-    expect(traceSummaryMeta([])).toBe('steps')
-  })
-
-  it('correctly counts and pluralizes thoughts, notes, tool calls, and files', () => {
-    expect(traceSummaryMeta([
-      { role: 'assistant', tool_name: '_thinking', content: 'Hmm', timestamp: '' },
-      { role: 'assistant', content: 'Note 1', timestamp: '' },
-      { role: 'assistant', tool_name: '_activity', content: 'Tool A\nTool B', timestamp: '' },
-      { role: 'assistant', tool_name: '_filecard', file_path: 'a.md', content: '', timestamp: '' },
-    ])).toBe('1 thought · 1 note · 2 tool calls · 1 file')
-  })
-
-  it('pluralizes multiple items correctly', () => {
-    expect(traceSummaryMeta([
-      { role: 'assistant', tool_name: '_thinking', content: 'Hmm', timestamp: '' },
-      { role: 'assistant', tool_name: '_thinking', content: 'Hmm 2', timestamp: '' },
-      { role: 'assistant', content: 'Note 1', timestamp: '' },
-      { role: 'assistant', content: 'Note 2', timestamp: '' },
-      { role: 'assistant', tool_name: '_filecard', file_path: 'a.md', content: '', timestamp: '' },
-      { role: 'assistant', tool_name: '_filecard', file_path: 'b.md', content: '', timestamp: '' },
-    ])).toBe('2 thoughts · 2 notes · 2 files')
   })
 })
 

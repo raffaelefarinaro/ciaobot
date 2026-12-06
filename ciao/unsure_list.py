@@ -50,11 +50,6 @@ class UnsureItem:
     kind: str = ""
     destination: str = ""
 
-    def as_bullet(self) -> str:
-        """The line this item renders as today."""
-        return render_line(self, today=datetime.now(UTC).date().isoformat())
-
-
 def unsure_path(vault_root: Path) -> Path:
     return Path(vault_root) / UNSURE_RELATIVE
 
@@ -96,28 +91,6 @@ def existing_keys(text: str) -> set[str]:
         if match is not None:
             keys.add(_key_text(match.group(1)))
     return keys
-
-
-def read_lines(vault_root: Path) -> dict[str, str]:
-    """Every item line on the list as `{key: line}`; empty when there is no list."""
-    try:
-        text = unsure_path(vault_root).read_text(encoding="utf-8")
-    except (FileNotFoundError, UnicodeDecodeError):
-        return {}
-    rows: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _LINE.match(line)
-        if match is not None:
-            rows.setdefault(_key_text(match.group(1)), line.strip())
-    return rows
-
-
-def read_keys(vault_root: Path) -> set[str]:
-    """The keys of every line currently on the list; empty when there is no list."""
-    try:
-        return existing_keys(unsure_path(vault_root).read_text(encoding="utf-8"))
-    except (FileNotFoundError, UnicodeDecodeError):
-        return set()
 
 
 def append_unsure(

@@ -3,7 +3,6 @@ import {
   assetOriginClass,
   assetOriginLabel,
   commandOrigin,
-  mcpServerOrigin,
   subagentOrigin,
 } from './assetOrigin'
 
@@ -44,12 +43,5 @@ describe('commandOrigin', () => {
   it('classifies subagents by the same rule', () => {
     expect(subagentOrigin({ scope: 'custom' })).toBe('custom')
     expect(subagentOrigin({ editable: true })).toBe('custom')
-  })
-})
-
-describe('mcpServerOrigin', () => {
-  it('treats every project .mcp.json server as operator-authored', () => {
-    expect(mcpServerOrigin({ name: 'notion', source: 'project' })).toBe('custom')
-    expect(mcpServerOrigin({})).toBe('custom')
   })
 })

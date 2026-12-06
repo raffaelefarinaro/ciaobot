@@ -14,7 +14,6 @@ are left in place by every rewrite.
 from __future__ import annotations
 
 import re
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -64,10 +63,6 @@ class TaskUpdate:
             object.__setattr__(self, "recorded_at", self.recorded_at.replace(tzinfo=UTC))
         if self.edited_at is not None and self.edited_at.tzinfo is None:
             object.__setattr__(self, "edited_at", self.edited_at.replace(tzinfo=UTC))
-
-
-def mint_id() -> str:
-    return uuid.uuid4().hex
 
 
 def _escape(text: str) -> str:

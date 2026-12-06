@@ -1167,44 +1167,6 @@ def test_cli_help_topic_preserves_missing_reference_fallback(
     assert reads == [entry_path, tasks_path]
 
 
-def test_cli_help_topics_retain_operational_guards(capsys: pytest.CaptureFixture[str]) -> None:
-    def topic_help(topic: str) -> str:
-        assert agent_cli.main(["help", topic]) == 0
-        return capsys.readouterr().out
-
-    task = topic_help("task")
-    assert "task_revision_conflict" in task
-    assert "A finished turn is not a finished task." in task
-    assert "task report" in task and "task complete" in task
-    assert "Only when the user clearly said the task is done." in task
-    assert "the user approves those on the board" in task
-    assert "Destructive, with no trash" in task
-    assert "the record is permanently removed" in task
-
-    chat = topic_help("chat")
-    assert "You can never apply it yourself." in chat
-    assert "`/mcp`, `/reload-plugins`" in chat
-    assert "ciao chat reload" in chat
-    assert "Settings → Extensions → MCP servers, whose button runs the agent's own MCP command" in chat
-    assert "Chat details → MCP" not in chat
-    assert "mcp_auth" not in chat
-
-    webhook = topic_help("webhook")
-    assert "never save a copy in notes, memory or source files" in webhook
-
-    queues = topic_help("queues")
-    assert "proposal-check" in queues
-    assert "exit 0 valid, 1 problems, 2 unreadable" in queues
-
-    examples = topic_help("examples")
-    assert "shared entry" in examples
-    assert "linked references" in examples
-    assert "ciao help <topic>" in examples
-    assert "runs inside a subagent as one auto-reload run for the whole session" in examples
-    assert "SKILL.md` has the command syntax" not in examples
-    assert "prints both" not in examples
-
-
 def test_cli_surface_prompt_variant_names_ciao_commands() -> None:
     # S5 collapsed the prompt variants: there is one `system_prompt.md` and it
     # is the CLI wording for every surface.

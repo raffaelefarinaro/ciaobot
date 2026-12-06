@@ -38,7 +38,7 @@ from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
-from ciao.web.routes_webhooks import webhook_delete, webhook_receipts, webhook_trigger_receipts
+from ciao.web.routes_webhooks import webhook_delete, webhook_trigger_receipts
 from ciao.webhooks import (
     DEDUPE_RETENTION_DAYS,
     RECEIPTS_HISTORY_LIMIT,
@@ -92,7 +92,6 @@ def _world(
             # the literal `receipts` segment precedes `{trigger_id}` there, and a
             # test that registered them the other way round would pass against a
             # 405 the real app never answers.
-            Route("/api/webhooks/receipts", webhook_receipts, methods=["GET"]),
             Route(
                 "/api/webhooks/{trigger_id}/receipts",
                 webhook_trigger_receipts,
@@ -156,15 +155,12 @@ def _read(
     return response.json()
 
 
-def test_both_receipt_reads_need_the_session_cookie(
+def test_the_receipt_read_needs_the_session_cookie(
     tmp_path: Path, monkeypatch
 ) -> None:
     client, cookies, _config, store = _world(tmp_path, monkeypatch)
     trigger = _trigger(store)
-    paths = (
-        f"/api/webhooks/{trigger.trigger_id}/receipts?workspace=personal",
-        "/api/webhooks/receipts?workspace=personal",
-    )
+    paths = (f"/api/webhooks/{trigger.trigger_id}/receipts?workspace=personal",)
 
     for path in paths:
         # No cookie at all, and a cookie nobody signed. This is the whole claim:
@@ -185,13 +181,10 @@ def test_an_unknown_or_absent_workspace_is_a_400(tmp_path: Path, monkeypatch) ->
     trigger = _trigger(store)
 
     for query in ("", "?workspace=", "?workspace=nope", "?workspace=%20"):
-        for path in (
-            f"/api/webhooks/{trigger.trigger_id}/receipts{query}",
-            f"/api/webhooks/receipts{query}",
-        ):
-            response = client.get(path, cookies=cookies)
-            assert response.status_code == 400, (path, response.text)
-            assert "unknown workspace" in response.json()["error"]
+        path = f"/api/webhooks/{trigger.trigger_id}/receipts{query}"
+        response = client.get(path, cookies=cookies)
+        assert response.status_code == 400, (path, response.text)
+        assert "unknown workspace" in response.json()["error"]
 
 
 def test_a_foreign_or_unknown_trigger_is_a_404(tmp_path: Path, monkeypatch) -> None:
@@ -353,7 +346,7 @@ def test_an_interrupted_receipt_is_listed_not_dropped(
     assert statuses[pending.id] == "accepted"
 
 
-def test_a_deleted_trigger_leaves_the_workspace_history_intact(
+def test_a_deleted_trigger_takes_its_history_read_with_it(
     tmp_path: Path, monkeypatch
 ) -> None:
     client, cookies, config, store = _world(tmp_path, monkeypatch)
@@ -377,54 +370,6 @@ def test_a_deleted_trigger_leaves_the_workspace_history_intact(
         == 404
     )
 
-    # The receipt itself is not: it copied the trigger's workspace so it would
-    # outlive it, and the workspace-wide read is what still finds it.
-    body = client.get("/api/webhooks/receipts?workspace=personal", cookies=cookies)
-    assert body.status_code == 200, body.text
-    rows = body.json()["receipts"]
-    assert len(rows) == 1
-    assert rows[0]["chat_id"] == "chat-k1"
-    assert rows[0]["trigger_name"] == "personal intake"
-
-    # And another workspace sees none of it.
-    assert (
-        client.get("/api/webhooks/receipts?workspace=work", cookies=cookies).json()[
-            "receipts"
-        ]
-        == []
-    )
-
-
-def test_the_workspace_read_spans_every_trigger_newest_first(
-    tmp_path: Path, monkeypatch
-) -> None:
-    client, cookies, config, store = _world(tmp_path, monkeypatch)
-    first = _trigger(store, "personal")
-    second = _trigger(store, "personal")
-    receiver = _receiver(config)
-    _event(receiver, first, "k1")
-    _event(receiver, second, "k2")
-
-    body = client.get("/api/webhooks/receipts?workspace=personal", cookies=cookies)
-    assert body.status_code == 200, body.text
-    rows = body.json()
-    assert rows["workspace"] == "personal"
-    assert rows["limit"] == RECEIPTS_HISTORY_LIMIT
-    assert [row["trigger_id"] for row in rows["receipts"]] == [
-        second.trigger_id,
-        first.trigger_id,
-    ]
-    assert [row["trigger_name"] for row in rows["receipts"]] == [
-        second.name,
-        first.name,
-    ]
-
-    # One trigger's own read is not this one: it is scoped to that trigger.
-    assert [
-        row["trigger_id"]
-        for row in _read(client, cookies, first.trigger_id)["receipts"]
-    ] == [first.trigger_id]
-
 
 def test_a_journal_that_cannot_be_read_is_a_503(tmp_path: Path, monkeypatch) -> None:
     client, cookies, config, store = _world(tmp_path, monkeypatch)
@@ -434,13 +379,12 @@ def test_a_journal_that_cannot_be_read_is_a_503(tmp_path: Path, monkeypatch) -> 
     # answer has to be "come back later" rather than an empty history, which
     # would claim the trigger had received nothing.
     (config.state_path.parent / "webhook-receipts.jsonl").mkdir()
-    for path in (
+    response = client.get(
         f"/api/webhooks/{trigger.trigger_id}/receipts?workspace=personal",
-        "/api/webhooks/receipts?workspace=personal",
-    ):
-        response = client.get(path, cookies=cookies)
-        assert response.status_code == 503, (path, response.text)
-        assert "cannot be read" in response.json()["error"]
+        cookies=cookies,
+    )
+    assert response.status_code == 503, response.text
+    assert "cannot be read" in response.json()["error"]
 
 
 def test_a_row_this_code_cannot_decode_is_a_500(tmp_path: Path, monkeypatch) -> None:

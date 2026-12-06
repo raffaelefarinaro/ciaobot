@@ -1,4 +1,4 @@
-"""Memory · Skills: the open skill-edit proposals and `/api/memory/skill-proposals`."""
+"""Memory · Skills: the open proposal files and `/api/memory/proposals`."""
 
 from __future__ import annotations
 
@@ -15,6 +15,12 @@ from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.web.app import create_app
 from tests.session import signed_in
 
+
+
+
+def _skill_edits(vault: Path) -> dict:
+    """The bounded scanner over open skill-edit proposals only."""
+    return sp._read_proposals(vault, (sp.SKILL_EDIT,))
 
 def proposal(
     *,
@@ -62,7 +68,7 @@ def test_lists_only_open_skill_edits_newest_first(tmp_path: Path) -> None:
     _write(tmp_path, "guide.md", proposal(kind="guide-edit"))
     _write(tmp_path, "Not-A-Slug.md", proposal())
     _write(tmp_path, "no-front-matter.md", "just text\n")
-    body = sp.read_skill_proposals(tmp_path)
+    body = _skill_edits(tmp_path)
     assert body["found"] is True
     assert [i["title"] for i in body["items"]] == ["Newer", "Older"]
     assert body["counts"] == {"waiting": 2}
@@ -89,7 +95,7 @@ def test_general_list_preserves_all_supported_open_kinds_and_withholds_secrets(t
     private = next(item for item in body["items"] if item["path"].endswith("private.md"))
     assert private["withheld"] is True
     assert "hunter2-very-secret" not in repr(private)
-    assert len(sp.read_skill_proposals(tmp_path)["items"]) == 1
+    assert len(_skill_edits(tmp_path)["items"]) == 1
 
 
 def test_exact_settled_proposal_is_confined_and_withholds_credentials(tmp_path: Path) -> None:
@@ -264,7 +270,7 @@ def test_general_list_distinguishes_missing_from_unreadable_and_cyclic_metadata(
 
 
 def test_no_folder_is_found_false(tmp_path: Path) -> None:
-    assert sp.read_skill_proposals(tmp_path) == {
+    assert _skill_edits(tmp_path) == {
         "found": False, "items": [], "counts": {"waiting": 0}, "skipped": 0, "truncated": False,
     }
 
@@ -272,7 +278,7 @@ def test_no_folder_is_found_false(tmp_path: Path) -> None:
 def test_the_checker_problems_ride_along(tmp_path: Path) -> None:
     text = proposal().replace("summary: The summary skill guesses the week; ask first.\n", "")
     _write(tmp_path, "missing-summary.md", text)
-    [item] = sp.read_skill_proposals(tmp_path)["items"]
+    [item] = _skill_edits(tmp_path)["items"]
     assert item["summary"] == ""
     assert item["problems"] == ["missing or empty front matter fields: summary"]
 
@@ -280,7 +286,7 @@ def test_the_checker_problems_ride_along(tmp_path: Path) -> None:
 def test_credential_shaped_text_is_withheld(tmp_path: Path) -> None:
     secret = "hunter2-very-secret"
     _write(tmp_path, "leaky.md", proposal(change=f"'Set password: {secret} in the config'"))
-    [item] = sp.read_skill_proposals(tmp_path)["items"]
+    [item] = _skill_edits(tmp_path)["items"]
     assert item["withheld"] is True
     assert secret not in repr(item)
     assert item["title"] == "" and item["proposed_change"] == "" and item["evidence"] == []
@@ -295,14 +301,14 @@ def test_credential_shaped_text_is_withheld(tmp_path: Path) -> None:
 ])
 def test_a_token_in_a_decoded_field_is_withheld(tmp_path: Path, change: str) -> None:
     _write(tmp_path, "leaky.md", proposal(change=change))
-    [item] = sp.read_skill_proposals(tmp_path)["items"]
+    [item] = _skill_edits(tmp_path)["items"]
     assert item["withheld"] is True
     assert "a" * 40 not in repr(item)
 
 
 def test_ordinary_prose_is_not_withheld(tmp_path: Path) -> None:
     _write(tmp_path, "plain.md", proposal(change="'Add a step: ask which dates to cover, then collect notes (see Workspace/Care-Report.md).'"))
-    [item] = sp.read_skill_proposals(tmp_path)["items"]
+    [item] = _skill_edits(tmp_path)["items"]
     assert item["withheld"] is False
 
 
@@ -314,7 +320,7 @@ def test_links_are_never_followed(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     _write(vault, "real.md", proposal(title="Real"))
     (vault / "Workspace" / "Proposals" / "linked.md").symlink_to(outside / "elsewhere.md")
-    body = sp.read_skill_proposals(vault)
+    body = _skill_edits(vault)
     assert [i["title"] for i in body["items"]] == ["Real"]
     assert body["skipped"] == 1
     general = sp.read_proposals(vault)
@@ -324,15 +330,15 @@ def test_links_are_never_followed(tmp_path: Path) -> None:
     other = tmp_path / "other"
     (other / "Workspace").mkdir(parents=True)
     (other / "Workspace" / "Proposals").symlink_to(vault / "Workspace" / "Proposals")
-    assert sp.read_skill_proposals(other)["items"] == []
-    assert sp.read_skill_proposals(other)["found"] is False
+    assert _skill_edits(other)["items"] == []
+    assert _skill_edits(other)["found"] is False
     assert sp.read_proposals(other)["found"] is False
     assert sp.read_proposals(other)["folder_state"] == "unreadable"
 
 
 def test_an_oversized_file_is_skipped(tmp_path: Path) -> None:
     _write(tmp_path, "huge.md", proposal(extra="x" * (70 * 1024)))
-    body = sp.read_skill_proposals(tmp_path)
+    body = _skill_edits(tmp_path)
     assert body["items"] == [] and body["skipped"] == 1
 
 
@@ -343,11 +349,11 @@ def test_only_open_skill_edits_count_toward_the_cap(tmp_path: Path, monkeypatch:
         _write(tmp_path, f"a-done-{n}.md", proposal(status="rejected"))
         _write(tmp_path, f"b-guide-{n}.md", proposal(kind="guide-edit"))
     _write(tmp_path, "c-open.md", proposal(title="Open one"))
-    body = sp.read_skill_proposals(tmp_path)
+    body = _skill_edits(tmp_path)
     assert [i["title"] for i in body["items"]] == ["Open one"] and body["truncated"] is False
     for n in range(2):
         _write(tmp_path, f"d-open-{n}.md", proposal(title=f"More {n}"))
-    body = sp.read_skill_proposals(tmp_path)
+    body = _skill_edits(tmp_path)
     assert len(body["items"]) == 2 and body["truncated"] is True
 
 
@@ -355,7 +361,7 @@ def test_reads_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(sp, "MAX_READS", 2)
     for n in range(3):
         _write(tmp_path, f"p-{n}.md", proposal(title=f"P{n}"))
-    body = sp.read_skill_proposals(tmp_path)
+    body = _skill_edits(tmp_path)
     assert body["truncated"] is True and len(body["items"]) == 2
 
 
@@ -380,13 +386,13 @@ def setup(tmp_path: Path) -> SimpleNamespace:
 def test_route_reads_the_named_workspace(setup: SimpleNamespace) -> None:
     _write(setup.root / "memory-vault" / "personal", "ask-dates.md", proposal())
     _write(setup.root / "memory-vault" / "work", "other.md", proposal(title="Work one"))
-    body = setup.client.get("/api/memory/skill-proposals?workspace=personal").json()
+    body = setup.client.get("/api/memory/proposals?workspace=personal").json()
     assert body["workspace"] == "personal"
     assert body["counts"] == {"waiting": 1}
     [item] = body["items"]
     assert item["open_path"] == "memory-vault/personal/Workspace/Proposals/ask-dates.md"
     assert item["title"] == "Ask for the date range first"
-    work = setup.client.get("/api/memory/skill-proposals?workspace=work").json()
+    work = setup.client.get("/api/memory/proposals?workspace=work").json()
     assert [i["title"] for i in work["items"]] == ["Work one"]
 
 
@@ -557,13 +563,13 @@ def test_decision_refuses_parent_swapped_after_staging(setup: SimpleNamespace, m
 
 
 def test_route_requires_a_session_and_a_known_workspace(setup: SimpleNamespace) -> None:
-    assert TestClient(setup.app).get("/api/memory/skill-proposals?workspace=personal").status_code == 401
-    assert setup.client.get("/api/memory/skill-proposals").status_code == 400
-    assert setup.client.get("/api/memory/skill-proposals?workspace=nope").status_code == 400
-    # A path is never taken from the client.
-    body = setup.client.get("/api/memory/skill-proposals?workspace=personal&path=/etc").json()
-    assert body["items"] == [] and body["found"] is False
-    assert setup.client.post("/api/memory/skill-proposals", json={}).status_code == 405
+    assert TestClient(setup.app).get("/api/memory/proposals?workspace=personal").status_code == 401
+    assert setup.client.get("/api/memory/proposals").status_code == 400
+    assert setup.client.get("/api/memory/proposals?workspace=nope").status_code == 400
+    # A path outside the proposals folder is never read.
+    body = setup.client.get("/api/memory/proposals?workspace=personal&path=/etc").json()
+    assert body["item"] is None
+    assert setup.client.post("/api/memory/proposals", json={}).status_code == 405
 
 
 def test_a_conditional_save_writes_only_over_the_text_it_read(setup: SimpleNamespace) -> None:

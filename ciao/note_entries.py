@@ -3,8 +3,8 @@
 Why this module exists
 ----------------------
 A multi-fact note has no single age. `ciao/memory_audit.py` ages a whole note
-from its frontmatter `updated:` or its mtime, and `find_aging_state` /
-`strip_learned_stamp` read temporal stamps off bounded-region entries. Neither
+from its frontmatter `updated:` or its mtime, and `find_aging_state` reads
+temporal stamps off bounded-region entries. Neither
 can say that *one* fact inside a note is out of date while its neighbours are
 current, because a note is not the unit a person maintains — the bullet is.
 This module is the foundation for that: one shared, tested parser and identity
@@ -69,8 +69,6 @@ The removed span is the stamp token plus the run of whitespace immediately
 before it, which is exactly the separator the stamp introduced — the token in
 *either* spelling this module reads as a claim, so repairing a near-miss into a
 real stamp is as invisible as moving a real one.
-`refresh_fingerprint(text)` answers the same question for text the caller has
-just edited, which is the only form in which it is a real question.
 
 **Identity.** sha256 over the identity version, the workspace, the note path,
 the nearest preceding heading's text, the fingerprint, and a duplicate
@@ -514,104 +512,6 @@ def parse_note_entries(
     )
 
 
-def invalidate_stale_stamps(before: str, after: str) -> tuple[str, int]:
-    """``after`` with every stamp change an ordinary save did not earn, undone.
-
-    A `[verified:]` stamp is a claim that **somebody went and checked that
-    fact**. A save is not a check: an editor that merges a new fact into a person
-    note rewrites the file, and a model handed "here is the note, here is the
-    approved fact" is entirely likely to carry today's date onto the bullet it
-    just touched — a date nobody verified anything on, attached to a sentence
-    that may well have changed. Leaving it there is the one failure this whole
-    entry model exists to prevent, and a prompt asking nicely is not a guarantee:
-    it is a suggestion the next writer, or the next rewrite from an older note,
-    is free to ignore.
-
-    So the rule is mechanical, and it has **two** halves rather than one. The
-    fingerprint deliberately ignores the stamp, which is what makes a re-stamp
-    invisible to it — so "the words are unchanged" cannot by itself mean "the
-    stamp is fine". Both halves are needed, and the second is the one a
-    fingerprint-only rule silently lacks:
-
-    * **The words changed, or the entry is new.** ``before`` never held this
-      fingerprint, so nothing was ever verified about it: the stamp is cut.
-    * **The words are unchanged and the stamp differs.** A stamp that was not
-      there before is cut, and a stamp that was there with a *different* value is
-      **restored to the one ``before`` carried** — down to the token, so the
-      result is the text the fact was actually verified on, not a date this save
-      happened to compute. This is the "the model carried today's date onto a
-      bullet" failure, and a fingerprint cannot see it at all, because the words
-      are byte-identical.
-
-    A pure re-stamp is therefore *not* an ordinary save's business: it is not an edit, and a save that happens to move a date on unchanged text has this put
-    it back.
-
-    Returning the count matters as much as the text: a writer that silently
-    dropped or reverted nine stamps would leave a reader wondering why their
-    careful dates vanished, so the caller is expected to say so.
-
-    Deliberately **not** used by
-    the managed verification. A `still_valid` re-stamp and an accepted
-    `replace_entry` write a *new* fingerprint carrying a stamp on purpose, and
-    running them through this would delete the exact claim the operation exists
-    to record. This is for the writes nobody judged anything about.
-
-    Byte-exact apart from the tokens it edits: the returned text is ``after`` with
-    whole stamp tokens (and the whitespace they introduced) cut or swapped, never
-    re-rendered, so a caller comparing it against ``after`` sees only the
-    difference it asked about.
-    """
-    # What `before` actually carried, per fingerprint: the exact stamp tokens, in
-    # the order it held them. The list rather than a single value because two
-    # identical bullets in one section share a fingerprint and may not share a
-    # stamp, and the restore takes the first — the pair set below is what decides
-    # "unchanged", so an entry whose pair ``before`` held is never touched.
-    prior: dict[str, list[str]] = {}
-    for entry in parse_note_entries(before).entries:
-        raw = entry.stamp.raw if entry.stamp is not None else ""
-        prior.setdefault(entry.fingerprint, []).append(raw)
-    settled = {
-        (fingerprint, raw)
-        for fingerprint, raws in prior.items()
-        for raw in raws
-    }
-    document = parse_note_entries(after)
-    if not document.entries:
-        return after, 0
-    # (start, end, replacement) over `after`, cut later in one pass so the
-    # offsets stay valid while the list is being built.
-    edits: list[tuple[int, int, str]] = []
-    for entry in document.entries:
-        if entry.stamp is None:
-            continue
-        fingerprint = entry.fingerprint
-        if (fingerprint, entry.stamp.raw) in settled:
-            continue
-        opening = after[entry.opening_start : entry.opening_end]
-        span = _claim_stamp_span(opening)
-        if span is None:  # pragma: no cover — a stamp implies a claim span
-            continue
-        carried = prior.get(fingerprint)
-        # Unchanged words, a different token: put back what was really verified
-        # on. `fingerprint not in prior` is a changed or new entry, and an entry
-        # `before` held with no stamp at all is a stamp this save invented — both
-        # are a cut, which an empty replacement expresses.
-        replacement = f" {carried[0]}" if carried and carried[0] else ""
-        edits.append(
-            (entry.opening_start + span[0], entry.opening_start + span[1], replacement)
-        )
-    if not edits:
-        return after, 0
-    pieces: list[str] = []
-    cursor = 0
-    for start, end, replacement in sorted(edits):
-        pieces.append(after[cursor:start])
-        pieces.append(replacement)
-        cursor = end
-    pieces.append(after[cursor:])
-    return "".join(pieces), len(edits)
-
-
 def frontmatter_span(text: str) -> tuple[int, int] | None:
     """The exact character span of a note's YAML frontmatter, or ``None``.
 
@@ -637,43 +537,6 @@ def frontmatter_span(text: str) -> tuple[int, int] | None:
     return lines[0].start, lines[closing].full_end
 
 
-def fenced_code_spans(text: str) -> tuple[tuple[int, int | None], ...]:
-    """Character spans of the note's fenced code blocks, in document order.
-
-    Each span runs from the opening fence line's first character through the
-    closing fence line's own newline. A fence that never closes runs open:
-    its end is ``None`` rather than the end of the note, so a caller can tell
-    "a bullet appended after this lands inside code" apart from "a bullet
-    appended after a closed fence at end of file lands after it".
-
-    The same fence rule the entry walk uses (:func:`_fence_close` over
-    :func:`_split_lines`): an opener inside frontmatter is frontmatter
-    content, not a fence, and a four-space-indented fence marker is indented
-    code, not a fence. A section scan consults this so heading-looking lines
-    inside code are never read as headings or section boundaries.
-    """
-    lines = _split_lines(text)
-    frontmatter_closing = _frontmatter_end(lines)
-    skip_through = frontmatter_closing if frontmatter_closing is not None else -1
-    spans: list[tuple[int, int | None]] = []
-    index = 0
-    while index < len(lines):
-        if index <= skip_through:
-            index += 1
-            continue
-        if _fence_match(lines[index].view) is None:
-            index += 1
-            continue
-        start = lines[index].start
-        closed_at = _fence_close(lines, index)
-        if closed_at is None:
-            spans.append((start, None))
-            break
-        spans.append((start, lines[closed_at].full_end))
-        index = closed_at + 1
-    return tuple(spans)
-
-
 def entry_identity(entry: NoteEntry) -> str:
     """The stable id of one entry: what it is, and where it lives.
 
@@ -697,46 +560,6 @@ def entry_identity(entry: NoteEntry) -> str:
         )
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def refresh_fingerprint(text: str) -> str:
-    """The fingerprint an entry's current source text has.
-
-    Takes the *text*, not a parsed entry, because that is the only form in
-    which the question is real: a caller holding a fact that has just been
-    re-verified or re-worded needs the id the note will have after the edit,
-    and a frozen :class:`NoteEntry` cannot be asked that question about its own
-    new text. A re-stamp returns the same fingerprint the entry already carries,
-    a prose change returns a different one, and the caller does not have to
-    know which span the old stamp occupied — the opening line is re-read from
-    the text given, so an entry whose offsets went stale with the note still
-    fingerprints correctly.
-
-    "Re-stamp" here means repairing a token as well as moving a date: a
-    near-miss spelling the parser refuses to believe is the entry's claim, and
-    cutting it the same way it is cut in the note is what makes
-    ``refresh_fingerprint`` of the repaired text equal the fingerprint the entry
-    already carries.
-    """
-    return _fingerprint(text)
-
-
-def parse_verification_stamp(
-    text: str, *, today: datetime.date | None = None
-) -> EntryStamp | None:
-    """The trailing `[verified: …]` stamp on one line, or ``None``.
-
-    ``None`` means the line carries no verification claim at all — which is the
-    answer for a line carrying a learned-at `[YYYY-MM-DD]` or an
-    `[as-of: YYYY-MM-DD]`, because those mean something else and are never
-    reinterpreted here, and for a stamp-shaped token that is not trailing, which
-    is prose about a date rather than a claim about the line. A token that is
-    trailing and shaped like a stamp but unusable comes back with
-    ``valid=False`` and a ``reason`` instead of being dropped, so the caller can
-    tell the user which text to fix.
-    """
-    stamp, _span = _scan_stamp(text, today)
-    return stamp
 
 
 # ── Fingerprinting ────────────────────────────────────────────────────────
@@ -821,57 +644,11 @@ def _claim_stamp_span(line: str) -> tuple[int, int] | None:
     return _token_span(body, match)
 
 
-def strip_trailing_stamp(line: str) -> str:
-    """This line without the verification stamp the parser reads as its claim.
-
-    The writer's counterpart to :func:`_strict_stamp_span`, and exactly as wide:
-    the trailing token, in either spelling the parser accepts as a claim (see
-    :func:`_claim_stamp_span`), together with the whitespace run in front of it.
-    A near-miss token is included because the parser does read it as the
-    entry's claim — a claim it refuses to believe — and leaving it behind would
-    leave two tokens on the line after a repair.
-
-    **One** token, and never a second: a ``[verified: …]`` further left on the
-    line is part of the entry's own words, exactly as this module's reading
-    treats it. ``- Config [verified: 2020 spec] changed in v3`` describes a fact
-    *about* a 2020 spec, and cutting the words out of it rewrites the fact —
-    changing its fingerprint and its :func:`entry_identity` under an unattended
-    re-stamp that was only asked to move a date. A caller that finds one asks
-    :func:`foreign_stamp_token` before writing, rather than acting on a line it
-    cannot read as a single claim.
-    """
-    body = _stamp_line(line)
-    span = _claim_stamp_span(body)
-    if span is None:
-        return body
-    return body[: span[0]] + body[span[1] :]
-
-
-def foreign_stamp_token(line: str) -> str:
-    """A stamp-shaped token on this line the trailing claim does not account for.
-
-    Empty when the line carries at most the one stamp the parser reads — the
-    answer for a clean line and for a line whose only token is its own trailing
-    stamp, in either spelling. Non-empty means a re-stamp would leave the line
-    carrying a claim the reader is told is not there: the token this returns is
-    the one :func:`strip_trailing_stamp` deliberately keeps.
-    """
-    body = _stamp_line(line)
-    found = _VERIFIED_ANY_RE.search(body)
-    if found is None:
-        return ""
-    span = _claim_stamp_span(body)
-    if span is None or not (span[0] <= found.start() and found.end() <= span[1]):
-        return found.group(0)
-    return ""
-
-
 def _fingerprint(text: str, span: tuple[int, int] | None = None) -> str:
     """sha256 of an entry's exact text with its verification stamp removed.
 
-    The opening line is located by splitting, not by the entry's offsets, so
-    this is the same function during parsing and from
-    :func:`refresh_fingerprint` after an edit. ``span`` is that line's claim
+    The opening line is located by splitting, not by the entry's offsets.
+    ``span`` is that line's claim
     span (:func:`_claim_stamp_span`), passed in by a caller that already
     computed it, so the payload the fingerprint hashes and the payload the
     support check reads are the same slice and cannot drift apart. Newline bytes
@@ -884,10 +661,9 @@ def _fingerprint(text: str, span: tuple[int, int] | None = None) -> str:
     if span is None:
         # The claim span, not the strict one: a near-miss token is read as the
         # entry's claim (a claim this module refuses to believe), so it is the
-        # token the fingerprint removes, exactly as
-        # :func:`strip_trailing_stamp` removes it. Reading only the strict
-        # spelling here is what made `refresh_fingerprint` disagree with the
-        # parse for `- Fact [verified 2026-01-01]`, and a re-stamp that repairs
+        # token the fingerprint removes. Reading only the strict spelling here
+        # would disagree with the parse for `- Fact [verified 2026-01-01]`,
+        # and a re-stamp that repairs
         # such a line then looks like a rewrite: the fingerprint moves for a
         # date nobody asked anybody to change, the entry's identity moves with
         # it, and the re-stamp is refused forever.
@@ -919,8 +695,7 @@ def _scan_stamp(
     The span is returned rather than recomputed by the caller so the payload
     the fingerprint hashes and the payload the support check reads are the same
     slice by construction. A *near-miss* is such a claim and gets its span too:
-    the token :func:`_claim_stamp_span` cuts and
-    :func:`strip_trailing_stamp` removes, so repairing one into a real stamp
+    the token :func:`_claim_stamp_span` cuts, so repairing one into a real stamp
     leaves the entry's own words — and therefore its fingerprint and identity —
     exactly as they were.
 
@@ -940,8 +715,7 @@ def _scan_stamp(
         # refuses to believe — so its span is returned exactly as the strict
         # branch's is, and `_token_span` cuts it identically to
         # :func:`_claim_stamp_span`. That is what keeps the entry's own words
-        # the payload the fingerprint hashes and the payload
-        # :func:`strip_trailing_stamp` cuts, so repairing the token is invisible
+        # the payload the fingerprint hashes, so repairing the token is invisible
         # to the fingerprint and a re-stamp cannot be mistaken for a rewrite.
         return _rejected_stamp(loose.group(0), STAMP_REASON_MALFORMED), _token_span(
             body, loose

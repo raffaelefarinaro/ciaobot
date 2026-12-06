@@ -23,7 +23,6 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao import schedule_command as schedule_command_module
-from ciao.config import CiaoConfig
 from ciao.control_plane import CiaoControlPlane, ControlPlaneError
 from ciao.schedule_command import (
     SCHEDULE_COMMAND_OUTPUT_CAP,

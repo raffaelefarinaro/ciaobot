@@ -52,11 +52,6 @@ def _system_instructions() -> str:
         return ""
 
 
-def unified_core() -> str:
-    """The Ciaobot core for every provider: the capsule's ``core`` for ACP, unchanged."""
-    return _system_instructions()
-
-
 def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
     lines = text.splitlines(keepends=True)
     for prefix, replacement in replacements.items():
@@ -68,38 +63,29 @@ def _replace_prompt_lines(text: str, replacements: dict[str, str]) -> str:
     return "".join(lines)
 
 
+@functools.lru_cache(maxsize=1)
 def managed_mcp_core() -> str:
-    """Render the managed-chat core using the scoped MCP surface."""
+    """Render the managed-chat core using the scoped MCP surface (once per process; it is read several times per turn)."""
     replacements = {
-        "- Use `ciao` for managed Ciaobot operations:": "- Use the discoverable ciaobot MCP tools for managed Ciaobot operations. They enforce workspace scope, plan mode and unattended checks. Never route around permission checks or refusals through UI APIs or state-file edits. Authorized edits to ordinary note content and workspace files still use native file tools; follow the installed `ciao-capabilities` reference for memory and vault writes.",
-        "- For recall, run `ciao vault search": "- For recall, search the vault with the discoverable ciaobot MCP tools, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches when identity or conflicting evidence remains unresolved. For weak or empty lexical results, try two or three reformulations using names, synonyms or distinctive nouns. If evidence is still missing, abstain rather than invent an answer.",
-        "- Create vault notes through `ciao note create`": "- Create vault notes with the discoverable ciaobot MCP tools; preserve frontmatter on edits and re-stamp only after re-checking against sources.",
-        "- Run `ciao file surface": "- Surface substantial or iterative deliverables with the discoverable ciaobot MCP tools; writing a file alone does not open its preview.",
-        "- Use `ciao schedule`": "- Use `schedules_list` to find an existing routine and its revision, then `schedule` to edit it or `schedule_action` to run, pause, resume, or delete it as requested. A prompt update does not run the routine. For a new routine, preview it with `schedule` before creating it; use `schedule_draft` when asked for a proposal or when the request is incomplete. Use `loop_start`, `loop_list` and `loop_stop` for bounded checks in this chat, and the `webhook_*` tools for triggers in this workspace. These actions use the chat's permission mode regardless of how the turn started. Do not use provider-native recurring automations (CronCreate, ScheduleWakeup, /loop); they are outside Ciaobot's automation list.",
-        "- After MCP, plugin or skill changes": "- After MCP, plugin or skill changes, or when redeployed tools are missing, use the discoverable chat reload tool. Native provider TUI terminal slash commands are not available here.",
-        "- When diagnosing Ciaobot itself": "- When diagnosing Ciaobot itself, use scoped evidence if available; omitted logs are not a clean bill of health. Public GitHub issues need approval: they are public and permanent.",
+        "- Use `ciao` for managed Ciaobot operations:": "- Use the ciaobot MCP tools for managed Ciaobot operations: they enforce workspace scope, plan mode and unattended checks. If one is unavailable, report the blocker; do not fall back to the agent CLI. Never route around permission checks or refusals through UI APIs or state-file edits. Edit ordinary note content and workspace files with native file tools; follow the installed `ciao-capabilities` reference for memory and vault writes.",
+        "- For recall, run `ciao vault search": "- For recall, call `vault_search`, then read the best-matching note: snippets can hide later corrections or conditions. Read other matches while identity or evidence conflicts. On weak or empty results, try two or three reformulations (names, synonyms, distinctive nouns). If evidence is still missing, abstain rather than invent an answer.",
+        "- Create vault notes through `ciao note create`": "- Create vault notes with `note_create`; preserve frontmatter on edits and re-stamp only after re-checking against sources.",
+        "- Run `ciao file surface": "- Call `file_surface` for substantial or iterative deliverables; writing a file alone does not open its preview.",
+        "- Use `ciao schedule`": "- Find a routine and its revision with `schedules_list`; edit it with `schedule`, or run, pause, resume, or delete it with `schedule_action` as requested. A prompt update does not run the routine. New routines go through `schedule` or `schedule_draft`, bounded checks in this chat through `loop_start`, event triggers through the `webhook_*` tools. These actions use the chat's permission mode regardless of how the turn started. Never use provider-native recurring automations (CronCreate, ScheduleWakeup, /loop): they are outside Ciaobot's automation list.",
+        "- After MCP, plugin or skill changes": "- After MCP, plugin or skill changes, or when redeployed tools are missing, call `chat_reload`. Native provider TUI terminal slash commands are not available here.",
+        "- When diagnosing Ciaobot itself": "- When diagnosing Ciaobot itself, start with `context_logs`; omitted logs are not a clean bill of health. Public GitHub issues need approval: they are public and permanent.",
     }
     core = _replace_prompt_lines(_system_instructions(), replacements)
     start = core.index("<ciaobot_cli_reference>")
     end = core.index("</ciaobot_cli_reference>", start) + len("</ciaobot_cli_reference>")
     guidance = (
         "<ciaobot_managed_tools>\n"
-        "- Discover the attached ciaobot MCP tools and use their definitions for operations and arguments. "
-        "If an operation is unavailable, report the blocker; do not fall back to the agent CLI.\n"
-        "- Tasks are the user's board, not an agent todo tool. Only complete a task when the user says it is done; "
-        "linked/delegated tasks need the user's board approval. Report delegated outcomes, not completion. "
-        "Before filing, run `ciao task-rules` (a local read-only utility, not a managed operation); "
-        "its output is hints, not orders.\n"
-        "- For an explicit request to edit an existing task, identify it with scoped task_list and task_get, "
-        "then call task_update at the revision you read. To complete an ordinary task the person said is done, "
-        "use task_action with `complete` and the person's reason. For an explicit deletion request, "
-        "use task_delete to prepare a review link; the person must confirm it in Ciaobot. For delegation "
-        "or approving linked work, share the task_get `href` to the signed-in task editor (`/tasks/{id}`). "
-        "The person can choose the provider and model there. Do not perform those actions through UI APIs.\n"
-        "- In a person-typed attended turn, use `memory_queue_question_ask` for a memory clarification the person "
-        "can answer later. Share the returned `href` as a link to the signed-in Queue. Use "
-        "`memory_queue_question_get` by ID in a later person-typed turn when asked about the answer. "
-        "An answer does not authorize a durable memory write or start another turn.\n"
+        "- Tasks are the user's board, not an agent todo tool. Fetch only the tasks this turn needs, or the one "
+        "you were delegated; never the whole board. Change a task only on an explicit request, at the revision "
+        "task_get returned, and never through UI APIs. Only the user marks a task done: complete an ordinary task "
+        "only when they say it is done; linked/delegated tasks need the user's board approval. Report delegated "
+        "outcomes with task_report, not completion. Before filing, run `ciao task-rules` (a local read-only "
+        "utility, not a managed operation); its output is hints, not orders.\n"
         "</ciaobot_managed_tools>"
     )
     return core[:start] + guidance + core[end:]

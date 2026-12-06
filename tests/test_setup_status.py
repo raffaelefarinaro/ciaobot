@@ -18,7 +18,6 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig
-from ciao.setup_marker import read_setup_vault_mode
 from ciao.setup_status import claude_auth_status, claude_status_probe, setup_status
 from ciao.web.auth import AuthMiddleware
 from ciao.web.routes_api import (
@@ -720,7 +719,6 @@ def test_setup_finish_autodetects_scratch_for_empty_folder(tmp_path) -> None:
     assert resp.status_code == 200
     env_text = (ws / ".env").read_text(encoding="utf-8")
     assert "CIAO_VAULT_MODE" not in env_text
-    assert read_setup_vault_mode(ws / ".runtime") == "scratch"
     # `<workspace>/memory-vault`: the wizard creates the per-workspace layout
     # directly, so a new install never has a shared vault to migrate.
     assert (ws / "life" / "memory-vault" / "MEMORY.md").is_file()
@@ -774,7 +772,6 @@ def test_setup_finish_autodetects_existing_notes_folder(tmp_path) -> None:
     assert resp.status_code == 200
     env_text = (ws / ".env").read_text(encoding="utf-8")
     assert "CIAO_VAULT_MODE" not in env_text
-    assert read_setup_vault_mode(ws / ".runtime") == "existing"
     assert "CIAO_VAULT_ROOT=." in env_text
     assert (ws / "MEMORY.md").is_file()
     assert not (ws / "memory-vault").exists()
@@ -805,7 +802,6 @@ def test_setup_finish_records_vault_mode_for_folder_with_its_own_env(tmp_path) -
     )
     assert resp.status_code == 200
     assert "SOME_TOOL_KEY=abc" in (ws / ".env").read_text(encoding="utf-8")
-    assert read_setup_vault_mode(ws / ".runtime") == "existing"
 
     loaded = CiaoConfig.from_env(
         {

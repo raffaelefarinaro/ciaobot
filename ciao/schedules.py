@@ -1106,8 +1106,8 @@ FAILED_RUN_STATUSES = frozenset({"error"})
 COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped"})
 
 # Row status for a run whose agent found an external service unreachable and
-# armed a network retry in its chat (`ciao chat retry --action set --kind
-# network`). Neither failed nor completed: catch_up must not re-dispatch it and
+# armed a network retry in its chat (`chat retry --action set --kind network`).
+# Neither failed nor completed: catch_up must not re-dispatch it and
 # the Missed list must not show it. The retry turn's end writes "ok", or "error"
 # once the retry cap is spent (ProjectChatManager._settle_schedule_retry).
 RUN_STATUS_RETRYING = "retrying"

@@ -23,7 +23,7 @@ from ciao.package_version import make_cached_package_status
 from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
-from ciao.web.routes_agent import agent_dispatch_endpoint, agent_status_endpoint, mcp_usage_endpoint
+from ciao.web.routes_agent import agent_dispatch_endpoint
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
@@ -41,7 +41,6 @@ from ciao.web.agent_assets import (
     create_subagent_endpoint,
     delete_command_endpoint,
     delete_subagent_endpoint,
-    os_audit_endpoint,
     update_command_endpoint,
     update_subagent_endpoint,
     workspace_health_endpoint,
@@ -58,7 +57,6 @@ from ciao.web.routes_auth import (
 )
 from ciao.web.routes_api import (
     addresses_endpoint,
-    admin_add_skill,
     admin_deploy,
     admin_drain,
     admin_drain_cancel,
@@ -66,7 +64,6 @@ from ciao.web.routes_api import (
     admin_restart,
     admin_snapshot,
     admin_skills,
-    admin_status,
     skill_import,
     chat_archive,
     chat_continue,
@@ -89,20 +86,14 @@ from ciao.web.routes_api import (
     chat_new_session,
     chats_mark_all_read,
     usage_stats_endpoint,
-    file_content,
-    file_history,
-    file_restore,
     create_project,
     create_project_chat,
     create_schedule,
     create_schedule_draft,
     get_schedule_draft,
     desktop_drop_import,
-    handover_merge,
     image_blob,
     local_handback,
-    local_preflight,
-    local_resync,
     local_status,
     local_backup_run,
     local_backup_setup_chat,
@@ -164,7 +155,6 @@ from ciao.web.routes_api import (
     care_report,
     memory_changes,
     unsure_list,
-    skill_proposals,
     memory_proposals,
     proposal_decision,
     vault_markdown_paths,
@@ -186,7 +176,6 @@ from ciao.web.routes_node import (
 )
 from ciao.web.routes_push import (
     push_public_key,
-    push_status,
     push_subscribe,
     push_subscription_check,
     push_unsubscribe,
@@ -207,7 +196,6 @@ from ciao.web.routes_welcome import (
     welcome_status,
 )
 from ciao.web.routes_onboarding import complete_onboarding, get_onboarding, patch_onboarding
-from ciao.web.routes_api import onboarding_interview
 from ciao.web.routes_service_login import service_login_status, service_login_update
 from ciao.web.routes_tasks import (
     task_add_update,
@@ -216,7 +204,6 @@ from ciao.web.routes_tasks import (
     task_complete,
     task_edit_update,
     task_link_chat,
-    task_resolution_review,
     task_create,
     task_delegate,
     task_delete,
@@ -229,7 +216,6 @@ from ciao.web.routes_webhooks import (
     webhook_create,
     webhook_delete,
     webhook_list,
-    webhook_receipts,
     webhook_rotate,
     webhook_trigger_receipts,
     webhook_update,
@@ -407,7 +393,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
             methods=["POST"],
         ),
         Route("/api/workspaces/{name}/archive", archive_workspace_setting, methods=["POST"]),
-        Route("/api/workspaces/{name}", archive_workspace_setting, methods=["DELETE"]),
         Route("/api/projects", list_projects, methods=["GET"]),
         Route("/api/projects", create_project, methods=["POST"]),
         # Literal `completed` paths must precede the {project_id} pattern so
@@ -469,7 +454,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/care-report", care_report, methods=["GET"]),
         Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
         Route("/api/memory/changes", memory_changes, methods=["GET"]),
-        Route("/api/memory/skill-proposals", skill_proposals, methods=["GET"]),
         Route("/api/memory/managed-queue", managed_memory_queue, methods=["GET", "POST"]),
         Route("/api/memory/proposals", memory_proposals, methods=["GET"]),
         Route("/api/memory/proposal-decision", proposal_decision, methods=["POST"]),
@@ -501,10 +485,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/welcome/open-folder", welcome_open_folder, methods=["POST"]),
         Route("/api/welcome/dismiss", welcome_dismiss, methods=["POST"]),
         Route("/api/libreoffice-status", libreoffice_status_endpoint, methods=["GET"]),
-        # File snapshots — History and Diff tabs in the file viewer.
-        Route("/api/file-history", file_history, methods=["GET"]),
-        Route("/api/file-content", file_content, methods=["GET"]),
-        Route("/api/file-restore", file_restore, methods=["POST"]),
         # Schedules
         Route("/api/schedules", list_schedules, methods=["GET"]),
         Route("/api/schedules", create_schedule, methods=["POST"]),
@@ -531,11 +511,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
             task_edit_update,
             methods=["PATCH"],
         ),
-        Route(
-            "/api/tasks/{task_id}/resolution-review",
-            task_resolution_review,
-            methods=["POST"],
-        ),
         # Delegation (B5). `delegate` hands the task to the agent as one ordinary
         # chat with no attendance bypass and returns the attempt; the attempt
         # routes act on it (stop/resume/retry/detach), and `attempts` is the
@@ -558,7 +533,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         # Agent-facing instruction, subagent, and command assets.
         Route("/api/agent-assets", agent_assets_endpoint, methods=["GET"]),
-        Route("/api/agent-assets/audit", os_audit_endpoint, methods=["GET"]),
         Route("/api/memory/entity-types", memory_entity_types, methods=["GET", "PATCH"]),
         Route("/api/workspace-health", workspace_health_endpoint, methods=["GET"]),
         Route("/api/workspace-health/fix", workspace_health_fix_endpoint, methods=["POST"]),
@@ -589,7 +563,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/menubar-chats", menubar_chats_endpoint, methods=["GET"]),
         Route("/api/setup-status", setup_status_endpoint, methods=["GET"]),
         Route("/api/onboarding", get_onboarding, methods=["GET"]),
-        Route("/api/onboarding/interview", onboarding_interview, methods=["POST"]),
         Route("/api/onboarding", patch_onboarding, methods=["PATCH"]),
         Route("/api/onboarding/complete", complete_onboarding, methods=["POST"]),
         Route("/api/addresses", addresses_endpoint, methods=["GET"]),
@@ -610,25 +583,18 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/workspace-move/dirs", workspace_move_dirs_endpoint, methods=["GET"]),
         Route("/api/workspace-move/plan", workspace_move_plan_endpoint, methods=["POST"]),
         Route("/api/stats", usage_stats_endpoint, methods=["GET"]),
-        Route("/api/agent/status", agent_status_endpoint, methods=["GET"]),
-        Route("/api/mcp/usage", mcp_usage_endpoint, methods=["GET"]),
         # Push notifications
         Route("/api/push/public-key", push_public_key, methods=["GET"]),
         Route("/api/push/subscribe", push_subscribe, methods=["POST"]),
         Route("/api/push/unsubscribe", push_unsubscribe, methods=["POST"]),
-        Route("/api/push/status", push_status, methods=["GET"]),
         Route("/api/push/subscription", push_subscription_check, methods=["GET"]),
         # Webhook trigger management (A2). The literal `rotate` segment
         # precedes the bare `{trigger_id}` pattern so rotation is not read
         # as a trigger id. Management routes only; the receiver is
-        # `routes_hooks.py`. The two `receipts` reads (#1044) are the history
-        # surface over the ingress journal, and they precede `{trigger_id}`
-        # for the same reason `rotate` does: a workspace-wide `receipts` would
-        # otherwise be answered with a 405 by the bare `{trigger_id}` route
-        # registered below, since Starlette stops at the first partial match.
+        # `routes_hooks.py`. The per-trigger `receipts` read (#1044) is the
+        # history surface over the ingress journal.
         Route("/api/webhooks", webhook_list, methods=["GET"]),
         Route("/api/webhooks", webhook_create, methods=["POST"]),
-        Route("/api/webhooks/receipts", webhook_receipts, methods=["GET"]),
         Route(
             "/api/webhooks/{trigger_id}/receipts",
             webhook_trigger_receipts,
@@ -641,9 +607,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/webhooks/{trigger_id}", webhook_delete, methods=["DELETE"]),
         # Per-device working-branch flow: commit-to-main + agent-merged handover
         Route("/api/local/status", local_status, methods=["GET"]),
-        Route("/api/local/preflight", local_preflight, methods=["GET"]),
         Route("/api/local/handback", local_handback, methods=["POST"]),
-        Route("/api/local/resync", local_resync, methods=["POST"]),
         # The unattended five-minute memory backup: status, the owner's
         # enable/pause switch, a manual run through the same serialized path
         # the loop uses, and the one canonical setup prompt behind both of its
@@ -657,7 +621,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route(
             "/api/local/backup/setup-chat", local_backup_setup_chat, methods=["POST"]
         ),
-        Route("/api/handover/merge", handover_merge, methods=["POST"]),
         # Admin
         Route("/api/admin/snapshot", admin_snapshot, methods=["POST"]),
         Route("/api/admin/deploy", admin_deploy, methods=["POST"]),
@@ -665,7 +628,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/admin/drain", admin_drain, methods=["POST"]),
         Route("/api/admin/drain/cancel", admin_drain_cancel, methods=["POST"]),
         Route("/api/admin/restart-blockers", admin_restart_blockers, methods=["GET"]),
-        Route("/api/admin/status", admin_status, methods=["GET"]),
         # The engine's verified start-at-sign-in state, and the switch for it.
         # Session-protected like every other /api route, and deliberately not
         # in the public or loopback-only allowlists: it is a change to a
@@ -676,7 +638,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/service/login", service_login_status, methods=["GET"]),
         Route("/api/service/login", service_login_update, methods=["PATCH"]),
         Route("/api/admin/skills", admin_skills, methods=["GET"]),
-        Route("/api/admin/skills/add", admin_add_skill, methods=["POST"]),
         Route("/api/skills/import", skill_import, methods=["POST"]),
         # WebSocket
         WebSocketRoute("/ws/chat/{chat_id}", ws_chat),

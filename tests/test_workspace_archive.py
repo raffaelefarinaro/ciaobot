@@ -44,9 +44,7 @@ from ciao.workspace_archive import (
     list_archives,
     move_to_archive,
     plan_archive,
-    restore_archive,
     undo_move_to_archive,
-    unregister,
 )
 
 
@@ -130,7 +128,6 @@ def _app(tmp_path: Path):
                 archive_workspace_setting,
                 methods=["POST"],
             ),
-            Route("/api/workspaces/{name}", archive_workspace_setting, methods=["DELETE"]),
         ]
     )
     app.state.config = config
@@ -434,16 +431,6 @@ def test_the_primary_and_the_last_workspace_are_refused(tmp_path):
 def test_unknown_workspace_is_404(tmp_path):
     client, _config, _pcm, _store = _app(tmp_path)
     assert client.post("/api/workspaces/nope/archive").status_code == 404
-
-
-def test_delete_is_an_alias_that_archives(tmp_path):
-    client, config, _pcm, _store = _app(tmp_path)
-
-    response = client.delete("/api/workspaces/work")
-
-    assert response.status_code == 200
-    assert "archived" in response.json()
-    assert list(archive_root(config).glob("work-*/work/memory-vault/People/work-friend.md"))
 
 
 def test_per_root_layout_refuses_a_vault_outside_its_root(tmp_path):
@@ -1438,21 +1425,6 @@ def test_rollback_after_late_transcripts_restores_the_folder(tmp_path):
     assert (tmp_path / "work" / "Logs" / "Chats" / "chat-1" / "claude" / "s.md").is_file()
     folder = archive_root(config) / archived["id"]
     assert not (folder / "work").exists()
-
-
-def test_restore_brings_the_workspaces_transcripts_back(tmp_path):
-    config = _config(tmp_path)
-    _work_notes(tmp_path)
-    target, archived = _archive_work(config)
-    _late_transcript(tmp_path)
-    carry_late_transcripts(config, target, archived)
-    unregister(config, "work")
-
-    restore_archive(config, archived["id"])
-
-    assert (tmp_path / "work" / "memory-vault" / "x.md").is_file()
-    assert (tmp_path / "work" / "Logs" / "Chats" / "chat-1" / "claude" / "s.md").is_file()
-    assert config.workspace("work") is not None
 
 
 def test_forget_search_rows_drops_the_workspaces_transcript_rows(tmp_path):

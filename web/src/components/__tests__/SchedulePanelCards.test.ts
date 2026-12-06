@@ -80,7 +80,11 @@ function card(wrapper: VueWrapper, name: string) {
 // keep reacting to key events fired by later tests.
 const mounted: VueWrapper[] = []
 
-async function mountPanel(schedule = makeSchedule(), peek = false): Promise<VueWrapper> {
+async function mountPanel(
+  schedule = makeSchedule(),
+  peek = false,
+  prepare?: (store: ReturnType<typeof useTaskStore>) => void,
+): Promise<VueWrapper> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -99,6 +103,7 @@ async function mountPanel(schedule = makeSchedule(), peek = false): Promise<VueW
   store.fetchSchedules = vi.fn(async () => {})
   store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
   store.updateSchedule = vi.fn(async () => schedule)
+  prepare?.(store)
 
   const projectStore = useProjectStore()
   projectStore.activeWorkspace = 'work'
@@ -122,6 +127,37 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('joins a schedule read already in flight instead of starting another on mount', async () => {
+    await mountPanel(makeSchedule(), false, store => {
+      store.schedulesLoaded = false
+      store.scheduleLoading = true
+    })
+    expect(useTaskStore().fetchSchedules).not.toHaveBeenCalled()
+  })
+
+  it('polls schedules every 30 s only while the tab is visible', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      await mountPanel()
+      const fetchSchedules = vi.mocked(useTaskStore().fetchSchedules)
+      fetchSchedules.mockClear()
+      vi.advanceTimersByTime(30_000)
+      expect(fetchSchedules).toHaveBeenCalledTimes(1)
+
+      visibility.mockReturnValue('hidden')
+      vi.advanceTimersByTime(90_000)
+      expect(fetchSchedules).toHaveBeenCalledTimes(1)
+
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(fetchSchedules).toHaveBeenCalledTimes(2)
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('uses the revision at edit start even after a refresh', async () => {

@@ -13,7 +13,6 @@ disk under the old session_id — unless `/messages` walks the full
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 

@@ -31,11 +31,6 @@ async def push_unsubscribe(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "count": pm.count()})
 
 
-async def push_status(request: Request) -> JSONResponse:
-    pm = request.app.state.push_manager
-    return JSONResponse({"count": pm.count(), "public_key": pm.public_key})
-
-
 async def push_subscription_check(request: Request) -> JSONResponse:
     """Confirm whether a given endpoint is registered server-side.
 

@@ -383,40 +383,6 @@ def test_concurrent_distinct_searches_serialize_their_index_writes(
     assert max_active_writers == 1, max_active_writers
 
 
-def test_vault_index_refresh_and_search_share_one_write_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The refresh path writes the same database, so it takes the same lock."""
-    control_plane, principal = _plane(tmp_path, monkeypatch)
-
-    active_writers = 0
-    max_active_writers = 0
-    writer_guard = threading.Lock()
-
-    def _counting_index(conn, root, *, path_base=None):
-        nonlocal active_writers, max_active_writers
-        with writer_guard:
-            active_writers += 1
-            max_active_writers = max(max_active_writers, active_writers)
-        time.sleep(0.05)
-        with writer_guard:
-            active_writers -= 1
-        return (0, 0)
-
-    monkeypatch.setattr(cp_module, "index_vault", _counting_index)
-
-    async def _scenario() -> None:
-        await asyncio.gather(
-            control_plane.vault_index_refresh(principal),
-            control_plane.vault_search(principal, "some-query"),
-            control_plane.vault_search(principal, "other-query"),
-        )
-
-    asyncio.run(_scenario())
-
-    assert max_active_writers == 1, max_active_writers
-
-
 # -- acceptance: bounded pending queue / backpressure ------------------------
 
 

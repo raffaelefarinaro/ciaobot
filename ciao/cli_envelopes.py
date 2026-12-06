@@ -278,12 +278,6 @@ def _real_task_ids(body: str) -> list[str]:
     ]
 
 
-def task_notification_fields(content: str) -> dict[str, str] | None:
-    """Fields of the first ``<task-notification>`` anywhere in ``content``."""
-    match = TASK_NOTIFICATION_RE.search(content)
-    return _fields_from_task_notification(match.group(1)) if match else None
-
-
 def envelope_notifications(content: str) -> list[tuple[dict[str, str], list[str]]]:
     """Return the leading notifications and their real task ids.
 
@@ -299,45 +293,6 @@ def envelope_notifications(content: str) -> list[tuple[dict[str, str], list[str]
             _real_task_ids(match.group(1)),
         )
         for match in _leading_task_notification_matches(content)
-    ]
-
-
-def _task_statuses_from_body(body: str, default_status: str) -> list[tuple[str, str]]:
-    pending: list[str] = []
-    current = default_status or "completed"
-    statuses: list[tuple[str, str]] = []
-    for tag, text in INNER_TAG_RE.findall(body):
-        value = text.strip()
-        if tag == "task-id":
-            if value and not value.startswith(_TASK_ID_SENTINEL_PREFIX):
-                pending.append(value)
-        elif tag == "status":
-            current = value or default_status or "completed"
-            statuses.extend((task_id, current) for task_id in pending)
-            pending.clear()
-    statuses.extend((task_id, current) for task_id in pending)
-    return statuses
-
-
-def envelope_notification_task_statuses(content: str) -> list[tuple[str, str]]:
-    """Return real task ids and their statuses from the leading notifications."""
-    if opening_envelope_tag(content) != "task-notification":
-        return []
-    out: list[tuple[str, str]] = []
-    for match in _leading_task_notification_matches(content):
-        body = match.group(1)
-        fields = _fields_from_task_notification(body)
-        default_status = fields.get("status", "") or "completed"
-        out.extend(_task_statuses_from_body(body, default_status))
-    return out
-
-
-def notification_task_ids(content: str) -> list[str]:
-    """Return every real task id in the leading notification run."""
-    return [
-        task_id
-        for _fields, task_ids in envelope_notifications(content)
-        for task_id in task_ids
     ]
 
 

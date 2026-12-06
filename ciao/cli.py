@@ -178,22 +178,6 @@ def _supervise_command(args: argparse.Namespace) -> int:
     return supervise(extra)
 
 
-def _copy_tree(src, dest: Path) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    for item in src.iterdir():
-        if item.is_dir():
-            _copy_tree(item, dest / item.name)
-        else:
-            target = dest / item.name
-            # sync-skills mirrors canonical commands/ and subagents/ into
-            # .claude/. write_bytes() follows symlinks, so without this a
-            # setup re-run would silently overwrite the user's custom file
-            # through the link instead of the stock copy.
-            if target.is_symlink():
-                target.unlink()
-            target.write_bytes(item.read_bytes())
-
-
 def _copy_tree_if_missing(src, dest: Path) -> list[Path]:
     dest.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -1611,7 +1595,7 @@ def _setup_selected_workspace(
         from ciao.setup_marker import write_setup_marker
 
         written.append(
-            write_setup_marker(root / RUNTIME_DIR_NAME, vault_mode=vault_mode)
+            write_setup_marker(root / RUNTIME_DIR_NAME)
         )
     if generated_password:
         # Home shows the generated password once, on this computer.

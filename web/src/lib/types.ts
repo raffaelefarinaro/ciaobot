@@ -196,14 +196,6 @@ export interface ArchivedWorkspacesResponse {
   archived: ArchivedWorkspace[]
 }
 
-/** Status of the agent CLI surface (Settings → Agent CLI), from /api/agent/status. */
-export interface AgentCliStatus {
-  ready: boolean
-  operations: string[]
-  telemetry_path: string
-  version: string
-}
-
 // ── Projects & Chats ────────────────────────────────────────────────────
 
 /** A1: the project's linked repository main checkout, as the engine sees it now. */
@@ -913,8 +905,7 @@ export interface WebhookReceipt {
 }
 
 /**
- * `GET /api/webhooks/{id}/receipts?workspace=` and
- * `GET /api/webhooks/receipts?workspace=`.
+ * `GET /api/webhooks/{id}/receipts?workspace=`.
  *
  * `limit` is the cap the read was bounded by, so the UI can say what it is
  * showing instead of implying the list is everything the trigger ever received.

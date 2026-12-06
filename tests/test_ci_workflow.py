@@ -73,16 +73,6 @@ def test_legacy_decision_step_outputs(tmp_path: Path, tag: str, published: str) 
         assert "::notice::" not in result.stdout
 
 
-def test_retired_app_installer_is_not_in_the_source_tree() -> None:
-    # The macOS app installer is retired. scripts/install.sh may exist only as the
-    # Linux-only headless installer (#3131 L2), which refuses macOS and root.
-    root = Path(__file__).parents[1]
-    installer = root / "scripts" / "install.sh"
-    if installer.exists():
-        text = installer.read_text(encoding="utf-8")
-        assert "Linux" in text and "Darwin" in text and "root" in text
-
-
 def _release_smoke() -> dict:
     import yaml
 
@@ -263,6 +253,16 @@ def _commit_file(repo: Path, name: str, content: str, message: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
+def _seed(repo: Path, files: dict[str, str]) -> None:
+    """Commit every seed file in one commit: only the commit after it is diffed."""
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "seed")
+
+
 def _run_web_detector(
     repo: Path, output: Path, base_sha: str | None, head_sha: str | None
 ) -> subprocess.CompletedProcess[str]:
@@ -306,8 +306,7 @@ def test_web_change_detector_uses_pr_three_dot_diff(
     repo = tmp_path / "repo"
     _init_git(repo)
     seed = {"web/a.ts": "a", "outside/a.ts": "o", "web-other/a.ts": "p"}
-    for name, content in seed.items():
-        _commit_file(repo, name, content, f"seed {name}")
+    _seed(repo, seed)
     base = _git(repo, "rev-parse", "HEAD")
     if change == "add":
         head = _commit_file(repo, "web/new.ts", "new", "add web file")
@@ -533,8 +532,7 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
         "ciao/a.py": "c",
         "web/pyproject.toml": "n",
     }
-    for name, content in seed.items():
-        _commit_file(repo, name, content, f"seed {name}")
+    _seed(repo, seed)
     base = _git(repo, "rev-parse", "HEAD")
     if change == "add":
         head = _commit_file(repo, "mac/new.swift", "new", "add mac file")

@@ -450,6 +450,30 @@ async def test_schedule_attention_classifier_empty_output_keeps_chat_visible(
     assert row["error"] == "classifier returned no parseable JSON"
 
 
+@pytest.mark.parametrize("output", [
+    '{"needs_user": "false", "reason": "routine"}',
+    '{"reason": "routine"}',
+    '{"needs_user": 0}',
+])
+async def test_schedule_attention_classifier_wrong_shape_keeps_chat_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """A verdict without a boolean needs_user is not a verdict: keep the chat visible."""
+    async def fake_oneshot(*args, **kwargs):
+        return output
+
+    monkeypatch.setattr("ciao.providers.oneshot.run_oneshot", fake_oneshot)
+
+    needs_user = await _manager_for_classifier()._schedule_run_needs_user(
+        _entry(), ScheduleRunOutcome(completed=True, final_text="done")
+    )
+
+    assert needs_user is True
+    row = _job_rows(tmp_path)[0]
+    assert row["status"] == "error"
+    assert row["error"] == "classifier returned no parseable JSON"
+
+
 async def test_schedule_attention_classifier_runs_claude_on_haiku_without_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

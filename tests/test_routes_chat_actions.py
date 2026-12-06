@@ -28,7 +28,6 @@ from ciao.web.routes_chat_actions import (
     chat_action_start,
 )
 from tests.test_chat_actions_runtime import make_manager, make_runtime
-from tests.test_pwa_api_docs import _parse_routes
 from tests.test_ws_auth import _real_events_app, _signed_client
 
 _ORIGIN = "https://ciao.example"
@@ -351,16 +350,3 @@ def test_a_stale_continue_is_409_with_the_current_list(tmp_path: Path) -> None:
     body = response.json()
     assert body["error"] == "chat_action_conflict"
     assert body["actions"] == [current]
-
-
-def test_removed_mcp_routes_are_gone() -> None:
-    """The MCP sign-in and turn-off routes are not in the app's route table, and have no handler."""
-    from ciao.web import routes_chat_actions
-
-    app_source = (Path(__file__).resolve().parents[1] / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
-    paths = {path for path, _methods in _parse_routes(app_source)}
-
-    assert "/api/chats/{chat_id}/actions/mcp-auth" not in paths
-    assert "/api/chats/{chat_id}/actions/{action_id}/turn-off" not in paths
-    assert not hasattr(routes_chat_actions, "chat_mcp_auth_request")
-    assert not hasattr(routes_chat_actions, "chat_action_turn_off")

@@ -74,7 +74,6 @@ from ciao.web.chat_broker import (
     transcript_input_origin,
     public_queue,
 )
-from ciao.web.file_snapshots import SnapshotStore
 from ciao import provider_registry, repo_location
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -158,7 +157,6 @@ class ChatStreamingHost(Protocol):
     _transcripts: TranscriptStore
     _broker: ChatStreamBroker
     _events: EventsHub
-    _snapshots: SnapshotStore
     _shutting_down: bool
 
     def _save(self, *, reason: str = ...) -> None: ...
@@ -170,8 +168,6 @@ class ChatStreamingHost(Protocol):
     def _get_provider(self, chat_id: str) -> ProviderService: ...
 
     def _agent_root_for_chat(self, chat_id: str) -> Path: ...
-
-    def _vault_root_for_chat(self, chat_id: str) -> Path | None: ...
 
     async def reload_provider(self, chat_id: str) -> bool: ...
 
@@ -929,28 +925,6 @@ class ChatStreaming:
                             return
                         if isinstance(event, ToolUseEvent):
                             repo_hints.extend(repo_location.tool_event_hints(event))
-                            touches: list[dict] = []
-                            if payload:
-                                multi = payload.get("file_touches")
-                                if isinstance(multi, list) and multi:
-                                    touches = [t for t in multi if isinstance(t, dict)]
-                                elif isinstance(payload.get("file_touch"), dict):
-                                    touches = [payload["file_touch"]]
-                            for touch in touches:
-                                fp = touch.get("file_path") or ""
-                                if not fp:
-                                    continue
-                                try:
-                                    self._host._snapshots.schedule_capture(
-                                        chat_id=chat_id,
-                                        file_path=fp,
-                                        action=touch.get("action", "touched"),
-                                        tool=event.tool_name,
-                                    )
-                                except Exception:
-                                    logger.exception(
-                                        "schedule_capture failed for %s", fp
-                                    )
                         if isinstance(event, ResultEvent):
                             if event.stopped:
                                 # A normalized user stop settles the turn as a
@@ -1425,6 +1399,7 @@ class ChatStreaming:
             if terminal_succeeded and not (had_error or question_paused or compact or not_started):
                 completed_execution = execution
         finally:
+            snippet_saved_on: ChatInfo | None = None
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
                 prompt
@@ -1477,6 +1452,12 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                if not had_error and last_answer_text.strip():
+                    # The sidebar snippet rides this save rather than a second
+                    # full registry write after the repo refresh below.
+                    chat_meta.last_activity_at = chat_service._now_iso()
+                    chat_meta.last_snippet = self._host._result_snippet(last_answer_text)
+                    snippet_saved_on = chat_meta
                 # A terminal result event is not proof that a pending permission
                 # request was delivered. Keep the persisted card until the response
                 # endpoint returns success or an authoritative stale result.
@@ -1552,7 +1533,7 @@ class ChatStreaming:
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
-                if chat_now is not None:
+                if chat_now is not None and chat_now is not snippet_saved_on:
                     chat_now.last_activity_at = chat_service._now_iso()
                     chat_now.last_snippet = snippet
                     self._save_at_turn_end(chat_id)

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_RESTART_MESSAGE,
   isRestartDrainMessage,
@@ -54,6 +54,8 @@ describe('restartMessageForDisplay', () => {
 })
 
 describe('reloadWhenServerReady', () => {
+  // The loop sleeps a real second between polls; fake timers skip it.
+  beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -74,7 +76,9 @@ describe('reloadWhenServerReady', () => {
     vi.stubGlobal('location', { reload })
     stubEngine(1)
 
-    await reloadWhenServerReady(60_000)
+    const reloading = reloadWhenServerReady(60_000)
+    await vi.advanceTimersByTimeAsync(1000)
+    await reloading
 
     expect(reload).toHaveBeenCalledTimes(1)
   })
@@ -90,6 +94,7 @@ describe('reloadWhenServerReady', () => {
 
     const reloading = reloadWhenServerReady(60_000, controller.signal)
     controller.abort()
+    await vi.advanceTimersByTimeAsync(1000)
     await reloading
 
     expect(reload).not.toHaveBeenCalled()
@@ -111,7 +116,9 @@ describe('reloadWhenServerReady', () => {
       return { ok: true, json: async () => ({ overall_ready: true }) }
     }))
 
-    await reloadWhenServerReady(60_000, controller.signal)
+    const reloading = reloadWhenServerReady(60_000, controller.signal)
+    await vi.advanceTimersByTimeAsync(1000)
+    await reloading
 
     expect(reload).not.toHaveBeenCalled()
   })

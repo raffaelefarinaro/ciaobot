@@ -9,7 +9,7 @@ import { CARE_SCHEDULE_PREFIX } from '../../lib/automationWorkspace'
 import { emptyChangesFeed } from '../../lib/changesFeedFixture'
 import type { SkillProposalList } from '../../lib/skillProposals'
 import { useChangesStore } from '../changes'
-import { useSkillProposalsStore } from '../skillProposals'
+import { useMemoryProposalsStore } from '../skillProposals'
 import { useTaskStore } from '../tasks'
 
 vi.mock('../../lib/api', () => ({
@@ -141,7 +141,7 @@ describe('workspace read stores', () => {
       get.mockImplementation((path: string) => (
         path.includes('workspace=personal') ? personal.promise : work.promise
       ) as never)
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       store.show('work')
@@ -159,7 +159,7 @@ describe('workspace read stores', () => {
     it('reuses an in-flight read on a same-workspace refresh', async () => {
       const pending = deferred<SkillProposalList>()
       get.mockReturnValue(pending.promise as never)
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       const refresh = store.refresh()
@@ -173,7 +173,7 @@ describe('workspace read stores', () => {
     it('retries a failed read when a surface refreshes', async () => {
       get.mockRejectedValueOnce(new Error('Synthetic failure'))
         .mockResolvedValueOnce(suggestions('personal', 3))
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       await flushPromises()
@@ -191,7 +191,7 @@ describe('workspace read stores', () => {
       const again = deferred<SkillProposalList>()
       const queue = [first.promise, work.promise, again.promise]
       get.mockImplementation(() => queue.shift()! as never)
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       store.show('work')
@@ -215,7 +215,7 @@ describe('workspace read stores', () => {
       const forced = deferred<SkillProposalList>()
       const queue = [initial.promise, passive.promise, forced.promise]
       get.mockImplementation(() => queue.shift()! as never)
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       initial.resolve(suggestions('personal', 1))
@@ -244,7 +244,7 @@ describe('workspace read stores', () => {
       const finished = deferred<SkillProposalList>()
       const queue = [initial.promise, passive.promise, finished.promise]
       get.mockImplementation(() => queue.shift()! as never)
-      const store = useSkillProposalsStore()
+      const store = useMemoryProposalsStore()
 
       store.show('personal')
       initial.resolve(suggestions('personal', 1))

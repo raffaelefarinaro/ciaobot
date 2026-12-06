@@ -303,58 +303,6 @@ async def test_drain_resets_the_final_segment_for_each_result(
     assert [ev["snippet"] for ev in ready] == ["First answer.", "Second answer."]
 
 
-def _monitor_task_records() -> list[dict]:
-    return [
-        {"type": "user", "message": {"role": "user", "content": "watch the report"}},
-        {
-            "type": "assistant",
-            "message": {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "id": "toolu_01SsjL",
-                        "name": "Monitor",
-                        "input": {
-                            "command": "tail -f /tmp/adoption_2026-08.log",
-                            "description": "adoption report 2026-08 DAG progress and failures",
-                            "timeout_ms": 3600000,
-                            "persistent": False,
-                        },
-                    }
-                ],
-            },
-        },
-        {
-            "type": "user",
-            "message": {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "toolu_01SsjL",
-                        "content": "Monitor started (task bl7dzu4ku, timeout 3600000ms).",
-                    }
-                ],
-            },
-            "toolUseResult": {"taskId": "bl7dzu4ku", "timeoutMs": 3600000, "persistent": False},
-        },
-    ]
-
-
-def _task_notification_record(task_id: str) -> dict:
-    return {
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": (
-                f"<task-notification>\n<task-id>{task_id}</task-id>\n"
-                "<status>completed</status>\n</task-notification>"
-            ),
-        },
-    }
-
-
 # ── the parked result announce ───────────────────────────────────────────────
 #
 # The announce for a turn that ends on "I'll report back" is PARKED, not

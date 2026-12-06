@@ -1004,8 +1004,6 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
         raise AssertionError("A source event must not create a writing pass")
 
     monkeypatch.setattr(manager, "enqueue_memory_pass", unexpected_pass)
-    monkeypatch.setattr(manager, "enqueue_task_completion", unexpected_pass)
-    monkeypatch.setattr(manager, "enqueue_project_closure", unexpected_pass)
     manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
     config.persist_workspace_registry()
     app = create_app(config)

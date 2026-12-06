@@ -400,9 +400,8 @@ def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
 
     args = dict(title="Task", status="todo", due="", project_id="", task_id="abc",
                 task_revision="rev", relative_path="task.md", body="Work")
-    for prompt in (build_prompt(**args, managed_mcp=True),
-                   build_resume_prompt(title="Task", state="stopped", task_id="abc",
-                                       managed_mcp=True)):
+    for prompt in (build_prompt(**args),
+                   build_resume_prompt(title="Task", state="stopped", task_id="abc")):
         assert "task_report" in prompt
         assert "Markdown" in prompt
         assert "ciao task report" not in prompt
@@ -410,7 +409,6 @@ def test_delegation_prompt_candidate_uses_mcp_reporting_and_progress() -> None:
         assert "task_get" in prompt
         assert "task_add_update" in prompt
         assert "expected_revision" in prompt
-    assert "ciao task report" in build_prompt(**args)
 
 
 @pytest.mark.asyncio
@@ -582,7 +580,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                             assert item.description != source.description
                         elif item.name == "task_action":
                             assert 'action="complete"' in item.description
-                            assert "Linked or delegated tasks require board approval." in item.description
+                            assert "Linked or delegated tasks require board approval" in item.description
                         elif item.name == "task_delete":
                             assert "does not delete the task" in item.description
                         elif item.name not in {"schedule", "schedule_action"}:
@@ -696,7 +694,6 @@ def managed_question_turn(managed_memory_turn):
 
 @pytest.mark.asyncio
 async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn, monkeypatch) -> None:
-    from ciao.core_prompt import managed_mcp_core
     from ciao.memory_queue_intake import registered_queue
     from ciao.memory_queue_question import QuestionConflict
 
@@ -704,12 +701,14 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
     token = stream.managed_mcp.bearer
     ask, get = "memory_queue_question_ask", "memory_queue_question_get"
     dispatcher = AgentDispatcher(service)
-    cli = service.credentials_for_chat(chat, SimpleNamespace(workspace="personal"))[1]
+    cli, _ = service.registry.issue(
+        chat_id=chat.chat_id, project_id=chat.project_id, workspace="personal", provider=chat.provider,
+    )
     for op in (ask, get):
-        assert op not in dispatcher.operations()
         status, denied = await dispatcher.dispatch(cli, op, {})
         assert status == 404 and denied["error"]["code"] == "unknown_operation"
-        assert op in managed_mcp_core()
+        # MCP-only: routing lives in the tool's own description, not the core.
+        assert op in service.operation_table
 
     config = service.config
     vault = config.workspace_vault_root("personal")
@@ -1597,8 +1596,6 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
-            from ciao.agent_surface import AgentDispatcher
-            assert "mcp_only" not in AgentDispatcher(service).operations()
             response = await http.post(service.agent_url + "mcp_only", headers={"Authorization": f"Bearer {cli}"}, json={})
             assert response.status_code == 404
     assert not getattr(control_plane, "memory_updates", [])

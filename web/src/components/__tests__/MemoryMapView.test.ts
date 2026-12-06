@@ -213,7 +213,8 @@ describe('MemoryMapView keyboard and touch access', () => {
 
     useProjectStore().activeWorkspace = 'other'
     await flushPromises()
-    expect(mm.nodesById.get('a')?.title).toBe('other: Note A')
+    // Nothing shows the graph off Memory, so the switch does not read it.
+    expect(mm.loadedWorkspace).toBe('personal')
     expect(mm.selectedId).toBeNull()
 
     const { wrapper: returned } = await mountList()

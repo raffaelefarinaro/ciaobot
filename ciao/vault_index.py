@@ -563,12 +563,17 @@ def _coerce_list(value) -> list[str]:
     return [str(value)]
 
 
+# libyaml's parser with the safe constructor: what yaml.safe_load builds, about
+# 2x faster over a whole-vault scan. Pure Python only where PyYAML lacks libyaml.
+SAFE_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 def _parse_frontmatter(text: str) -> dict:
     m = FRONTMATTER_RE.match(text)
     if not m:
         return {}
     try:
-        data = yaml.safe_load(m.group(1))
+        data = yaml.load(m.group(1), Loader=SAFE_YAML_LOADER)  # noqa: S506 - a safe loader
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -721,10 +726,7 @@ def vault_relative(rendered: str, prefix: Path) -> str:
     :func:`ciao.vault_index._strip_prefix` gives, rather than refusing a
     selection because a path was spelled unusually.
     """
-    try:
-        return Path(rendered).relative_to(prefix).as_posix()
-    except ValueError:
-        return Path(rendered).as_posix()
+    return _strip_prefix(Path(rendered), prefix).as_posix()
 
 
 def _strip_prefix(path: Path, prefix: Path) -> Path:
@@ -734,7 +736,15 @@ def _strip_prefix(path: Path, prefix: Path) -> Path:
     disagree (a caller merging roots, an entry built by hand in a test), and the
     useful answer there is "leave it alone", not an exception halfway through a
     vault scan.
+
+    A matching leading run of parts is cut directly: ``Path.relative_to`` costs
+    about 10 us a call, and a scan makes one per note. Anything else (such as
+    a Windows case difference) takes the ``relative_to`` route.
     """
+    head = prefix.parts
+    parts = path.parts
+    if parts[: len(head)] == head:
+        return path.with_segments(*parts[len(head):])
     try:
         return path.relative_to(prefix)
     except ValueError:
@@ -1286,41 +1296,33 @@ def neighbors(
 TSV_HEADERS = ["path", "workspace", "type", "title", "tags", "aliases", "related"]
 
 
+_TSV_BREAKS = re.compile(r"[\t\r\n]+")
+
+
+def _tsv_row(fields: list[str]) -> str:
+    """One TSV line: a tab or line break inside a field would shift the columns."""
+    return "\t".join(_TSV_BREAKS.sub(" ", field) for field in fields)
+
+
 def format_tsv(entries: list[Entry], include_hops: list[int] | None = None) -> str:
-    lines: list[str] = []
+    def fields(e: Entry) -> list[str]:
+        return [
+            e.path_key,
+            e.workspace,
+            e.type,
+            e.title,
+            ",".join(e.tags),
+            ",".join(e.aliases),
+            ",".join(e.related),
+        ]
+
     if include_hops is None:
-        lines.append("\t".join(TSV_HEADERS))
-        for e in entries:
-            lines.append(
-                "\t".join(
-                    [
-                        e.path_key,
-                        e.workspace,
-                        e.type,
-                        e.title,
-                        ",".join(e.tags),
-                        ",".join(e.aliases),
-                        ",".join(e.related),
-                    ]
-                )
-            )
+        lines = [_tsv_row(TSV_HEADERS), *(_tsv_row(fields(e)) for e in entries)]
     else:
-        lines.append("\t".join(["hop", *TSV_HEADERS]))
-        for hop, e in zip(include_hops, entries):
-            lines.append(
-                "\t".join(
-                    [
-                        str(hop),
-                        e.path_key,
-                        e.workspace,
-                        e.type,
-                        e.title,
-                        ",".join(e.tags),
-                        ",".join(e.aliases),
-                        ",".join(e.related),
-                    ]
-                )
-            )
+        lines = [
+            _tsv_row(["hop", *TSV_HEADERS]),
+            *(_tsv_row([str(hop), *fields(e)]) for hop, e in zip(include_hops, entries)),
+        ]
     return "\n".join(lines) + "\n"
 
 

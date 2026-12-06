@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Generate favicon + PWA icon variants from the brand app icon.
 // Source: web/brand/ciaobot-icon-source.png (the supplied artwork).
-// Output: web/public/favicon.png (1024, transparent corners)
+// Output: web/brand/ciaobot-icon-1024.png (1024, transparent corners; the
+//         master the others derive from, not shipped)
 //         web/public/icons/icon-{16,32,180,192,512}.png
 //         web/public/icons/icon-{192,512}-maskable.png (with safe-zone padding)
 //         site/assets/img/{favicon,logo}.png (32 and 192, transparent corners)
@@ -34,7 +35,7 @@ import sharp from 'sharp'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const webRoot = resolve(__dirname, '..')
 const SOURCE = resolve(webRoot, 'brand/ciaobot-icon-source.png')
-const FAVICON = resolve(webRoot, 'public/favicon.png')
+const MASTER = resolve(webRoot, 'brand/ciaobot-icon-1024.png')
 const OUT = resolve(webRoot, 'public/icons')
 const SITE_IMG = resolve(webRoot, '../site/assets/img')
 // The tile's cream.
@@ -77,8 +78,8 @@ async function main() {
     }
   }
   const SRC = await sharp(data, { raw: info }).resize(1024, 1024).png().toBuffer()
-  await sharp(SRC).png({ compressionLevel: 9 }).toFile(FAVICON)
-  console.log(`[build-icons] wrote ${FAVICON}`)
+  await sharp(SRC).png({ compressionLevel: 9 }).toFile(MASTER)
+  console.log(`[build-icons] wrote ${MASTER}`)
 
   for (const [name, size] of SITE_SIZES) {
     const out = resolve(SITE_IMG, name)

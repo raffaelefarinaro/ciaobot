@@ -57,7 +57,10 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+def _open_without_redirects(request: urllib.request.Request, *, timeout: float) -> Any:
+    # Built per call: building it at import cost every CLI start an SSL context
+    # and a macOS proxy lookup for an hourly update check.
+    return urllib.request.build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
 
 
 def _tag_from_url(url: str) -> str:
@@ -90,7 +93,7 @@ def package_status(
     *,
     current_version: str = __version__,
     repo: str | None = None,
-    opener: Callable[..., AbstractContextManager[Any]] = _NO_REDIRECT_OPENER.open,
+    opener: Callable[..., AbstractContextManager[Any]] = _open_without_redirects,
     timeout: float = 2.5,
 ) -> dict[str, object]:
     """Return installed and latest (GitHub release) package versions.
