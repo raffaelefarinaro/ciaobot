@@ -1181,3 +1181,55 @@ def test_a_pending_duplicate_is_not_tagged_as_a_retry() -> None:
     assert echo["duplicate"] is True
     assert "origin" not in echo
     assert calls == [], calls
+
+
+def test_queue_frames_reorder_edit_take_and_remove_the_live_queue(tmp_path: Path) -> None:
+    """The composer's queue controls, end to end through the chat socket.
+
+    Every frame is client input: a take with a malformed or oversized id, or
+    without a request id, is dropped without an answer, while a valid take
+    answers on the same socket with the entry it removed from the queue.
+    """
+    from tests.test_project_chats_queue import _make_manager
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("queue-frames", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="queue-frames")
+    stream = ChatStream("running")
+    pcm._broker.register(chat.chat_id, stream)
+    app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
+    app.state.project_chat_manager = pcm
+    app.state.focused_chats = {}
+    app.state.serializer = URLSafeTimedSerializer("test-secret")
+    client = signed_in(TestClient(app))
+    with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        for entry_id, text in (("e1", "first"), ("e2", "second"), ("e3", "third")):
+            ws.send_json({"type": "message", "text": text, "entry_id": entry_id})
+        ws.send_json({"type": "queue_reorder", "entry_id": "e3", "before_id": "e1"})
+        ws.send_json({"type": "queue_edit", "entry_id": "e1", "text": "first, edited"})
+        ws.send_json({"type": "queue_remove", "entry_id": "e2"})
+        for bad in (
+            {"type": "queue_take", "entry_id": 3, "request_id": "r0"},
+            {"type": "queue_take", "entry_id": "x" * 500, "request_id": "r0"},
+            {"type": "queue_take", "entry_id": "e1"},
+            {"type": "queue_take", "entry_id": "e1", "request_id": "r" * 500},
+        ):
+            ws.send_json(bad)
+        ws.send_json({"type": "queue_take", "entry_id": "e3", "request_id": "r1"})
+        ws.send_json({"type": "queue_take", "entry_id": "gone", "request_id": "r2"})
+        # The socket also relays the stream's own queue events; keep the answers.
+        answers = []
+        for _ in range(50):
+            frame = ws.receive_json()
+            if frame["type"] == "queue_take_result":
+                answers.append(frame)
+                if len(answers) == 2:
+                    break
+
+    assert answers == [
+        {"type": "queue_take_result", "request_id": "r1", "entry_id": "e3", "ok": True,
+         "text": "third", "images": []},
+        {"type": "queue_take_result", "request_id": "r2", "entry_id": "gone", "ok": False,
+         "text": "", "images": []},
+    ]
+    assert [(entry["id"], entry["text"]) for entry in stream.pending] == [("e1", "first, edited")]
