@@ -557,7 +557,7 @@ def test_the_preview_is_exactly_what_the_accept_writes(tmp_path: Path) -> None:
     mp.append_learning(vault, "Pin the Node version.", workspace="personal", source="chat-1")
 
     previewed, operation = mp.render_learning_append(
-        mp.read_learnings(vault),
+        _text(vault),
         "Pin the Node version.",
         workspace=vault.name,
         source="chat-2",
@@ -573,14 +573,14 @@ def test_a_preview_of_a_sighting_already_counted_is_a_no_op(tmp_path: Path) -> N
     mp.append_learning(vault, "Pin the Node version.", workspace="personal", source="chat-1")
 
     text, operation = mp.render_learning_append(
-        mp.read_learnings(vault),
+        _text(vault),
         "Pin the Node version.",
         workspace=vault.name,
         source="chat-1",
     )
 
     assert operation == "none"
-    assert text == mp.read_learnings(vault)
+    assert text == _text(vault)
 
 
 # ---- the curation reader ---------------------------------------------------

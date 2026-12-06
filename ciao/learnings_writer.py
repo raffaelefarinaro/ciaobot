@@ -490,25 +490,6 @@ def _file_new_entry(existing: str, filed: str) -> str:
     return f"{existing[:at]}{'' if consumed_eol else newline}{filed}{newline}{existing[at:]}"
 
 
-def read_learnings(vault_root: Path) -> str:
-    """The current Learnings file, or the stub a first write would start from.
-
-    Existence, not a swallowed read error, decides: a file that is there but
-    unreadable must surface rather than be silently replaced by the stub,
-    which a following write would then persist over the real content.
-
-    Decoded from bytes rather than with ``read_text``, which translates newlines:
-    a CRLF file would come back all-LF, and the preview the review card shows
-    would then be of a different document from the one
-    :func:`append_learning` writes. The preview is only worth showing if it is
-    what lands.
-    """
-    path = learnings_path(vault_root)
-    if path.exists():
-        return path.read_bytes().decode("utf-8")
-    return LEARNINGS_STUB
-
-
 def append_learning(
     vault_root: Path,
     text: str,

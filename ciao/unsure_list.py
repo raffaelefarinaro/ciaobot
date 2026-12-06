@@ -93,14 +93,6 @@ def existing_keys(text: str) -> set[str]:
     return keys
 
 
-def read_keys(vault_root: Path) -> set[str]:
-    """The keys of every line currently on the list; empty when there is no list."""
-    try:
-        return existing_keys(unsure_path(vault_root).read_text(encoding="utf-8"))
-    except (FileNotFoundError, UnicodeDecodeError):
-        return set()
-
-
 def append_unsure(
     vault_root: Path, items: Iterable[UnsureItem], *, today: str | None = None
 ) -> list[str]:

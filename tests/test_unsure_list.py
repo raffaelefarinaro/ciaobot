@@ -53,7 +53,7 @@ def test_existing_content_is_kept(tmp_path: Path) -> None:
     ul.append_unsure(tmp_path, [ul.UnsureItem("newer item")], today="2026-11-26")
     text = path.read_text(encoding="utf-8")
     assert "older item" in text and text.index("older") < text.index("newer")
-    assert ul.read_keys(tmp_path) == {"older item", "newer item"}
+    assert ul.existing_keys(text) == {"older item", "newer item"}
 
 
 def test_unsure_list_and_proposal_files_are_vault_paperwork_not_notes(tmp_path: Path) -> None:
