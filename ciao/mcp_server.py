@@ -834,23 +834,17 @@ async def _op_chat_retry(service: CiaoMcpService, chat_id: str = "", action: str
     )
 
 
-async def _op_chat_handover(service: CiaoMcpService, chat_id: str = "", provider: str = "", model: str = "",
-                            messages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Continue a chat on a fresh provider session with optional visible
-    history. With provider and model both empty, this only clears the current
-    provider session in place.
+async def _op_chat_handover(service: CiaoMcpService, chat_id: str = "", provider: str = "",
+                            model: str = "") -> dict[str, Any]:
+    """Continue a chat on a fresh provider session; its visible history is
+    carried from its own transcript. With provider and model both empty, this
+    only clears the current provider session in place.
     """
 
     def _op(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
         if not provider and not model:
             return cp.chat_new_session(p, chat_id)
-        return cp.chat_handover(
-            p,
-            chat_id,
-            provider=provider,
-            model=model,
-            messages=messages,
-        )
+        return cp.chat_handover(p, chat_id, provider=provider, model=model)
 
     return await service._invoke(
         "chat_handover", _op, mutating=True, managed_write=True, allow_unattended=True,

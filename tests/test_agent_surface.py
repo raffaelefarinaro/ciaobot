@@ -777,12 +777,18 @@ def test_chat_update_resolves_both_the_chat_title_and_the_project_name(tmp_path:
 
 
 def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from ciao.control_plane import ControlPlaneError, McpPrincipal
+    from ciao.web import transcript_service
     from ciao.web.project_chats import _TEARDOWN_CONFLICT, ChatTeardownConflict
 
     _service_, plane, pcm = _names_service(tmp_path)
+
+    async def _no_rows(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(transcript_service, "_assemble_chat_messages", _no_rows)
 
     def _refuse(*_args, **_kwargs):
         raise ChatTeardownConflict(_TEARDOWN_CONFLICT)
@@ -792,7 +798,7 @@ def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(
         token_id="t", chat_id="chat-2", project_id="project-2", workspace="personal", provider="claude"
     )
     with pytest.raises(ControlPlaneError) as refused:
-        plane.chat_handover(principal, "chat-1", provider="claude", model="sonnet")
+        asyncio.run(plane.chat_handover(principal, "chat-1", provider="claude", model="sonnet"))
     assert refused.value.code == "chat_busy"
     assert refused.value.retryable is True
     assert str(refused.value) == _TEARDOWN_CONFLICT
