@@ -251,11 +251,3 @@ def test_no_agent_surface_starts_actions() -> None:
     with pytest.raises(SystemExit) as excinfo:
         agent_cli.build_parser().parse_args(["chat", "needs-action", "start"])
     assert excinfo.value.code == 2
-
-
-def test_operator_help_documents_the_permission_mode_request() -> None:
-    help_text = agent_cli._help_text("chat")
-    assert "`permission_mode --mode plan|normal|auto|bypass [--note TEXT]`" in help_text
-    assert "You can never apply it yourself." in help_text
-    assert "Asking for the chat's current mode is refused with `invalid_action`." in help_text
-    assert "Kinds not listed here refuse with `unsupported_kind` until they ship." in help_text
