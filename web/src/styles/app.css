@@ -419,6 +419,7 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
   color: var(--fg2);
 }
 .rail-kv strong { color: var(--fg); font-weight: 600; text-align: right; }
+.rail-kv .rail-attention { color: var(--warning); }
 
 .touch-hit {
   box-sizing: content-box;
