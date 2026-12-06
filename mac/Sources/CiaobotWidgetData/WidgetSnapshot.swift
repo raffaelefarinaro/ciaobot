@@ -29,6 +29,9 @@ public struct WidgetContent: Codable, Equatable {
     public var serverLabel: String?
     public var attention: Int?
     public var tasks: TaskGlance?
+    /// The configured workspaces on this server. Only boards requested by a
+    /// widget (or the default board) carry task data and a routing key.
+    public var workspaceBoards: [WidgetWorkspaceBoard]?
     public let workingKnown: Bool
     public let color: String?
 
@@ -38,6 +41,20 @@ public struct WidgetContent: Codable, Equatable {
         self.workspace = workspace
         self.rows = rows
         self.workingKnown = workingKnown
+        self.color = color
+    }
+}
+
+public struct WidgetWorkspaceBoard: Codable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let color: String?
+    public var tasks: TaskGlance?
+    public var routeKey: UUID?
+
+    public init(serverID: String, name: String, color: String?) {
+        self.id = WidgetServerChoice.identifier(serverID + ":" + name)
+        self.name = name
         self.color = color
     }
 }
@@ -62,6 +79,18 @@ public struct WidgetSnapshot: Codable {
         if content.status == .closed { return content }
         guard date < expiresAt, date >= updatedAt else { return .init(status: .stale) }
         return content
+    }
+
+    /// Project just the requested board. An unknown, expired or not-yet-read
+    /// selection has neither data nor a link into the default board.
+    public func taskSnapshot(workspaceID: String, at date: Date) -> WidgetSnapshot? {
+        let visible = visibleContent(at: date)
+        guard let board = visible.workspaceBoards?.first(where: { $0.id == workspaceID }),
+              let tasks = board.tasks, tasks.workspace == board.name, let key = board.routeKey else { return nil }
+        var content = WidgetContent(status: .ready, workspace: board.name, color: board.color)
+        content.tasks = tasks
+        content.serverLabel = visible.serverLabel
+        return WidgetSnapshot(content: content, routeKey: key, updatedAt: updatedAt)
     }
 
     /// Both bundles get the group from the signed package. Unsigned and

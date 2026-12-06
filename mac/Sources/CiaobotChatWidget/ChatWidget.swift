@@ -11,7 +11,7 @@ private struct ChatEntry: TimelineEntry {
     var source: String? = nil
 }
 
-private struct ChatTimeline: AppIntentTimelineProvider {
+private struct ChatTimeline<Intent: WidgetTargetIntent>: AppIntentTimelineProvider {
     var taskPreview = false
     func placeholder(in context: Context) -> ChatEntry {
         var entry = sample()
@@ -19,30 +19,28 @@ private struct ChatTimeline: AppIntentTimelineProvider {
         return entry
     }
 
-    func snapshot(for configuration: WidgetServerIntent, in context: Context) async -> ChatEntry {
+    func snapshot(for configuration: Intent, in context: Context) async -> ChatEntry {
         context.isPreview ? sample() : current(configuration, at: .now).entry
     }
 
-    func timeline(for configuration: WidgetServerIntent, in context: Context) async -> Timeline<ChatEntry> {
+    func timeline(for configuration: Intent, in context: Context) async -> Timeline<ChatEntry> {
         let now = Date.now
         let (entry, expiry) = current(configuration, at: now)
         let entries = [entry] + (expiry.map { [ChatEntry(date: $0, content: .init(status: .stale), source: entry.source)] } ?? [])
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(5 * 60)))
     }
 
-    private func current(_ configuration: WidgetServerIntent, at now: Date) -> (entry: ChatEntry, expiry: Date?) {
-        let snapshot: WidgetSnapshot?
-        if let server = configuration.server {
-            let shelf = WidgetServerShelf.read()
-            if shelf.choices.contains(where: { $0.id == server.id }), let demand = WidgetServerShelf.demandFile(for: server.id) {
-                try? Data().write(to: demand, options: .atomic)
+    private func current(_ configuration: Intent, at now: Date) -> (entry: ChatEntry, expiry: Date?) {
+        var snapshot = WidgetServerShelf.snapshot(serverID: configuration.server?.id)
+        let serverLabel = configuration.server?.label ?? snapshot?.content.serverLabel
+        if let id = configuration.workspaceID {
+            if snapshot?.visibleContent(at: now).workspaceBoards?.contains(where: { $0.id == id }) == true {
+                WidgetServerShelf.request(id)
             }
-            snapshot = shelf.choices.contains { $0.id == server.id } ? shelf.snapshots[server.id] : nil
-        } else {
-            snapshot = WidgetSnapshot.file().flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
+            snapshot = snapshot?.taskSnapshot(workspaceID: id, at: now)
         }
         let content = snapshot?.visibleContent(at: now) ?? .init(status: .stale)
-        let entry = ChatEntry(date: now, content: content, routeKey: snapshot?.routeKey, source: configuration.server?.label ?? content.serverLabel)
+        let entry = ChatEntry(date: now, content: content, routeKey: snapshot?.routeKey, source: serverLabel)
         return (entry, content.status == .stale || content.status == .closed ? nil : snapshot?.expiresAt)
     }
 
@@ -224,10 +222,10 @@ struct CiaobotWidgets: WidgetBundle {
 
 private struct CiaobotTaskWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: TaskGlance.kind, intent: WidgetServerIntent.self, provider: ChatTimeline(taskPreview: true)) { entry in
+        AppIntentConfiguration(kind: TaskGlance.kind, intent: WidgetTaskIntent.self, provider: ChatTimeline<WidgetTaskIntent>(taskPreview: true)) { entry in
             let tasks = entry.content.tasks
             TaskGlanceView(tasks, source: entry.source ?? "", message: entry.content.status == .signedOut ? "Sign in to see tasks" : "Open Ciaobot to see tasks", workspaceColor: entry.content.color) { id in
-                guard tasks != nil, let key = entry.routeKey else { return WidgetLink.open.url }
+                guard tasks != nil, let key = entry.routeKey else { return nil }
                 return WidgetLink.tasks(id, key).url
             }
         }.configurationDisplayName("Ciaobot Tasks").description("Review first, then the next task on your board.")
