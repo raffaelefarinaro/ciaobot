@@ -389,11 +389,6 @@ from ciao.web.heif_images import (
     heif_extension,
     is_heif,
 )
-from ciao.web.document_conversion import (
-    convert_document,
-    is_anydoc_document,
-    is_natively_readable,
-)
 
 logger = logging.getLogger(__name__)
 # A finished shell's notice is held this long before Ciaobot sends its own wake. The window
@@ -11932,55 +11927,13 @@ class ProjectChatManager:
         candidate = (root / project.vault_folder).resolve()
         return candidate if candidate.is_dir() and candidate.is_relative_to(root) else None
 
-    def convert_chat_document(self, project_id: str, source: Path) -> Path:
-        vault_dir = self.active_project_vault_dir(project_id)
-        if vault_dir is None:
-            raise LookupError("project has no active folder for converted documents")
-        stem = source.stem
-        target = vault_dir / f"{stem}.md"
-        n = 2
-        while os.path.lexists(target):
-            target = vault_dir / f"{stem}-{n}.md"
-            n += 1
-        markdown = convert_document(source)
-        while True:
-            try:
-                fd = open_fd(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            except FileExistsError:
-                target = vault_dir / f"{stem}-{n}.md"
-                n += 1
-                continue
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as output:
-                output.write(markdown)
-            break
-        return target.resolve()
-
     def save_chat_attachment_upload(self, project_id: str, data: bytes, filename: str) -> dict:
-        """Save a chat attachment into the project folder.
-
-        A convertible document is kept as uploaded, with a Markdown copy beside
-        it. ``attach_paths`` is what the prompt references: the copy, plus the
-        original when the agent reads that format itself (PDF).
-        """
-        if not is_anydoc_document(filename):
-            entry = self.save_project_file_upload(project_id, data, filename)
-            return {**entry, "markdown_path": None, "attach_paths": [entry["absolute_path"]]}
-        if self.active_project_vault_dir(project_id) is None:
-            raise LookupError("project has no active folder for converted documents")
-        entry = self.save_project_file_upload(project_id, data, filename)
-        original = entry["absolute_path"]
-        try:
-            markdown = str(self.convert_chat_document(project_id, Path(original)))
-        except (RuntimeError, ValueError):
-            # The agent reads a PDF itself, so a failed copy is no reason to drop it.
-            if not is_natively_readable(original):
-                # Nothing can read this upload, so drop the copy this call just wrote.
-                Path(original).unlink(missing_ok=True)
-                raise
-            logger.warning("Attaching %s without a Markdown copy", Path(original).name, exc_info=True)
-            return {**entry, "markdown_path": None, "attach_paths": [original]}
-        attach_paths = [original, markdown] if is_natively_readable(original) else [markdown]
-        return {**entry, "markdown_path": markdown, "attach_paths": attach_paths}
+        if (
+            Path(filename).suffix.lower() in chat_service.PROJECT_DOCUMENT_EXTENSIONS
+            and self.active_project_vault_dir(project_id) is None
+        ):
+            raise LookupError("project has no active folder for document uploads")
+        return self.save_project_file_upload(project_id, data, filename)
 
     def list_project_files(self, project_id: str) -> list[dict]:
         """List files under the project's vault folder, recursive, sorted by mtime desc.

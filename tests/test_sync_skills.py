@@ -693,12 +693,11 @@ def test_main_returns_zero_on_the_normal_path(
     assert "Warning" not in capsys.readouterr().err
 
 
-def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
-    """A 2.0 upgrade removes the packaged gws-* skills; the marked copies a
-    workspace already holds are pruned on the first sync, user-owned ones kept."""
+def test_retired_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
+    """The first sync prunes retired, marked copies and keeps workspace skills."""
     workspace = tmp_path / "workspace"
     skills = workspace / ".claude" / "skills"
-    for name in ("gws-gmail", "gws-shared"):
+    for name in ("gws-gmail", "gws-shared", "convert-documents-to-markdown"):
         (skills / name).mkdir(parents=True)
         (skills / name / "SKILL.md").write_text("stock", encoding="utf-8")
         (skills / name / sync_skills.STOCK_SKILL_MARKER).touch()
@@ -709,6 +708,7 @@ def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
 
     assert not (skills / "gws-gmail").exists()
     assert not (skills / "gws-shared").exists()
+    assert not (skills / "convert-documents-to-markdown").exists()
     assert (skills / "gws-custom" / "SKILL.md").is_file()
 
 

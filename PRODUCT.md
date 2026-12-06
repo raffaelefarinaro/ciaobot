@@ -38,7 +38,7 @@ The differentiating mechanism is the full continuity loop: agent work happens in
 Confirmed product capabilities include:
 
 - persistent workspaces, projects, chats, conversation forks, model/provider selection, and visible background-agent or command activity;
-- direct work with workspace and vault files, including previews, editing, pinned context, line and cell annotations, attachments, and document conversion;
+- direct work with workspace and vault files, including previews, editing, pinned context, line and cell annotations, and attachments;
 - recurring, interval-based, and one-off automations that dispatch prompts into new or existing chats;
 - archived-conversation insights, scoped durable-memory routing, proposal review, reversible managed changes, daily curation, vault search, the Memory Map, and deterministic vault review;
 - per-workspace extensions such as skills, subagents, commands, and permitted MCP servers;

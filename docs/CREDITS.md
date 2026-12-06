@@ -20,7 +20,6 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 - [opencli](https://www.npmjs.com/package/@jackwener/opencli): optional website CLI
 - [LibreOffice](https://www.libreoffice.org): `.pptx` slide rendering
 - [Tailscale](https://tailscale.com): remote access through `tailscale serve`
-- [AnyDoc](https://github.com/firecrawl/anydoc) (MIT): document conversion to Markdown
 
 ## Engine (Python)
 

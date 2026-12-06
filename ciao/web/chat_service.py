@@ -46,6 +46,13 @@ _PROJECT_IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico",
 })
 
+# Desktop import copies these document types into the project; other regular
+# files are referenced in place. CSV uses the text viewer.
+PROJECT_DOCUMENT_EXTENSIONS = frozenset({
+    ".doc", ".docx", ".docm", ".ppt", ".pps", ".pot", ".pptx", ".pptm", ".ppsx", ".ppsm",
+    ".xls", ".xlsx", ".xlsm", ".xlsb", ".odt", ".ods", ".odp", ".rtf", ".epub", ".csv", ".pdf",
+})
+
 _PROJECT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 
 _HANDOVER_ROLES = {"user", "assistant", "system"}

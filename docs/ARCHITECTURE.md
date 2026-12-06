@@ -232,7 +232,6 @@ ciao/                          Python backend (Starlette).
     security.py                Security response headers middleware.
     routes_api.py              REST route handlers. Catch-all for handlers without a domain home. The vault read handlers (`/api/vault/backlinks`, `/api/vault-markdown-paths`) do their whole file traversal in a bounded worker via `ciao/async_reads.run_read`, so a large-vault scan cannot stall WebSocket keepalives or unrelated responses. The chat-history handlers keep only their transport — query params, the pagination envelope, the part cache and the 404 — and hand the rendering to `transcript_service.py`. The category edit surface (`/api/memory/entity-types`, one handler for `GET`+`PATCH` as in `settings_routines`) is the same split: the route resolves `?workspace=` to the agent vault root, counts notes per `type:` off a worker-thread scan, maps 400/409/500, and hands the list to `entity_types.parse_payload`/`validate_entries`/`write_vault_file`; the domain rules (what a row means, what is persisted, what is refused) live in `entity_types.py`, and the Categories section of the regenerated `VOCABULARY.md` in `vault_index.py`.
     routes_onboarding.py       Signed-session browser transport for lifecycle progress and finish-gated completion. It accepts progress fields only, serializes mutations with the existing workspace registry lock, and delegates receipt operations to onboarding modules.
-    document_conversion.py     Lazy firecrawl-anydoc conversion for chat attachments.
     heif_images.py             HEIC/HEIF chat photos to an upright, bounded JPEG through macOS `sips`; elsewhere the original is attached as a file.
     routes_auth.py             Auth login/logout/check routes.
     routes_chat.py             Chat WebSocket + events routes.
@@ -556,12 +555,9 @@ Needs-you action cards (B1, `ciao/chat_actions.py`, `ciao/web/chat_actions_base.
 
 Chat transcripts are streamed via WebSocket and archived to `<agent root>/Logs/Chats/<chat-id>/<provider>/` (`transcripts.py`). The root is chosen per chat by `CiaoConfig.chats_root(workspace)`, through `ProjectChatManager.chat_archive_root` (registry → workspace, primary fallback), which `main` wires into `TranscriptStore.set_archive_root_resolver`. Each workspace archives under its own `<install>/<name>/Logs`; `<install>/Logs` holds what cannot be attributed to a workspace. Readers scan `CiaoConfig.logs_roots()` / `chats_roots()` (each agent root, then the shared `logs_root`), or the standalone `logs_roots_for` when they hold only paths. Deriving a root as `vault_root / "Logs"` resolves to a path that does not exist on a migrated install, so archiving would recreate it and split the archive in two. A stored `archive_path` that moved is repointed by `_discover_archived_chats`, which prunes only when no root holds the file. Archive, delete, and new-session cleanup disconnect the live supported provider before reclaiming its session: Claude SDK JSONL blobs via `delete_session` and OpenCode sessions via `DELETE /api/session/{id}`. Cleanup is fail-open so a provider outage cannot prevent the durable Ciaobot archive, and it includes prior session IDs created by rotation. Archived `/messages` falls back to the vault markdown when the supported provider session is gone. Claude chats run through `claude-agent-acp` (`ciao/providers/acp/agents.py`), which loads the user, project and local setting sources, so `.claude/skills/`, `.claude/agents/`, and `.claude/commands/` auto-discover. Ciaobot sends no fallback model: a rate-limited schedule fails instead of downgrading. That provider's SDK client is closed by whoever takes it out of the provider's slot, and the slot is cleared *before* the close is awaited: the SDK's `disconnect()` is not idempotent (it clears its query only after the await) and the subprocess transport's `close()` is not re-entrant (it guards `if not self._process: return` only on entry, so two concurrent closes both pass it and the second reads `returncode` off the process the first cleared). A second close of the same client therefore raises `AttributeError: 'NoneType' object has no attribute 'returncode'`, which is what an engine teardown racing a fire-and-forget close produced; the single-owner slot makes exactly one close happen.
 
-Chat document attachments are saved into the active project vault folder as
-uploaded, with a Markdown conversion beside them. Uploads and desktop drops take
-the same path. The prompt references the Markdown copy, plus the original for
-formats the agent reads itself (PDF, where page images keep layout, figures and
-scans that the conversion loses). Images and ordinary text retain their existing
-behavior. A HEIC/HEIF photo (an iPhone picture; the PWA sends one with an empty
+Chat document uploads are saved in their original format in the active project
+folder. The provider prompt references the saved file, or the original path
+for a desktop drop used in place. A HEIC/HEIF photo (an iPhone picture; the PWA sends one with an empty
 type as an image too) is the exception among images: agents take PNG, JPEG, GIF
 and WebP only, so `heif_images.py` has the system `sips` draw it upright (EXIF
 orientation applied), at most 2048 px on its long edge and without camera
@@ -576,8 +572,7 @@ reference instead, with a notice for the user, and the message is never
 dropped. Such an upload is kept under `media/unconverted/<chat id>/`, which
 goes with the chat's images on archive or delete; a desktop drop hands over the
 dropped path itself. A comment takes images only, so there the photo is not
-attached and a toast says so. A conversion error is per-file and non-fatal and leaves the original
-in the folder; a PDF is still attached without its copy. Originals the file
+attached and a toast says so. Documents the file
 viewers cannot preview (`.doc`, `.rtf`, `.epub` and the rest) are served by
 `/api/workspace-binary` as downloads.
 

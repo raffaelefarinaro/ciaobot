@@ -55,9 +55,8 @@ The full inventory — what is pinned where, and what the checker misses:
 
 | Thing | Pinned in | Covered? |
 |---|---|---|
-| Python deps (incl. `firecrawl-anydoc>=0.2.4,<0.3.0`) | `pyproject.toml` | yes — reported only |
+| Python deps | `pyproject.toml` | yes — reported only |
 | Frontend deps | `web/package.json` | yes — reported only |
-| AnyDoc | rides the `pyproject.toml` pin | yes |
 | GitHub Actions | `.github/workflows/*.yml` | **no** |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
