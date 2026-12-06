@@ -1840,7 +1840,7 @@ def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatc
     def unexpected(*args, **kwargs):
         pytest.fail("Git ran after the checkout was relinked as a folder")
 
-    for module, seam in ((repo_link, "_git"), (shared_brain, "validate_repo_path"),
+    for module, seam in ((repo_link, "_git"),
                          (shared_brain, "_link_origin"), (shared_brain, "_git"),
                          (shared_brain, "_git_async"), (shared_brain, "run_git"),
                          (shared_brain, "fetched_at")):

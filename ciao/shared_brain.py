@@ -38,7 +38,6 @@ from ciao.os_support.private import (
 from ciao.os_support.child_env import child_env
 from ciao.os_support.folder_io import directory_registration_identity, open_chain, revalidate_chain
 from ciao.redact import redact_text
-from ciao.repo_link import validate_repo_path
 
 logger = logging.getLogger(__name__)
 
@@ -211,20 +210,6 @@ def overlaps_protected(config: Any, path: str) -> bool:
         if target == root or target.is_relative_to(root) or root.is_relative_to(target):
             return True
     return False
-
-
-def validate_brain_path(config: Any, raw: str) -> str:
-    """The resolved checkout path, or ValueError when it cannot be a shared brain."""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
-        raise ValueError("Shared brain path contains a control character")
-    resolved = validate_repo_path(raw, exact=True)
-    if not resolved:
-        return ""
-    if overlaps_protected(config, resolved):
-        raise ValueError(
-            f"Shared brain folder must be outside the Ciaobot install and its vaults: {resolved}"
-        )
-    return resolved
 
 
 def validate_folder_path(config: Any, raw: str) -> str:
