@@ -61,7 +61,7 @@ def test_capsule_unattended_guidance_defers_approval_requiring_work() -> None:
 
 def test_capsule_unattended_guidance_arms_a_network_retry() -> None:
     text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    assert "ciao chat retry --action set --kind network" in text
+    assert '`chat_retry` tool with action "set" and kind "network"' in text
     assert "Do not ask questions or wait for approval" in text
     assert "do not route around the absent reviewer" in text
     assert "Defer and report" in text
