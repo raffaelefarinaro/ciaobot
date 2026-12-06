@@ -1423,6 +1423,7 @@ class ChatStreaming:
             if terminal_succeeded and not (had_error or question_paused or compact or not_started):
                 completed_execution = execution
         finally:
+            snippet_saved_on: ChatInfo | None = None
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
                 prompt
@@ -1475,6 +1476,12 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                if not had_error and last_answer_text.strip():
+                    # The sidebar snippet rides this save rather than a second
+                    # full registry write after the repo refresh below.
+                    chat_meta.last_activity_at = chat_service._now_iso()
+                    chat_meta.last_snippet = self._host._result_snippet(last_answer_text)
+                    snippet_saved_on = chat_meta
                 # A terminal result event is not proof that a pending permission
                 # request was delivered. Keep the persisted card until the response
                 # endpoint returns success or an authoritative stale result.
@@ -1550,7 +1557,7 @@ class ChatStreaming:
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
-                if chat_now is not None:
+                if chat_now is not None and chat_now is not snippet_saved_on:
                     chat_now.last_activity_at = chat_service._now_iso()
                     chat_now.last_snippet = snippet
                     self._save_at_turn_end(chat_id)
