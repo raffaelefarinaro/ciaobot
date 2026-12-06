@@ -57,7 +57,7 @@ Start with the [documentation hub](docs/README.md), organised by what you want t
 - **Using Ciaobot:** first task, projects, memory, files, and automations.
 - **Connecting and extending:** providers, Google Workspace, skills, and MCP.
 - **Operating Ciaobot:** updates, backups, remote access, and troubleshooting.
-- **Building Ciaobot:** architecture, development, API, and agent CLI.
+- **Building Ciaobot:** architecture, development, API, and agent control plane.
 
 ## Why not just use Claude Code or OpenCode?
 

@@ -3368,9 +3368,10 @@ async def test_control_plane_set_retry_from_unattended_turn_stays_unattended(tmp
     cp.chat_retry_update(principal, chat.chat_id, "set", prompt="job")
     assert pcm.get_chat(chat.chat_id).retry_unattended is True
 
-    # Arming another chat's retry does not lend it this turn's unattended flag.
+    # Nobody typed the arming turn in the other chat, so its replay (tagged
+    # `retry`, which reads as a person's request) must run unattended too.
     cp.chat_retry_update(principal, other.chat_id, "set", prompt="job")
-    assert pcm.get_chat(other.chat_id).retry_unattended is False
+    assert pcm.get_chat(other.chat_id).retry_unattended is True
 
     chat.user_turn_unattended.clear()
     cp.chat_retry_update(principal, chat.chat_id, "set", prompt="job")

@@ -494,7 +494,7 @@ def test_the_receiver_answers_202_without_waiting_for_the_launch(
     ]
     # No `unattended`: the turn is an ordinary one, so an approval card raised in
     # it is an ordinary approval card.
-    assert calls[1][2] == {"origin": "webhook"}
+    assert calls[1][2] == {"origin": "webhook", "hops": 0}
     assert calls[2][2] == {"statuses": ["accepted", "launching"]}
     rows = [
         json.loads(line)

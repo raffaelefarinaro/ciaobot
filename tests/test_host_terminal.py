@@ -202,12 +202,12 @@ def test_terminal_env_drops_engine_secrets(monkeypatch: pytest.MonkeyPatch) -> N
     _setup(monkeypatch, "linux")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setenv("PWA_AUTH_TOKEN", "x")
-    monkeypatch.setenv("CIAO_AGENT_TOKEN", "x")
+    monkeypatch.setenv("CIAO_ENGINE_TOKEN", "x")
     monkeypatch.setenv("CIAO_MEMORY_DIR", "/x")
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "x")
     monkeypatch.setenv("HOME", "/home/me")
     env = host_terminal._terminal_env()
-    for key in ("ANTHROPIC_API_KEY", "PWA_AUTH_TOKEN", "CIAO_AGENT_TOKEN", "CIAO_MEMORY_DIR", "GOOGLE_APPLICATION_CREDENTIALS"):
+    for key in ("ANTHROPIC_API_KEY", "PWA_AUTH_TOKEN", "CIAO_ENGINE_TOKEN", "CIAO_MEMORY_DIR", "GOOGLE_APPLICATION_CREDENTIALS"):
         assert key not in env
     assert env["HOME"] == "/home/me"
     assert env["PATH"] == "/term/path"

@@ -159,7 +159,10 @@ def _plane(config: CiaoConfig) -> CiaoControlPlane:
     return CiaoControlPlane(
         config,
         project_chat_manager=SimpleNamespace(
-            get_chat=lambda _chat_id: SimpleNamespace(mode="auto")
+            get_chat=lambda _chat_id: SimpleNamespace(
+                mode="auto", helper=None, user_turn_count=0,
+                user_turn_unattended={}, user_turn_origin={}, user_turn_hops={},
+            )
         ),
         schedule_manager=SimpleNamespace(),
     )
@@ -285,7 +288,7 @@ async def test_one_configured_event_becomes_one_ordinary_chat(
         assert len(pcm.started) == 1
         chat_id, prompt, kwargs = pcm.started[0]
         assert chat_id == "chat-webhook-1"
-        assert kwargs == {"origin": "webhook"}
+        assert kwargs == {"origin": "webhook", "hops": 0}
         assert "unattended" not in prompt
         # The sender's text is data inside a fence, after the operator's
         # instructions — a sender can describe an event, not add one.

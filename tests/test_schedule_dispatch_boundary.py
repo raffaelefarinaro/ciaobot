@@ -220,6 +220,7 @@ class _ScheduleHost:
         is_retry: bool = False,
         unattended: bool = False,
         origin: str = "",
+        hops: int = 0,
         _care_dispatch_token: object | None = None,
         _loop_dispatch: tuple[str, str] | None = None,
     ) -> ChatStream:
@@ -604,7 +605,7 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         assert chat is not None and stream is not None
         token, principal = service.registry.issue(
             chat_id=chat_id, project_id=chat.project_id, workspace="personal",
-            provider=chat.provider, audience="mcp", fresh=True,
+            provider=chat.provider, fresh=True,
         )
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=True)
@@ -621,7 +622,7 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         async def update():
             return await dispatcher.dispatch(token, "memory_update", {
                 "region": "memory", "action": "add", "entry": "scheduler integration",
-            }, surface="mcp")
+            })
         if case == "busy-registry":
             with acquire_workspace_registry(config):
                 _, result = await update()
@@ -747,7 +748,7 @@ async def test_schedule_dispatch_workspace_does_not_change_during_run(
     )
     rows = _capture_run_records(monkeypatch)
     host.start_stream = (  # type: ignore[method-assign]
-        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="": cast(
+        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="", hops=0: cast(
             ChatStream, _MutatingStream(host, host._stream_events)
         )
     )
@@ -1691,7 +1692,7 @@ async def test_managed_care_reads_a_real_drain_that_finished_before_subscription
             async for frame in super().subscribe():
                 yield frame
 
-    def start(chat_id, prompt, *, unattended, origin, _care_dispatch_token):
+    def start(chat_id, prompt, *, unattended, origin, hops, _care_dispatch_token):
         assert chat_id == chat.chat_id and unattended and origin == "schedule"
         started.append(chat_id)
         chat.user_turn_ids["0"] = "care-admission"

@@ -419,6 +419,10 @@ class _DriveHost:
         del pending_question
         return ""
 
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool:
+        del chat_id, entry
+        return False
+
 
 class _TurnScriptHost(_DriveHost):
     """Serve one scripted event list per turn of a multi-turn drive."""
@@ -1252,7 +1256,7 @@ async def test_surfaced_touch_resolves_against_the_chat_agent_root(
             ToolUseEvent(
                 type="tool_use",
                 tool_name="shell",
-                tool_input="ciao file surface memory-vault/x.html",
+                tool_input="memory-vault/x.html",
                 tool_use_id="call_1",
                 file_touches=[
                     {"file_path": "memory-vault/x.html", "action": "surfaced"}

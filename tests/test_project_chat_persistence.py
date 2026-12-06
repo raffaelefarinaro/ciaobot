@@ -155,8 +155,6 @@ def test_registry_audit_records_chat_create_and_delete(tmp_path: Path) -> None:
 
 
 def test_build_agent_request_fails_without_an_agent_surface(tmp_path: Path) -> None:
-    from ciao.agent_surface import AGENT_TOKEN_ENV
-
     # The Ciaobot agent surface is the only control surface: with no service
     # there is nothing to degrade to, so the turn must fail loudly instead of
     # dispatching an agent that cannot reach Ciaobot.
@@ -171,24 +169,19 @@ def test_build_agent_request_fails_without_an_agent_surface(tmp_path: Path) -> N
     transcript_request = manager.build_agent_request(
         chat, prompt="hi", require_mcp=False
     )
-    assert AGENT_TOKEN_ENV not in transcript_request.extra_env
+    assert transcript_request.managed_mcp is None
 
 
-def test_build_agent_request_attaches_scoped_mcp_not_cli_credentials(tmp_path: Path) -> None:
-    from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
-
+def test_build_agent_request_attaches_scoped_mcp(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     project = manager.create_project("Attached", workspace="work")
     chat = manager.create_chat(project.project_id)
 
     request = manager.build_agent_request(chat, prompt="hi")
-    assert AGENT_URL_ENV not in request.extra_env
-    assert AGENT_TOKEN_ENV not in request.extra_env
-    assert not request.control_token
     assert request.managed_mcp is not None
     assert request.managed_mcp.url.endswith("/agent/mcp")
     principal = manager._mcp_service.registry.principal_for_token(
-        request.managed_mcp.bearer, audience="mcp"
+        request.managed_mcp.bearer
     )
     assert principal is not None
     assert (principal.chat_id, principal.project_id, principal.workspace) == (

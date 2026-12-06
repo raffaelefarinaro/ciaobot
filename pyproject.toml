@@ -100,7 +100,6 @@ namespaces = false
   "retired-entity-types.yaml",
   "public/*.md",
   "workspace/*.md",
-  "operator_help/**/*.md",
   "skills/.gitkeep",
   "skills/**/*",
   "schedules.json",

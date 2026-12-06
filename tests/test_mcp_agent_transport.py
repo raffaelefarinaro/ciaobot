@@ -86,7 +86,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
 
     async def disconnect(*_args):
         assert json.loads(pcm._path.read_text())["chats"][chat_id]["archived"] is True
-        assert await service.registry.verify_token(token, audience="mcp") is None
+        assert await service.registry.verify_token(token) is None
         with pytest.raises(ValueError, match="archived chat"):
             pcm.start_stream(chat_id, "Send after the archive commit")
         assert pcm.queue_message(chat_id, "Queue after commit") is False
@@ -229,37 +229,37 @@ async def test_mcp_report_uses_real_delegation_holder_guard(tmp_path) -> None:
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Report through MCP")
     delegated = _delegate(plane, task)
+    pcm.chats[delegated["chat_id"]].provider = "claude"  # the grant's provider
     service, _ = _service(tmp_path)
     service.control_plane = plane
     dispatcher = AgentDispatcher(service)
 
     async def call(chat, workspace="personal", unattended=False, op="task_report", arguments=None):
         token, _ = service.registry.issue(
-            chat_id=chat, project_id="project-home", workspace=workspace,
-            provider="claude", audience="mcp", fresh=True,
+            chat_id=chat, project_id=pcm.chats[chat].project_id, workspace=workspace,
+            provider="claude", fresh=True,
         )
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=unattended)
         return await dispatcher.dispatch(token, op, arguments or {
             "task_id": task["id"], "outcome": "done", "summary": "## Result\nFinished.",
-        }, surface="mcp")
+        })
 
+    _register_agent_chat(pcm, "another-chat")
+    pcm.chats["another-chat"].provider = "claude"
     status, denied = await call("another-chat")
     assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
-    status, denied = await call(delegated["chat_id"], workspace="work")
+    # An unattended grant reports too (a schedule's delegated child), holder-checked the same.
+    status, denied = await call("another-chat", unattended=True)
     assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
-    status, denied = await call(delegated["chat_id"], unattended=True)
-    assert status == 422 and denied["error"]["code"] == "execution_unverified"
+    status, denied = await call(delegated["chat_id"], workspace="work")
+    assert status == 422 and denied["error"]["code"] == "chat_not_found"
     pcm.chats[delegated["chat_id"]].mode = "plan"
     status, denied = await call(delegated["chat_id"])
     assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
     pcm.chats[delegated["chat_id"]].mode = "auto"
-    status, denied = await call(delegated["chat_id"], op="task_delegate", arguments={
-        "task_id": task["id"], "expected_revision": task["revision"],
-    })
-    assert status == 422 and denied["error"]["code"] == "managed_write_forbidden"
     status, result = await call(delegated["chat_id"])
-    assert status == 200 and result["ok"]
+    assert status == 200 and result["ok"], result
     attempt = _attempt_store(plane).get(delegated["attempt"]["attempt_id"])
     assert (attempt.outcome, attempt.summary) == ("done", "## Result\nFinished.")
     await _end_turns(pcm)
@@ -416,34 +416,35 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Progress through MCP")
     delegated = _delegate(plane, task)
+    pcm.chats[delegated["chat_id"]].provider = "claude"  # the grant's provider
     service, _ = _service(tmp_path)
     service.control_plane = plane
     dispatcher = AgentDispatcher(service)
 
     async def call(chat, op, arguments, *, workspace="personal", unattended=False, active=True):
-        token, _ = service.registry.issue(chat_id=chat, project_id="project-home",
-                                          workspace=workspace, provider="claude",
-                                          audience="mcp", fresh=True)
+        token, _ = service.registry.issue(chat_id=chat, project_id=pcm.chats[chat].project_id,
+                                          workspace=workspace, provider="claude", fresh=True)
         assert service.registry.mark_discovered(token)
         if active:
             assert service.registry.begin_execution(token, unattended=unattended)
-        return await dispatcher.dispatch(token, op, arguments, surface="mcp")
+        return await dispatcher.dispatch(token, op, arguments)
 
     chat = delegated["chat_id"]
     status, result = await call(chat, "task_get", {"task_id": task["id"]})
     assert status == 200
     revision = result["data"]["revision"]
     args = {"task_id": task["id"], "expected_revision": revision, "text": "## Milestone\nDone."}
-    for kwargs, code in (({"active": False}, "execution_unverified"),
-                         ({"unattended": True}, "execution_unverified")):
-        status, denied = await call(chat, "task_add_update", args, **kwargs)
-        assert status == 422 and denied["error"]["code"] == code
+    status, denied = await call(chat, "task_add_update", args, active=False)
+    assert status == 422 and denied["error"]["code"] == "execution_unverified"
     pcm.chats[chat].mode = "plan"
     status, denied = await call(chat, "task_add_update", args)
     assert status == 422 and denied["error"]["code"] == "plan_mode_read_only"
     pcm.chats[chat].mode = "auto"
-    status, denied = await call("another-chat", "task_add_update", args)
-    assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
+    _register_agent_chat(pcm, "another-chat")
+    pcm.chats["another-chat"].provider = "claude"
+    for unattended in (False, True):
+        status, denied = await call("another-chat", "task_add_update", args, unattended=unattended)
+        assert status == 422 and denied["error"]["code"] == "task_report_not_holder"
     status, denied = await call(chat, "task_add_update", args, workspace="work")
     assert status == 422 and not denied["ok"]
     status, result = await call(chat, "task_add_update", args)
@@ -453,6 +454,7 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     status, denied = await call(chat, "task_add_update", args)
     assert status == 422 and denied["error"]["code"] == "task_revision_conflict"
     _register_agent_chat(pcm)
+    pcm.chats["chat-agent"].provider = "claude"
     linked_task = _create(plane, title="Linked chat progress")
     linked = plane.workspace_task_link_chat(
         "personal", linked_task["id"], expected_revision=linked_task["revision"],
@@ -471,32 +473,10 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     await _end_turns(pcm)
 
 
-@pytest.mark.asyncio
-async def test_grant_audiences_are_independent_and_revocable() -> None:
-    registry = AgentSessionRegistry()
-    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
-    cli, _ = registry.issue(**scope)
-    mcp, _ = registry.issue(**scope, audience="mcp")
-
-    assert cli != mcp
-    assert registry.issue(**scope)[0] == cli
-    assert registry.issue(**scope, audience="mcp")[0] == mcp
-    assert await registry.verify_token(cli, audience="cli") is not None
-    assert await registry.verify_token(cli, audience="mcp") is None
-    assert await registry.verify_token(mcp, audience="cli") is None
-    assert await registry.verify_token(mcp, audience="mcp") is not None
-    assert registry.principal_for_token(mcp) is None
-    assert registry.principal_for_token(mcp, audience="mcp") is not None
-    assert registry.revoke(cli)
-    assert await registry.verify_token(mcp, audience="mcp") is not None
-    assert registry.revoke_chat("chat") == 1
-    assert await registry.verify_token(mcp, audience="mcp") is None
-
-
 def test_managed_execution_is_single_use_and_input_requires_attendance() -> None:
     registry = AgentSessionRegistry()
     token, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
-                              provider="provider", audience="mcp")
+                              provider="provider")
     assert registry.mark_discovered(token)
     assert not registry.input_allowed(token)
     assert registry.begin_execution(token, unattended=False)
@@ -505,7 +485,7 @@ def test_managed_execution_is_single_use_and_input_requires_attendance() -> None
     assert not registry.begin_execution(token, unattended=False)
     assert not registry.input_allowed(token)
     unattended, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
-                                    provider="provider", audience="mcp", fresh=True)
+                                    provider="provider", fresh=True)
     assert registry.mark_discovered(unattended)
     assert registry.begin_execution(unattended, unattended=True)
     assert not registry.input_allowed(unattended)
@@ -513,26 +493,23 @@ def test_managed_execution_is_single_use_and_input_requires_attendance() -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [{"project_id": "new-project"}, {"workspace": "new-workspace"}])
-@pytest.mark.parametrize("audience", ["cli", "mcp"])
-async def test_scope_change_invalidates_all_stale_chat_grants(changed, audience) -> None:
+async def test_scope_change_invalidates_all_stale_chat_grants(changed) -> None:
     registry = AgentSessionRegistry()
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
-    cli, _ = registry.issue(**scope)
-    mcp, _ = registry.issue(**scope, audience="mcp")
-    other_provider, _ = registry.issue(**{**scope, "provider": "other"}, audience="mcp")
-    unrelated, _ = registry.issue(**{**scope, "chat_id": "other-chat"}, audience="mcp")
-    assert registry.mark_discovered(mcp)
+    stale, _ = registry.issue(**scope)
+    other_provider, _ = registry.issue(**{**scope, "provider": "other"})
+    unrelated, _ = registry.issue(**{**scope, "chat_id": "other-chat"})
+    assert registry.mark_discovered(stale)
     assert registry.mark_discovered(other_provider)
-    replacement, _ = registry.issue(**{**scope, **changed}, audience=audience)
-    for token, grant_audience in ((cli, "cli"), (mcp, "mcp"), (other_provider, "mcp")):
-        assert await registry.verify_token(token, audience=grant_audience) is None
+    replacement, _ = registry.issue(**{**scope, **changed})
+    for token in (stale, other_provider):
+        assert await registry.verify_token(token) is None
         assert not registry.is_discovered(token)
-    assert await registry.verify_token(unrelated, audience="mcp") is not None
+    assert await registry.verify_token(unrelated) is not None
     assert not registry.is_discovered(replacement)
-    compatible, _ = registry.issue(**{**scope, **changed}, audience="mcp" if audience == "cli" else "cli")
-    assert registry.issue(**{**scope, **changed}, audience=audience)[0] == replacement
+    assert registry.issue(**{**scope, **changed})[0] == replacement
     assert registry.revoke(replacement)
-    assert await registry.verify_token(compatible, audience="mcp" if audience == "cli" else "cli") is not None
+    assert await registry.verify_token(replacement) is None
 
 
 @pytest.mark.asyncio
@@ -541,10 +518,10 @@ async def test_expired_mcp_grant_cannot_reuse_discovery(monkeypatch) -> None:
     monkeypatch.setattr("ciao.mcp_server.time.time", lambda: now[0])
     registry = AgentSessionRegistry(ttl_seconds=60)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
-    old, _ = registry.issue(**scope, audience="mcp")
+    old, _ = registry.issue(**scope)
     assert registry.mark_discovered(old)
     now[0] += 61
-    new, _ = registry.issue(**scope, audience="mcp")
+    new, _ = registry.issue(**scope)
     assert new != old
     assert not registry.is_discovered(new)
     assert registry.revoke_chat("chat") == 1
@@ -557,7 +534,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
     service, _ = _service(tmp_path)
     token, _ = service.registry.issue(
         chat_id="chat", project_id="project", workspace="workspace",
-        provider="provider", audience="mcp",
+        provider="provider",
     )
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
@@ -573,16 +550,12 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         source = service.tool_for(service.operation_table[item.name])
                         assert item.inputSchema == source.parameters
-                        if item.name == "task_delegate":
-                            assert "not available" in item.description
-                            assert "task_get" in item.description and "href" in item.description
-                            assert "signed-in" in item.description
-                            assert item.description != source.description
-                        elif item.name == "task_action":
+                        if item.name == "task_action":
                             assert 'action="complete"' in item.description
                             assert "Linked or delegated tasks require board approval" in item.description
                         elif item.name == "task_delete":
                             assert "does not delete the task" in item.description
+                            assert set(item.inputSchema["properties"]) == {"task_id", "expected_revision"}
                         elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
@@ -667,7 +640,7 @@ async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, mo
     async def update(action, **entries):
         return (await dispatcher.dispatch(token, "memory_update", {
             "region": "memory", "action": action, **entries,
-        }, surface="mcp"))[1]
+        }))[1]
 
     assert (await update("add", entry="Original preference"))["ok"] is True
     assert "Original preference" in guide.read_text()
@@ -693,7 +666,7 @@ def managed_question_turn(managed_memory_turn):
 
 
 @pytest.mark.asyncio
-async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn, monkeypatch) -> None:
+async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeypatch) -> None:
     from ciao.memory_queue_intake import registered_queue
     from ciao.memory_queue_question import QuestionConflict
 
@@ -701,13 +674,8 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
     token = stream.managed_mcp.bearer
     ask, get = "memory_queue_question_ask", "memory_queue_question_get"
     dispatcher = AgentDispatcher(service)
-    cli, _ = service.registry.issue(
-        chat_id=chat.chat_id, project_id=chat.project_id, workspace="personal", provider=chat.provider,
-    )
     for op in (ask, get):
-        status, denied = await dispatcher.dispatch(cli, op, {})
-        assert status == 404 and denied["error"]["code"] == "unknown_operation"
-        # MCP-only: routing lives in the tool's own description, not the core.
+        # Routing lives in the tool's own description, not the core.
         assert op in service.operation_table
 
     config = service.config
@@ -766,7 +734,7 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
     later_token = stream.managed_mcp.bearer
     assert service.registry.mark_discovered(later_token)
     assert service.registry.begin_execution(later_token, unattended=False)
-    status, result = await dispatcher.dispatch(later_token, get, question_args, surface="mcp")
+    status, result = await dispatcher.dispatch(later_token, get, question_args)
     assert status == 200 and result == answer
 
 
@@ -788,7 +756,7 @@ async def test_memory_queue_question_ask_binds_one_question_to_an_unsure_line(ma
     dispatcher = AgentDispatcher(service)
 
     async def ask(**arguments):
-        return await dispatcher.dispatch(token, "memory_queue_question_ask", arguments, surface="mcp")
+        return await dispatcher.dispatch(token, "memory_queue_question_ask", arguments)
 
     args = {"question": "Keep this setting?", "item_id": line_id(line)}
     status, result = await ask(**args)
@@ -825,7 +793,7 @@ async def test_memory_queue_questions_require_current_person_typed_turn(
         ("memory_queue_question_ask", {"question": "Keep this setting?"}),
         ("memory_queue_question_get", {"question_id": f"q-{'a' * 32}"}),
     ):
-        status, denied = await dispatcher.dispatch(token, op, args, surface="mcp")
+        status, denied = await dispatcher.dispatch(token, op, args)
         assert status == 422 and denied["error"]["code"] == "execution_unverified"
     assert not (service.config.state_path.parent / "memory-queue").exists()
 
@@ -850,7 +818,7 @@ async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(ma
     dispatcher = AgentDispatcher(service)
     for question_id in (foreign_question.id, f"q-{'a' * 32}"):
         status, denied = await dispatcher.dispatch(
-            token, "memory_queue_question_get", {"question_id": question_id}, surface="mcp",
+            token, "memory_queue_question_get", {"question_id": question_id},
         )
         assert status == 422 and denied["error"]["code"] == "memory_queue_question_not_found"
         assert "Private question?" not in str(denied)
@@ -865,7 +833,6 @@ async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(ma
         status, denied = await dispatcher.dispatch(
             token, "memory_queue_question_ask",
             {"question": "Keep this setting?", "sources": [{"path": p, "label": "Source"} for p in paths]},
-            surface="mcp",
         )
         assert status in (400, 422) and denied["error"]["code"] == "invalid_request"
         for path in paths:
@@ -878,7 +845,7 @@ async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(ma
         {"workspace": "work"},
     ):
         status, denied = await dispatcher.dispatch(
-            token, "memory_queue_question_ask", {"question": "Keep this setting?", **extra}, surface="mcp",
+            token, "memory_queue_question_ask", {"question": "Keep this setting?", **extra},
         )
         assert status == 400 and denied["error"]["code"] == "invalid_request"
 
@@ -922,7 +889,7 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
         chat.mode = "plan"
     result = (await AgentDispatcher(service).dispatch(token, "memory_update", {
         "region": "memory", "action": "add", "entry": "denied",
-    }, surface="mcp"))[1]
+    }))[1]
     assert result["error"]["code"] == error
     assert guide.read_text() == original
 
@@ -935,25 +902,12 @@ async def test_attended_note_creates_canonical_workspace_note(managed_memory_tur
     assert service.registry.begin_execution(token, unattended=False)
     result = (await AgentDispatcher(service).dispatch(token, "note_create", {
         "note_type": "person", "title": "Sofia",
-    }, surface="mcp"))[1]
+    }))[1]
     assert result["ok"] is True, result
     path = service.config.workspace_vault_root("personal") / "People" / "Sofia.md"
     assert result["data"]["relative_path"] == "People/Sofia.md"
     assert "type: person\n" in path.read_text()
     assert "# Sofia\n" in path.read_text()
-
-
-@pytest.mark.asyncio
-async def test_cli_note_create_remains_available_without_mcp_grant(managed_memory_turn) -> None:
-    service, _, _, _, _ = managed_memory_turn
-    token, _ = service.registry.issue(
-        chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude",
-    )
-    result = (await AgentDispatcher(service).dispatch(token, "note_create", {
-        "note_type": "person", "title": "CLI note",
-    }, surface="cli"))[1]
-    assert result["ok"] is True, result
-    assert (service.config.workspace_vault_root("personal") / "People" / "CLI note.md").is_file()
 
 
 @pytest.mark.asyncio
@@ -976,7 +930,7 @@ async def test_stop_does_not_cancel_started_note_transaction(managed_memory_turn
     monkeypatch.setattr(Path, "mkdir", started)
     task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
         "note_type": "person", "title": "Started",
-    }, surface="mcp"))
+    }))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         service.registry.stop_execution(token)
@@ -1007,7 +961,7 @@ async def test_stop_during_note_preflight_refuses_before_mkdir(managed_memory_tu
     monkeypatch.setattr(note_create, "plan_destination", planned)
     task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
         "note_type": "person", "title": "Preflight",
-    }, surface="mcp"))
+    }))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         service.registry.stop_execution(token)
@@ -1061,7 +1015,7 @@ async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monk
     monkeypatch.setattr(cp, "run_read", queued)
     task = asyncio.create_task(AgentDispatcher(service).dispatch(token, "note_create", {
         "note_type": "person", "title": "Queued",
-    }, surface="mcp"))
+    }))
     await asyncio.wait_for(arrived.wait(), 5)
     if state == "stop":
         service.registry.stop_execution(token)
@@ -1075,7 +1029,8 @@ async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monk
     elif state == "attachment_replaced":
         stream.managed_mcp = service.attachment_for_chat(chat, project)
         assert stream.managed_mcp.bearer != token
-        assert service.registry.input_allowed(token)
+        # The superseded grant can no longer act.
+        assert not service.registry.input_allowed(token)
     elif state == "same_grant_replaced":
         stream.managed_mcp = replace(stream.managed_mcp)
         assert stream.managed_mcp.bearer == token
@@ -1145,7 +1100,7 @@ async def test_note_denied_at_admission(managed_memory_turn, state, error) -> No
         chat.mode = "plan"
     result = (await AgentDispatcher(service).dispatch(token, "note_create", {
         "note_type": "person", "title": "Denied",
-    }, surface="mcp"))[1]
+    }))[1]
     assert result["error"]["code"] == error
     assert not (service.config.workspace_vault_root("personal") / "People" / "Denied.md").exists()
 
@@ -1163,7 +1118,7 @@ async def test_only_active_initial_care_execution_can_update_memory(tmp_path) ->
     plane.config = config
     token, _ = service.registry.issue(
         chat_id="chat", project_id="project", workspace="personal",
-        provider="provider", audience="mcp",
+        provider="provider",
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=True)
@@ -1173,7 +1128,7 @@ async def test_only_active_initial_care_execution_can_update_memory(tmp_path) ->
     stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
     chat = SimpleNamespace(
         project_id="project", provider="provider", user_turn_count=1,
-        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"},
+        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"}, user_turn_hops={},
         turn_reference=lambda index: (index, "turn-id"),
     )
     stops = [0]
@@ -1188,7 +1143,7 @@ async def test_only_active_initial_care_execution_can_update_memory(tmp_path) ->
     async def update():
         return (await dispatcher.dispatch(token, "memory_update", {
             "region": "memory", "action": "add", "entry": "care",
-        }, surface="mcp"))[1]
+        }))[1]
 
     assert (await update())["ok"] is True
     stream.managed_mcp.bearer = "wrong"
@@ -1231,7 +1186,7 @@ async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended
     pcm = _work_project_pcm()
     chat = SimpleNamespace(
         chat_id="chat-1", project_id="project-1", provider="opencode", archived=False,
-        mode="auto", user_turn_count=1, user_turn_origin={"0": "schedule" if unattended else ""},
+        mode="auto", user_turn_count=1, user_turn_origin={"0": "schedule" if unattended else ""}, user_turn_hops={},
         user_turn_unattended={"0": unattended}, helper={},
     )
     pcm.get_chat = lambda _: chat
@@ -1241,12 +1196,12 @@ async def test_managed_schedule_writes_use_the_active_grant(tmp_path, unattended
     dispatcher = AgentDispatcher(service)
     token, _ = service.registry.issue(
         chat_id="chat-1", project_id="project-1", workspace="personal",
-        provider="opencode", audience="mcp",
+        provider="opencode",
     )
     assert service.registry.mark_discovered(token)
 
     async def call(name, **values):
-        return (await dispatcher.dispatch(token, name, values, surface="mcp"))[1]
+        return (await dispatcher.dispatch(token, name, values))[1]
 
     create = {"action": "create", "prompt": "Original", "daily_time": "08:15"}
     assert (await call("schedule", **create))["error"]["code"] == "execution_unverified"
@@ -1283,17 +1238,14 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
     service, _ = _service(tmp_path)
     service.bind(plane)
     scope = dict(chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode")
-    token, _ = service.registry.issue(**scope, audience="mcp")
-    cli, _ = service.registry.issue(**scope)
-    status, _ = await AgentDispatcher(service).dispatch(cli, "schedule_draft", {})
-    assert status == 404
+    token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
@@ -1334,8 +1286,7 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, _ = _service(tmp_path)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
-    token, _ = service.registry.issue(**scope, audience="mcp")
-    cli, _ = service.registry.issue(**scope)
+    token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
 
     class NeverRead(httpx.AsyncByteStream):
@@ -1350,7 +1301,7 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
         (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("origin", "null"), ("authorization", f"Bearer {token}")]),
         (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}"), ("authorization", f"Bearer {token}")]),
         (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("cookie", "ciao_session=anything")]),
-        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {cli}")]),
+        (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", "Bearer not-a-grant")]),
         (("127.0.0.1", 1234), [("host", "127.0.0.1:18443"), ("authorization", f"Bearer {token}"), ("content-length", "1048577")]),
     ]
     async with app.router.lifespan_context(app):
@@ -1368,7 +1319,7 @@ async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
     service, _ = _service(tmp_path)
     token, _ = service.registry.issue(
         chat_id="chat", project_id="project", workspace="workspace",
-        provider="provider", audience="mcp",
+        provider="provider",
     )
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -1415,10 +1366,10 @@ async def test_revoke_after_admission_before_dispatch(tmp_path, monkeypatch) -> 
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, control_plane = _service(tmp_path)
     token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
-                                      provider="provider", audience="mcp")
+                                      provider="provider")
     verify = service.registry.verify_token
-    async def revoke_after_verify(value, *, audience="cli"):
-        result = await verify(value, audience=audience)
+    async def revoke_after_verify(value):
+        result = await verify(value)
         service.registry.revoke(value)
         return result
     monkeypatch.setattr(service.registry, "verify_token", revoke_after_verify)
@@ -1440,7 +1391,7 @@ async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypat
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, _ = _service(tmp_path)
     token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
-                                      provider="provider", audience="mcp")
+                                      provider="provider")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
 
     async def broken_send_app(scope, receive, send):
@@ -1477,7 +1428,7 @@ async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, ca
 
     service.operation_table["sensitive"] = Operation("sensitive", _READ, "Test", sensitive)
     token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
-                                      provider="provider", audience="mcp")
+                                      provider="provider")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
@@ -1495,7 +1446,6 @@ async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, ca
                             if not record.name.startswith("mcp.client"))
     assert "SENSITIVE_DOMAIN_SENTINEL" not in server_logs
     assert token not in server_logs
-    assert "SENSITIVE_DOMAIN_SENTINEL" not in service._last_error
     assert "SENSITIVE_DOMAIN_SENTINEL" not in service._telemetry_path.read_text()
 
 
@@ -1510,12 +1460,8 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
             TypeAdapter(int).validate_python("CALLBACK_VALIDATION_SENTINEL")
         raise RuntimeError("CALLBACK_SECRET_SENTINEL")
     service.operation_table["broken_callback"] = Operation("broken_callback", _READ, "Test", broken_callback)
-    control_plane.memory_learn = CiaoControlPlane.memory_learn.__get__(control_plane)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
-    cli, _ = service.registry.issue(**scope)
-    token, _ = service.registry.issue(**scope, audience="mcp")
-    status, cli_result = await AgentDispatcher(service).dispatch(cli, "memory_learn", {"text": "example"})
-    assert status == 422 and cli_result["error"]["code"] == "learnings_retired"
+    token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
@@ -1523,11 +1469,12 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    await session.list_tools()
+                    listed = await session.list_tools()
+                    assert "memory_learn" not in {tool.name for tool in listed.tools}
                     assert service.registry.begin_execution(token, unattended=False)
-                    result = await session.call_tool("memory_learn", {"text": "example"})
-                    assert result.isError
-                    assert result.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("memory_learn", {"text": "example"})
+                    assert error.value.error.code == types.INVALID_PARAMS
                     with pytest.raises(McpError) as error:
                         await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
                     assert error.value.error.code == types.INVALID_PARAMS
@@ -1556,8 +1503,6 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
     assert "INVALID_ARGUMENT_SENTINEL" not in caplog.text
     assert "CALLBACK_VALIDATION_SENTINEL" not in caplog.text
     assert "CALLBACK_SECRET_SENTINEL" not in json.dumps(rows)
-    cli_status, cli_error = await AgentDispatcher(service).dispatch(cli, "broken_callback", {"count": 1})
-    assert cli_status == 400 and cli_error["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
@@ -1570,16 +1515,15 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
         return await service._invoke("mcp_only", lambda cp, p: {"ok": True, "data": p.workspace})
 
     service.operation_table["mcp_only"] = Operation(
-        "mcp_only", _READ, "MCP only", synthetic, cli_exposed=False
+        "mcp_only", _READ, "MCP only", synthetic
     )
     service.tool_for(service.operation_table["mcp_only"])
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     tokens = [
         service.registry.issue(chat_id=workspace, project_id="project", workspace=workspace,
-                               provider="provider", audience="mcp")[0]
+                               provider="provider")[0]
         for workspace in ("alpha", "beta")
     ]
-    cli = service.registry.issue(chat_id="alpha", project_id="project", workspace="alpha", provider="provider")[0]
 
     async def run(token, workspace):
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
@@ -1595,9 +1539,6 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
                     assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
-            response = await http.post(service.agent_url + "mcp_only", headers={"Authorization": f"Bearer {cli}"}, json={})
-            assert response.status_code == 404
     assert not getattr(control_plane, "memory_updates", [])
     rows = [json.loads(line) for line in service._telemetry_path.read_text().splitlines()]
     assert len(rows) == 4
@@ -1615,8 +1556,9 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
     @asynccontextmanager
     async def connect(workspace):
         token, _ = service.registry.issue(
-            chat_id=workspace, project_id="project", workspace=workspace,
-            provider="provider", audience="mcp",
+            chat_id={"personal": "chat-1", "work": "chat-w"}[workspace],
+            project_id={"personal": "project-1", "work": "project-work"}[workspace],
+            workspace=workspace, provider="claude",
         )
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
         async with httpx.AsyncClient(
@@ -1633,22 +1575,13 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
         async with connect("personal") as personal, connect("work") as work:
             created = await personal.call_tool("task_create", {"title": "Example task"})
             assert created.structuredContent["ok"] is True
-            cli, _ = service.registry.issue(chat_id="personal", project_id="project",
-                                             workspace="personal", provider="provider")
-            status, created_cli = await AgentDispatcher(service).dispatch(
-                cli, "task_create", {"title": "Example task"}
-            )
-            assert status == 200
-            task_id = created_cli["data"]["id"]
+            task_id = created.structuredContent["data"]["id"]
             denied = await work.call_tool("task_get", {"task_id": task_id})
             assert denied.isError
             assert denied.structuredContent["error"]["code"] == "task_not_found"
             own_task = await personal.call_tool("task_get", {"task_id": task_id})
             assert own_task.structuredContent["data"]["title"] == "Example task"
             assert own_task.structuredContent["data"]["href"] == f"/tasks/{task_id}"
-            status, cli_task = await AgentDispatcher(service).dispatch(cli, "task_get", {"task_id": task_id})
-            assert status == 200
-            assert "href" not in cli_task["data"]
             revision = own_task.structuredContent["data"]["revision"]
             edit = {"task_id": task_id, "expected_revision": revision, "title": "Changed"}
             denied = await work.call_tool("task_update", edit)
@@ -1674,9 +1607,7 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
-            blocked = await personal.call_tool("task_delegate", {"task_id": task_id, "expected_revision": revision})
-            assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
-            deletion = {"task_id": task_id, "expected_revision": revision, "reason": "Test deletion"}
+            deletion = {"task_id": task_id, "expected_revision": revision}
             chat.user_turn_origin = {"0": "schedule"}
             blocked = await personal.call_tool("task_delete", deletion)
             assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
@@ -1697,7 +1628,7 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service = _task_service(tmp_path)
-    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude", audience="mcp")
+    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1737,7 +1668,7 @@ async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path,
         calls.append(kwargs)
         return {"ok": True, "data": {}}
     plane.chat_create = create
-    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace", provider="provider", audience="mcp")
+    token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1765,10 +1696,13 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, _ = _service(tmp_path)
     pcm = _work_project_pcm()
-    source = SimpleNamespace(chat_id="chat-1", project_id="project-1", mode="normal", archived=False)
+    source = SimpleNamespace(
+        chat_id="chat-1", project_id="project-1", mode="normal", archived=False, provider="provider",
+        user_turn_count=1, user_turn_hops={}, user_turn_unattended={},
+    )
     pcm.get_chat = lambda chat_id: source if chat_id == "chat-1" else None
     service.bind(_chat_create_control_plane(pcm, workspaces=("personal", "work")))
-    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="provider", audience="mcp")
+    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="provider")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1784,7 +1718,7 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
                     assert pcm.started == [("chat-new", "investigate")]
                     child_token, _ = service.registry.issue(
                         chat_id="chat-new", project_id="project-1", workspace="personal",
-                        provider="provider", audience="mcp",
+                        provider="provider",
                     )
                     assert child_token != token
                     assert not service.registry.input_allowed(child_token)
@@ -1809,13 +1743,19 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch) -> None:
+async def test_sdk_prompted_chat_accepts_an_unattended_grant(tmp_path, monkeypatch) -> None:
+    """Unattended runs have the same tool access; the child's provenance is the control plane's."""
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, plane = _service(tmp_path)
     calls = []
-    plane.chat_create = lambda *args, **kwargs: calls.append(kwargs)
-    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace", provider="provider", audience="mcp")
+
+    def create(*args, **kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "data": {}}
+
+    plane.chat_create = create
+    token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
@@ -1824,9 +1764,9 @@ async def test_sdk_prompted_chat_refuses_unattended_grant(tmp_path, monkeypatch)
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=True)
-                    result = await session.call_tool("chat_create", {"prompt": "no"})
-                    assert result.structuredContent["error"]["code"] == "execution_unverified"
-                    assert calls == []
+                    result = await session.call_tool("chat_create", {"prompt": "go"})
+                    assert result.structuredContent["ok"] is True
+                    assert [call["prompt"] for call in calls] == ["go"]
 
 
 @pytest.mark.asyncio
@@ -1842,7 +1782,7 @@ async def test_sdk_attended_project_create_is_a_managed_write(tmp_path, monkeypa
         return SimpleNamespace(to_dict=lambda: {"project_id": "project-new", "name": name, "workspace": workspace})
 
     service.control_plane.pcm.create_project = create_project
-    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude", audience="mcp")
+    token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:

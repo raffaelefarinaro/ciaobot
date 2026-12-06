@@ -2128,3 +2128,19 @@ def test_a_stored_mode_key_is_ignored_on_load_and_dropped_on_the_next_write(
     stored = json.loads(path.read_text(encoding="utf-8"))["schedules"][0]
     assert "mode" not in stored
     assert stored["prompt"] == "New routine."
+
+
+@pytest.mark.parametrize(("stored", "loaded"), [(None, 0), (2, 2), ("3", 99), (-1, 99)])
+def test_a_rows_agent_hops_load_and_an_unreadable_value_stays_deep(
+    tmp_path: Path, stored: object, loaded: int,
+) -> None:
+    """N2: rows from before agent hops run at hop 0; a damaged value never resets to 0."""
+    row = {
+        "schedule_id": "sched-hops1", "daily_time_utc": "09:00", "prompt": "Routine.",
+        "chat_id": 0, "created_at": "2026-01-01T00:00:00Z", "enabled": True,
+    }
+    if stored is not None:
+        row["agent_hops"] = stored
+    (tmp_path / "schedules.json").write_text(json.dumps({"schedules": [row]}), encoding="utf-8")
+    current = ScheduleStore(tmp_path).get("sched-hops1")
+    assert current is not None and current.agent_hops == loaded

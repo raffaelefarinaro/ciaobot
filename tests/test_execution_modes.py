@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from ciao import agent_cli
 from ciao.execution_modes import is_credential_adjacent
 
 _ROOT = Path("/a")
@@ -38,18 +37,6 @@ _ROOT = Path("/a")
 )
 def test_is_credential_adjacent(parts: tuple[str, ...], expected: bool) -> None:
     assert is_credential_adjacent(_ROOT.joinpath(*parts)) is expected
-
-
-def test_task_body_refuses_a_symlink_into_the_runtime_directory(tmp_path: Path) -> None:
-    """A benign-looking name that points into `.runtime/` is refused, because the
-    check runs on the resolved target (#1746 review round 1)."""
-    target = tmp_path / ".runtime" / "a" / "b" / "f"
-    target.parent.mkdir(parents=True)
-    target.write_text("token", encoding="utf-8")
-    link = tmp_path / "notes.txt"
-    link.symlink_to(target)
-    with pytest.raises(agent_cli.UsageError, match="credential"):
-        agent_cli._task_body(f"@{link}")
 
 
 def test_claude_denylist_is_trim_plus_extras_only(tmp_path: Path) -> None:

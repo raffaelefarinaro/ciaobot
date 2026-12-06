@@ -69,6 +69,7 @@ from ciao.web.chat_broker import (
     EventsHub,
     ExecutionIdentity,
     apply_file_touches_to_payload,
+    entry_hops,
     event_to_json,
     excludes_queue_evidence,
     transcript_input_origin,
@@ -212,6 +213,7 @@ class ChatStreamingHost(Protocol):
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        continues_turn: bool = False,
     ) -> AgentRequest: ...
 
     def _agent_accepts_images(self, chat: ChatInfo) -> bool: ...
@@ -274,6 +276,7 @@ class ChatStreamingHost(Protocol):
 
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None: ...
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool: ...
 
     def _release_recovery_claim(self, chat_id: str) -> None: ...
     def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
@@ -1216,9 +1219,10 @@ class ChatStreaming:
                     self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = stream.drain_one()
                 skipped_blank = False
-                while next_pending is not None and not (
-                    str(next_pending.get("text", "")).strip()
-                    or next_pending.get("images")
+                while next_pending is not None and (
+                    not (str(next_pending.get("text", "")).strip() or next_pending.get("images"))
+                    # An agent's send parks if the chat was raised above its sender meanwhile.
+                    or self._host.park_over_mode_ceiling(chat_id, next_pending)
                 ):
                     # A follow-up with neither text nor images has nothing to
                     # send. Continuing the turn loop with it would re-run the
@@ -1251,7 +1255,7 @@ class ChatStreaming:
                     stream.user_stopped = False
                 reload_requested = stream.reload_continue
                 stream.reload_continue = False
-                # `ciao chat reload`: drop the provider so the next turn respawns
+                # `chat_reload`: drop the provider so the next turn respawns
                 # it and resumes the same session with the changed MCP servers,
                 # plugins and skills. Consumed whatever happens; a queued user
                 # message runs on the fresh provider instead of a hidden turn.
@@ -1306,7 +1310,10 @@ class ChatStreaming:
                     if attachment:
                         merged_images.append(attachment)
 
-                turn_unattended = False
+                # An agent's queued send keeps the unattended flag and hops of
+                # the run that sent it; a person's queued message has neither.
+                turn_unattended = next_pending.get("unattended") is True
+                turn_hops = entry_hops(next_pending)
                 turn_index2: int | None = None
                 sent_at_iso2 = ""
                 queued_send_id = str(next_pending.get("send_id") or "")
@@ -1350,6 +1357,12 @@ class ChatStreaming:
                         }
                         if turn_origin:
                             chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
+                        if turn_unattended:
+                            chat_meta2.user_turn_unattended[str(turn_index2)] = True
+                        if turn_hops:
+                            chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
+                        elif not (turn_origin or turn_unattended):
+                            chat_meta2.agent_retries = 0  # a queued message the person typed
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
@@ -1870,6 +1883,7 @@ class ChatStreaming:
             resume_session=chat.session_id or None,
             unattended=unattended,
             compact=compact,
+            continues_turn=origin == "reload",
         )
         if active is not None:
             active.managed_mcp = request.managed_mcp

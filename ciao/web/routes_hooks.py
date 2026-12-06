@@ -108,7 +108,7 @@ _STATUS_BY_CODE = {
 def _error(
     code: str, message: str, status: int, *, retryable: bool = False
 ) -> JSONResponse:
-    """The machine-surface error envelope, as ``/agent/v1/{op}`` spells it."""
+    """The machine-surface error envelope, as the agent dispatcher spells it."""
     return JSONResponse(
         {
             "ok": False,

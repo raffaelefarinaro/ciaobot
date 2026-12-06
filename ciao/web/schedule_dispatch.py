@@ -314,6 +314,7 @@ class ScheduleDispatchHost(Protocol):
         is_retry: bool = ...,
         unattended: bool = ...,
         origin: str = ...,
+        hops: int = ...,
         _care_dispatch_token: object | None = ...,
         _loop_dispatch: tuple[str, str] | None = ...,
     ) -> ChatStream: ...
@@ -1065,17 +1066,22 @@ class ScheduleDispatcher:
                     _CareChildRounds(required=bool(descriptor and descriptor.tracks_child_execution_rounds))
                     if care_token is not None else None
                 )
+                # A routine an agent armed runs at the depth it was armed at.
+                hops = entry.agent_hops
                 if care_token is not None:
                     stream = self._host.start_stream(
-                        target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
+                        _care_dispatch_token=care_token,
                     )
                 elif loop_owned and entry.owner_chat_id == target_id and _sched_schedule_id and _sched_dispatch_id:
                     stream = self._host.start_stream(
-                        target_id, prompt, unattended=True, origin=stream_origin,
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
                         _loop_dispatch=(_sched_schedule_id, _sched_dispatch_id),
                     )
                 else:
-                    stream = self._host.start_stream(target_id, prompt, unattended=True, origin=stream_origin)
+                    stream = self._host.start_stream(
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
+                    )
                 admitted_turn = stream.admitted_turn if care_token is not None and stream.care_dispatch_token is care_token else None
                 if watch is not None:
                     watch.discard_initial(stream)

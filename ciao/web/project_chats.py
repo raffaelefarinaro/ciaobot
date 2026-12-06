@@ -159,11 +159,11 @@ class _AdmissionSnapshot:
     _target_fields = (
         "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
         "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
-        "retry_unattended", "pending_question", "pending_permission", "last_error",
+        "retry_unattended", "retry_provenance", "pending_question", "pending_permission", "last_error",
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
-        "user_turn_origin", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "retry_recovery", "retry_schedule_id",
+        "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
+        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -366,7 +366,10 @@ from ciao.web.chat_broker import (
     take_pending_list,
     reorder_pending_list,
     shared_origin,
+    entry_hops,
+    over_mode_ceiling,
 )
+from ciao.execution_modes import MODE_RANK
 from ciao.web.archive_pipeline import ArchivePipeline
 from ciao.web.chat_streaming import ChatStreaming
 from ciao.web.chat_streaming import StreamOutcome as _StreamOutcome
@@ -466,10 +469,12 @@ _MAX_QUOTA_RETRIES = 7 * 24
 _RETRY_BUSY_DEFER_SECONDS = 5 * 60
 
 # Agent-armed retry after an external service or the network was unreachable
-# (`chat retry --action set --kind network`, from the unattended
-# guidance). 10, 20, then 40 minutes, at most three retried turns; the cap
+# (`chat_retry`). 10, 20, then 40 minutes, at most three retried turns; the cap
 # turns the run's schedule row into "error".
 _NETWORK_RETRY_KIND = "network"
+# A retry an agent armed through MCP. It gets the network cap, and re-arming it
+# keeps the attempts already spent, so an agent cannot replay text forever.
+AGENT_RETRY_KIND = "agent"
 _NETWORK_RETRY_BASE_SECONDS = 10 * 60
 _MAX_NETWORK_RETRIES = 3
 _NETWORK_RETRY_REASON = "network unreachable"
@@ -515,6 +520,22 @@ def _load_retry_kind(raw: object) -> str:
     return "quota" if kind == "quota_terminal" else kind
 
 
+def _load_retry_provenance(raw: object) -> dict:
+    """A persisted retry provenance; anything malformed loads as an agent's, never a person's."""
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        return {"origin": "agent_send", "hops": 1}
+    origin = raw.get("origin")
+    hops = raw.get("hops")
+    ceiling = raw.get("mode_ceiling")
+    return {
+        "origin": origin if origin in TURN_ORIGINS and origin != "retry" else "agent_send",
+        "hops": hops if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 0 else 1,
+        **({"mode_ceiling": ceiling if ceiling in MODE_RANK else "plan"} if ceiling is not None else {}),
+    }
+
+
 # Retry kinds no failure arms any more. A pending retry persisted under one is dropped on
 # load (the chat keeps its transcript and queue) instead of replayed under a kind the
 # classifier no longer produces.
@@ -535,6 +556,7 @@ def _drop_retired_retry(cd: dict) -> dict:
         "retry_kind": "",
         "retry_attempts": 0,
         "retry_unattended": False,
+        "retry_provenance": {},
     }
 
 
@@ -656,6 +678,8 @@ def _retry_cap(kind: str) -> int | None:
         return _MAX_QUOTA_RETRIES
     if kind in {"connection", "auth"}:
         return _MAX_CONNECTION_DROP_RETRIES
+    if kind == AGENT_RETRY_KIND:
+        return _MAX_NETWORK_RETRIES
     return None
 
 
@@ -1081,6 +1105,11 @@ class ChatInfo:
     # ordinary user messages; history reads this back so the PWA draws a notice
     # card. Absent key = an ordinary typed turn (or a mixed-origin steer).
     user_turn_origin: dict = field(default_factory=dict)
+    # Map of user-turn index (as str) → how many agent hops the turn's text is
+    # from a person's own message: a turn another chat's agent started is 1, a
+    # turn that turn's agent started is 2, and so on. Absent key = 0. A turn
+    # with hops is never person-typed, whatever its display origin.
+    user_turn_hops: dict = field(default_factory=dict)
     # Map of user-turn index (as str) → the client send id the PWA minted for
     # that turn. The engine answers a repeated send id with a duplicate echo
     # instead of starting a second turn, so a recovery resend cannot double a
@@ -1135,7 +1164,15 @@ class ChatInfo:
     # True when the failed turn was an automation run, so the replay runs
     # unattended too (unattended guidance, no attended-turn bookkeeping).
     retry_unattended: bool = False
+    # Who wrote the turn the retry replays: the failed turn's non-person origin
+    # and agent hops ({"origin": ..., "hops": ...}), or {} for a person's turn.
+    # The replay carries them, so a retry never makes agent text person-typed.
+    retry_provenance: dict = field(default_factory=dict)
     retry_schedule_id: str = ""
+    # Agent-armed (``AGENT_RETRY_KIND``) replays fired since the person last
+    # typed a turn here. Unlike ``retry_attempts`` a successful replay does not
+    # clear it, so re-arming after each success cannot loop past the cap.
+    agent_retries: int = 0
     # Reserved for explicitly opted-in recovery; legacy retries have no marker.
     retry_recovery: object = ""
     # Visible messages preserved when the chat is handed to a fresh provider
@@ -1760,6 +1797,7 @@ class ProjectChatManager:
                 user_turn_unattended=dict(cd.get("user_turn_unattended", {})),
                 user_turn_steered=dict(cd.get("user_turn_steered", {})),
                 user_turn_origin=dict(cd.get("user_turn_origin", {})),
+                user_turn_hops=dict(cd.get("user_turn_hops", {})),
                 user_turn_send_ids=dict(cd.get("user_turn_send_ids", {})),
                 archive_path=cd.get("archive_path", ""),
                 retry_status=cd.get("retry_status", "") if cd.get("retry_status", "") in _RETRY_STATUSES else "",
@@ -1774,9 +1812,11 @@ class ProjectChatManager:
                 retry_next_at=_load_retry_timing(cd)[0],
                 retry_last_error=cd.get("retry_last_error", ""),
                 retry_attempts=int(cd.get("retry_attempts", 0) or 0),
+                agent_retries=int(cd.get("agent_retries", 0) or 0),
                 retry_kind=_load_retry_kind(cd.get("retry_kind", "")),
                 retry_interval_seconds=_load_retry_timing(cd)[1],
                 retry_unattended=bool(cd.get("retry_unattended", False)),
+                retry_provenance=_load_retry_provenance(cd.get("retry_provenance")),
                 retry_schedule_id=_literal_schedule_id(cid, cd),
                 retry_recovery=cd.get("retry_recovery", ""),
                 handover_messages=chat_service._normalize_handover_messages(
@@ -1910,6 +1950,7 @@ class ProjectChatManager:
                     "user_turn_unattended": c.user_turn_unattended,
                     "user_turn_steered": c.user_turn_steered,
                     "user_turn_origin": c.user_turn_origin,
+                    "user_turn_hops": c.user_turn_hops,
                     "user_turn_send_ids": c.user_turn_send_ids,
                     "archive_path": c.archive_path,
                     "retry_status": c.retry_status,
@@ -1924,9 +1965,11 @@ class ProjectChatManager:
                     "retry_next_at": c.retry_next_at,
                     "retry_last_error": c.retry_last_error,
                     "retry_attempts": c.retry_attempts,
+                    "agent_retries": c.agent_retries,
                     "retry_kind": c.retry_kind,
                     "retry_interval_seconds": c.retry_interval_seconds,
                     "retry_unattended": c.retry_unattended,
+                    "retry_provenance": c.retry_provenance,
                     "retry_schedule_id": c.retry_schedule_id,
                     "retry_recovery": c.retry_recovery,
                     "handover_messages": c.handover_messages,
@@ -2312,7 +2355,7 @@ class ProjectChatManager:
             }
             if _empty_retry:
                 fields = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error",
-                          "retry_interval_seconds", "retry_unattended", "retry_recovery",
+                          "retry_interval_seconds", "retry_unattended", "retry_provenance", "retry_recovery",
                           "retry_next_at", "retry_kind", "retry_attempts", "retry_schedule_id")
                 source = current["chats"][_empty_retry]
                 payload["chats"][_empty_retry].update({key: source[key] for key in fields})
@@ -2331,7 +2374,8 @@ class ProjectChatManager:
                         "retry_prompt_parts": {},
                         "retry_next_at": "", "retry_last_error": "", "retry_attempts": 0,
                         "retry_kind": "", "retry_interval_seconds": _RETRY_INTERVAL_SECONDS,
-                        "retry_unattended": False, "retry_recovery": "", "retry_schedule_id": "",
+                        "retry_unattended": False, "retry_provenance": {}, "retry_recovery": "",
+                        "retry_schedule_id": "",
                     }
                     payload["chats"][_unrelated_turn].update(cleared)
                     stopped_recovery = True
@@ -4504,6 +4548,7 @@ class ProjectChatManager:
         mode: str | None = None,
         project_id: str | None = None,
         thinking_level: str | None = None,
+        title_origin: Literal["user", "adapter"] = "user",
     ) -> ChatInfo | None:
         chat = self._chats.get(chat_id)
         if chat is None:
@@ -4586,7 +4631,7 @@ class ProjectChatManager:
             chat.repo_location = {}
         if title is not None:
             chat.title = title
-            chat.title_origin = "user"
+            chat.title_origin = title_origin
         if changes_model:
             new_provider = provider if provider is not None else chat.provider
             # Cross-provider switches mid-chat would silently break: the
@@ -7050,6 +7095,7 @@ class ProjectChatManager:
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        continues_turn: bool = False,
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7104,7 +7150,9 @@ class ProjectChatManager:
         extra_env = self._build_extra_env(chat)
         managed_mcp = None
         if service is not None and project is not None and require_mcp:
-            managed_mcp = service.attachment_for_chat(chat, project)
+            # A self-reload's continuation is the same turn: it keeps the
+            # turn-start budget the reloading grant had spent.
+            managed_mcp = service.attachment_for_chat(chat, project, continues_turn=continues_turn)
             self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
             managed_mcp = replace(
@@ -7349,13 +7397,17 @@ class ProjectChatManager:
         origin: str = "",
         send_id: str = "",
         *,
+        unattended: bool = False,
+        hops: int = 0,
+        mode_ceiling: str = "",
         _evidence_excluded: bool = False,
     ) -> bool:
         """Append a user message to the active stream's pending queue.
 
         A message sent while a turn runs always waits for that turn to finish.
         ``origin`` tags an engine-written message or user-requested retry
-        (see ``start_stream``); it rides on the entry.
+        (see ``start_stream``); it rides on the entry, as do ``unattended``
+        and ``hops`` for a turn an agent's tool call started.
         ``send_id`` is the client send id, recorded on the queue entry so the
         flushed turn can carry it.
 
@@ -7378,7 +7430,8 @@ class ProjectChatManager:
         image_refs = self._image_refs(images)
         resolved_id = stream.enqueue(
             text, image_refs, entry_id=entry_id, origin=origin, send_id=send_id,
-            evidence_excluded=_evidence_excluded,
+            evidence_excluded=_evidence_excluded, unattended=unattended, hops=hops,
+            mode_ceiling=mode_ceiling,
         )
         if chat is not None:
             chat.archive_activity_generation += 1
@@ -7672,6 +7725,8 @@ class ProjectChatManager:
             if not waiting:
                 return False
             moved = {id(e) for e in waiting}
+            for entry in waiting:
+                entry.pop("mode_ceiling", None)  # the user is sending it themselves
             chat.pending_queue = [e for e in chat.pending_queue if id(e) not in moved]
             stream.adopt_waiting(waiting)
             chat.archive_activity_generation += 1
@@ -7700,6 +7755,12 @@ class ProjectChatManager:
             if attachment
         ]
         origin = shared_origin(selected)
+        # The merged turn is only a person's when every part is: an agent's
+        # or the engine's entry sent along with typed words keeps its hops.
+        hops = max(entry_hops(e) for e in selected)
+        if hops == 0 and any(str(e.get("origin") or "") not in {"", "retry"} for e in selected):
+            hops = 1
+        unattended = any(e.get("unattended") is True for e in selected)
         evidence_excluded = any(excludes_queue_evidence(e) for e in selected)
         parts = queued_prompt_parts(selected) if evidence_excluded and origin in {"", "retry"} else ()
         if not text and not images:
@@ -7733,6 +7794,7 @@ class ProjectChatManager:
         try:
             stream = self.start_stream(
                 chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
+                unattended=unattended, hops=hops,
                 _archive_prompt_parts=parts,
                 _memory_draft_intent="foreground" if chat.memory_draft is not None and not evidence_excluded else None,
             )
@@ -7779,6 +7841,7 @@ class ProjectChatManager:
             return
         cancelled_origin = stream.foreground_origin if stream.foreground_origin in TURN_ORIGINS else ""
         cancelled_send_ids: list[str] = []
+        cancelled_unattended, cancelled_hops = False, 0
         if turn_index is not None:
             with stream.publish_lock:
                 if chat.user_turn_count == turn_index + 1:
@@ -7787,7 +7850,8 @@ class ProjectChatManager:
                     chat.user_turn_ids.pop(key, None)
                     chat.user_turn_timings.pop(key, None)
                     chat.user_turn_images.pop(key, None)
-                    chat.user_turn_unattended.pop(key, None)
+                    cancelled_unattended = bool(chat.user_turn_unattended.pop(key, None))
+                    cancelled_hops = int(chat.user_turn_hops.pop(key, 0) or 0)
                     chat.user_turn_steered.pop(key, None)
                     cancelled_send_ids = chat.user_turn_send_ids.pop(key, [])
                     if isinstance(cancelled_send_ids, str):
@@ -7824,6 +7888,10 @@ class ProjectChatManager:
                 entry["prompt_parts"] = stream.archive_prompt_parts
             if cancelled_send_ids:
                 entry["send_ids"] = cancelled_send_ids
+            if cancelled_unattended:
+                entry["unattended"] = True
+            if cancelled_hops > 0:
+                entry["hops"] = cancelled_hops
         if not_started is not None:
             scope = stream.followup_scope
             if (
@@ -8203,6 +8271,7 @@ class ProjectChatManager:
             unattended=unattended,
             _owner=stream,
             _prompt_parts=prompt_parts,
+            _provenance=self._failed_turn_provenance(chat),
         )
         if armed is None:
             return False
@@ -8219,6 +8288,25 @@ class ProjectChatManager:
         })
         self._park_pending_for_retry(chat_id, stream)
         return True
+
+    @staticmethod
+    def _continuation_hops(chat: ChatInfo) -> int:
+        """The agent hops of the chat's latest turn, which an engine continuation inherits."""
+        if chat.user_turn_count <= 0:
+            return 0
+        return int(chat.user_turn_hops.get(str(chat.user_turn_count - 1), 0) or 0)
+
+    @staticmethod
+    def _failed_turn_provenance(chat: ChatInfo | None) -> dict:
+        """The retry provenance of the chat's latest turn: {} when a person typed it."""
+        if chat is None or chat.user_turn_count <= 0:
+            return {}
+        key = str(chat.user_turn_count - 1)
+        origin = str(chat.user_turn_origin.get(key) or "")
+        hops = int(chat.user_turn_hops.get(key, 0) or 0)
+        if origin in {"", "retry"} and hops == 0:
+            return {}
+        return {"origin": origin if origin not in {"", "retry"} else "agent_send", "hops": hops}
 
     def recovery_status(self, chat_id: str) -> dict[str, Any] | None:
         """Read the authoritative registry after an uncertain scheduling result."""
@@ -8442,7 +8530,7 @@ class ProjectChatManager:
                        "retry_prompt_parts": {},
                        "retry_next_at": "", "retry_last_error": "", "retry_attempts": 0,
                        "retry_kind": "", "retry_interval_seconds": _RETRY_INTERVAL_SECONDS,
-                       "retry_unattended": False, "retry_recovery": ""}
+                       "retry_unattended": False, "retry_provenance": {}, "retry_recovery": ""}
             row.update(cleared)
             payload["revision"] = int(payload.get("revision", 0) or 0) + 1
             tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
@@ -8478,7 +8566,7 @@ class ProjectChatManager:
                 or chat.retry_status == "pending" or self._broker.get(chat_id) is not None):
             return False
         fields = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error",
-                  "retry_interval_seconds", "retry_unattended", "retry_next_at", "retry_kind",
+                  "retry_interval_seconds", "retry_unattended", "retry_provenance", "retry_next_at", "retry_kind",
                   "retry_attempts", "retry_recovery", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in fields}
         chat.retry_status = "pending"
@@ -8488,6 +8576,7 @@ class ProjectChatManager:
         chat.retry_last_error = last_error
         chat.retry_interval_seconds = _RETRY_INTERVAL_SECONDS
         chat.retry_unattended = False
+        chat.retry_provenance = {}
         chat.retry_next_at = chat_service._iso_after(_RETRY_INTERVAL_SECONDS)
         chat.retry_kind = ""
         chat.retry_attempts = 0
@@ -8526,13 +8615,18 @@ class ProjectChatManager:
         _owner: ChatStream | None = None,
         _network: bool = False,
         _prompt_parts: PromptParts = (),
+        _provenance: dict | None = None,
+        _kind: str = "",
         require_empty: bool = False,
     ) -> ChatInfo | None:
         """Mark a chat turn for deferred retry, hourly unless told otherwise.
 
         A manual or MCP retry is always hourly, even when an earlier automatic
         retry on this chat ran on a shorter interval. ``unattended``
-        replays the turn as an automation run.
+        replays the turn as an automation run. ``_provenance`` is who wrote the
+        text (see ``ChatInfo.retry_provenance``). ``_kind`` names a capped kind
+        for a retry nobody's failure armed (``AGENT_RETRY_KIND``); re-arming the
+        same kind keeps its spent attempts.
         """
         if require_empty:
             self._reconcile_recovery_claim(chat_id)
@@ -8543,14 +8637,15 @@ class ProjectChatManager:
         if not clean_prompt:
             return None
         names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_last_error", "retry_interval_seconds",
-                 "retry_unattended", "retry_recovery", "retry_next_at", "retry_kind", "retry_attempts", "retry_schedule_id")
+                 "retry_unattended", "retry_provenance", "retry_recovery", "retry_next_at", "retry_kind",
+                 "retry_attempts", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in names}
         if _owner is not None:
             if _owner.retry_generation != self._retry_generations.get(chat_id, 0):
                 return None
         else:
-            if not _network:
-                chat.retry_kind = ""
+            if not _network and not (_kind and chat.retry_kind == _kind):
+                chat.retry_kind = _kind
                 chat.retry_attempts = 0
         chat.retry_status = "pending"
         chat.retry_prompt = clean_prompt
@@ -8559,6 +8654,7 @@ class ProjectChatManager:
         chat.retry_last_error = reason
         chat.retry_interval_seconds = interval_seconds
         chat.retry_unattended = unattended
+        chat.retry_provenance = dict(_provenance or {})
         chat.retry_recovery = ""
         chat.retry_schedule_id = uuid.uuid4().hex
         chat.retry_next_at = next_at or chat_service._iso_after(chat.retry_interval_seconds)
@@ -8602,12 +8698,14 @@ class ProjectChatManager:
                 raise ValueError("recovery is in flight or changed")
             return chat
         names = ("retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at", "retry_last_error",
-                 "retry_attempts", "retry_kind", "retry_interval_seconds", "retry_unattended", "retry_recovery", "retry_schedule_id")
+                 "retry_attempts", "retry_kind", "retry_interval_seconds", "retry_unattended", "retry_provenance",
+                 "retry_recovery", "retry_schedule_id")
         before = {name: copy.deepcopy(getattr(chat, name)) for name in names}
         chat.retry_status, chat.retry_prompt, chat.retry_image_refs = "stopped", "", []
         chat.retry_prompt_parts = ()
         chat.retry_next_at, chat.retry_last_error, chat.retry_attempts = "", "", 0
         chat.retry_kind, chat.retry_interval_seconds, chat.retry_unattended, chat.retry_recovery = "", _RETRY_INTERVAL_SECONDS, False, ""
+        chat.retry_provenance = {}
         chat.retry_schedule_id = ""
         try:
             saved = self._save_checked(reason="registry_mutation", _reject_claim=chat_id, _reject_recovery=True,
@@ -8629,12 +8727,13 @@ class ProjectChatManager:
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
-    def arm_network_retry(self, chat_id: str, prompt: str = "") -> str:
+    def arm_network_retry(self, chat_id: str, prompt: str = "", *, provenance: dict | None = None) -> str:
         """Arm or re-arm a deferred re-run of this chat's prompt after a network outage.
 
         Returns "armed", "exhausted", "no_prompt" or "not_found". With no prompt,
         re-uses the pending network retry's prompt, else the prompt of the turn in
-        flight (the scheduled prompt, on an automation run).
+        flight (the scheduled prompt, on an automation run). ``provenance`` is
+        who asked for it (see ``ChatInfo.retry_provenance``).
         """
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived or self._retired_memory_session(chat):
@@ -8663,6 +8762,7 @@ class ProjectChatManager:
             interval_seconds=_network_retry_interval(chat.retry_attempts),
             _network=True,
             _prompt_parts=prompt_parts,
+            _provenance=provenance,
         )
         if armed is None:
             return "no_prompt"
@@ -8731,6 +8831,7 @@ class ProjectChatManager:
         retry_prompt = chat.retry_prompt
         retry_parts = verified_prompt_parts(chat.retry_prompt_parts, retry_prompt)
         retry_unattended = chat.retry_unattended
+        provenance = dict(chat.retry_provenance)
         network = chat.retry_kind == _NETWORK_RETRY_KIND
         if network and chat.retry_attempts >= _MAX_NETWORK_RETRIES:
             if schedule_id is not None:
@@ -8738,7 +8839,8 @@ class ProjectChatManager:
             self._exhaust_network_retry(chat)
             return None
         cap = None if network else _retry_cap(chat.retry_kind)
-        if cap is not None and chat.retry_attempts >= cap:
+        agent = chat.retry_kind == AGENT_RETRY_KIND
+        if cap is not None and (chat.agent_retries if agent else chat.retry_attempts) >= cap:
             if schedule_id is not None:
                 return None
             logger.warning(
@@ -8747,6 +8849,9 @@ class ProjectChatManager:
             )
             self._clear_chat_retry(chat, status="stopped")
             self._settle_schedule_retry(chat_id, succeeded=False)
+            return None
+        if schedule_id is None and over_mode_ceiling(provenance.get("mode_ceiling"), chat.mode):
+            self._park_retry_over_ceiling(chat)
             return None
         images = self._resolve_retry_images(chat)
         firing_expected = None
@@ -8762,6 +8867,7 @@ class ProjectChatManager:
                 "retry_attempts": chat.retry_attempts, "retry_next_at": chat.retry_next_at,
             })
         previous_attempts, previous_next, previous_interval = chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds
+        previous_agent = chat.agent_retries
         previous_marker = copy.deepcopy(chat.retry_recovery)
         claim_id = ""
         if firing_expected is not None:
@@ -8771,6 +8877,8 @@ class ProjectChatManager:
                                    "owner": restart_resume.PROCESS_TOKEN,
                                    "owner_incarnation": _own_process_incarnation()}
         chat.retry_attempts += 1
+        if agent:
+            chat.agent_retries += 1
         if network:
             chat.retry_interval_seconds = _network_retry_interval(chat.retry_attempts)
         chat.retry_next_at = chat_service._iso_after(chat.retry_interval_seconds)
@@ -8789,17 +8897,21 @@ class ProjectChatManager:
                 if claim_id:
                     _ABORTED_RECOVERY_CLAIMS.add(claim_id)
                 chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds = previous_attempts, previous_next, previous_interval
+                chat.agent_retries = previous_agent
                 chat.retry_recovery = previous_marker
                 raise
             if not saved:
                 chat.retry_attempts, chat.retry_next_at, chat.retry_interval_seconds = previous_attempts, previous_next, previous_interval
+                chat.agent_retries = previous_agent
                 chat.retry_recovery = previous_marker
                 return None
         self._publish_retry(chat)
         try:
             return self.start_stream(
                 chat_id, retry_prompt, images=images or None, is_retry=True,
-                unattended=not draft and (network or retry_unattended), origin="retry",
+                unattended=not draft and (network or retry_unattended),
+                # A person's turn replays as a Retry; anyone else's keeps its author.
+                origin=str(provenance.get("origin") or "retry"), hops=int(provenance.get("hops", 0) or 0),
                 _archive_prompt_parts=retry_parts,
                 _memory_draft_intent="retry_now" if draft else None,
             )
@@ -8807,6 +8919,34 @@ class ProjectChatManager:
             if firing_expected is not None:
                 self._release_recovery_claim(chat_id)
             raise
+
+    def _park_retry_over_ceiling(self, chat: ChatInfo) -> None:
+        """Turn an agent's retry into a waiting queue entry: the chat was raised above its sender.
+
+        The user sees it with the other waiting messages and can send it
+        themselves; nothing runs at the higher mode on the agent's word.
+        """
+        provenance = chat.retry_provenance
+        entry = {
+            "id": f"q-retry-{uuid.uuid4().hex[:8]}", "text": chat.retry_prompt,
+            "images": list(chat.retry_image_refs), "origin": str(provenance.get("origin") or "agent_send"),
+            "evidence_excluded": True, "hops": int(provenance.get("hops", 1) or 1),
+            **({"unattended": True} if chat.retry_unattended else {}),
+        }
+        logger.info("chat %s was raised above its agent retry's sender; parking the retry", chat.chat_id)
+        chat.pending_queue = [*chat.pending_queue, entry]
+        self._clear_chat_retry(chat, status="stopped")
+        self._settle_schedule_retry(chat.chat_id, succeeded=False)
+
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool:
+        """Park a queued agent entry instead of flushing it if the chat now ranks above its sender."""
+        chat = self._chats.get(chat_id)
+        if chat is None or not over_mode_ceiling(entry.get("mode_ceiling"), chat.mode):
+            return False
+        logger.info("chat %s was raised above a queued agent send's sender; parking it", chat_id)
+        chat.pending_queue = [*chat.pending_queue, entry]
+        self._save()
+        return True
 
     def _release_recovery_claim(self, chat_id: str) -> None:
         chat = self._chats.get(chat_id)
@@ -8891,7 +9031,7 @@ class ProjectChatManager:
             for name in (
                 "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
                 "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
-                "retry_unattended", "retry_recovery", "retry_schedule_id",
+                "retry_unattended", "retry_provenance", "retry_recovery", "retry_schedule_id",
             )
         } if claimed else {}
         self._advance_retry_generation(chat.chat_id)
@@ -8931,6 +9071,7 @@ class ProjectChatManager:
         chat.retry_kind = ""
         chat.retry_interval_seconds = _RETRY_INTERVAL_SECONDS
         chat.retry_unattended = False
+        chat.retry_provenance = {}
         chat.retry_recovery = ""
         chat.retry_schedule_id = ""
 
@@ -9175,6 +9316,7 @@ class ProjectChatManager:
         compact: bool = False,
         origin: str = "",
         send_id: str = "",
+        hops: int = 0,
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
         _care_dispatch_token: object | None = None,
@@ -9203,6 +9345,9 @@ class ProjectChatManager:
         ``send_id`` is the client send id for this turn. The engine records it
         per user turn, so a later frame carrying the same id is answered with
         a duplicate echo instead of starting a second turn.
+
+        ``hops`` is how many agent hops the text is from a person (see
+        ``ChatInfo.user_turn_hops``); 0 for a person's own message.
         """
         if origin and origin not in TURN_ORIGINS:
             raise ValueError(f"unknown turn origin {origin!r}")
@@ -9330,6 +9475,11 @@ class ProjectChatManager:
                             chat_meta.user_turn_unattended[str(turn_index)] = True
                         if origin:
                             chat_meta.user_turn_origin[str(turn_index)] = origin
+                        if hops > 0:
+                            chat_meta.user_turn_hops[str(turn_index)] = hops
+                        elif not (unattended or origin or is_retry):
+                            # The person typed this turn: agent retries start over.
+                            chat_meta.agent_retries = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if _queued_followup is not None:
@@ -10089,6 +10239,7 @@ class ProjectChatManager:
                 chat_id,
                 restart_resume.RESTART_RESUME_PROMPT,
                 origin=restart_resume.RESTART_RESUME_ORIGIN,
+                hops=self._continuation_hops(chat),
             )
         except Exception:  # noqa: BLE001 — one chat must not break the others
             logger.exception("Restart resume failed for chat %s", chat_id)
@@ -10417,7 +10568,10 @@ class ProjectChatManager:
         ``origin`` tags the turn (``cli_task_wake``) so the PWA draws a notice
         card.
         """
-        if self.queue_message(parent.chat_id, prompt, origin=origin):
+        # A wake continues the chat's latest turn, so it is as many agent hops
+        # from a person as that turn was.
+        hops = self._continuation_hops(parent)
+        if self.queue_message(parent.chat_id, prompt, origin=origin, hops=hops):
             delivery = "queued"
         elif (chat := self._chats.get(parent.chat_id)) is not None and chat.retry_status == "pending":
             # The provider is refusing turns until the retry fires. A turn now would
@@ -10438,7 +10592,7 @@ class ProjectChatManager:
             # deny approval requests, and a chat waking up to merge branches or
             # act on a finished script should still raise approval cards. The
             # user may well be watching.
-            self.start_stream(parent.chat_id, prompt, origin=origin)
+            self.start_stream(parent.chat_id, prompt, origin=origin, hops=hops)
             delivery = "started"
         if report:
             self._events.publish({

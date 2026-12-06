@@ -107,8 +107,6 @@ def normal_provider_environment(base, provider, paths, *, codex_home=None,
 
 
 NORMAL_SMOKE_PROMPTS = {
-    "cli": ("Run `ciao context get` exactly once. Do not use MCP or any other tool. "
-            "Reply with only the chat_id and provider returned, separated by a space."),
     "mcp": ("Call the managed Ciaobot MCP context_get tool exactly once. Do not run the ciao CLI "
             "or use any other tool. Reply with only the chat_id and provider returned, separated by a space."),
 }
@@ -144,12 +142,12 @@ def validate_smoke_model(model):
 
 def normal_provider_smoke_evidence(rows, provider, chat, expected_surface, detail, messages, saved, model=None):
     """Evaluate only the isolated fresh-chat, single-turn context_get smoke."""
-    if provider not in ("claude", "codex", "opencode") or expected_surface not in ("cli", "mcp"):
+    if provider not in ("claude", "codex", "opencode") or expected_surface != "mcp":
         raise ValueError("invalid smoke selection")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("invalid smoke telemetry")
     selected = [row for row in rows if row.get("chat_id") == chat]
-    if expected_surface == "mcp" and any(row.get("surface") == "cli" for row in rows):
+    if any(row.get("surface") == "cli" for row in rows):
         raise ValueError("unexpected CLI dispatch in MCP smoke")
     if (len(rows) != 1 or len(selected) != 1 or selected[0].get("provider") != provider
             or selected[0].get("surface") != expected_surface
@@ -1132,7 +1130,7 @@ def main():
     p.add_argument("--candidate-sha", required=True)
     p.add_argument("--lifetime", type=int, default=300)
     p.add_argument("--provider", choices=("claude", "codex", "opencode"), required=True)
-    p.add_argument("--expect-surface", choices=("cli", "mcp"), required=True)
+    p.add_argument("--expect-surface", choices=("mcp",), required=True)
     p.add_argument("--model", help="optional model for the synthetic scratch chat only")
     p.add_argument("--provider-path", action="append", required=True, metavar="ABS_DIR")
     p.add_argument("--codex-home")

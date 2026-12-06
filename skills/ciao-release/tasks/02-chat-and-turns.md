@@ -98,7 +98,7 @@ not collapse them.
 
 Regression check for #1234. Start a Claude chat and ask the agent, in one message, to run:
 
-- `ciao vault search test --limit 1`
+- `ciao vault-search test --limit 1`
 - `curl -sI https://example.com | head -1`
 
 Both must succeed: the vault search returns (even with no hits) and the curl

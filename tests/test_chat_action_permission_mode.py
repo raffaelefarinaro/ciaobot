@@ -18,7 +18,6 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao import agent_cli
 from ciao.chat_actions import ChatActionError, validate_params
 from ciao.config import CiaoConfig
 from ciao.mcp_server import OPERATIONS
@@ -113,7 +112,7 @@ def test_an_extra_key_is_unknown_param() -> None:
     assert excinfo.value.reason == "unknown_param"
 
 
-# ── The raise (control plane, over the real agent route) ───────────────────
+# ── The raise (control plane, over the managed MCP dispatcher) ───────────────────
 
 
 def test_raise_same_mode_refused(tmp_path: Path) -> None:
@@ -128,7 +127,8 @@ def test_raise_same_mode_refused(tmp_path: Path) -> None:
 
     assert same.status_code == 422
     assert same.json()["error"]["code"] == "invalid_action"
-    assert "already in auto mode" in same.json()["error"]["message"]
+    # Managed MCP keeps the code and sanitizes the reason text.
+    assert same.json()["error"]["message"] == "Ciaobot could not complete the operation."
     assert stronger.status_code == 200
     assert stronger.json()["data"]["action"]["params"] == {"mode": "bypass"}
 
@@ -248,6 +248,3 @@ def test_no_agent_surface_starts_actions() -> None:
     names = [n for n in dir(control_plane.CiaoControlPlane) if "start_action" in n or "action_start" in n]
     assert names == []
     assert not [op.name for op in OPERATIONS if "start_action" in op.name or "action_start" in op.name]
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.build_parser().parse_args(["chat", "needs-action", "start"])
-    assert excinfo.value.code == 2

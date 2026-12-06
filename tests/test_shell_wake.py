@@ -242,13 +242,13 @@ class _Chats:
         self.events = SimpleNamespace(publish=lambda event: None)
         self.busy = False  # True: a turn is running, so the notice is queued into it
 
-    def queue_message(self, chat_id: str, prompt: str, *, origin: str = "") -> bool:
+    def queue_message(self, chat_id: str, prompt: str, *, origin: str = "", hops: int = 0) -> bool:
         if self.busy:
             self.queued.append(prompt)
             return True
         return False  # the chat is idle: the delivery starts a turn
 
-    def start_stream(self, chat_id: str, prompt: str, *, origin: str = "") -> None:
+    def start_stream(self, chat_id: str, prompt: str, *, origin: str = "", hops: int = 0) -> None:
         self.started.append((chat_id, prompt, origin))
 
 

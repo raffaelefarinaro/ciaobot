@@ -702,7 +702,7 @@ The status and process exit code are a stable contract:
 | `needs_attention` | 1 | The scan completed reliably and found actionable items. |
 | `error` | 2 | Required evidence could not be inspected reliably. Findings may still be present, but the report is not a clean bill of health. |
 
-The daily `system-memory-curation` schedule is presented as **Workspace care**. The packaged default is 06:00 UTC, a European morning (07:00 or 08:00 in Zurich, but 01:00 in New York); onboarding's care stage shows the row's stored schedule and saves only a change the person makes there, and the time can also be changed any time in Automations. The scheduler fires only while the engine runs and catches up only the latest missed slot at startup, which is why care should run when the computer is usually awake. The packaged definition stays in UTC rather than the machine's zone: it carries one IANA zone, the engine has no portable way to read the host's zone name (Windows has no `/etc/localtime`), and a server install's zone is not its owner's. The packaged time applies to every row whose overlay stores no `daily_time_utc`/`timezone_name` — an install that never ran onboarding, a journey that kept the schedule unchanged, or a headless setup; a time or zone set explicitly in onboarding, Automations or `ciao schedule update` is stored and kept. When an update restart cuts off a care run, startup records it as failed and catches it up once; if that recovery is also cut off or fails, that day's care is lost until the next slot, and the next report lists the open step ids under `Interrupted last run:`. A known edge of the timing: west of UTC, when a person sets a local morning in onboarding after that day's 06:00 UTC slot already fired, the first local morning can be skipped (the slot for that day counts as served). Its packaged prompt (`ciao/stock/schedules.json`) is a short orchestrator over a dynamic checklist, not a procedure. The run: (0) a preflight snippet starts with the `{{ENGINE_PATH}}` token (expanded by `core_prompt.resolve_prompt_asset_paths` to `export PATH=<engine bin dir>:"$PATH"`, so it checks the engine that launched the run, not an older `ciao` the agent shell's rc files put first on PATH), prints `command -v ciao`, checks that this `ciao` has every subcommand and key flag the run uses, and on any `missing:` line reports one clear error naming the `ciao` it checked (or none found); (1) an old report with an open `- [ ]` line marks an interrupted run, whose ids go under `## Notes`; cheap read-only commands decide which steps are due (Unsure ticks, legacy queues, a memory-pass chat archived since the last report (the second-look step's due check: the `kind: memory` project from `ciao project list`, then `ciao chat list --project <id>`), a task completed since then that no memory pass covers and the step has not read yet (the closed-tasks step's due check: `ciao task list --completed-since <date>` against the memory passes' `helper.task_path` and `helper.source_chat_id`, and against `Workspace/.care-closed-tasks`, which only gates whether the step is due (once due, the step counts listed tasks as skipped); the step appends one line per task it reads, keyed by the latest completion id, so a suggestion the person rejected by deleting its Unsure line does not come back and a re-completed task is read again), region `pct` of 85 or more, learnings at x3, eligible stale notes, and weekly hygiene, guide review and decision rules) and write `Workspace/Care-Report.md` fresh, one `- [ ] <step id>: <what> (why due)` line per due step; (2) each step runs in a fresh subagent, one at a time, whose prompt carries the same `ciao_path=` export line (the preamble has the subagent start every `ciao` shell command with it) and otherwise only points at the shared `step-preamble.md` and that step's file under `ciao/stock/skills/ciao-capabilities/references/memory-operations/references/` (each file starts with `# Step <id>:` and has Inputs, Procedure and Done when). Hygiene rebuilds the index, audits, fixes what its table settles without judgment (a canonical `type:`, a missing type or front matter in a category folder, a dead link with exactly one matching note, an orphan linked from its most related note; at most 25 notes, every replaced line in the undo log), writes one `skill-edit` proposal per over-budget skill, re-audits, and writes the `## Hygiene` section itself; its Verify checks that the fixed findings left the re-audit; (3) the orchestrator runs the step file's `Verify:` command itself and ticks `[x]` only with evidence plus the verify output (a subagent's `done:` alone is not enough), otherwise blocked `[!]` after one re-dispatch; a provider with no subagent tool runs the step file inline; (4) the run does not end while a `- [ ]` line remains; (5) a completion check re-reads the report, appends `## What needs you` and `## Notes`, and the reply is 3 to 6 short lines, `Care finished: N of M steps.` and how many things need the person, then only those, each naming the app's button (no step ids, no file edits by hand). A needs-you item follows one standard, defined in `step-preamble.md` and worked through in `curation-report-example.md`: one decision in at most two plain sentences (no step ids, field names, verify output or retry counts), ending in `(path: <vault-relative path>)` so the app picks its button from the path, never from keywords; open Unsure lines are one item, hygiene findings one item, and anything the person need not act on (a cap that left work, a retry, a count) is a step's `note:` and goes under `## Notes`. Each step file gives its `needs you:` lines in that form with their path, the orchestrator copies a line that follows the standard and rewrites one that does not, then runs the preamble's one-line `awk` self-check over the section (it prints items with backticks, `[x]`/`[!]` markers, retry counts, step ids or field names, over 250 characters before the path, or with no `(path: …)` tail, and a `missing:` line when `Workspace/Unsure.md` has open lines but no Unsure item exists), rewrites what it prints and runs it once more; `tests/test_stock_package.py` runs that check against the example and the three items of a real run that missed the standard. The parser also takes an item's first backticked vault path when the tail is missing and its backticks pair up (see `ciao/care_report.py`). Care scans for stale notes every day and re-checks at most five eligible notes in that workspace, oldest first. A blocked stale step waits until the next daily run instead of going into weekly retries. The stale step sets a note's `updated:` to today only after every fact bullet carries today's `[verified:]` stamp, since `find_stale_notes` ages a note by `updated:` (else the file's mtime); its Verify checks that the notes it re-checked in full left the stale list, not the total count, and that `Workspace/.care-stale-checked` (`<path> | <date>`, one line per note checked) has today's line for each, so a note left doubtful is skipped for 30 days instead of being reviewed again the next day. Because a note without `updated:` is aged by mtime, the preamble makes every care edit to such a note first write `updated:` with its pre-edit date: no edit makes a note look freshly checked. The weekly cadence is carried by a `Weekly done: YYYY-MM-DD` line in the report, copied forward because the report itself is rewritten on every run, and advanced only on a run where the weekly steps were due (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`. On every run the `Weekly retry: <id>=<runs>` header line is rewritten: a weekly step still `[!]` after its retry is added or its count raised, a step that succeeded or is no longer due is dropped; on the following runs only those ids get a weekly line again (not the whole batch), until the step succeeds or has been blocked 3 runs in a row, when it stays `[!]`, is listed under What needs you with its reason and leaves the retry line. Sections after the checklist (such as `## Hygiene`) use plain bullets, so the app counts only the checklist's checkbox lines. `tests/test_stock_package.py` and `tests/test_cli_docs_drift.py` pin the step ids, the line format, the no-tick-without-evidence rule and that every named file and command exists. Packaged system definitions are read from the wheel, so an installed schedule row picks the new prompt up on update with no row change.
+The daily `system-memory-curation` schedule is presented as **Workspace care**. The packaged default is 06:00 UTC, a European morning (07:00 or 08:00 in Zurich, but 01:00 in New York); onboarding's care stage shows the row's stored schedule and saves only a change the person makes there, and the time can also be changed any time in Automations. The scheduler fires only while the engine runs and catches up only the latest missed slot at startup, which is why care should run when the computer is usually awake. The packaged definition stays in UTC rather than the machine's zone: it carries one IANA zone, the engine has no portable way to read the host's zone name (Windows has no `/etc/localtime`), and a server install's zone is not its owner's. The packaged time applies to every row whose overlay stores no `daily_time_utc`/`timezone_name` — an install that never ran onboarding, a journey that kept the schedule unchanged, or a headless setup; a time or zone set explicitly in onboarding, Automations or the `schedule` tool is stored and kept. When an update restart cuts off a care run, startup records it as failed and catches it up once; if that recovery is also cut off or fails, that day's care is lost until the next slot, and the next report lists the open step ids under `Interrupted last run:`. A known edge of the timing: west of UTC, when a person sets a local morning in onboarding after that day's 06:00 UTC slot already fired, the first local morning can be skipped (the slot for that day counts as served). Its packaged prompt (`ciao/stock/schedules.json`) is a short orchestrator over a dynamic checklist, not a procedure. The run: (0) a preflight snippet starts with the `{{ENGINE_PATH}}` token (expanded by `core_prompt.resolve_prompt_asset_paths` to `export PATH=<engine bin dir>:"$PATH"`, so it checks the engine that launched the run, not an older `ciao` the agent shell's rc files put first on PATH), prints `command -v ciao`, checks that this `ciao` has every subcommand and key flag the run uses, and on any `missing:` line reports one clear error naming the `ciao` it checked (or none found); (1) an old report with an open `- [ ]` line marks an interrupted run, whose ids go under `## Notes`; cheap read-only commands decide which steps are due (Unsure ticks, legacy queues, a memory-pass chat archived since the last report (the second-look step's due check: the `kind: memory` project from `projects_list`, then `chats_list`), a task completed since then that no memory pass covers and the step has not read yet (the closed-tasks step's due check: `task_list` with `completed_since` against the memory passes' `helper.task_path` and `helper.source_chat_id`, and against `Workspace/.care-closed-tasks`, which only gates whether the step is due (once due, the step counts listed tasks as skipped); the step appends one line per task it reads, keyed by the latest completion id, so a suggestion the person rejected by deleting its Unsure line does not come back and a re-completed task is read again), region `pct` of 85 or more, learnings at x3, eligible stale notes, and weekly hygiene, guide review and decision rules) and write `Workspace/Care-Report.md` fresh, one `- [ ] <step id>: <what> (why due)` line per due step; (2) each step runs in a fresh subagent, one at a time, whose prompt carries the same `ciao_path=` export line (the preamble has the subagent start every `ciao` shell command with it) and otherwise only points at the shared `step-preamble.md` and that step's file under `ciao/stock/skills/ciao-capabilities/references/memory-operations/references/` (each file starts with `# Step <id>:` and has Inputs, Procedure and Done when). Hygiene rebuilds the index, audits, fixes what its table settles without judgment (a canonical `type:`, a missing type or front matter in a category folder, a dead link with exactly one matching note, an orphan linked from its most related note; at most 25 notes, every replaced line in the undo log), writes one `skill-edit` proposal per over-budget skill, re-audits, and writes the `## Hygiene` section itself; its Verify checks that the fixed findings left the re-audit; (3) the orchestrator runs the step file's `Verify:` command itself and ticks `[x]` only with evidence plus the verify output (a subagent's `done:` alone is not enough), otherwise blocked `[!]` after one re-dispatch; a provider with no subagent tool runs the step file inline; (4) the run does not end while a `- [ ]` line remains; (5) a completion check re-reads the report, appends `## What needs you` and `## Notes`, and the reply is 3 to 6 short lines, `Care finished: N of M steps.` and how many things need the person, then only those, each naming the app's button (no step ids, no file edits by hand). A needs-you item follows one standard, defined in `step-preamble.md` and worked through in `curation-report-example.md`: one decision in at most two plain sentences (no step ids, field names, verify output or retry counts), ending in `(path: <vault-relative path>)` so the app picks its button from the path, never from keywords; open Unsure lines are one item, hygiene findings one item, and anything the person need not act on (a cap that left work, a retry, a count) is a step's `note:` and goes under `## Notes`. Each step file gives its `needs you:` lines in that form with their path, the orchestrator copies a line that follows the standard and rewrites one that does not, then runs the preamble's one-line `awk` self-check over the section (it prints items with backticks, `[x]`/`[!]` markers, retry counts, step ids or field names, over 250 characters before the path, or with no `(path: …)` tail, and a `missing:` line when `Workspace/Unsure.md` has open lines but no Unsure item exists), rewrites what it prints and runs it once more; `tests/test_stock_package.py` runs that check against the example and the three items of a real run that missed the standard. The parser also takes an item's first backticked vault path when the tail is missing and its backticks pair up (see `ciao/care_report.py`). Care scans for stale notes every day and re-checks at most five eligible notes in that workspace, oldest first. A blocked stale step waits until the next daily run instead of going into weekly retries. The stale step sets a note's `updated:` to today only after every fact bullet carries today's `[verified:]` stamp, since `find_stale_notes` ages a note by `updated:` (else the file's mtime); its Verify checks that the notes it re-checked in full left the stale list, not the total count, and that `Workspace/.care-stale-checked` (`<path> | <date>`, one line per note checked) has today's line for each, so a note left doubtful is skipped for 30 days instead of being reviewed again the next day. Because a note without `updated:` is aged by mtime, the preamble makes every care edit to such a note first write `updated:` with its pre-edit date: no edit makes a note look freshly checked. The weekly cadence is carried by a `Weekly done: YYYY-MM-DD` line in the report, copied forward because the report itself is rewritten on every run, and advanced only on a run where the weekly steps were due (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`. On every run the `Weekly retry: <id>=<runs>` header line is rewritten: a weekly step still `[!]` after its retry is added or its count raised, a step that succeeded or is no longer due is dropped; on the following runs only those ids get a weekly line again (not the whole batch), until the step succeeds or has been blocked 3 runs in a row, when it stays `[!]`, is listed under What needs you with its reason and leaves the retry line. Sections after the checklist (such as `## Hygiene`) use plain bullets, so the app counts only the checklist's checkbox lines. `tests/test_stock_package.py` and `tests/test_cli_docs_drift.py` pin the step ids, the line format, the no-tick-without-evidence rule and that every named file and command exists. Packaged system definitions are read from the wheel, so an installed schedule row picks the new prompt up on update with no row change.
 
 ### Bounded-memory rot audit
 
@@ -762,7 +762,7 @@ it, so the three cannot disagree. The map additionally leaves `stale` off notes 
 
 ### Creating a note: `note_create`
 
-`ciao note create --type T --title T` is the one way an agent makes a vault note
+The managed `note_create` tool is the one way an agent makes a vault note
 (`ciao/note_create.py`, `control_plane.note_create`, the `note_create` operation,
 `_WRITE` so plan mode refuses it). The type is checked against the vault's
 category registry (`load_entity_types` on the agent vault root); the note lands
@@ -852,7 +852,7 @@ settle against the tombstone. Staged proposals and their decision/application
 audit are independent records. The archive hook, task completion (including
 delegated-task approval), and project closure no longer enqueue the legacy
 writing pass. Old pass chats remain readable and cannot start new turns.
-`ciao memory learn` and its MCP equivalent return `learnings_retired`.
+The `memory learn` command and its MCP tool are removed.
 `Workspace/Learnings.md` and legacy review records remain history. Packaged
 Care still honors existing Unsure decisions and maintains existing memory;
 it does not drain legacy queues or revisit old tasks or archives for admission.
@@ -1166,7 +1166,7 @@ or provider acceptance**, and the normal mode does not expose the private
 candidate's interactive evidence socket.
 
 `normal-smoke` runs one bounded provider smoke on the normal packaged engine. It
-requires an explicit provider, `--expect-surface cli|mcp`, trusted absolute
+requires an explicit provider, `--expect-surface mcp`, trusted absolute
 `--provider-path` directories and scratch/app/port/commit arguments. It
 validates account routing without opening or copying credential files: Codex
 requires `--codex-home`; Claude keeps scratch HOME and uses the real USER, with
@@ -1178,7 +1178,7 @@ default under scratch HOME. These point to operator-selected existing
 paths, and would permit the provider's own normal cache/session/refresh writes.
 They are not a request for a new login. Never copy credentials into scratch.
 For example, pass `--root "$ROOT" --app "$APP" --port 18543 --candidate-sha
-"$SHA" --provider codex --expect-surface cli --provider-path "$BIN_DIR"
+"$SHA" --provider codex --expect-surface mcp --provider-path "$BIN_DIR"
 --codex-home "$CODEX_HOME"` to `normal-smoke`; the default lifetime is 300
 seconds and `--lifetime` is checked from the start and throughout pinned
 requests. The harness does not initiate the prompt request after expiry.
@@ -1283,26 +1283,58 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active attended execution grant permits these scoped managed writes:
-`task_create`, `project` create (without a linked repository), `chat_create` (including an initial prompt), inactive
-`schedule_draft` proposals, synchronous `memory_update` on the workspace
-guide, and `note_create` in the workspace vault. Memory edits and note creation
+inactive `schedule_draft` proposals, synchronous `memory_update` on the
+workspace guide, `note_create` in the workspace vault, and `chat_reload`:
+memory comes only from something the person produced, a draft is a card for
+the person, and reloading a chat's tools mid-run is a person's action. A
+self-reload's continuation keeps the reloading turn's turn-start budget.
+Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
 lifetime as at issuance. Note creation rechecks the active attended grant and
 note-only generation immediately before its first filesystem mutation, under
 workspace registry ownership. Replacing or finishing the source stream,
 replacing its attachment, and changing chat scope invalidate queued effects;
-Stop prevents an unstarted effect, not one already started. Also permitted are `task_report`
-from the chat that owns the live
-task attempt, `task_add_update` with a current revision and live-attempt
-or linked-chat authority, `chat_reload`, and bounded `loop_start` on a
-person-typed turn.
+Stop prevents an unstarted effect, not one already started.
 An unattended loop wake can also use `loop_stop` for its own scheduler
-dispatch, and cannot stop another loop. A self-reload waits until the current
+dispatch, and cannot stop another loop.
+
+Chat, project and task control tools accept an attended or unattended active
+execution grant (`allow_unattended` in `CiaoMcpService._invoke`), still refused
+in plan mode and limited to the grant's workspace: `task_create`, `project`
+create (without a linked repository), `chat_create` (including an initial
+prompt, which starts at no higher a mode than the caller's), `file_surface`, `task_report` from the chat that owns the live task attempt,
+`task_add_update` with a current revision and live-attempt or linked-chat
+authority, `chat_update` (mode can only
+be lowered, below both the caller's and the target's own mode), `chat_send`
+(never to the calling chat; the turn is tagged `agent_send`, so it is not a
+person-typed turn and cannot complete tasks, archive itself or raise input
+cards), `chat_continue`, `chat_retry` (a replay is attended only when the
+person typed the arming turn in that chat; `kind=network` only for the
+calling chat), `chat_handover`, `chat_stop` (never the calling chat),
+`project_action complete`, `task_delegate`, `task_link_chat` and
+`task_attempt_action`. Task completion keeps its own person-typed and board
+approval rules: an agent that stopped or released a delegated run
+(`agent_released` on the attempt, kept across an agent's retry) cannot
+complete that task, and an agent cannot stop a result waiting for review.
+Agent-started turns are bounded: at most 3 hops in a row from a person
+(`agent_hop_limit`), at most 10 turn-starting calls per turn (`turn_start_limit`;
+`chat_send`, prompted `chat_create`, `chat_retry set`, `task_delegate`,
+attempt resume/retry, `loop_start`, `schedule` create and run, and
+`webhook_create`), never above the calling chat's mode (rechecked when a
+queued send flushes or an armed retry fires: an entry whose chat was raised
+above its sender waits for the user instead), and never counted as typed by
+the person. An agent-armed retry counts against its cap until the person
+types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
+depth its runs start at (`agent_hops`): 0 when the person asked for it on a
+turn they typed, otherwise one more than the asking turn. `chat_delete` and `project_action delete` delete nothing: like
+`task_delete`, they return the item's address, where the user confirms deletion
+in the app. `chat_needs_action` raises a card on the calling chat on a
+person-typed, attended turn; the card is the request, and only the user raises
+a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
 only while idle. Existing plan, workspace and runtime guards still apply. For
-existing task edits or delegation, scoped `task_get` supplies the canonical
-`/tasks/{id}` editor link; the signed-in user edits or chooses a provider and
-model and delegates there. A prompted child runs with its own mode, permissions
+existing task edits, scoped `task_get` supplies the canonical `/tasks/{id}`
+editor link. A prompted child runs with its own mode, permissions
 and grant. If its launch fails after creation, `send_status: "unknown"` retains
 the child id; inspect that chat rather than retrying creation. Other mutations
 and direct execution remain blocked.
@@ -1351,13 +1383,10 @@ methods, not shell handlers. Every operation carries a stable envelope, enforces
 scoped workspace/project/chat access, and has focused domain tests.
 Self-affecting operations must defer until the caller chat drains.
 
-Managed chats discover Ciaobot operations through MCP. The retained CLI
-parser resolves its verbs to CLI-exposed `OPERATIONS` entries; its
-chat-scoped transport requires a CLI-audience grant. Do not add a grant to
-telemetry arguments. The Markdown under `ciao/stock/operator_help/` is only
-for the CLI's human-readable help.
+Managed chats discover Ciaobot operations through MCP, the only agent
+transport. Do not add a grant to telemetry arguments.
 
-See `docs/AGENT_CLI.md` for the operation registry and provider configuration.
+See `docs/AGENT_CONTROL_PLANE.md` for the operation registry and provider configuration.
 
 ### Off-loop vault reads
 

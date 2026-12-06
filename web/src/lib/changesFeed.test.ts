@@ -152,10 +152,10 @@ describe('undo draft', () => {
     expect(clipped.endsWith('word…')).toBe(true)
   })
 
-  it('puts a region line back with ciao memory update', () => {
+  it('puts a region line back with memory_update', () => {
     const seed = undoSeed(byId('u-1'), { pinned: 'storybook-alpha/AGENTS.md', undoLogPath: 'log' })
     expect(seed).toContain('the ciao:memory region of the workspace guide')
-    expect(seed).toContain('`ciao memory update`')
+    expect(seed).toContain('`memory_update`')
     expect(undoChatTitle(byId('u-1'))).toBe('Undo: memory region')
     expect(undoChatTitle(byId('u-3'))).toBe('Undo: Sample-Project.md')
   })

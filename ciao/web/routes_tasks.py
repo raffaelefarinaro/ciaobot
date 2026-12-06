@@ -1,8 +1,8 @@
 """``/api/tasks*``: the session-authenticated task board surface.
 
 Every task route is a thin wrapper over one workspace-scoped service — the same
-``workspace_task_*`` methods in ``ciao.control_plane`` that back ``ciao task …``
-on the agent surface — so the board a browser drives and the board an agent
+``workspace_task_*`` methods in ``ciao.control_plane`` that back the ``task_*`` MCP
+tools — so the board a browser drives and the board an agent
 reads cannot drift apart in what they are allowed to do. This module is
 transport only: request parsing, the workspace check, and the mapping of one
 typed refusal to one HTTP status. No task rule lives here, and nothing here
@@ -27,7 +27,7 @@ cannot silently overwrite what is on disk now.
 
 **Completing is the user's act, and this is the user's session.** The browser
 route acts as ``actor="user"``, so ``complete`` works here; the same operation
-through the agent CLI acts as ``actor="agent"`` and is refused by the store.
+from a managed agent tool acts as ``actor="agent"`` and is refused by the store.
 Nothing here relaxes that rule — it changes who is calling.
 """
 
@@ -552,7 +552,7 @@ async def task_complete(request: Request) -> JSONResponse:
     """Mark one task done, at ``expected_revision``.
 
     Reachable here because this is the signed-in user's own session; the same
-    operation through the agent CLI is refused by the store. A task whose turn is
+    operation from a managed agent tool is refused by the store. A task whose turn is
     still in flight is refused too — stop or detach it first. A task whose attempt
     has a result waiting for review is the exception the delegation block handles
     itself: approving Done releases the linkage and closes the task in one

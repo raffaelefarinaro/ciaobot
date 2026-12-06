@@ -976,7 +976,7 @@ def test_agent_workspace_list_omits_the_path(root: Path) -> None:
 
 def test_no_agent_surface_names_the_setting() -> None:
     ciao_dir = Path(sb.__file__).resolve().parent
-    for relative in ("agent_cli.py", "control_plane.py", "mcp_server.py"):
+    for relative in ("control_plane.py", "mcp_server.py"):
         source = (ciao_dir / relative).read_text(encoding="utf-8")
         assert "shared_brains" not in source, relative
 

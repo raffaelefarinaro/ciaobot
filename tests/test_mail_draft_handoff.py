@@ -12,7 +12,7 @@ from ciao.control_plane import AgentPrincipal, ControlPlaneError
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
 from tests.test_chat_actions_runtime import make_manager
-from tests.test_agent_surface import _offer_service, _offer_chat, _offer_token, _client, _post
+from tests.test_agent_surface import _offer_service, _offer_chat
 
 
 DRAFT = {
@@ -78,10 +78,9 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
     from ciao.web.app import create_app
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
-    cli_token = _offer_token(service, chat, project)
     token, _ = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id, workspace="personal",
-        provider="claude", audience="mcp",
+        provider="claude",
     )
     manager._mcp_service = service
     chat.user_turn_count = 1
@@ -90,8 +89,6 @@ async def test_mcp_transport_proposes_only_metadata_and_refuses_invalid_shapes(t
     stream = ChatStream(prompt_text="question")
     stream.admitted_turn = chat.turn_reference(0)
     manager._broker.register(chat.chat_id, stream)
-    with _client(service) as client:
-        assert _post(client, cli_token, "propose_mail_draft", {"draft": DRAFT}).status_code == 404
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
@@ -128,7 +125,7 @@ def test_unattended_and_legacy_action_refuse_mail(tmp_path):
     project, chat = _offer_chat(manager)
     _, principal = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id, workspace="personal",
-        provider="claude", audience="mcp",
+        provider="claude",
     )
     cp = service.control_plane
     with pytest.raises(ControlPlaneError) as exc:
@@ -138,7 +135,6 @@ def test_unattended_and_legacy_action_refuse_mail(tmp_path):
     with pytest.raises(ControlPlaneError):
         cp.propose_mail_draft(principal, DRAFT)
     assert "propose_mail_draft" in OPERATIONS_BY_NAME
-    assert not OPERATIONS_BY_NAME["propose_mail_draft"].cli_exposed
 
 
 @pytest.mark.asyncio
@@ -153,7 +149,7 @@ async def test_retired_grant_retains_only_successful_mail(tmp_path, monkeypatch,
     chat.user_turn_ids["0"] = "turn"
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="work", provider="claude", audience="mcp")
+                                      workspace="work", provider="claude")
     manager._mcp_service = SimpleNamespace(registry=registry)
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     stream = ChatStream(prompt_text="question")
@@ -184,10 +180,10 @@ async def test_unattended_execution_cannot_propose_mail_over_mcp(tmp_path):
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
     token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="personal", provider="claude", audience="mcp")
+                                      workspace="personal", provider="claude")
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=True)
-    status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT}, surface="mcp")
+    status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT})
     assert status == 422
     assert result["error"]["code"] == "execution_unverified"
     assert manager.chat_action_payloads(chat.chat_id) == []

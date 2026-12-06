@@ -1006,7 +1006,7 @@ heading bars and project indentation as the loaded sidebar.
   has drawn and gone quiet; the follow-up is never sent before the first output,
   and it is abandoned when the session ends or the wait reaches 8 s with no output.
   It falls back to a copy of the launch command when the terminal is not ready. *Ask Ciao to add one* still starts a chat titled "Add an MCP server".
-  Changes apply to new chats; a running chat loads them after `ciao chat reload`.
+  Changes apply to new chats; a running chat loads them after `chat_reload`.
   The page does not read MCP servers or turn them on or off. The Providers tab
   instead shows generic sign-in commands for the user to copy or type
   manually, and opens the selected workspace's browser terminal without

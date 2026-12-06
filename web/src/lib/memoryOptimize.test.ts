@@ -23,10 +23,10 @@ describe('startMemoryOptimizeChat', () => {
     expect(seed).toContain('merge duplicates')
     expect(seed).toContain('project\'s doc')
     expect(seed).toContain('wait for my approval')
-    expect(seed).toContain('`ciao memory update`')
+    expect(seed).toContain('`memory_update`')
     expect(seed).toContain('Workspace/Memory-Consolidations.md')
     expect(seed).toContain('by: chat')
-    expect(seed.lastIndexOf('ciao memory status')).toBeGreaterThan(seed.indexOf('ciao memory update'))
+    expect(seed.lastIndexOf('memory_status')).toBeGreaterThan(seed.indexOf('memory_update'))
   })
 
   it('opens a draft chat with the workspace guide pinned', async () => {

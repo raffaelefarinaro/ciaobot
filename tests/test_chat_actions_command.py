@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-from ciao import agent_cli
 from ciao.chat_actions import (
     COMMAND_MAX_BYTES,
     ChatActionError,
@@ -424,25 +423,3 @@ def test_the_wake_prompt_says_the_exit_is_unknown() -> None:
     prompt = CommandActionHandler().wake_prompt(action)
     assert "exit status unknown" in prompt
     assert "ls -la" not in prompt
-
-
-# ── The CLI routing ────────────────────────────────────────────────────────
-
-
-def _resolve(argv: list[str]) -> tuple[str, dict[str, Any]] | None:
-    return agent_cli.resolve(agent_cli.build_parser().parse_args(argv))
-
-
-def test_the_cli_routes_only_the_kinds_flags(tmp_path: Path) -> None:
-    command_file = tmp_path / "command.txt"
-    command_file.write_text("ls -la\n", encoding="utf-8")
-
-    with pytest.raises(agent_cli.UsageError, match="--mode does not apply to needs-action command."):
-        _resolve(["chat", "needs-action", "command", "--command-file", str(command_file), "--mode", "plan"])
-    with pytest.raises(agent_cli.UsageError, match="needs-action command requires --command-file."):
-        _resolve(["chat", "needs-action", "command"])
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.build_parser().parse_args(["chat", "needs-action", "limit"])
-    assert excinfo.value.code == 2
-    with pytest.raises(SystemExit):
-        agent_cli.build_parser().parse_args(["chat", "needs-action", "gws_auth"])

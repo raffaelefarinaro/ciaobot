@@ -54,11 +54,11 @@ carried by the session.
   existing listener, not a browser API or external MCP endpoint. Before reading
   a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
   headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
-  or exactly `http://127.0.0.1:<pwa_port>`, and one live MCP-audience bearer
+  or exactly `http://127.0.0.1:<pwa_port>`, and one live managed-agent bearer
   with the `ciaobot` scope. Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
   and a browser or DNS-rebound page can also be local. A browser session cookie
-  and a CLI-audience grant confer no MCP access. Declared and streamed bodies
+  confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
   Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
@@ -70,9 +70,22 @@ carried by the session.
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
-  Schedule, loop, and webhook writes require a current active execution grant
-  and the same workspace and permission mode checks regardless of how the turn
-  started. A loop wake can omit the loop ID to stop its current dispatch.
+  Schedule, loop, and webhook writes, and the chat, project and task control
+  tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
+  `chat_retry`, `chat_handover`, `chat_stop`, `file_surface`,
+  `project` create, `project_action complete`, `task_create`, `task_delegate`,
+  `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
+  require a current active execution
+  grant for the grant's own live chat and the same workspace and permission
+  mode checks regardless of how the turn started. A chat in another workspace
+  answers `chat_not_found`, like one that does not exist. `chat_send` turns
+  are tagged `agent_send` and never count as a person-typed turn. Turns an
+  agent starts are limited to 3 hops in a row from a person, 10
+  turn-starting calls per turn, and the calling chat's permission mode, and
+  never count as typed by the person; a schedule, loop or webhook an agent
+  arms runs at that depth too. Managed
+  `chat_delete` and `project_action delete` only return the item's address
+  for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still
@@ -191,7 +204,7 @@ carried by the session.
   or its children. Sessions share the global four-session cap; replay is only
   in memory (256 KiB per session) and detached sessions expire after 900 seconds.
   The application supplies no command or input, although shell startup files run.
-- **Workspace diagnostics stop at the workspace.** `ciao context logs` and a
+- **Workspace diagnostics stop at the workspace.** `context_logs` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's
   workspace. That value is the execution ownership captured at run time, not
@@ -201,7 +214,7 @@ carried by the session.
   provenance, so they are omitted from both surfaces even on an install with
   one workspace: there is no content, path, count or "only one workspace"
   heuristic, and no fallback to current ownership or archived folders.
-  `context logs` keeps `version`, `lines` and the three log fields for API
+  `context_logs` keeps `version`, `lines` and the three log fields for API
   compatibility, but each field is always an empty string and `scope` /
   `omitted` state the reason; `failed_jobs` keeps only exact matches, and each
   returned job error is redacted, capped and fenced as untrusted data. A user

@@ -17,7 +17,6 @@ honours it, and that the care prompt only names real CLI verbs.
 from __future__ import annotations
 
 import json
-import re
 from importlib import resources
 from pathlib import Path
 
@@ -50,9 +49,10 @@ def test_capsule_unattended_guidance_defers_approval_requiring_work() -> None:
 
 def test_capsule_unattended_guidance_reports_an_unreachable_service() -> None:
     text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    # Managed MCP refuses chat_retry on an unattended turn, so the guidance names no retry route.
-    assert "change nothing and end the turn with one line saying so" in text
-    assert "chat_retry" not in text and "ciao chat retry" not in text
+    # An unattended turn may arm a network retry for its own chat through MCP.
+    assert 'call the `chat_retry` tool with action "set" and kind "network"' in text
+    assert "end the turn with one line saying so" in text
+    assert "ciao chat retry" not in text
     assert "Do not ask questions or wait for approval" in text
     assert "do not route around the absent reviewer" in text
     assert "Defer and report" in text
@@ -91,9 +91,9 @@ def test_both_providers_declare_schedule_unattended(provider: str) -> None:
 
 
 def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
-    from ciao.core_prompt import _system_instructions
+    from ciao.core_prompt import managed_mcp_core
 
-    core = _system_instructions()
+    core = managed_mcp_core()
     assert "Before durable writes or proposal curation, read `" in core and "memory-operations/guide.md`" in core
     skill = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
     assert "**Categories** section of `<vault>/VOCABULARY.md`" in skill
@@ -125,14 +125,3 @@ def _care_prompt() -> str:
 
 
 
-def test_every_noun_verb_in_the_unattended_care_prompt_is_a_real_agent_cli_verb() -> None:
-    """Catches a typo'd or removed `ciao <noun> <verb>` the run would hit as a usage error."""
-    from ciao import agent_cli
-
-    prompt = _care_prompt()
-    parser = agent_cli.build_parser()
-    for noun, verb in set(re.findall(r"`ciao (memory|context|chat|project|file|note) ([a-z]+(?:-[a-z]+)*)", prompt)):
-        argv = [noun, verb, "--help"]
-        with pytest.raises(SystemExit) as excinfo:
-            parser.parse_args(argv)
-        assert excinfo.value.code == 0, f"`ciao {noun} {verb}` is not a command"

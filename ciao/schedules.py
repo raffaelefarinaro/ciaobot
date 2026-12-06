@@ -684,7 +684,7 @@ def restorable_user_schedule(
         description=texts["description"].strip(),
     )
     normalize_auto_archive(entry)
-    return asdict(entry)
+    return _stored_row(entry)
 
 
 def normalize_archive_policy(value: str | None) -> str:
@@ -1106,7 +1106,7 @@ FAILED_RUN_STATUSES = frozenset({"error"})
 COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped"})
 
 # Row status for a run whose agent found an external service unreachable and
-# armed a network retry in its chat (`chat retry --action set --kind network`).
+# armed a network retry in its chat (`chat_retry`).
 # Neither failed nor completed: catch_up must not re-dispatch it and
 # the Missed list must not show it. The retry turn's end writes "ok", or "error"
 # once the retry cap is spent (ProjectChatManager._settle_schedule_retry).
@@ -1428,12 +1428,19 @@ class ScheduleEntry:
     # Consecutive runs that ended ``error``. A clean run resets it; a busy skip or
     # a deferral leaves it alone. Reaching LOOP_FAIL_LIMIT ends the loop.
     fail_streak: int = 0
+    # How many agent hops each run's turn is from a person's own message: 0 for
+    # a row a person made (or asked for on a turn they typed), else one more
+    # than the agent turn that created or last edited it. Runs start at this
+    # depth, so a routine an agent arms cannot reset the agent hop limit.
+    agent_hops: int = 0
 
 
 # Stored beside a row's own fields (inside the system overlay for a system
 # routine). Not a ``ScheduleEntry`` field, so it never reaches API payloads
 # except through :meth:`ScheduleStore.revision`.
 _REV_KEY = "_rev"
+# The hop count a malformed ``agent_hops`` loads as: past any agent hop limit.
+_UNREADABLE_AGENT_HOPS = 99
 # Fields the scheduler stamps while it runs. They are not editable content: a
 # dispatch must not invalidate the revision an editor is holding.
 RUN_STATE_FIELDS = frozenset({
@@ -1454,11 +1461,23 @@ RUN_STATE_FIELDS = frozenset({
 _DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable"}
 
 
+def _stored_row(entry: "ScheduleEntry") -> dict:
+    """The row a schedule is written as. ``agent_hops`` 0 is omitted, so a
+    person's row keeps the shape it had before the field existed."""
+    row = asdict(entry)
+    if row.get("agent_hops") == 0:
+        del row["agent_hops"]
+    return row
+
+
 def _editable_digest(entry: "ScheduleEntry") -> str:
-    # The loop fields are digest members only on a loop. An ordinary row's
-    # digest is the one it had before they existed, so an editor holding a
-    # revision token across this upgrade is not refused once for nothing.
+    # The loop fields are digest members only on a loop, and ``agent_hops``
+    # only when an agent armed the row. An ordinary row's digest is the one it
+    # had before they existed, so an editor holding a revision token across
+    # this upgrade is not refused once for nothing.
     excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
+    if not entry.agent_hops:
+        excluded = excluded | {"agent_hops"}
     content = {k: v for k, v in asdict(entry).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -1828,6 +1847,7 @@ class ScheduleStore:
         web_chat_id: str | None = None, web_project_id: str | None = None,
         web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
         workspace: str = "", title: str = "", description: str = "", command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         entry = self.prepare_create(
             daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
@@ -1837,6 +1857,7 @@ class ScheduleStore:
             web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
             workspace=workspace, title=title, description=description, command=command,
         )
+        entry.agent_hops = agent_hops
         with self._txn():
             data = self._load_for_write()
             row = self._serialize_entry(entry)
@@ -1914,6 +1935,7 @@ class ScheduleStore:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """Create a chat-owned loop: the only door that makes one.
 
@@ -1967,6 +1989,7 @@ class ScheduleStore:
             owner_chat_id=owner,
             expires_at=_utc_stamp(start + timedelta(minutes=duration)),
             max_runs=runs,
+            agent_hops=agent_hops,
         )
         with self._txn():
             data = self._load_for_write()
@@ -2090,6 +2113,8 @@ class ScheduleStore:
                 for retired in RETIRED_ITEM_KEYS:
                     updated.pop(retired, None)
                 updated.update({k: v for k, v in after.items() if before.get(k) != v})
+                if not merged.agent_hops:
+                    updated.pop("agent_hops", None)
                 if _editable_digest(current) != _editable_digest(merged):
                     updated[_REV_KEY] = _rev_value(item.get(_REV_KEY)) + 1
                 items[index] = updated
@@ -2512,6 +2537,10 @@ class ScheduleStore:
         # a streak of zero: old rows have none, and it only ever ends a loop early.
         if not _is_plain_int(entry.fail_streak):
             entry.fail_streak = 0
+        # Old rows have no hop count: a person made them. A value that is not a
+        # count reads as deep enough that its runs cannot start agent turns.
+        if not _is_plain_int(entry.agent_hops) or entry.agent_hops < 0:
+            entry.agent_hops = _UNREADABLE_AGENT_HOPS
         try:
             entry.command = normalize_schedule_command(entry.command)
         except ValueError:
@@ -2695,7 +2724,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
-        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
+        from ciao.core_prompt import resolve_prompt_asset_paths
 
         definitions = [
             item for item in data.get("schedules", [])
@@ -2704,8 +2733,6 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
-                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
-                    prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions
@@ -2863,7 +2890,7 @@ class ScheduleStore:
         self._save_system_state(state)
 
     def _serialize_entry(self, entry: ScheduleEntry) -> dict:
-        return asdict(entry)
+        return _stored_row(entry)
 
 
 #: The run mode for a manager built without a ``resolve_target`` (tests and
@@ -3025,6 +3052,7 @@ class ScheduleManager:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """See :meth:`ScheduleStore.create_owned_loop`."""
         return self._store.create_owned_loop(
@@ -3036,6 +3064,7 @@ class ScheduleManager:
             title=title,
             workspace=workspace,
             now=now,
+            agent_hops=agent_hops,
         )
 
     def create(
@@ -3061,6 +3090,7 @@ class ScheduleManager:
         title: str = "",
         description: str = "",
         command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         return self._store.create(
             daily_time_utc=daily_time_utc,
@@ -3083,6 +3113,7 @@ class ScheduleManager:
             title=title,
             description=description,
             command=command,
+            agent_hops=agent_hops,
         )
 
     def backfill_project_names(self, resolve_name) -> int:
@@ -3643,7 +3674,7 @@ class ScheduleManager:
         return {**result, "status": "started", "chat_id": chat_id or ""}
 
     async def dispatch_now(
-        self, schedule_id: str, *, now: datetime | None = None
+        self, schedule_id: str, *, now: datetime | None = None, agent_hops: int = 0
     ) -> dict:
         """Trigger a schedule immediately through the chat pipeline.
 
@@ -3656,10 +3687,15 @@ class ScheduleManager:
         both the dispatch stamp and the occurrence this run is credited to are
         read from, so a caller that has to place a manual run relative to a
         slot (the overlap tests) can say when it happened.
+
+        ``agent_hops`` is the depth of the agent turn that asked for this run;
+        this run alone starts at least that deep, and the row keeps its own.
         """
         entry = self._store.get(schedule_id)
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        # Before `base` is taken, so the per-run depth is never written back.
+        entry.agent_hops = max(entry.agent_hops, agent_hops)
         base = dataclasses.replace(entry)
         if self._admission_refuses():
             return self._deferred_result(entry)

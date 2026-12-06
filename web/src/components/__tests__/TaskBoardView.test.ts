@@ -1363,7 +1363,7 @@ describe('TaskBoardView', () => {
 
   it('refreshes on mount, so another writer\'s task is there when the pane opens', async () => {
     // The board was left loaded by a previous visit to this workspace; the
-    // pane still has to re-read, because `ciao task` or an agent may have
+    // pane still has to re-read, because an agent may have
     // added to it since.
     const { useTaskBoardStore } = await import('../../stores/taskBoard')
     const store = useTaskBoardStore()

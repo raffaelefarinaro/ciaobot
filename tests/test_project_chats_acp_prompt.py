@@ -14,7 +14,7 @@ from typing import cast
 import pytest
 
 from ciao import provider_registry
-from ciao.core_prompt import _system_instructions, managed_mcp_core
+from ciao.core_prompt import managed_mcp_core
 from ciao.models import ContextCompactedEvent, ResultEvent
 from ciao.mcp_server import CiaoMcpService
 from ciao.web.chat_broker import ChatStream
@@ -36,7 +36,7 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     monkeypatch.setattr(provider_registry, "get", fake_get)
 
 
-def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
+def test_normal_request_attaches_a_fresh_managed_mcp_grant(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     manager._config.pwa_port = 18443
     manager._mcp_service = CiaoMcpService(manager._config)
@@ -45,21 +45,18 @@ def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.managed_mcp is not None
     assert request.managed_mcp.url == "http://127.0.0.1:18443/agent/mcp"
-    assert "CIAO_AGENT_TOKEN" not in request.extra_env
-    assert "CIAO_AGENT_URL" not in request.extra_env
     assert manager._mcp_service.registry.principal_for_token(
-        request.managed_mcp.bearer, audience="mcp"
+        request.managed_mcp.bearer
     ).chat_id == chat.chat_id
     next_request = manager.build_agent_request(chat, prompt="again")
     assert next_request.managed_mcp is not None
     assert next_request.managed_mcp.generation != request.managed_mcp.generation
     assert manager._mcp_service.registry.revoke(request.managed_mcp.bearer)
     assert manager._mcp_service.registry.principal_for_token(
-        next_request.managed_mcp.bearer, audience="mcp"
+        next_request.managed_mcp.bearer
     ) is not None
     probe = manager.build_agent_request(chat, prompt="probe", require_mcp=False)
     assert probe.managed_mcp is None
-    assert "CIAO_AGENT_TOKEN" not in probe.extra_env
 
 
 def test_candidate_core_changes_restored_session_guidance(
@@ -70,7 +67,7 @@ def test_candidate_core_changes_restored_session_guidance(
     chat = manager.create_chat(project.project_id)
     _as_acp(monkeypatch, chat.provider)
     with monkeypatch.context() as old_core:
-        old_core.setattr("ciao.core_prompt.managed_mcp_core", _system_instructions)
+        old_core.setattr("ciao.core_prompt.managed_mcp_core", lambda: "an older core")
         _commit_first_turn(manager, chat)
         assert not manager._needs_stable_context(chat)
     assert manager._needs_stable_context(chat)
@@ -100,7 +97,8 @@ def test_candidate_request_keeps_guidance_in_stable_capsule(
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.prompt.startswith("[CIAO_CONTEXT_BEGIN]")
     assert "<ciaobot_managed_tools>" in request.injected_context_prefix
-    assert "do not fall back to the agent CLI" in request.prompt
+    assert "If one is unavailable, report the blocker." in request.prompt
+    assert "agent CLI" not in request.prompt
     assert "ciao task-rules" in request.prompt
     assert "<ciaobot_cli_reference>" not in request.prompt
     _commit_first_turn(manager, chat)
@@ -145,7 +143,7 @@ def test_acp_chat_second_turn_omits_core(
     prefix = manager._build_prompt_prefix(chat)
 
     assert "today=" in prefix
-    assert _system_instructions() not in prefix
+    assert managed_mcp_core() not in prefix
 
 
 def test_editing_the_core_resends_the_stable_block(
@@ -174,7 +172,7 @@ def test_non_acp_chat_capsule_has_no_core(tmp_path: Path) -> None:
     prefix = manager._build_prompt_prefix(chat)
 
     assert "workspace=work" in prefix
-    assert _system_instructions() not in prefix
+    assert managed_mcp_core() not in prefix
 
 
 @pytest.mark.asyncio

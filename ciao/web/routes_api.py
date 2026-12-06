@@ -4418,7 +4418,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             mtimes[rel] = 0.0
         return mtimes[rel]
 
-    # Aging uses the one predicate the audit and ``note related`` also use. Notes
+    # Aging uses the one predicate the audit and ``note_related`` also use. Notes
     # that are bookkeeping (Workspace/ files, templates, completed projects) and
     # exempt types (logs, journals) keep their age but are never flagged.
     from ciao.memory_audit import never_aged, note_verification

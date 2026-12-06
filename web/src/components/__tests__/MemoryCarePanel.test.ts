@@ -167,7 +167,7 @@ describe('MemoryCarePanel', () => {
     expect(steps).toHaveLength(5)
     expect(steps[1].get('.mc-step-name').text()).toBe('Memory regions')
     expect(steps[1].get('.mc-step-line').text()).toBe('Trimmed profile region from 91% to 83%')
-    expect(steps[1].get('.mc-step-evidence').text()).toBe('verify: ciao memory status -> pct 83')
+    expect(steps[1].get('.mc-step-evidence').text()).toBe('verify: memory_status -> pct 83')
     expect(steps[1].get('.mc-step-state').text()).toBe('done')
     expect(steps[1].find('.care-glyph--done').exists()).toBe(true)
     // The footer is gone: its actions and the weekly line live in the Daily care window.

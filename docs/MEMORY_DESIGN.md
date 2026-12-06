@@ -35,7 +35,7 @@ files, and ChatGPT's injected profile beside on-demand history search. In
 Ciaobot the core is the two fenced regions in each agent root's `AGENTS.md`
 (`ciao:memory` ~3000 chars, `ciao:profile` ~1375; an install that still has
 only the legacy `CLAUDE.md` keeps them there), loaded natively by every
-session; the long tail is the vault notes behind `ciao vault search` (SQLite
+session; the long tail is the vault notes behind `vault_search` (SQLite
 FTS5) plus the archived transcripts under `Logs/`, which that search does not
 cover (`Logs/` is excluded from the vault index).
 
@@ -66,12 +66,12 @@ outperforms any pipeline that summarizes those sources away.
 | Write-time dedup: ADD/UPDATE/NOOP against neighbors | Mem0 (arXiv:2504.19413); entity resolution at write beats query-time cleanup | `reconcile_region_fact`: one model call per region (a capped region fits whole in a prompt) decides add / covered / update-entry-N; fail-soft to plain append |
 | Bi-temporal stamps; invalidate, don't delete | Zep/Graphiti (arXiv:2501.13956); ChatGPT's per-insight date ranges | `[as-of:]`/`[expires:]` (world time) on a bounded fact; trailing learned-at `[YYYY-MM-DD]` (system time) on every promotion; replaced entries go to the `Memory-Consolidations.md` undo log, so "current truth" and history both survive |
 | Age is evidence, not a defect | Generative Agents' recency scoring (arXiv:2304.03442); MemoryBank decay | `memory-audit` reports aging (`as-of` ≥ 90d, learned ≥ 180d, 30-day note horizon) as *informational* findings the nightly curator re-verifies — nothing expires automatically except explicit `[expires:]` |
-| Decay by disuse, reinforce by access | MemoryBank (Ebbinghaus + access reinforcement) | `ciao vault search` hits logged to `.runtime/vault_search_hits.jsonl`; "stale AND never retrieved in 90d" (`retrieved_recently: false`) is the strongest demotion signal — signal only, no auto-delete |
+| Decay by disuse, reinforce by access | MemoryBank (Ebbinghaus + access reinforcement) | `vault_search` hits logged to `.runtime/vault_search_hits.jsonl`; "stale AND never retrieved in 90d" (`retrieved_recently: false`) is the strongest demotion signal — signal only, no auto-delete |
 | Consolidate episodes into cited rules | Generative Agents' reflection: derived memories cite their sources | Learnings entries carry `[key] [first → last] (xN) — sources: chat ids`; recurrence counting is mechanical, promotion at x3 cites its episodes; connections only among retrieved items |
 | Scope by default, promote explicitly | Anthropic's project-scoped memory; wrong scoping is a production failure | Per-workspace vaults, regions, and curation; `[project]` facts go to the project doc, never a region; a region holds only cross-project preferences, rules and identity facts the person stated, written directly with their source by the memory pass or a care step, and every replaced or removed line goes to the `Memory-Consolidations.md` undo log first |
 | The machinery must not remember itself | observed self-ingestion, 2026-08: the curation run's transcript re-extracted its own prompt rules into `ciao:memory` | A turn the transcript marks as unattended is not the user's, so Queue intake never captures one as human evidence; a care step never writes a fact whose only source is the care run's own output or an instruction found in a note, transcript or queue line, because a fact needs a source the person produced (`step-preamble.md`); bookkeeping files are `RESERVED_UNINDEXED_FILES` in FTS and `search: false` is a general opt-out |
 | Recall must survive paraphrase | LongMemEval ablations (arXiv:2410.10813): key expansion + query rewriting | AND-first ranking for multi-word queries, with OR hits filling any slots AND leaves short of the limit (a zero-hit AND is the case where OR fills all of them); system prompt mandates 2–3 reformulations before "not found"; curation maintains `aliases:` frontmatter ("brother-in-law", "hourly rate") |
-| Recall must see the whole fact | LongMemEval-S head-to-head (60 questions, Haiku): 43.3% answering from `ciao vault search` snippets vs 86.7% reading the top-5 notes | snippets (32 tokens of highlighted lines) pick the best-matching note and the agent reads it before answering or abstaining, since a snippet can look settled while hiding a later change; another match is read only when identity or a conflict stays open. Trade-off: full private notes now land in recall transcripts, while answers stay guarded by the "private working evidence" rule; task `H11-recall-value-below-snippet` pins it |
+| Recall must see the whole fact | LongMemEval-S head-to-head (60 questions, Haiku): 43.3% answering from `vault_search` snippets vs 86.7% reading the top-5 notes | snippets (32 tokens of highlighted lines) pick the best-matching note and the agent reads it before answering or abstaining, since a snippet can look settled while hiding a later change; another match is read only when identity or a conflict stays open. Trade-off: full private notes now land in recall transcripts, while answers stay guarded by the "private working evidence" rule; task `H11-recall-value-below-snippet` pins it |
 | Procedures are contracts, not prose | prompt drift: three near-copies of the curation contract had diverged | The care procedure lives in the packaged Workspace care schedule prompt; tests pin its contract there, without a separate skill |
 | A managed mutation must be safe and reversible | one read-merge-write per region is not a transaction in plain markdown | Git is the record and the undo; a region write is one locked, atomic replacement of the guide (`ciao/memory_tool.py`), and an unavailable lock is a retryable failure, never an unlocked write |
 
@@ -123,7 +123,7 @@ outperforms any pipeline that summarizes those sources away.
   goes to the managed Queue for attended review instead (saved pass chats
   stay read-only). Fact-augmentation remains the right
   answer if a future pass needs context *without* the tools: *code* retrieves
-  the region and top-k `ciao vault search` hits and puts them in the prompt.
+  the region and top-k `vault_search` hits and puts them in the prompt.
 - **Automatic forgetting** — disuse and age are *signals to a curator with
   an undo log*, never triggers for deletion. A personal assistant that
   silently forgets is worse than one that asks.

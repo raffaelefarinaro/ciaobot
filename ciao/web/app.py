@@ -23,7 +23,6 @@ from ciao.package_version import make_cached_package_status
 from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
-from ciao.web.routes_agent import agent_dispatch_endpoint
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
@@ -497,7 +496,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # state-changing routes require the `expected_revision` the caller
         # read, so a card drawn from an older read is a 409 rather than a
         # silent overwrite, and `/complete` acts as the signed-in user — the
-        # same operation through the agent CLI is refused by the store.
+        # same operation from a managed agent tool is refused by the store.
         Route("/api/tasks", task_list, methods=["GET"]),
         Route("/api/tasks", task_create, methods=["POST"]),
         # Literal `complete` precedes the `{task_id}` pattern so it is not
@@ -649,10 +648,9 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         WebSocketRoute("/ws/terminal/{session_id}", terminal_stream),
     ]
 
-    # The agent CLI loopback is mounted before the SPA catch-all. Its own
+    # The managed MCP transport is mounted before the SPA catch-all. Its own
     # bearer authentication is independent from the browser's signed session
-    # cookie. The managed MCP transport has its own audience and boundary.
-    routes.append(Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]))
+    # cookie.
     routes.append(Route("/agent/mcp", ManagedMcpEndpoint()))
     routes.append(Route("/agent/mcp/", ManagedMcpEndpoint()))
     routes.append(Route("/agent/mcp/{path:path}", ManagedMcpEndpoint()))

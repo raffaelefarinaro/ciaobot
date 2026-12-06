@@ -251,6 +251,12 @@ class TaskAttempt:
     #: sends only notes recorded after it, so the prompt does not grow by
     #: repeating the history the chat already has.
     seen_update_id: str = ""
+    #: An agent stopped or released this task's run without the user's review.
+    #: Set by an agent stop or detach and carried onto any attempt an agent
+    #: starts for the same task afterwards; only a person's gesture (their own
+    #: stop, detach or delegation) drops it. While the task's newest attempt
+    #: carries it, an agent cannot complete the task.
+    agent_released: bool = False
 
     @property
     def is_live(self) -> bool:
@@ -286,6 +292,7 @@ class TaskAttempt:
             "live": self.is_live,
             "outcome": self.outcome,
             "summary": self.summary,
+            "agent_released": self.agent_released,
         }
 
 
@@ -820,6 +827,7 @@ class TaskAttemptStore:
         chat_id: str,
         attempt_id: str = "",
         state: str = "running",
+        agent_released: bool = False,
     ) -> AttemptStart:
         """Begin one attempt, or hand back the live one this task already has.
 
@@ -872,6 +880,7 @@ class TaskAttemptStore:
                 created_at=now,
                 updated_at=now,
                 owner=_PROCESS_TOKEN,
+                agent_released=agent_released,
             )
             records[attempt.attempt_id] = attempt
             minted.append(attempt.attempt_id)
@@ -1090,6 +1099,21 @@ class TaskAttemptStore:
         self._mutate(change)
         return freed[0]
 
+    def mark_agent_released(self, attempt_id: str, released: bool) -> TaskAttempt:
+        """Set or clear :attr:`TaskAttempt.agent_released` on one attempt."""
+        now = self._now()
+        marked: list[TaskAttempt] = []
+
+        def change(records: dict[str, TaskAttempt]) -> dict[str, TaskAttempt]:
+            record = _require(records, attempt_id)
+            updated = replace(record, updated_at=now, agent_released=released)
+            records[record.attempt_id] = updated
+            marked.append(updated)
+            return records
+
+        self._mutate(change)
+        return marked[0]
+
     def report(self, attempt_id: str, outcome: str, summary: str) -> TaskAttempt:
         """Record the agent's own outcome and summary on one live attempt (#1064).
 
@@ -1169,6 +1193,7 @@ def _encode(record: TaskAttempt) -> dict[str, Any]:
         "outcome": record.outcome,
         "summary": record.summary,
         "seen_update_id": record.seen_update_id,
+        "agent_released": record.agent_released,
     }
 
 
@@ -1237,6 +1262,8 @@ def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt
         outcome=outcome if outcome in OUTCOMES else "",
         summary=_summary(summary) if isinstance(summary, str) else "",
         seen_update_id=_seen_update_id(entry.get("seen_update_id")),
+        # Absent on older rows: nothing an agent released was recorded then.
+        agent_released=entry.get("agent_released") is True,
     )
 
 

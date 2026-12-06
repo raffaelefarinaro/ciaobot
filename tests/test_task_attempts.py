@@ -642,6 +642,7 @@ def test_the_store_holds_no_board_and_never_completes_a_task(tmp_path: Path) -> 
         "update_state",
         "finish",
         "release",
+        "mark_agent_released",
         "report",
         "note_seen_update",
     }

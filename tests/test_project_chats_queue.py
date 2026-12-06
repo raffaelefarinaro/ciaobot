@@ -377,7 +377,7 @@ async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
     assert len(refused_events) == 1 and isinstance(refused_events[0], PromptNotStartedEvent)
     reason = "scope_changed" if change in {"workspace_replaced", "stop"} else "native_work_resumed"
     assert refused_events[0].reason == reason
-    assert grant.registry.principal_for_token(grant.bearer, audience="mcp") is None
+    assert grant.registry.principal_for_token(grant.bearer) is None
     assert chat.user_turn_count == 0 and chat.pending_queue == before
     assert json.loads(pcm._path.read_text())["chats"][chat.chat_id]["pending_queue"] == before
     assert chat.user_turn_send_ids == {}
@@ -472,7 +472,7 @@ async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
     assert response.status_code == 200
     assert [entry["text"] for entry in chat.pending_queue] == ["previously parked", "human follow-up"]
     assert not await pcm.send_queued_now(chat.chat_id, [entry["id"] for entry in chat.pending_queue])
-    assert registry.principal_for_token(prior.bearer, audience="mcp") is None
+    assert registry.principal_for_token(prior.bearer) is None
     assert calls.empty()
 
     pcm._start_between_turns_drain(chat.chat_id, project.project_id)

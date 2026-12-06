@@ -25,7 +25,7 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
     (root / "synthetic.md").write_text("synthetic fixture", encoding="utf-8")
     token, _ = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id,
-        workspace="personal", provider="claude", audience="mcp",
+        workspace="personal", provider="claude",
     )
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
@@ -46,7 +46,8 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
                     if phase == "after":
                         service.registry.end_execution(token)
                     result = (await session.call_tool("file_surface", {"path": "synthetic.md"})).structuredContent
-                    if phase == "during":
+                    if phase in {"during", "unattended"}:
+                        # An unattended run surfaces files like an attended one.
                         assert result["ok"] is True and result["data"]["pinned"] is True
                         assert chat_pin_payload(chat)["path"] == (root / "synthetic.md").resolve().as_posix()
                     else:

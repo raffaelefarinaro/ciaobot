@@ -4,8 +4,8 @@ A stale ``ciao`` earlier on the user's PATH (for example an older uv-tool
 install at ``~/.local/bin/ciao``) used to win every ``ciao <command>`` an agent
 ran, because the providers spawned the harness with the inherited process PATH
 and nothing promoted the engine's own executable directory. These tests pin the
-engine-first PATH on the one chat-turn env builder (which reaches Claude,
-opencode and the agent CLI transport) and on the one-shot env builder.
+engine-first PATH on the one chat-turn env builder (which reaches Claude
+and opencode) and on the one-shot env builder.
 
 The engine directory is ``sysconfig.get_path("scripts")``, deliberately not the
 resolved interpreter path: a venv's ``bin/python`` symlinks to the base

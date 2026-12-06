@@ -3154,8 +3154,7 @@ def _read_persisted_text_file(path: str, flag: str) -> str | None:
 
     ``None`` after printing why not. A reason file is written to the
     vault-tracked proposal queue or decision sidecar, so a path that names a
-    credential store (``.env``, the runtime directory) is refused, the same
-    check ``agent_cli._task_body`` applies. At most ``MAX_REASON * 4 + 1``
+    credential store (``.env``, the runtime directory) is refused. At most ``MAX_REASON * 4 + 1``
     characters are read so a huge file is never loaded whole; the caller's own
     length check then refuses an over-long reason.
     """
@@ -4542,14 +4541,6 @@ def _dispatch(argv_list: list[str]) -> int:
 
         print(f"ciao {__version__}")
         return 0
-    # The agent surface (`ciao memory …`, `ciao vault search …`): dispatch
-    # before building the operator parser so a call from a chat costs
-    # interpreter start-up, not this module's import graph. ``ciao.agent_cli``
-    # owns which words route there (``ciao run`` alone stays the server).
-    from ciao.agent_cli import is_agent_invocation, main as agent_main
-
-    if is_agent_invocation(argv_list):
-        return agent_main(argv_list)
     if argv_list[:1] == ["update"]:
         from ciao.engine_update import main as update_main
 
