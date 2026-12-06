@@ -55,7 +55,7 @@ from ciao.repo_location import resolve_chat_location
 from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mutation
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
-from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals, read_skill_proposals
+from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals
 from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
@@ -4884,20 +4884,15 @@ async def unsure_list(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
-async def skill_proposals(request: Request) -> JSONResponse:
-    """GET one workspace's open skill-edit proposals, for Memory · Skills (read-only).
-
-    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_skill_proposals`
-    plus each item's `open_path` (the file as the file viewer opens it). The
-    client names a workspace, never a path. Decisions are separate: an attended
-    chat for approval, or the workspace-confined proposal-decision route.
-    """
-    return await _proposal_list(request, skills_only=True)
-
-
 async def memory_proposals(request: Request) -> JSONResponse:
-    """GET all supported open proposal files in the selected workspace."""
-    return await _proposal_list(request, skills_only=False)
+    """GET all supported open proposal files in the selected workspace.
+
+    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_proposals` plus
+    each item's `open_path` (the file as the file viewer opens it); `path=` or
+    `legacy_key=` reads one proposal instead. The client names a workspace,
+    never a vault root.
+    """
+    return await _proposal_list(request)
 
 
 _PROPOSAL_UNDO: OrderedDict[str, tuple[tuple[str, str, str, str, str, str], str]] = OrderedDict()
@@ -4958,7 +4953,7 @@ async def proposal_decision(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
-async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse:
+async def _proposal_list(request: Request) -> JSONResponse:
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
     if not workspace or config.workspace(workspace) is None:
@@ -4968,16 +4963,15 @@ async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse
     except (AttributeError, ValueError, OSError) as exc:
         logger.warning("skill proposals: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "the workspace's vault is not available"}, status_code=503)
-    if not skills_only and "legacy_key" in request.query_params:
+    if "legacy_key" in request.query_params:
         item = await asyncio.to_thread(read_legacy_review, vault, workspace, request.query_params["legacy_key"])
         return JSONResponse({"workspace": workspace, "item": item})
-    if not skills_only and "path" in request.query_params:
+    if "path" in request.query_params:
         item = await asyncio.to_thread(read_exact_proposal, vault, request.query_params["path"])
         if item is not None:
             item["open_path"] = _care_display_path(config, vault / item["path"])
         return JSONResponse({"workspace": workspace, "item": item})
-    reader = read_skill_proposals if skills_only else read_proposals
-    payload: dict[str, Any] = await asyncio.to_thread(reader, vault)
+    payload: dict[str, Any] = await asyncio.to_thread(read_proposals, vault)
     for item in payload["items"]:
         item["open_path"] = _care_display_path(config, vault / item["path"])
     payload["workspace"] = workspace

@@ -858,11 +858,6 @@ const GET_ROUTES = {
     workspace: url.searchParams.get('workspace') || WORKSPACES[0].name,
     questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null,
   }),
-  // No skill suggestions yet; the Skills spec answers the route itself.
-  '/api/memory/skill-proposals': (req, url) => {
-    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
-    return { workspace, found: false, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
-  },
   '/api/memory/proposals': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return { workspace, found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
