@@ -6,8 +6,8 @@ import type { SkillProposalList } from '../lib/skillProposals'
 import { useTaskStore } from './tasks'
 
 /**
- * The active workspace's open skill-edit proposals
- * (`GET /api/memory/skill-proposals`), shared by Memory · Skills and the
+ * The active workspace's open memory and skill-edit proposals
+ * (`GET /api/memory/proposals`), shared by Memory · Skills and the
  * sidebar's counts. Read-only: Approve opens a chat and Reject saves the file's
  * `status:` line (`lib/proposalDecision.ts`); the page calls `refresh` after
  * either. The list is re-read when the page opens, when the tab comes back and
@@ -16,8 +16,9 @@ import { useTaskStore } from './tasks'
  * post-write refresh forces a new request so a read started before the write
  * cannot answer for it.
  */
-function proposalStore(id: string, endpoint: string) {
- return defineStore(id, () => {
+const ENDPOINT = '/api/memory/proposals'
+
+export const useMemoryProposalsStore = defineStore('memoryProposals', () => {
   const tasks = useTaskStore()
   const list = ref<SkillProposalList | null>(null)
   const workspace = ref('')
@@ -37,7 +38,7 @@ function proposalStore(id: string, endpoint: string) {
     loading.value = true
     const promise = (async () => {
       try {
-        const body = await api.get<SkillProposalList>(`${endpoint}?workspace=${encodeURIComponent(ws)}`)
+        const body = await api.get<SkillProposalList>(`${ENDPOINT}?workspace=${encodeURIComponent(ws)}`)
         if (mine !== seq || ws !== workspace.value) return
         list.value = body
         error.value = ''
@@ -95,8 +96,4 @@ function proposalStore(id: string, endpoint: string) {
   )
 
   return { list, workspace, settled, loading, error, show, refresh }
- })
-}
-
-export const useSkillProposalsStore = proposalStore('skillProposals', '/api/memory/skill-proposals')
-export const useMemoryProposalsStore = proposalStore('memoryProposals', '/api/memory/proposals')
+})
