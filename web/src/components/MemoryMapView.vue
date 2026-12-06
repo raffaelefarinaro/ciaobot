@@ -1842,6 +1842,8 @@ watch(() => store.workspaceRegistryStatus, status => {
   waitingForRegistry = false
   void loadSharedGraph(mapWorkspace.value)
 }, { flush: 'sync' })
+// Keeps the store following workspace switches while Memory is open.
+const releaseGraph = mm.retainGraph()
 onMounted(async () => {
   // ensureGraph, not loadGraph: a workspace already in the store's snapshot
   // cache paints immediately and revalidates in the background, so returning
@@ -1858,6 +1860,7 @@ watch(isLightTheme, () => {
   requestRedraw()
 })
 onBeforeUnmount(() => {
+  releaseGraph()
   invalidateSharedGraph('')
   mm.setSharedMapNodes([])
   if (rafId) cancelAnimationFrame(rafId)
