@@ -409,6 +409,29 @@ async def test_a_retry_the_person_arms_in_their_own_chat_stays_attended(tmp_path
     world.pcm.stop_chat_retry(chat.chat_id)
 
 
+async def test_a_network_retry_is_only_for_the_calling_chat(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        refused = await _call(session, "chat_retry", {
+            "chat_id": world.target.chat_id, "action": "set", "kind": "network", "prompt": "job",
+        })
+    assert refused["error"]["code"] == "invalid_action"
+    assert world.pcm.get_chat(world.target.chat_id).retry_status != "pending"
+
+
+async def test_an_unattended_run_arms_a_network_retry_for_itself(tmp_path, monkeypatch) -> None:
+    from ciao.memory_policy import UNATTENDED_CAPSULE_GUIDANCE
+
+    assert '"chat_retry" tool' in UNATTENDED_CAPSULE_GUIDANCE.replace("`", '"')
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        armed = await _call(session, "chat_retry", {"action": "set", "kind": "network", "prompt": "Run the report."})
+    assert armed["ok"] is True, armed
+    chat = world.pcm.get_chat(world.caller.chat_id)
+    assert (chat.retry_status, chat.retry_kind, chat.retry_prompt) == ("pending", "network", "Run the report.")
+    world.pcm.stop_chat_retry(chat.chat_id)
+
+
 async def test_the_retired_and_refused_tools_are_gone_from_discovery(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     async with _session(world, execution=None) as session:

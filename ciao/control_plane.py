@@ -2053,6 +2053,8 @@ class CiaoControlPlane:
                 raise ControlPlaneError("invalid_kind", "kind must be network.")
             if action != "set":
                 raise ControlPlaneError("invalid_action", "kind=network only works with action=set.")
+            if chat_id != principal.chat_id:
+                raise ControlPlaneError("invalid_action", "A network retry re-runs only the calling chat.")
             armed: str = self.pcm.arm_network_retry(chat_id, prompt)
             if armed == "not_found":
                 raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
