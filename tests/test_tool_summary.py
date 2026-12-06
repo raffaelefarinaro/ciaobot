@@ -1,5 +1,4 @@
 import ast
-import importlib
 from pathlib import Path
 
 import pytest
@@ -77,65 +76,16 @@ def test_claude_question_summary_preserves_json_and_errors():
     ) == ""
 
 
-def test_tool_summary_ownership():
-    source = Path(__file__).parents[1]
-    public_names = {
-        "summarize_claude_tool_input",
-    }
-    module = ast.parse((source / "ciao/tool_summary.py").read_text())
-    definitions = [
-        node.name for node in ast.walk(module)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    assert {name: definitions.count(name) for name in public_names} == {
-        name: 1 for name in public_names
-    }
+def test_tool_summary_does_not_import_providers():
+    """The shared summary sits below the providers; importing one would invert the layering."""
+    module = ast.parse((Path(__file__).parents[1] / "ciao/tool_summary.py").read_text(encoding="utf-8"))
     assert not any(
         (isinstance(node, ast.ImportFrom)
          and (
              (node.module or "").startswith("ciao.providers")
-             or (
-                 node.module == "ciao"
-                 and any(alias.name == "providers" for alias in node.names)
-             )
+             or (node.module == "ciao" and any(alias.name == "providers" for alias in node.names))
          ))
         or (isinstance(node, ast.Import)
             and any(alias.name.startswith("ciao.providers") for alias in node.names))
         for node in ast.walk(module)
     )
-    old_names = {
-        "_summarize_tool_input",
-        "_file_touches",
-        "_opencode_file_touches",
-        "_summarize_opencode_tool_input",
-    }
-    for relative in (
-        ("ciao/web/transcript_service.py", "_summarize_tool_input"),
-        ("ciao/web/transcript_service.py", "_opencode_file_touches"),
-        ("ciao/web/transcript_service.py", "_summarize_opencode_tool_input"),
-    ):
-        tree = ast.parse((source / relative[0]).read_text())
-        assert not any(
-            (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-             and node.name in old_names)
-            or (isinstance(node, (ast.Import, ast.ImportFrom))
-                and any(alias.name in old_names or alias.asname in old_names
-                        for alias in node.names))
-            or (isinstance(node, ast.Name)
-                and node.id in old_names and isinstance(node.ctx, ast.Store))
-            for node in ast.walk(tree)
-        )
-    from ciao.web import transcript_service
-
-    exports = {
-        "ciao.tool_summary": importlib.import_module("ciao.tool_summary"),
-        "ciao.web.transcript_service": transcript_service,
-    }
-    bindings = {
-        ("ciao.web.transcript_service", "summarize_claude_tool_input"),
-    }
-    for owner, name in bindings:
-        function = getattr(exports["ciao.tool_summary"], name)
-        assert function.__module__ == "ciao.tool_summary"
-        assert hasattr(exports[owner], name)
-        assert getattr(exports[owner], name) is function

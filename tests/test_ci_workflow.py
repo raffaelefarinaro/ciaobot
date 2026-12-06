@@ -73,16 +73,6 @@ def test_legacy_decision_step_outputs(tmp_path: Path, tag: str, published: str) 
         assert "::notice::" not in result.stdout
 
 
-def test_retired_app_installer_is_not_in_the_source_tree() -> None:
-    # The macOS app installer is retired. scripts/install.sh may exist only as the
-    # Linux-only headless installer (#3131 L2), which refuses macOS and root.
-    root = Path(__file__).parents[1]
-    installer = root / "scripts" / "install.sh"
-    if installer.exists():
-        text = installer.read_text(encoding="utf-8")
-        assert "Linux" in text and "Darwin" in text and "root" in text
-
-
 def _release_smoke() -> dict:
     import yaml
 

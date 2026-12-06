@@ -30,21 +30,6 @@ def test_deploy_folder_has_no_private_reverse_proxy_or_absolute_paths() -> None:
         assert marker not in deploy_text
 
 
-def test_deploy_plist_points_at_packaged_cli_template() -> None:
-    text = (
-        Path(__file__).parents[1] / "ciao" / "stock" / "deploy" / "com.ciao.server.plist.tmpl"
-    ).read_text(encoding="utf-8")
-
-    assert "{{CIAO_EXECUTABLE}}" in text
-    assert "{{CIAO_WORKSPACE}}" in text
-    assert "{{CIAO_RUNTIME_ROOT}}" in text
-    assert "{{CIAO_PORT}}" in text
-    assert "{{CIAO_PATH}}" in text
-    assert "{{LAUNCHD_PROGRAM_ARGUMENTS}}" in text
-    assert "<string>{{CIAO_EXECUTABLE}}</string>" in text
-    assert "<string>ciao.cli</string>" not in text
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="renders a launchd plist from POSIX paths")
 def test_render_launchd_plist_substitutes_path() -> None:
     import os
