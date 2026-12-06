@@ -48,9 +48,11 @@ def test_capsule_unattended_guidance_defers_approval_requiring_work() -> None:
     assert "Defer and report" in text
 
 
-def test_capsule_unattended_guidance_arms_a_network_retry() -> None:
+def test_capsule_unattended_guidance_reports_an_unreachable_service() -> None:
     text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    assert '`chat_retry` tool with action "set" and kind "network"' in text
+    # Managed MCP refuses chat_retry on an unattended turn, so the guidance names no retry route.
+    assert "change nothing and end the turn with one line saying so" in text
+    assert "chat_retry" not in text and "ciao chat retry" not in text
     assert "Do not ask questions or wait for approval" in text
     assert "do not route around the absent reviewer" in text
     assert "Defer and report" in text

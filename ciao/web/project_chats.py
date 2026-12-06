@@ -471,7 +471,7 @@ _MAX_QUOTA_RETRIES = 7 * 24
 _RETRY_BUSY_DEFER_SECONDS = 5 * 60
 
 # Agent-armed retry after an external service or the network was unreachable
-# (`chat_retry` with action=set, kind=network, from the unattended
+# (`chat retry --action set --kind network`, from the unattended
 # guidance). 10, 20, then 40 minutes, at most three retried turns; the cap
 # turns the run's schedule row into "error".
 _NETWORK_RETRY_KIND = "network"
