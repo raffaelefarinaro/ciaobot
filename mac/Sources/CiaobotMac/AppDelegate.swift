@@ -379,7 +379,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Setting the delegate before launch finishes is what lets a click
         // that started the app be delivered. A bare debug executable reports
         // itself unavailable and this is a no-op.
-        let permission = SystemNotificationPermissionClient()
+        let mainWindow = self.mainWindow
+        let permission = SystemNotificationPermissionClient(foreground: {
+            ForegroundSnapshot.live(appIsActive: NSApp.isActive, mainWindow: mainWindow())
+        })
         permission.prepare()
         notificationPermission = permission
         // The launch Apple event is the current event only now, so the login

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import UserNotifications
 
@@ -45,6 +46,73 @@ enum NotificationAuthorizationAssessment {
     }
 }
 
+/// What the presentation decision needs to know about the app at the moment a
+/// notification is about to be shown. A value, so the rule is testable without
+/// an application or a window.
+struct ForegroundSnapshot: Equatable {
+    /// Ciaobot is the frontmost application.
+    var appIsActive: Bool
+    /// The main window exists and is ordered in (not closed, not hidden).
+    var windowIsVisible: Bool
+    var windowIsMiniaturized: Bool
+    /// Some part of the window is actually on screen: not on another Space
+    /// and not fully covered.
+    var windowIsOnScreen: Bool
+
+    static let notShowing = ForegroundSnapshot(
+        appIsActive: false,
+        windowIsVisible: false,
+        windowIsMiniaturized: false,
+        windowIsOnScreen: false
+    )
+
+    @MainActor
+    static func live(appIsActive: Bool, mainWindow: NSWindow?) -> ForegroundSnapshot {
+        guard let mainWindow else {
+            return ForegroundSnapshot(
+                appIsActive: appIsActive,
+                windowIsVisible: false,
+                windowIsMiniaturized: false,
+                windowIsOnScreen: false
+            )
+        }
+        return ForegroundSnapshot(
+            appIsActive: appIsActive,
+            windowIsVisible: mainWindow.isVisible,
+            windowIsMiniaturized: mainWindow.isMiniaturized,
+            windowIsOnScreen: mainWindow.occlusionState.contains(.visible)
+        )
+    }
+}
+
+/// A result the window is already showing must not also become a banner, a
+/// Notification Center entry or a sound on this Mac: the web page in the
+/// window raises its own toast and unread marker for it. That is only true
+/// while the person can see the window, so "foreground" is the frontmost
+/// application with its main window visible, not minimised and on screen. An
+/// app that is merely running, hidden, minimised, on another Space or behind
+/// another application shows nothing the person can see, and the system
+/// notification is presented as usual.
+///
+/// The decision is taken here, when macOS asks how to present, rather than
+/// when the event arrives, so it reflects the window at delivery time and
+/// never affects another device.
+enum ForegroundPresentationPolicy {
+    /// A banner and a Notification Center entry; no sound, as authorized.
+    static let shown: UNNotificationPresentationOptions = [.banner, .list]
+
+    static func isShowingInApp(_ snapshot: ForegroundSnapshot) -> Bool {
+        snapshot.appIsActive
+            && snapshot.windowIsVisible
+            && !snapshot.windowIsMiniaturized
+            && snapshot.windowIsOnScreen
+    }
+
+    static func options(_ snapshot: ForegroundSnapshot) -> UNNotificationPresentationOptions {
+        isShowingInApp(snapshot) ? [] : shown
+    }
+}
+
 /// The real UserNotifications surface. `isAvailable` means only that this
 /// process has a bundle identifier and a `.app` wrapper: the one condition
 /// this client can establish before touching UserNotifications. It is not a
@@ -71,12 +139,27 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
 
     private var notificationCenter: UNUserNotificationCenter?
     private var pendingActivation: ChatNotificationTarget?
+    private let foreground: @MainActor () -> ForegroundSnapshot
 
-    init(bundle: Bundle = .main) {
+    init(
+        bundle: Bundle = .main,
+        foreground: @escaping @MainActor () -> ForegroundSnapshot = {
+            ForegroundSnapshot.live(
+                appIsActive: NSApp.isActive,
+                mainWindow: MainWindowPresenter.mainWindow(in: NSApp.windows)
+            )
+        }
+    ) {
         // A debug executable run from `.build/debug` has no usable app bundle.
         // Treat it as unavailable rather than crashing in UserNotifications.
         self.isAvailable = bundle.bundleIdentifier != nil && bundle.bundleURL.pathExtension == "app"
+        self.foreground = foreground
         super.init()
+    }
+
+    /// How a notification arriving now would be presented.
+    func presentationOptions() -> UNNotificationPresentationOptions {
+        ForegroundPresentationPolicy.options(foreground())
     }
 
     func prepare() {
@@ -175,10 +258,11 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if #available(macOS 11.0, *) {
-            completionHandler([.banner, .list])
-        } else {
-            completionHandler([.alert])
+        // The window's state is read at delivery time, on the main actor. A
+        // client that is already gone presents: a notification is never
+        // dropped because the decision could not be made.
+        Task { @MainActor [weak self] in
+            completionHandler(self?.presentationOptions() ?? ForegroundPresentationPolicy.options(.notShowing))
         }
     }
 
