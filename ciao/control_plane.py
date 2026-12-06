@@ -2033,8 +2033,15 @@ class CiaoControlPlane:
             chat = self.pcm.get_chat(chat_id)
             return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
         if action == "set":
-            # A retry a scheduled turn arms for itself replays unattended too.
-            unattended = chat_id == principal.chat_id and self._unattended_turn(principal)
+            # The replay is tagged ``retry``, which reads as the person's own
+            # request. It is that only when the person typed the turn arming it
+            # in that same chat; any other retry (another chat, or a scheduled,
+            # webhook, delegated or agent-sent turn) replays unattended.
+            unattended = not (
+                chat_id == principal.chat_id
+                and not self._unattended_turn(principal)
+                and self._person_typed_turn(principal)
+            )
             chat = self.pcm.set_chat_retry(
                 chat_id, prompt, image_refs=[], reason="mcp", unattended=unattended
             )
