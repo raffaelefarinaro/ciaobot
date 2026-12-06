@@ -10,10 +10,10 @@ import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
 
-// While a turn streams, ChatPanel re-renders on every text chunk (the open
-// live trace shows the text) and every second (the elapsed counter). The
-// settled turns above it must not re-render with it: a long chat would
-// otherwise rebuild every bubble's vnodes several times a second.
+// While a turn streams, the live turn changes on every text chunk (the open
+// live trace shows the text) and every second (the elapsed counter). Only it
+// may re-render: a long chat would otherwise rebuild every settled bubble's
+// vnodes, and the whole panel's, several times a second.
 
 const ChildStub = defineComponent({ name: 'ChildStub', setup: () => () => h('div') })
 const PaneHeaderStub = defineComponent({
@@ -121,7 +121,8 @@ describe('ChatPanel transcript renders', () => {
     await flushPromises()
 
     const settled = countRenders(wrapper.get('.message.assistant').element)
-    const panel = countRenders(wrapper.get('.trace-block.live').element)
+    const live = countRenders(wrapper.get('.trace-block.live').element)
+    const panel = countRenders(wrapper.get('.chat-panel').element)
 
     const CHUNKS = 20
     for (let n = 1; n <= CHUNKS; n += 1) {
@@ -136,10 +137,11 @@ describe('ChatPanel transcript renders', () => {
     }
     expect(wrapper.get('.trace-block.live .trace-meta').text()).toContain('5.0s')
 
-    // The chunks and ticks did reach the panel...
-    expect(panel.count).toBeGreaterThanOrEqual(CHUNKS + TICKS)
-    // ...and none of them re-rendered the settled turns.
+    // The chunks and ticks re-rendered the live turn...
+    expect(live.count).toBeGreaterThanOrEqual(CHUNKS + TICKS)
+    // ...and neither the settled turns nor the rest of the panel.
     expect(settled.count).toBe(0)
+    expect(panel.count).toBe(0)
     // The last turn's buffer belongs to the live trace while it streams.
     expect(wrapper.findAll('.message.assistant').map(el => el.text())).toEqual(['reply 1', 'reply 2'])
     wrapper.unmount()

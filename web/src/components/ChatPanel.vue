@@ -540,7 +540,8 @@
            only appears after the result event. -->
       <!-- The live turn starts as one expandable activity line. Full steps stay
            in its timeline; the answer bubble appears only after the result. -->
-      <div v-if="view.isStreaming" class="trace-block live" :class="{ open: liveTraceOpen }">
+      <ChatLiveTurn v-if="view.isStreaming">
+      <div class="trace-block live" :class="{ open: liveTraceOpen }">
         <button
           type="button"
           class="trace-summary"
@@ -704,6 +705,7 @@
           </div>
         </div>
       </div>
+      </ChatLiveTurn>
 
       <div ref="scrollAnchor"></div>
 
@@ -1501,6 +1503,7 @@ import AgentContextSection from './AgentContextSection.vue'
 import { latestContextUsage } from '../lib/contextUsage'
 import ChatTurnActivity from './ChatTurnActivity.vue'
 import ChatTranscriptTurns from './ChatTranscriptTurns.vue'
+import ChatLiveTurn from './ChatLiveTurn.vue'
 import ChatLoopChip from './ChatLoopChip.vue'
 import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
