@@ -1286,41 +1286,33 @@ def neighbors(
 TSV_HEADERS = ["path", "workspace", "type", "title", "tags", "aliases", "related"]
 
 
+_TSV_BREAKS = re.compile(r"[\t\r\n]+")
+
+
+def _tsv_row(fields: list[str]) -> str:
+    """One TSV line: a tab or line break inside a field would shift the columns."""
+    return "\t".join(_TSV_BREAKS.sub(" ", field) for field in fields)
+
+
 def format_tsv(entries: list[Entry], include_hops: list[int] | None = None) -> str:
-    lines: list[str] = []
+    def fields(e: Entry) -> list[str]:
+        return [
+            e.path_key,
+            e.workspace,
+            e.type,
+            e.title,
+            ",".join(e.tags),
+            ",".join(e.aliases),
+            ",".join(e.related),
+        ]
+
     if include_hops is None:
-        lines.append("\t".join(TSV_HEADERS))
-        for e in entries:
-            lines.append(
-                "\t".join(
-                    [
-                        e.path_key,
-                        e.workspace,
-                        e.type,
-                        e.title,
-                        ",".join(e.tags),
-                        ",".join(e.aliases),
-                        ",".join(e.related),
-                    ]
-                )
-            )
+        lines = [_tsv_row(TSV_HEADERS), *(_tsv_row(fields(e)) for e in entries)]
     else:
-        lines.append("\t".join(["hop", *TSV_HEADERS]))
-        for hop, e in zip(include_hops, entries):
-            lines.append(
-                "\t".join(
-                    [
-                        str(hop),
-                        e.path_key,
-                        e.workspace,
-                        e.type,
-                        e.title,
-                        ",".join(e.tags),
-                        ",".join(e.aliases),
-                        ",".join(e.related),
-                    ]
-                )
-            )
+        lines = [
+            _tsv_row(["hop", *TSV_HEADERS]),
+            *(_tsv_row([str(hop), *fields(e)]) for hop, e in zip(include_hops, entries)),
+        ]
     return "\n".join(lines) + "\n"
 
 
