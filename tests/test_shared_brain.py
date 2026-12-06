@@ -7,11 +7,13 @@ so nothing touches the network.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,22 +63,44 @@ def root(tmp_path: Path) -> Path:
     return tmp_path.resolve()
 
 
+_PAIR_TEMPLATE: list[Path] = []
+
+
+def _pair_template() -> Path:
+    """The ``pair`` repositories, built once per worker and copied per test."""
+    if not _PAIR_TEMPLATE:
+        root = Path(tempfile.mkdtemp(prefix="ciao-shared-brain-template-")).resolve()
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        origin = root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        seed = make_checkout(root / "seed", str(origin))
+        (seed / "a.md").write_text("one\n", encoding="utf-8")
+        git(seed, "add", ".")
+        git(seed, "commit", "-q", "-m", "one")
+        git(seed, "push", "-q", "-u", "origin", "main")
+        clone = root / "clone"
+        subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+        # The clone's origin reads as a hosted address (identity needs one). Fetch and
+        # merge are steered back to the local bare repository on the command line, which
+        # the config vetting does not read, so the tests run without a network.
+        git(clone, "remote", "set-url", "origin", GITHUB_URL)
+        _PAIR_TEMPLATE.append(root)
+    return _PAIR_TEMPLATE[0]
+
+
 @pytest.fixture
 def pair(root: Path, monkeypatch) -> SimpleNamespace:
     """A bare origin, a seed that pushes to it, and a clone (the checkout under test)."""
-    origin = root / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
-    seed = make_checkout(root / "seed", str(origin))
-    (seed / "a.md").write_text("one\n", encoding="utf-8")
-    git(seed, "add", ".")
-    git(seed, "commit", "-q", "-m", "one")
-    git(seed, "push", "-q", "-u", "origin", "main")
-    clone = root / "clone"
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
-    # The clone's origin reads as a hosted address (identity needs one). Fetch and
-    # merge are steered back to the local bare repository on the command line, which
-    # the config vetting does not read, so the tests run without a network.
-    git(clone, "remote", "set-url", "origin", GITHUB_URL)
+    template = _pair_template()
+    origin, seed, clone = root / "origin.git", root / "seed", root / "clone"
+    for name in ("origin.git", "seed", "clone"):
+        shutil.copytree(template / name, root / name, symlinks=True)
+    # The seed pushes to the copied origin; the clone's origin is the hosted
+    # address and needs no rewrite.
+    seed_config = seed / ".git" / "config"
+    text = seed_config.read_text(encoding="utf-8")
+    assert str(template / "origin.git") in text
+    seed_config.write_text(text.replace(str(template / "origin.git"), str(origin)), encoding="utf-8")
     monkeypatch.setattr(
         sb,
         "_HARDEN",
@@ -266,7 +290,9 @@ def test_shutdown_reaps_subprocess_pipes_before_asyncio_run_teardown() -> None:
     """Cancellation while Python 3.12 connects subprocess pipes is joined."""
     script = r'''
 import asyncio
+import atexit
 import sys
+import tempfile
 from pathlib import Path
 from ciao import shared_brain as sb
 
