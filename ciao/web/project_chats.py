@@ -372,7 +372,6 @@ from ciao.web.archive_pipeline import ArchivePipeline
 from ciao.web.chat_streaming import ChatStreaming
 from ciao.web.chat_streaming import StreamOutcome as _StreamOutcome
 from ciao.web.memory_pass import (
-    CLOSURE_FENCE_CLOSE,
     MEMORY_PASS_KIND,
     MEMORY_PROJECT_KIND,
     MemoryPassCoordinator,
@@ -3849,8 +3848,6 @@ class ProjectChatManager:
             raise ValueError("note is too long")
         if "<!-- /ciao:project-closure -->" in note or "<!-- ciao:project-closure -->" in note:
             raise ValueError("note contains the closure fence token")
-        if CLOSURE_FENCE_CLOSE in note:
-            raise ValueError("note contains the quoted-closure fence token")
         project = self._projects.get(project_id)
         if project is None:
             raise ValueError("Project not found.")
@@ -5451,46 +5448,6 @@ class ProjectChatManager:
 
     def attempt_store(self, workspace: str) -> TaskAttemptStore:
         return self._memory_pass.attempt_store(workspace)
-
-    def enqueue_task_completion(
-        self,
-        *,
-        workspace: str,
-        task_path: str,
-        completion_id: str,
-        resolution: str,
-        completed_at: str,
-        relayed_by_agent: bool = False,
-    ) -> str | None:
-        return self._memory_pass.enqueue_task_completion(
-            workspace=workspace,
-            task_path=task_path,
-            completion_id=completion_id,
-            resolution=resolution,
-            completed_at=completed_at,
-            relayed_by_agent=relayed_by_agent,
-        )
-
-    def enqueue_project_closure(
-        self,
-        *,
-        workspace: str,
-        vault_folder: str,
-        project_name: str,
-        outcome: str,
-        note: str,
-        recorded_at: str,
-        source: ChatInfo | None = None,
-    ) -> str | None:
-        return self._memory_pass.enqueue_project_closure(
-            workspace=workspace,
-            vault_folder=vault_folder,
-            project_name=project_name,
-            outcome=outcome,
-            note=note,
-            recorded_at=recorded_at,
-            source=source,
-        )
 
     async def resume_memory_passes(self) -> None:
         await self._memory_pass.resume()

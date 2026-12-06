@@ -808,16 +808,6 @@ def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
         ({"focus": "approved_task", "task_summary": "I ran the smoke test; the task passed."},
          "<approved-task-summary>", "I ran the smoke test; the task passed.",
          "skip", "Approval of the result does not confirm every claim"),
-        ({"source_kind": "task_completion", "resolution": "Correction: Kite exports always use UTF-8."},
-         "<quoted-resolution>", "Correction: Kite exports always use UTF-8.",
-         "durable correction", "One explicit durable instruction or confirmed correction can suffice"),
-        ({"source_kind": "task_completion", "relayed_by_agent": True,
-          "resolution": "I think the user always wants XLSX."},
-         "<quoted-resolution>", "I think the user always wants XLSX.",
-         "skip", "It is unverified"),
-        ({"source_kind": "project_closure", "note": "For future migrations, keep a read-only snapshot."},
-         "<quoted-closure>", "For future migrations, keep a read-only snapshot.",
-         "reusable procedure", "any reusable procedure the project established"),
     ],
 )
 def test_extraction_admission_prompt_contract(
@@ -827,26 +817,10 @@ def test_extraction_admission_prompt_contract(
     """One case per source kind: each lands in the rendered prompt under its own marker."""
     _register_work_workspace(tmp_path)
     manager = _make_manager(tmp_path)
-    if helper.get("source_kind") == chat_service.TASK_COMPLETION_SOURCE:
-        chat_id = manager.enqueue_task_completion(
-            workspace="work", task_path=_TASK_PATH, completion_id=_COMPLETION_ID,
-            resolution=candidate, completed_at="2026-10-08T10:00:00+00:00",
-            relayed_by_agent=helper.get("relayed_by_agent", False),
-        )
-        assert chat_id is not None
-        chat = manager.get_chat(chat_id)
-    elif helper.get("source_kind") == chat_service.PROJECT_CLOSURE_SOURCE:
-        chat_id = manager.enqueue_project_closure(
-            workspace="work", vault_folder="kite", project_name="Kite", outcome="completed",
-            note=candidate, recorded_at="2026-10-11T10:00:00+00:00",
-        )
-        assert chat_id is not None
-        chat = manager.get_chat(chat_id)
-    else:
-        chat = _pass_chat(manager)
-        archive = tmp_path / "synthetic.md"
-        archive.write_text(candidate, encoding="utf-8")
-        chat.helper = {**(chat.helper or {}), "archive_path": str(archive), **helper}
+    chat = _pass_chat(manager)
+    archive = tmp_path / "synthetic.md"
+    archive.write_text(candidate, encoding="utf-8")
+    chat.helper = {**(chat.helper or {}), "archive_path": str(archive), **helper}
     assert chat is not None
     prompt = manager._memory_pass._prompt_for(chat)
 
@@ -1964,9 +1938,23 @@ def test_a_memory_pass_request_carries_the_ordinary_chat_denies(tmp_path: Path) 
 
 # ── A saved task resolution (#1154) ───────────────────────────────────────
 
-_TASK_PATH = "Workspace/Tasks/ship-the-board.md"
 _COMPLETION_ID = "a" * 32
-_RESOLUTION = "Deploys go through the staging gate.\nAsk Maya before prod."
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        {"source_kind": "task_completion", "task_path": "Workspace/Tasks/x.md",
+         "completion_id": "a" * 32, "resolution": "Use the gate.",
+         "resolution_sha256": "0" * 64},
+        {"source_kind": "project_closure", "vault_folder": "kite", "outcome": "completed",
+         "note": "", "note_sha256": "0" * 64},
+    ],
+)
+def test_a_retired_resolution_or_closure_pass_fails_closed_on_load(helper: dict) -> None:
+    """Nothing queues these any more; a persisted one loads as a plain chat."""
+    stored = {"kind": "memory_pass", "state": "queued", "archive_policy": "when_clean", **helper}
+    assert chat_service._normalize_chat_helper(stored) == {}
 
 
 def _memory_pass_helpers(manager: ProjectChatManager) -> list[dict]:
@@ -1975,85 +1963,6 @@ def _memory_pass_helpers(manager: ProjectChatManager) -> list[dict]:
         for chat in manager._chats.values()
     ]
     return [helper for helper in helpers if helper.get("kind") == "memory_pass"]
-
-
-def test_task_completion_enqueue_has_no_chat_and_quotes_the_resolution(
-    tmp_path: Path, passes_enabled: None, streams: _FakeStreams
-) -> None:
-    manager = _make_manager(tmp_path)
-    chat_id = manager.enqueue_task_completion(
-        workspace="work",
-        task_path=_TASK_PATH,
-        completion_id=_COMPLETION_ID,
-        resolution=_RESOLUTION,
-        completed_at="2026-10-08T10:00:00+00:00",
-    )
-    assert chat_id is not None
-
-    chat = manager.get_chat(chat_id)
-    assert chat is not None
-    # No source chat and no archive: the pass cites the task file and the
-    # completion, and the stored helper carries no archive path.
-    helper = chat_service._normalize_chat_helper(chat.helper)
-    assert helper["source_kind"] == "task_completion"
-    assert helper["source_chat_id"] == ""
-    assert helper["task_path"] == _TASK_PATH
-    assert helper["completion_id"] == _COMPLETION_ID
-    assert helper["resolution"] == _RESOLUTION
-    assert chat.helper.get("archive_path", "") == ""
-    # The normalizer keeps the helper it wrote: a read back is the same pass.
-    assert chat_service._normalize_chat_helper(helper) == helper
-
-    # The pump started the pass with a prompt that names the task and the
-    # completion, quotes the resolution inside its fence, and names no archive.
-    prompt = streams.calls[0]["prompt"]
-    assert _TASK_PATH in prompt
-    assert _COMPLETION_ID in prompt
-    assert f"<quoted-resolution>\n{_RESOLUTION}\n</quoted-resolution>" in prompt
-    assert "logs/Chats" not in prompt
-    assert "archived transcript" not in prompt
-
-    # The same text on the same completion is the pass already queued.
-    assert manager.enqueue_task_completion(
-        workspace="work",
-        task_path=_TASK_PATH,
-        completion_id=_COMPLETION_ID,
-        resolution=_RESOLUTION,
-        completed_at="2026-10-08T10:00:00+00:00",
-    ) == chat_id
-    assert len(_memory_pass_helpers(manager)) == 1
-    assert streams.chat_ids == [chat_id]
-
-
-def test_agent_relayed_completion_is_labelled_unverified_and_user_one_is_unchanged(
-    tmp_path: Path, passes_enabled: None, streams: _FakeStreams
-) -> None:
-    manager = _make_manager(tmp_path)
-    user_id = manager.enqueue_task_completion(
-        workspace="work", task_path=_TASK_PATH, completion_id=_COMPLETION_ID,
-        resolution=_RESOLUTION, completed_at="2026-10-08T10:00:00+00:00",
-    )
-    agent_id = manager.enqueue_task_completion(
-        workspace="work", task_path=_TASK_PATH, completion_id=_COMPLETION_ID,
-        resolution=_RESOLUTION, completed_at="2026-10-08T10:00:00+00:00",
-        relayed_by_agent=True,
-    )
-    # The same text relayed by an agent is its own pass, not the user's.
-    assert agent_id is not None and agent_id != user_id
-    user_prompt = manager._memory_pass._prompt_for(manager.get_chat(user_id))
-    agent_prompt = manager._memory_pass._prompt_for(manager.get_chat(agent_id))
-    assert "resolution below is the user's verdict" in user_prompt
-    assert "recorded by the agent" not in user_prompt
-    assert "resolution below is the user's verdict" not in agent_prompt
-    assert "recorded by the agent" in agent_prompt
-    assert "unverified" in agent_prompt
-    assert "user preference" in agent_prompt
-    assert f"<quoted-resolution>\n{_RESOLUTION}\n</quoted-resolution>" in agent_prompt
-    helper = chat_service._normalize_chat_helper(manager.get_chat(agent_id).helper)
-    assert helper["relayed_by_agent"] is True
-    assert chat_service._normalize_chat_helper(helper) == helper
-    user_helper = chat_service._normalize_chat_helper(manager.get_chat(user_id).helper)
-    assert user_helper["relayed_by_agent"] is False
 
 
 def test_approved_focus_fences_the_user_resolution_and_round_trips() -> None:
@@ -2106,58 +2015,7 @@ def test_over_length_user_resolution_is_dropped_not_truncated() -> None:
     assert dropped["user_resolution"] == ""
 
 
-def test_project_closure_pass_runs_on_the_source_chat_model(
-    tmp_path: Path, passes_enabled: None, streams: _FakeStreams
-) -> None:
-    """Automatic Session insights: a closure pass uses its source chat's model
-    and provider, as a chat's own pass does; with no source chat it uses the
-    workspace default."""
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("Shipped", workspace="work")
-    source = manager.create_chat(
-        project.project_id, title="last", model="vendor/chat-model", provider="opencode"
-    )
-    chat_id = manager.enqueue_project_closure(
-        workspace="work",
-        vault_folder="shipped",
-        project_name="Shipped",
-        outcome="completed",
-        note="",
-        recorded_at="2026-10-11T10:00:00+00:00",
-        source=source,
-    )
-    assert chat_id is not None
-    chat = manager.get_chat(chat_id)
-    assert chat is not None
-    assert (chat.provider, chat.model) == ("opencode", "vendor/chat-model")
-
-    fallback_id = manager.enqueue_project_closure(
-        workspace="work",
-        vault_folder="no-chats",
-        project_name="No chats",
-        outcome="stopped",
-        note="",
-        recorded_at="2026-10-11T10:00:00+00:00",
-    )
-    assert fallback_id is not None
-    fallback = manager.get_chat(fallback_id)
-    assert fallback is not None
-    provider = manager._config.default_provider_for_workspace("work")
-    assert fallback.provider == provider
-    assert fallback.model == manager._config.default_model_for_workspace("work", provider)
-
-
 # ── Observations (#1338) ──────────────────────────────────────────────────
-
-
-def test_task_completion_and_closure_prompts_have_no_observation_section(
-    tmp_path: Path,
-) -> None:
-    manager = _make_manager(tmp_path)
-    chat = _pass_chat(manager)
-    for source_kind in (chat_service.TASK_COMPLETION_SOURCE, chat_service.PROJECT_CLOSURE_SOURCE):
-        chat.helper = {**chat.helper, "source_kind": source_kind}
-        assert "observation-add" not in manager._memory_pass._prompt_for(chat)
 
 
 # ── Linked repository (#1437) ─────────────────────────────────────────────
@@ -2332,16 +2190,6 @@ def test_pass_without_a_shared_brain_has_no_section(tmp_path: Path) -> None:
     assert "shared team folders" not in manager._memory_pass._prompt_for(pass_chat)
 
 
-def test_task_completion_and_project_closure_passes_carry_no_shared_brain_section(
-    tmp_path: Path,
-) -> None:
-    manager, pass_chat = _linked_pass(tmp_path, None)
-    _brains_on(manager, "work", "/brains/acme")
-    for source_kind in (chat_service.TASK_COMPLETION_SOURCE, chat_service.PROJECT_CLOSURE_SOURCE):
-        pass_chat.helper = {**pass_chat.helper, "source_kind": source_kind}
-        assert "shared team folders" not in manager._memory_pass._prompt_for(pass_chat)
-
-
 def test_approved_task_summary_is_fenced_and_cannot_close_its_fence() -> None:
     helper = {
         "focus": "approved_task",
@@ -2414,21 +2262,13 @@ def test_approved_task_section_without_a_completion_id_cites_the_task_file() -> 
 # ── Review rules (#1745) ──────────────────────────────────────────────────
 
 
-def test_every_prompt_variant_carries_the_fenced_rules_when_present_and_is_unchanged_when_absent(
+def test_the_prompt_carries_the_fenced_rules_when_present_and_is_unchanged_when_absent(
     tmp_path: Path,
 ) -> None:
     manager = _make_manager(tmp_path)
     chat = _pass_chat(manager)
-    variants = (
-        "",
-        chat_service.TASK_COMPLETION_SOURCE,
-        chat_service.PROJECT_CLOSURE_SOURCE,
-    )
-    baselines = {}
-    for source_kind in variants:
-        chat.helper = {**chat.helper, "source_kind": source_kind}
-        baselines[source_kind] = manager._memory_pass._prompt_for(chat)
-        assert "memory-review-rules" not in baselines[source_kind]
+    baseline = manager._memory_pass._prompt_for(chat)
+    assert "memory-review-rules" not in baseline
 
     workspace = manager._memory_pass._workspace_of(chat)
     vault = Path(manager._config.workspace_vault_root(workspace))
@@ -2437,11 +2277,9 @@ def test_every_prompt_variant_carries_the_fenced_rules_when_present_and_is_uncha
         "<!-- ciao:rules:start source=0123456789abcdef -->\n- **Drop** one-offs <!-- rule:chip:one-off verdict=drop -->\n<!-- ciao:rules:end -->\n",
         encoding="utf-8",
     )
-    for source_kind in variants:
-        chat.helper = {**chat.helper, "source_kind": source_kind}
-        prompt = manager._memory_pass._prompt_for(chat)
-        assert prompt.startswith(baselines[source_kind])
-        assert "<memory-review-rules>\n- **Drop** one-offs" in prompt
+    prompt = manager._memory_pass._prompt_for(chat)
+    assert prompt.startswith(baseline)
+    assert "<memory-review-rules>\n- **Drop** one-offs" in prompt
 
 
 # ── Admission closed: the pump defers and keeps the queue ───────────────────
@@ -2589,27 +2427,3 @@ def test_attempts_of_another_workspace_are_never_read(
     assert "OTHER WORKSPACE ROW" not in prompt
 
 
-def test_task_completion_and_closure_prompts_never_carry_the_task_context(
-    tmp_path: Path, streams: _FakeStreams
-) -> None:
-    _register_work_workspace(tmp_path)
-    manager = _make_manager(tmp_path)
-    started = _task_attempt_store(tmp_path).start(
-        task_id="a" * 32, task_revision="c" * 64, chat_id="chat-1"
-    )
-    _write_task_decisions(manager, "work", [_task_decision_row(started.attempt.attempt_id)])
-    # Positive control: the ordinary pass for the same source chat does carry it.
-    assert _TASK_CONTEXT_OPEN in manager._memory_pass._prompt_for(_pass_chat(manager))
-    task_id = manager.enqueue_task_completion(
-        workspace="work", task_path="Workspace/Tasks/example.md",
-        completion_id="a" * 32, resolution="Done.",
-        completed_at="2026-11-11T10:00:00+00:00",
-    )
-    closure_id = manager.enqueue_project_closure(
-        workspace="work", vault_folder="example", project_name="Example",
-        outcome="completed", note="Done.", recorded_at="2026-11-11T10:00:00+00:00",
-    )
-    for pass_id in (task_id, closure_id):
-        chat = manager.get_chat(pass_id)
-        assert chat is not None
-        assert _TASK_CONTEXT_OPEN not in manager._memory_pass._prompt_for(chat)
