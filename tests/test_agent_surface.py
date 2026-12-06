@@ -21,30 +21,64 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao import agent_cli
-from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
+from ciao.web.routes_agent import agent_dispatch_endpoint
+from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV, AgentDispatcher
 from ciao.core_prompt import system_prompt_payload
 from ciao.mcp_server import OPERATIONS
-from ciao.web.routes_agent import agent_dispatch_endpoint
 from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
 from tests.test_mcp_server import _service
 
 
-def _client(service, *, peer: tuple[str, int] = ("127.0.0.1", 5555)) -> TestClient:
-    app = Starlette(routes=[Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"])])
-    app.state.mcp_service = service
-    return TestClient(app, base_url="http://127.0.0.1:18443", client=peer)
+class _Response:
+    """The dispatcher's ``(status, envelope)`` in the shape the tests read."""
+
+    def __init__(self, status_code: int, payload: dict) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> dict:
+        return self._payload
+
+    @property
+    def text(self) -> str:
+        return json.dumps(self._payload)
 
 
-def _token(service, chat_id: str = "chat-1", workspace: str = "personal") -> str:
+class _McpClient:
+    """Runs operations through the managed MCP dispatcher, as `POST /agent/mcp` does."""
+
+    def __init__(self, service) -> None:
+        self.service = service
+
+    def __enter__(self) -> "_McpClient":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        return None
+
+
+def _client(service) -> _McpClient:
+    return _McpClient(service)
+
+
+def _token(service, chat_id: str = "chat-1", workspace: str = "personal", *, unattended: bool = False) -> str:
+    """A discovered MCP grant with an open execution window (attended by default)."""
     token, _ = service.registry.issue(
-        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude"
+        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude",
+        audience="mcp", fresh=True,
     )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=unattended)
     return token
 
 
-def _post(client: TestClient, token: str, op: str, arguments: dict | None = None):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return client.post(f"/agent/v1/{op}", headers=headers, json=arguments if arguments is not None else {})
+def _post(client: _McpClient, token: str, op: str, arguments: dict | None = None) -> _Response:
+    status, envelope = asyncio.run(
+        AgentDispatcher(client.service).dispatch(
+            token, op, arguments if arguments is not None else {}, surface="mcp",
+        )
+    )
+    return _Response(status, envelope)
 
 
 def test_dispatch_requires_a_valid_bearer_token(tmp_path: Path) -> None:
@@ -56,7 +90,7 @@ def test_dispatch_requires_a_valid_bearer_token(tmp_path: Path) -> None:
     assert bad.json()["error"]["code"] == "unauthorized"
 
 
-def test_dispatch_runs_the_registered_tool_and_tags_telemetry_cli(tmp_path: Path) -> None:
+def test_dispatch_runs_the_registered_tool_and_tags_telemetry_mcp(tmp_path: Path) -> None:
     service, _ = _service(tmp_path)
     token = _token(service)
     with _client(service) as client:
@@ -67,7 +101,7 @@ def test_dispatch_runs_the_registered_tool_and_tags_telemetry_cli(tmp_path: Path
         "data": {"chat_id": "chat-1", "workspace": "personal", "system": {"server": "ok"}},
     }
     record = json.loads(service._telemetry_path.read_text(encoding="utf-8").splitlines()[-1])
-    assert record["surface"] == "cli"
+    assert record["surface"] == "mcp"
     assert record["tool"] == "context_get"
     assert record["chat_id"] == "chat-1"
     assert record["status"] == "ok"
@@ -79,26 +113,53 @@ def test_unknown_operation_and_bad_arguments_are_envelopes_with_telemetry(tmp_pa
     with _client(service) as client:
         unknown = _post(client, token, "frobnicate")
         bad = _post(client, token, "vault_search", {"query": "x", "limit": "many"})
-        not_object = client.post(
-            "/agent/v1/vault_search", headers={"Authorization": f"Bearer {token}"}, content=b"[1,2]"
-        )
     assert unknown.status_code == 404
     assert unknown.json()["error"]["code"] == "unknown_operation"
     assert bad.status_code == 400
     assert bad.json()["ok"] is False
     assert bad.json()["error"]["code"] == "invalid_request"
-    assert not_object.status_code == 400
     records = [json.loads(line) for line in service._telemetry_path.read_text(encoding="utf-8").splitlines()]
     assert records[-1]["tool"] == "vault_search"
     assert records[-1]["status"] == "error"
     assert records[-1]["error_code"] == "invalid_request"
-    assert records[-1]["surface"] == "cli"
+    assert records[-1]["surface"] == "mcp"
+
+
+# ── The retained CLI route (`POST /agent/v1/{op}`) ──────────────────────
+
+
+def _cli_route_client(service, *, peer: tuple[str, int] = ("127.0.0.1", 5555)) -> TestClient:
+    app = Starlette(routes=[Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"])])
+    app.state.mcp_service = service
+    return TestClient(app, base_url="http://127.0.0.1:18443", client=peer)
+
+
+def _cli_token(service, chat_id: str = "chat-1", workspace: str = "personal") -> str:
+    token, _ = service.registry.issue(
+        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude"
+    )
+    return token
+
+
+def _cli_route_post(client: TestClient, token: str, op: str, arguments: dict | None = None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return client.post(f"/agent/v1/{op}", headers=headers, json=arguments if arguments is not None else {})
+
+
+def test_cli_route_rejects_a_body_that_is_not_an_object(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    token = _cli_token(service)
+    with _cli_route_client(service) as client:
+        not_object = client.post(
+            "/agent/v1/vault_search", headers={"Authorization": f"Bearer {token}"}, content=b"[1,2]"
+        )
+    assert not_object.status_code == 400
 
 
 def test_deeply_nested_body_is_an_invalid_request_envelope(tmp_path: Path) -> None:
     service, _ = _service(tmp_path)
-    token = _token(service)
-    with _client(service) as client:
+    token = _cli_token(service)
+    with _cli_route_client(service) as client:
         deep = client.post(
             "/agent/v1/vault_search",
             headers={"Authorization": f"Bearer {token}"},
@@ -108,7 +169,7 @@ def test_deeply_nested_body_is_an_invalid_request_envelope(tmp_path: Path) -> No
     assert deep.json()["error"]["code"] == "invalid_request"
 
 
-def test_plan_mode_gate_applies_through_the_cli_surface(tmp_path: Path) -> None:
+def test_plan_mode_gate_applies_to_managed_mcp_writes(tmp_path: Path) -> None:
     service, _ = _service(tmp_path, mode="plan")
     token = _token(service)
     with _client(service) as client:
@@ -273,14 +334,14 @@ def test_task_operations_register_reads_writes_and_destructive_delete(
         ), name
 
 
-def test_an_agent_can_file_and_move_a_task_but_completes_only_with_a_reason(
+def test_an_agent_can_file_a_task_but_completes_only_with_a_reason(
     tmp_path: Path,
 ) -> None:
-    """The store's completion rule, end to end through the CLI surface.
+    """The store's completion rule, end to end through managed MCP.
 
-    Filing and moving work; completing does not unless the user's reason comes
-    with it, however it is spelled, and a refusal leaves the record exactly
-    where it was.
+    Filing works; a column move is the app's (`managed_write_forbidden`), and
+    completing does not happen unless the user's reason comes with it, however
+    it is spelled. A refusal leaves the record exactly where it was.
     """
     service = _task_service(tmp_path)
     token = _token(service)
@@ -290,6 +351,8 @@ def test_an_agent_can_file_and_move_a_task_but_completes_only_with_a_reason(
         task = created.json()["data"]
         assert task["title"] == "Review the diff"
         assert task["due"] == "2026-10-20"
+        assert task["href"] == f"/tasks/{task['id']}"
+        revision = task["revision"]
 
         listed = _post(client, token, "task_list", {})
         assert [row["id"] for row in listed.json()["data"]] == [task["id"]]
@@ -299,10 +362,10 @@ def test_an_agent_can_file_and_move_a_task_but_completes_only_with_a_reason(
             token,
             "task_action",
             {"action": "move", "task_id": task["id"], "status": "in_progress",
-             "expected_revision": task["revision"]},
+             "expected_revision": revision},
         )
-        assert moved.status_code == 200, moved.text
-        revision = moved.json()["data"]["revision"]
+        assert moved.status_code == 422
+        assert moved.json()["error"]["code"] == "managed_write_forbidden"
 
         refused = _post(
             client, token, "task_action",
@@ -317,7 +380,7 @@ def test_an_agent_can_file_and_move_a_task_but_completes_only_with_a_reason(
             {"task_id": task["id"], "expected_revision": revision, "status": "done"},
         )
         assert edited.json()["error"]["code"] == "task_completion_requires_user"
-        assert _post(client, token, "task_get", {"task_id": task["id"]}).json()["data"]["status"] == "in_progress"
+        assert _post(client, token, "task_get", {"task_id": task["id"]}).json()["data"]["status"] == "backlog"
 
         # With the user's reason, `complete` is the one route that closes it.
         done = _post(
@@ -329,7 +392,7 @@ def test_an_agent_can_file_and_move_a_task_but_completes_only_with_a_reason(
         assert done.json()["data"]["status"] == "done"
 
 
-def test_a_stale_task_revision_is_a_retryable_refusal_over_the_cli(tmp_path: Path) -> None:
+def test_a_stale_task_revision_is_a_retryable_refusal(tmp_path: Path) -> None:
     service = _task_service(tmp_path)
     token = _token(service)
     with _client(service) as client:
@@ -434,7 +497,8 @@ def test_task_complete_cli_requires_a_reason(tmp_path: Path) -> None:
     assert excinfo.value.code == 2
 
 
-def test_task_delete_is_destructive_and_mutating(tmp_path: Path) -> None:
+def test_task_delete_is_destructive_but_only_prepares_a_review(tmp_path: Path) -> None:
+    """Managed MCP never removes the record: it returns the app link where the user confirms."""
     from ciao import mcp_server
 
     service = _task_service(tmp_path)
@@ -454,36 +518,15 @@ def test_task_delete_is_destructive_and_mutating(tmp_path: Path) -> None:
             {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
         )
         assert response.status_code == 200, response.text
-        assert response.json() == {
-            "ok": True,
-            "data": {"id": created["id"], "deleted": True},
-        }
-        gone = _post(client, token, "task_get", {"task_id": created["id"]})
-    assert gone.status_code == 422
-    assert gone.json()["error"]["code"] == "task_not_found"
-
-
-@pytest.mark.parametrize("reason", [None, "", "  \n"])
-def test_task_delete_without_a_reason_is_refused_and_keeps_the_task(
-    tmp_path: Path, reason: str | None
-) -> None:
-    service = _task_service(tmp_path)
-    token = _token(service)
-    with _client(service) as client:
-        created = _post(client, token, "task_create", {"title": "Keep me"}).json()["data"]
-        path = (
-            service.control_plane.config.workspace_vault_root("personal")
-            / "Workspace" / "Tasks" / f"{created['id']}.md"
+        data = response.json()["data"]
+        assert data["state"] == "review_required"
+        assert data["task_id"] == created["id"]
+        assert data["href"] == (
+            f"/tasks/{created['id']}?reviewDelete={created['revision']}&reviewWorkspace=personal"
         )
-        arguments: dict[str, Any] = {
-            "task_id": created["id"], "expected_revision": created["revision"],
-        }
-        if reason is not None:
-            arguments["reason"] = reason
-        refused = _post(client, token, "task_delete", arguments)
-        assert refused.status_code in (400, 422), refused.text
-        assert refused.json()["ok"] is False
-        assert path.is_file()
+        kept = _post(client, token, "task_get", {"task_id": created["id"]})
+    assert kept.status_code == 200
+    assert kept.json()["data"]["title"] == "Remove me"
 
 
 @pytest.mark.parametrize("reason", [None, "", "  "])
@@ -523,10 +566,10 @@ def test_an_empty_reason_file_reaches_the_refusal_instead_of_dropping_the_key(
 
 
 def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
-    """A scheduled turn may not permanently remove a task; the current turn decides.
+    """A scheduled turn may not even prepare a task deletion; the current turn decides.
 
-    Only an attended request can authorize deleting the user's record. Once the
-    same chat's current turn is attended again, deletion is available.
+    Only an attended request can ask for the user's record to be removed. Once
+    the same chat's current turn is attended again, the review link is offered.
     """
     service = _task_service(tmp_path)
     token = _token(service)
@@ -552,7 +595,8 @@ def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
         assert refused.json()["error"]["code"] == "unattended_forbidden"
         assert path.read_bytes() == before
 
-        # Turn 1 was the unattended one; the current turn is attended again.
+        # Turn 1 was the unattended one; the current turn is attended again,
+        # so the deletion review is offered (and still removes nothing).
         service.control_plane.pcm.chat.user_turn_unattended = {}
         allowed = _post(
             client,
@@ -561,12 +605,12 @@ def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
             {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
         )
         assert allowed.status_code == 200, allowed.text
-        assert allowed.json()["data"] == {"id": created["id"], "deleted": True}
-        assert not path.exists()
+        assert allowed.json()["data"]["state"] == "review_required"
+        assert path.read_bytes() == before
 
 
-def test_plan_mode_cannot_delete_task(tmp_path: Path) -> None:
-    """The normal read-only refusal, plus the token and scope refusals, write nothing."""
+def test_task_delete_review_writes_nothing_in_any_mode(tmp_path: Path) -> None:
+    """The review is a read: plan mode may prepare it, and token and scope refusals hold."""
     service = _task_service(tmp_path)
     token = _token(service)
     with _client(service) as client:
@@ -580,14 +624,14 @@ def test_plan_mode_cannot_delete_task(tmp_path: Path) -> None:
         before = path.read_bytes()
         service.control_plane.pcm.chat.mode = "plan"
 
-        denied = _post(
+        review = _post(
             client,
             token,
             "task_delete",
             {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
         )
-        assert denied.status_code == 422
-        assert denied.json()["error"]["code"] == "plan_mode_read_only"
+        assert review.status_code == 200, review.text
+        assert review.json()["data"]["state"] == "review_required"
         assert path.read_bytes() == before
 
         unauthenticated = _post(
@@ -599,7 +643,6 @@ def test_plan_mode_cannot_delete_task(tmp_path: Path) -> None:
         assert unauthenticated.status_code == 401
         assert unauthenticated.json()["error"]["code"] == "unauthorized"
 
-        # Leave plan mode so the next refusal is the scope, not the gate.
         service.control_plane.pcm.chat.mode = "auto"
         other_workspace = _token(service, "chat-w", workspace="work")
         cross = _post(
@@ -1245,7 +1288,7 @@ def test_dispatch_requires_the_ciaobot_scope(tmp_path: Path, monkeypatch: pytest
     service, _ = _service(tmp_path)
     token = _token(service)
 
-    async def scopeless(_token: str):
+    async def scopeless(_token: str, **_kwargs):
         return AccessToken(token=_token, client_id="x", scopes=["other"], expires_at=None, claims={"token_id": "t", "chat_id": "chat-1", "workspace": "personal"})
 
     monkeypatch.setattr(service.registry, "verify_token", scopeless)
@@ -1283,8 +1326,8 @@ def test_route_rejects_before_reading_an_unauthenticated_or_oversized_body(tmp_p
     from ciao.web import routes_agent
 
     service, _ = _service(tmp_path)
-    token = _token(service)
-    with _client(service) as client:
+    token = _cli_token(service)
+    with _cli_route_client(service) as client:
         anonymous = client.post("/agent/v1/context_get", content=b"x" * 64)
         assert anonymous.status_code == 401
         huge = client.post(
@@ -1294,7 +1337,7 @@ def test_route_rejects_before_reading_an_unauthenticated_or_oversized_body(tmp_p
         )
         assert huge.status_code == 413
         assert huge.json()["error"]["code"] == "payload_too_large"
-        ok = _post(client, token, "context_get")
+        ok = _cli_route_post(client, token, "context_get")
         assert ok.status_code == 200
 
 
@@ -1342,6 +1385,7 @@ class _NamesPcm:
             title=title,
             archived=archived,
             mode="auto",
+            provider="claude",
             last_response="",
             last_response_status="",
         )
@@ -1396,13 +1440,18 @@ def test_project_create_scaffolds_the_vault_note(tmp_path: Path) -> None:
     assert pcm.created[-1]["scaffold"] is True
 
 
-def test_project_op_forwards_repo_path(tmp_path: Path) -> None:
+def test_project_create_refuses_to_link_a_repository(tmp_path: Path) -> None:
+    """Linking a repo grants later chats code-mode writes, so only the app may do it."""
     service, _plane, pcm = _names_service(tmp_path)
     token = _token(service)
     with _client(service) as client:
         res = _post(client, token, "project", {"action": "create", "name": "Q4", "repo_path": "/x"})
-    assert res.json()["ok"] is True
-    assert pcm.created[-1]["repo_path"] == "/x"
+        plain = _post(client, token, "project", {"action": "create", "name": "Q5"})
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "managed_write_forbidden"
+    assert plain.json()["ok"] is True
+    assert [row["name"] for row in pcm.created] == ["Q5"]
+    assert pcm.created[-1]["repo_path"] == ""
 
 
 def test_chats_list_accepts_a_project_name(tmp_path: Path) -> None:
@@ -1547,11 +1596,11 @@ def test_agent_route_rejects_non_loopback_peers_before_auth(tmp_path: Path) -> N
     this machine, so a token presented from anywhere else is refused before it
     is even checked — a leaked token must not become a remote control plane."""
     service, _ = _service(tmp_path)
-    token = _token(service)
-    remote = _client(service, peer=("203.0.0.1", 9))
+    token = _cli_token(service)
+    remote = _cli_route_client(service, peer=("203.0.0.1", 9))
     with remote:
-        denied = _post(remote, token, "context_get")
-        anonymous = _post(remote, "", "context_get")
+        denied = _cli_route_post(remote, token, "context_get")
+        anonymous = _cli_route_post(remote, "", "context_get")
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "forbidden"
     assert anonymous.status_code == 403
@@ -1741,9 +1790,10 @@ def test_mcp_task_attempt_action_refuses_a_reason_on_non_detach(tmp_path: Path) 
             "task_attempt_action",
             {"attempt_id": "b" * 32, "action": "stop", "reason": "x"},
         )
-    # A refusal raised inside the op itself reaches the agent as a tool error.
-    assert response.status_code == 400
-    assert "reason is only recorded by detach" in response.json()["error"]["message"]
+    # A refusal raised inside the op itself reaches the agent as a sanitized tool error.
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_action"
+    assert "reason" not in response.json()["error"]["message"]
 
 
 # ── The suggested terminal command (#1842) ─────────────────────────────────
@@ -1830,7 +1880,11 @@ def _offer_token(service, chat, project, workspace: str = "personal") -> str:
         project_id=project.project_id,
         workspace=workspace,
         provider="claude",
+        audience="mcp",
+        fresh=True,
     )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
     return token
 
 
@@ -2099,7 +2153,7 @@ def test_a_successful_needs_action_leaves_no_command_in_the_telemetry(
     assert row["tool"] == "chat_needs_action"
     assert row["status"] == "ok"
     assert row["chat_id"] == chat.chat_id
-    assert row["surface"] == "cli"
+    assert row["surface"] == "mcp"
     # The row names the operation, the chat and the outcome — never the
     # argument, under any key.
     assert not [key for key in row if "command" in key.lower()]
@@ -2903,5 +2957,6 @@ def test_an_unsupported_kind_is_a_static_refusal(
     assert response.status_code == 422
     body = response.json()
     assert body["error"]["code"] == "invalid_action"
-    assert "(unsupported_kind)" in body["error"]["message"]
+    # Managed MCP sanitizes the message; the static reason stays engine-side.
+    assert body["error"]["message"] == "Ciaobot could not complete the operation."
     assert manager.get_chat(chat.chat_id).actions == []

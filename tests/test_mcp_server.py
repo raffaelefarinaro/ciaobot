@@ -26,6 +26,11 @@ class _FakeControlPlane:
         self.schedule_create_values: dict | None = None
         self.schedule_updates: list[tuple[str, dict]] = []
         self.retry_calls: list[dict] = []
+        # The managed-MCP source-chat check reads the calling chat and project.
+        self.pcm = SimpleNamespace(
+            get_chat=lambda _chat_id: SimpleNamespace(archived=False, project_id="project-1", provider="opencode"),
+            get_project=lambda _project_id: SimpleNamespace(workspace="personal"),
+        )
 
     def chat_retry_update(self, _principal, chat_id, *, action, prompt="", kind=""):
         self.retry_calls.append(
@@ -337,17 +342,17 @@ def test_tool_arguments_never_reach_the_telemetry_log(tmp_path: Path) -> None:
 
     result = _dispatcher_call(
         service,
-        "memory_update",
-        {"region": "memory", "action": "add", "entry": f"rotate {secret} tonight"},
+        "schedule",
+        {"action": "create", "prompt": f"rotate {secret} tonight"},
     )
 
     assert result["envelope"]["ok"] is True
-    assert control_plane.create_calls == 0
+    assert control_plane.create_calls == 1
     log = service._telemetry_path.read_text(encoding="utf-8")
     assert secret not in log
     assert "prompt" not in log
     record = json.loads(log.splitlines()[-1])
-    assert record["tool"] == "memory_update"
+    assert record["tool"] == "schedule"
     assert set(record) == {
         "timestamp",
         "surface",
@@ -413,28 +418,30 @@ def test_schedule_handler_does_not_forward_closed_over_service(tmp_path: Path) -
 
 
 def _schedule_token(service: CiaoMcpService) -> str:
+    """A discovered MCP grant with an open attended execution window."""
     token, _ = service.registry.issue(
         chat_id="chat-1",
         project_id="project-1",
         workspace="personal",
         provider="opencode",
+        audience="mcp",
+        fresh=True,
     )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
     return token
 
 
 def _dispatcher_call(service: CiaoMcpService, name: str, arguments: dict) -> dict:
-    """Call one operation through the agent dispatcher (the CLI surface).
+    """Call one operation through the managed MCP dispatcher.
 
-    ``ciao schedule …`` / ``ciao run …`` post to ``POST /agent/v1/{op}``,
-    which runs the same shared operation table the MCP adapter used to serve.
-    These tests were ported from the MCP transport when the background-run and
-    schedule groups left MCP in S4; they now assert the dispatcher envelope and
-    its telemetry rather than a JSON-RPC ``tools/call`` result.
+    Asserts the dispatcher envelope and its telemetry rather than a JSON-RPC
+    ``tools/call`` result.
     """
     from ciao.agent_surface import AgentDispatcher
 
     status, envelope = asyncio.run(
-        AgentDispatcher(service).dispatch(_schedule_token(service), name, arguments)
+        AgentDispatcher(service).dispatch(_schedule_token(service), name, arguments, surface="mcp")
     )
     return {"status": status, "envelope": envelope}
 
@@ -494,9 +501,9 @@ def test_schedule_update_refuses_a_payload_with_nothing_to_change(tmp_path: Path
 
     result = _dispatcher_call(service, "schedule", {"action": "update", "schedule_id": "sched-1"})
 
-    assert result["status"] == 400
+    assert result["status"] == 422
     assert result["envelope"]["ok"] is False
-    assert "at least one field" in result["envelope"]["error"]["message"]
+    assert result["envelope"]["error"]["code"] == "invalid_action"
     assert control_plane.schedule_updates == []
 
 
@@ -532,7 +539,8 @@ def test_update_refuses_to_clear_a_prompt(tmp_path: Path) -> None:
         {"action": "update", "schedule_id": "sched-1", "prompt": ""},
     )
 
-    assert result["status"] == 400
+    assert result["status"] == 422
+    assert result["envelope"]["error"]["code"] == "empty_prompt"
     assert result["envelope"]["ok"] is False
     assert control_plane.schedule_updates == []
 

@@ -1,7 +1,7 @@
 """The `ciao webhook` noun: the agent's management surface over a trigger store.
 
-Covers #1039 (child A6 of #974) through the real dispatcher — ``POST
-/agent/v1/{op}`` with a bearer token — over the real store in a tmp runtime, so
+Covers #1039 (child A6 of #974) through the real managed MCP dispatcher with
+an MCP grant — over the real store in a tmp runtime, so
 what is pinned here is what the code under test had to produce rather than what
 a mock was told to return.
 
@@ -28,15 +28,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from starlette.applications import Starlette
-from starlette.routing import Route
-from starlette.testclient import TestClient
-
 import pytest
 
 from ciao import agent_cli, mcp_server
-from ciao.web.routes_agent import agent_dispatch_endpoint
 from ciao.webhooks import WebhookStore
+from tests.test_agent_surface import _client, _post
 from tests.test_mcp_server import _service
 
 _INSTRUCTIONS = "File the failure as an intake note and tell nobody"
@@ -80,19 +76,22 @@ class _Pcm:
     """Only what the webhook path reads: this chat's mode, and the roots."""
 
     def __init__(self, mode: str = "auto") -> None:
-        self.chat = SimpleNamespace(mode=mode)
+        self.chat = SimpleNamespace(mode=mode, provider="claude", project_id="project-personal", archived=False)
 
     def _workspace_vault_root(self, workspace: str) -> Path:
         return workspace
 
-    def get_chat(self, _chat_id: str):
+    def get_chat(self, chat_id: str):
+        # The managed-MCP source-chat check reads the calling chat's project.
+        if chat_id == "chat-w":
+            return SimpleNamespace(**{**vars(self.chat), "project_id": "project-work"})
         return self.chat
 
     def get_active_stream(self, _chat_id: str):
         return None
 
-    def get_project(self, _project_id: str):
-        return None
+    def get_project(self, project_id: str):
+        return SimpleNamespace(workspace=project_id.removeprefix("project-"))
 
     def list_projects(self, _workspace: str | None = None):
         return []
@@ -127,36 +126,22 @@ def _service_over(tmp_path: Path, *, mode: str = "auto"):
     return service
 
 
-def _client(service) -> TestClient:
-    app = Starlette(
-        routes=[Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"])]
-    )
-    app.state.mcp_service = service
-    return TestClient(
-        app, base_url="http://127.0.0.1:18443", client=("127.0.0.1", 5555)
-    )
-
-
 def _token(service, chat_id: str = "chat-1", workspace: str = "personal") -> str:
+    """A discovered, attended MCP grant for a chat in *workspace*."""
     token, _ = service.registry.issue(
-        chat_id=chat_id, project_id="project-1", workspace=workspace, provider="claude"
+        chat_id=chat_id, project_id=f"project-{workspace}", workspace=workspace,
+        provider="claude", audience="mcp", fresh=True,
     )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
     return token
-
-
-def _post(client: TestClient, token: str, op: str, arguments: dict | None = None):
-    return client.post(
-        f"/agent/v1/{op}",
-        headers={"Authorization": f"Bearer {token}"},
-        json=arguments if arguments is not None else {},
-    )
 
 
 def _store(tmp_path: Path) -> WebhookStore:
     return WebhookStore(tmp_path / ".runtime" / "webhooks.json")
 
 
-def _create(client: TestClient, token: str, **overrides) -> tuple[dict, str]:
+def _create(client, token: str, **overrides) -> tuple[dict, str]:
     arguments = {"name": "Nightly build", "instructions": _INSTRUCTIONS}
     arguments.update(overrides)
     response = _post(client, token, "webhook_create", arguments)

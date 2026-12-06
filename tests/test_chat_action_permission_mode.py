@@ -113,7 +113,7 @@ def test_an_extra_key_is_unknown_param() -> None:
     assert excinfo.value.reason == "unknown_param"
 
 
-# ── The raise (control plane, over the real agent route) ───────────────────
+# ── The raise (control plane, over the managed MCP dispatcher) ───────────────────
 
 
 def test_raise_same_mode_refused(tmp_path: Path) -> None:
@@ -128,7 +128,8 @@ def test_raise_same_mode_refused(tmp_path: Path) -> None:
 
     assert same.status_code == 422
     assert same.json()["error"]["code"] == "invalid_action"
-    assert "already in auto mode" in same.json()["error"]["message"]
+    # Managed MCP keeps the code and sanitizes the reason text.
+    assert same.json()["error"]["message"] == "Ciaobot could not complete the operation."
     assert stronger.status_code == 200
     assert stronger.json()["data"]["action"]["params"] == {"mode": "bypass"}
 
