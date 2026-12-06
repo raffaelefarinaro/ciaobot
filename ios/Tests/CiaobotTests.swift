@@ -36,6 +36,18 @@ final class ServerOriginTests: XCTestCase {
 }
 
 final class DeepLinkTests: XCTestCase {
+    func testWidgetTaskAndComposeKeepTheirServerAndWorkspace() throws {
+        let server = UUID()
+        for target in [String(repeating: "a", count: 32), TaskGlance.compose] {
+            let link = DeepLink.task(server: server, workspace: "Work & notes", id: target)
+            XCTAssertEqual(DeepLink(url: link.url), link)
+            let path = try XCTUnwrap(TaskGlance.path(workspace: "Work & notes", task: target))
+            let parts = try XCTUnwrap(URLComponents(string: path))
+            XCTAssertEqual(parts.path, "/widget/tasks/" + target)
+            XCTAssertEqual(parts.queryItems?.first?.value, "Work & notes")
+        }
+    }
+
     func testForgottenWidgetTargetDoesNotUseAnotherSavedServer() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

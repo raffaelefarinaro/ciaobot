@@ -6,6 +6,21 @@ import CiaobotWidgetData
 
 final class ChatWidgetTests: XCTestCase {
     @MainActor
+    func testMissingPinnedWorkspaceCannotReadAnotherBoard() async throws {
+        let origin = try XCTUnwrap(Origin("https://second.test"))
+        let feed = ChatListPayload(chats: [], attentionCount: 0, widgetWorkspaces: [
+            .init(name: "Other", color: "amber", chats: [])
+        ])
+        let content = try await PinnedWidgetReader.content(origin: origin, feed: feed, preference: "Deleted") { _ in
+            XCTFail("An explicit workspace must never request a replacement board")
+            return Data()
+        }
+        XCTAssertEqual(content.status, .unavailable)
+        XCTAssertTrue(content.rows.isEmpty)
+        XCTAssertNil(content.tasks)
+    }
+
+    @MainActor
     func testPinnedWorkspaceAndSignOutBetweenReads() async throws {
         let origin = try XCTUnwrap(Origin("https://second.test"))
         let feed = ChatListPayload(chats: [], attentionCount: 0, widgetWorkspaces: [
@@ -48,6 +63,50 @@ final class ChatWidgetTests: XCTestCase {
             let board = try JSONDecoder().decode(TaskGlance.Board.self, from: JSONSerialization.data(withJSONObject: raw))
             XCTAssertEqual(TaskGlance(board: board, projects: [:]).cards.map(\.id), review ? [r, b, a] : [b, a])
         }
+    }
+
+    @MainActor
+    func testTwoTaskWidgetsOnOneServerKeepSeparateBoardsAndRoutes() async throws {
+        let origin = try XCTUnwrap(Origin("https://first.test"))
+        let other = try XCTUnwrap(Origin("https://second.test"))
+        let feed = ChatListPayload(chats: [], attentionCount: 0, widgetWorkspaces: [
+            .init(name: "Work", color: "blue", chats: []), .init(name: "Home", color: "pink", chats: [])
+        ])
+        let taskID = String(repeating: "a", count: 32) // Same ID on both boards.
+        let content = try await PinnedWidgetReader.content(origin: origin, feed: feed, preference: "Work", requested: { _ in true }) { name in
+            try JSONSerialization.data(withJSONObject: [
+                "workspace": name, "tasks": [["id": taskID, "title": name, "status": "in_review"]]
+            ])
+        }
+        let snapshot = WidgetFeed.pinnedSnapshot(content, previous: nil)
+        let choices = try XCTUnwrap(snapshot.content.workspaceBoards)
+        XCTAssertEqual(choices.map(\.name), ["Work", "Home"])
+        let refreshed = WidgetFeed.pinnedSnapshot(content, previous: snapshot)
+        XCTAssertNotEqual(choices[0].routeKey, choices[1].routeKey)
+        for choice in choices {
+            let board = try XCTUnwrap(refreshed.taskSnapshot(workspaceID: choice.id, at: .now))
+            XCTAssertEqual(board.content.tasks?.cards.first?.title, choice.name)
+            XCTAssertEqual(board.content.color, choice.color)
+            let key = try XCTUnwrap(choice.routeKey)
+            XCTAssertEqual(board.routeKey, key, "unchanged boards keep working after a refresh")
+            for id in [nil, taskID, TaskGlance.compose] {
+                let link = WidgetLink.tasks(id, key)
+                XCTAssertEqual(PinnedWidgetDestination(origin: origin, link: link, snapshot: refreshed)?.action, .task(choice.name, id))
+                XCTAssertNil(PinnedWidgetDestination(origin: origin, link: link, snapshot: refreshed, now: refreshed.expiresAt))
+            }
+            let wrongServer = WidgetWorkspaceBoard(serverID: WidgetServerChoice(origin: other.canonicalKey, label: "").id,
+                                                   name: choice.name, color: nil)
+            XCTAssertNil(snapshot.taskSnapshot(workspaceID: wrongServer.id, at: .now))
+            XCTAssertNil(snapshot.taskSnapshot(workspaceID: choice.id, at: snapshot.expiresAt))
+        }
+        let workOnly = ChatListPayload(chats: [], attentionCount: 0, widgetWorkspaces: [feed.widgetWorkspaces[0]])
+        let deleted = try await PinnedWidgetReader.content(origin: origin, feed: workOnly, preference: "Work") { _ in
+            Data(#"{"workspace":"Work","tasks":[]}"#.utf8)
+        }
+        let afterDeletion = WidgetFeed.pinnedSnapshot(deleted, previous: refreshed)
+        let home = choices[1]
+        XCTAssertNil(afterDeletion.taskSnapshot(workspaceID: home.id, at: .now))
+        XCTAssertNil(PinnedWidgetDestination(origin: origin, link: .tasks(TaskGlance.compose, try XCTUnwrap(home.routeKey)), snapshot: afterDeletion))
     }
 
     func testWidgetUsesTrayTiersAndOnlyListsRemainingChatsAsRecent() {
@@ -157,6 +216,11 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(try stored().content.workspace, "Personal")
         XCTAssertTrue(try stored().content.rows.isEmpty)
         XCTAssertFalse(widget.accepts(key, origin: origin))
+        list.state = .loaded(.init(origin: origin.canonicalKey, chats: chats, attentionCount: 1, fetchedAt: .now,
+                                   widgetWorkspaces: [.init(name: "Work", color: "amber", chats: chats)]))
+        XCTAssertEqual(try stored().content.status, .unavailable)
+        XCTAssertTrue(try stored().content.rows.isEmpty)
+        XCTAssertNil(try stored().routeKey)
         widget.selectWorkspace(nil)
         XCTAssertEqual(try stored().content.workspace, "Work")
 

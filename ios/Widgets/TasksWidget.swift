@@ -5,7 +5,16 @@ import WidgetKit
 struct TasksIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "Ciaobot Tasks"
     @Parameter(title: "Server") var server: ServerEntity?
-    @Parameter(title: "Workspace") var workspace: String?
+    @Parameter(title: "Workspace", optionsProvider: TaskWorkspaceOptions()) var workspace: String?
+}
+
+private struct TaskWorkspaceOptions: DynamicOptionsProvider {
+    @IntentParameterDependency<TasksIntent>(\.$server) var intent
+
+    func results() async throws -> [String] {
+        guard let server = ServerEntity.resolve(intent?.server) else { return [] }
+        return try await CiaoClient(server: server).workspaces().map(\.name)
+    }
 }
 
 private struct TaskEntry: TimelineEntry {

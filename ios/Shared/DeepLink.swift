@@ -25,7 +25,7 @@ enum DeepLink: Equatable {
         case "tasks":
             guard (1...2).contains(parts.count), let server = UUID(uuidString: parts[0]),
                   let workspace = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "workspace" })?.value,
-                  !workspace.isEmpty, parts.count == 1 || TaskGlance.validID(parts[1]) else { return nil }
+                  !workspace.isEmpty, parts.count == 1 || TaskGlance.validDestination(parts[1]) else { return nil }
             self = .task(server: server, workspace: workspace, id: parts.count == 2 ? parts[1] : nil)
         case "chat":
             guard parts.count == 2, let server = UUID(uuidString: parts[0]), ChatSummary.isValidID(parts[1]) else { return nil }

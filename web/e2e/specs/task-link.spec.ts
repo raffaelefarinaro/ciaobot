@@ -301,6 +301,28 @@ test.describe('a task link in a chat reply', () => {
     await expect(page.locator(EDITOR)).toBeHidden()
   })
 
+  test('New task opens an empty editor in the widget workspace without creating a card', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-active-workspace', 'beta'))
+    const writes: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tasks') writes.push(request.url())
+    })
+    await boot(page, '/widget/tasks/new?workspace=alpha', '#task-create-name')
+    await expect(page.locator('#ciao-app')).toHaveAttribute('data-workspace-name', 'alpha')
+    await expect(page.getByRole('dialog', { name: 'New task' })).toBeVisible()
+    await expect(page.locator('#task-create-name')).toHaveValue('')
+    await expect(page).toHaveURL(/\/tasks$/)
+    expect(writes).toEqual([])
+  })
+
+  for (const path of ['/widget/tasks', '/widget/tasks/new', `/widget/tasks/${TASK_ID}`]) {
+    test(`a deleted workspace on ${path} never opens the active board`, async ({ page }) => {
+      await boot(page, `${path}?workspace=deleted`, '.widget-workspace-unavailable')
+      await expect(page.getByRole('heading', { name: 'Workspace unavailable' })).toBeVisible()
+      await expect(page.locator('.task-lanes, #task-create-name, #task-detail-name')).toHaveCount(0)
+    })
+  }
+
   test('a widget task opens its workspace on a cold start', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-active-workspace', 'beta'))
     await boot(page, `/widget/tasks/${TASK_ID}?workspace=alpha`, '.task-detail-page')

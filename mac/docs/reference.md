@@ -679,11 +679,15 @@ chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
 
+Both widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
+
 **Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
-The tray’s **Settings → Widget Workspace** menu lets you follow the
-workspace selected in the Mac app or pin a workspace for that server. All
-sizes share this setting. The widget uses the displayed workspace’s accent
+In **Edit Widget → Workspace**, each Tasks widget can choose a workspace
+from its selected server. If that workspace disappears, its board and task
+links become unavailable. Leave Workspace unset to use the tray’s
+**Settings → Widget Workspace** preference, which can follow the Mac app or
+pin a default workspace for that server. The widget uses the displayed workspace’s accent
 when macOS renders it in full color; the C mark and status labels remain
 identifiable in monochrome. Older engines without the workspace details
 keep the original connected-host overview.

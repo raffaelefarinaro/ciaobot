@@ -38,7 +38,19 @@ struct CiaoClient {
         let board: TaskGlance.Board = try await get("/api/tasks", query: [.init(name: "workspace", value: name)])
         guard board.workspace == name else { throw CiaoClientError.invalidResponse }
         let labels = projects.filter { $0.workspace == name }.map { ($0.id, $0.name) }
-        return TaskGlance(board: board, projects: Dictionary(labels, uniquingKeysWith: { first, _ in first }))
+        var glance = TaskGlance(board: board, projects: Dictionary(labels, uniquingKeysWith: { first, _ in first }))
+        do { glance.workspaceColor = try await workspaces().first { $0.name == name }?.color }
+        catch CiaoClientError.signedOut { throw CiaoClientError.signedOut }
+        catch { /* Older engines can return the board without workspace colours. */ }
+        return glance
+    }
+
+    struct Workspace: Decodable { let name: String; let color: String? }
+
+    func workspaces() async throws -> [Workspace] {
+        struct ListResponse: Decodable { let workspaces: [Workspace] }
+        let response: ListResponse = try await get("/api/workspaces")
+        return response.workspaces
     }
 
     func projects() async throws -> [ProjectSummary] {

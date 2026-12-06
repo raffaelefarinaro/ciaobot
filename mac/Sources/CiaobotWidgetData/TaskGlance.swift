@@ -4,6 +4,7 @@ import Foundation
 /// own order within each lane, are ever written into the widget app group.
 public struct TaskGlance: Codable, Equatable {
     public static let kind = "CiaobotTasks"
+    static let orderedLanes = ["in_review", "backlog", "in_progress"]
     public struct Card: Codable, Equatable, Identifiable {
         public let id: String
         public let title: String
@@ -17,6 +18,7 @@ public struct TaskGlance: Codable, Equatable {
             }
         }
     }
+    public var workspaceColor: String?
     public let workspace: String
     public let cards: [Card]
     public let working: Int
@@ -39,7 +41,7 @@ public struct TaskGlance: Codable, Equatable {
         let byID = Dictionary(valid.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var selected: [Card] = []
         var seen = Set<String>()
-        for lane in ["in_review", "backlog", "in_progress"] {
+        for lane in Self.orderedLanes {
             let ids = (board.order?.sequences[lane] ?? []) + valid.filter { $0.status == lane }.map(\.id)
             for id in ids where selected.count < 4 {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
@@ -49,8 +51,15 @@ public struct TaskGlance: Codable, Equatable {
         }
         cards = selected
     }
+    /// A compose link opens a blank editor; only an explicit save creates a task.
+    public static let compose = "new"
+    public static func validDestination(_ value: String) -> Bool { value == compose || validID(value) }
+    public func containsDestination(_ id: String?) -> Bool {
+        guard let id else { return true }
+        return id == Self.compose || cards.contains { $0.id == id }
+    }
     public static func path(workspace: String, task: String?) -> String? {
-        guard !workspace.isEmpty, task.map(validID) ?? true else { return nil }
+        guard !workspace.isEmpty, task.map(validDestination) ?? true else { return nil }
         var parts = URLComponents()
         // A pre-widget PWA must not interpret this as an unscoped task route.
         parts.path = task.map { "/widget/tasks/\($0)" } ?? "/widget/tasks"

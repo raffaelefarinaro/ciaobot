@@ -35,6 +35,7 @@ struct ChatsEntry: TimelineEntry {
 /// reads as distinct lines.
 struct ChatsWidgetView: View {
     @Environment(\.widgetFamily) private var environmentFamily
+    @Environment(\.colorScheme) private var scheme
     let entry: ChatsEntry
     /// The app's Debug preview draws every family on one screen.
     var familyOverride: WidgetFamily?
@@ -60,9 +61,9 @@ struct ChatsWidgetView: View {
             Message(symbol: "person.crop.circle.badge.exclamationmark", title: "Signed out", detail: "Sign in to \(server.label) in Ciaobot.", url: DeepLink.open.url)
         case .unavailable(let server):
             Message(symbol: "wifi.exclamationmark", title: "Can't reach \(server.label)", detail: "Chats show here when it's back.", url: DeepLink.open.url)
-        case .feed(let server, let rows, _, let updatedAt, let live):
+        case .feed(let server, let rows, let attention, let updatedAt, let live):
             VStack(alignment: .leading, spacing: 0) {
-                Header(server: server, updatedAt: updatedAt, live: live, showsNewChat: family != .systemSmall)
+                GlanceHeader("Chats", source: server.label, accent: WorkspaceAccent.color(rows.first?.chat.workspaceColor, scheme: scheme))
                     .padding(.bottom, family == .systemLarge ? 12 : 8)
                 if rows.isEmpty {
                     Spacer(minLength: 0)
@@ -75,16 +76,20 @@ struct ChatsWidgetView: View {
                     case .systemSmall: SmallFocus(server: server, rows: rows)
                     case .systemLarge: Sections(server: server, rows: rows)
                     default:
-                        Link(destination: DeepLink.chat(server: server.id, chatID: rows[0].chat.chatID).url) {
-                            SmallFocus(server: server, rows: rows)
-                        }
-                        if rows.count > 1 {
-                            Divider().padding(.vertical, 3)
-                            Rows(server: server, rows: [rows[1]], labelsTier: true)
-                        }
+                        Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
                     }
                     Spacer(minLength: 0)
                 }
+                if family != .systemSmall {
+                    Divider().padding(.vertical, 3)
+                    HStack {
+                        if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
+                        else { Text("\(attention) need you") }
+                        Spacer(minLength: 3)
+                        Link("New chat", destination: DeepLink.newChat(server: server.id).url)
+                            .font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                    }.font(.caption2).foregroundStyle(.secondary)
+                } else if !live { Text(updatedAt, style: .relative).font(.caption2).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(rows.first.map { DeepLink.chat(server: server.id, chatID: $0.chat.chatID).url } ?? DeepLink.open.url)
@@ -160,45 +165,6 @@ struct ChatsWidgetView: View {
 
 // MARK: - Pieces
 
-private struct Header: View {
-    let server: Server
-    let updatedAt: Date
-    let live: Bool
-    let showsNewChat: Bool
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image("Mark")
-                .resizable()
-                .frame(width: 18, height: 18)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .accessibilityHidden(true)
-            Text("Chats").font(.caption.weight(.semibold))
-            Text(server.label)
-                .font(.caption)
-                .foregroundStyle(Color("InkColor"))
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if !live {
-                Text(updatedAt, style: .relative)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(Color("WarnColor"))
-                    .lineLimit(1)
-                    .accessibilityLabel("Last updated")
-            }
-            if showsNewChat {
-                Link(destination: DeepLink.newChat(server: server.id).url) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color("AccentColor"))
-                        .frame(width: 26, height: 22, alignment: .trailing)
-                }
-                .accessibilityLabel("New chat")
-            }
-        }
-    }
-}
-
 /// Large: the Mac widget's sections - Needs you, In progress, Recent - each
 /// only when it has something, sharing a budget of rows.
 private struct Sections: View {
@@ -211,7 +177,7 @@ private struct Sections: View {
             ("In progress", .working, rows.filter { $0.tier == .working }),
             ("Recent", .recent, rows.filter { $0.tier == .unread || $0.tier == .recent }),
         ].filter { !$0.rows.isEmpty }
-        let budget = 9 - groups.count
+        let budget = 8 - groups.count
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(allotted(groups, budget: budget).enumerated()), id: \.offset) { _, group in
                 VStack(alignment: .leading, spacing: 8) {

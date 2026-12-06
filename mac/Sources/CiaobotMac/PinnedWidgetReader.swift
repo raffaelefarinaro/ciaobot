@@ -45,19 +45,27 @@ struct PinnedWidgetReader {
     }
 
     static func content(origin: Origin, feed: ChatListPayload, preference: String?,
+                        requested: (String) -> Bool = WidgetServerShelf.isRequested,
                         board: (String) async throws -> Data) async throws -> WidgetContent {
-        let workspace = feed.widgetWorkspaces.first { $0.name == preference } ?? feed.widgetWorkspaces.first
+        let workspace = preference == nil ? feed.widgetWorkspaces.first : feed.widgetWorkspaces.first { $0.name == preference }
         let list = ChatListSnapshot(origin: origin.canonicalKey, chats: feed.chats, attentionCount: feed.attentionCount, fetchedAt: Date())
-        var content = WidgetFeed.content(list, activity: nil, workspace: workspace)
-        if let workspace {
+        var content = preference != nil && workspace == nil ? WidgetContent(status: .unavailable)
+            : WidgetFeed.content(list, activity: nil, workspace: workspace)
+        let serverID = WidgetServerChoice(origin: origin.canonicalKey, label: "").id
+        var boards = feed.widgetWorkspaces.map { WidgetWorkspaceBoard(serverID: serverID, name: $0.name, color: $0.color) }
+        for index in boards.indices where boards[index].name == workspace?.name || requested(boards[index].id) {
+            let name = boards[index].name
             let boardData: Data
-            do { boardData = try await board(workspace.name) }
+            do { boardData = try await board(name) }
             catch Failure.signedOut { throw Failure.signedOut }
-            catch { return content }
-            if let board = try? JSONDecoder().decode(TaskGlance.Board.self, from: boardData), board.workspace == workspace.name {
-                content.tasks = TaskGlance(board: board, projects: [:])
+            catch { continue }
+            if let board = try? JSONDecoder().decode(TaskGlance.Board.self, from: boardData), board.workspace == name {
+                let glance = TaskGlance(board: board, projects: [:])
+                boards[index].tasks = glance
+                if name == workspace?.name { content.tasks = glance }
             }
         }
+        content.workspaceBoards = boards
         return content
     }
 }

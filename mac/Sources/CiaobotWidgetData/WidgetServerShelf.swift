@@ -8,8 +8,11 @@ public struct WidgetServerChoice: Codable, Equatable, Identifiable {
     public let id: String
     public let label: String
     public init(origin: String, label: String) {
-        id = SHA256.hash(data: Data(origin.utf8)).map { String(format: "%02x", $0) }.joined()
+        id = Self.identifier(origin)
         self.label = label
+    }
+    static func identifier(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 public struct WidgetServerShelf: Codable {
@@ -24,5 +27,26 @@ public struct WidgetServerShelf: Codable {
     public static func read() -> Self {
         guard let url = file(), let data = try? Data(contentsOf: url), let shelf = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
         return shelf
+    }
+
+    public static func request(_ id: String) {
+        if let url = demandFile(for: id) { try? Data().write(to: url, options: .atomic) }
+    }
+
+    public static func isRequested(_ id: String) -> Bool {
+        guard let url = demandFile(for: id),
+              let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return false }
+        return Date().timeIntervalSince(date) < 1800
+    }
+
+    public static func snapshot(serverID: String?) -> WidgetSnapshot? {
+        if let serverID {
+            let shelf = read()
+            guard shelf.choices.contains(where: { $0.id == serverID }) else { return nil }
+            request(serverID)
+            return shelf.snapshots[serverID]
+        }
+        return WidgetSnapshot.file().flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
     }
 }

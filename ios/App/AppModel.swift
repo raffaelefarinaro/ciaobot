@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     @Published var showingAddServer = false
     @Published private(set) var addServerStart: AddServerStart = .scan
     @Published var showingServers = false
+    @Published var sidebarServers = Set<UUID>()
     @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
     @Published private(set) var feeds: [UUID: ChatFeed] = [:]
@@ -147,6 +148,7 @@ final class AppModel: ObservableObject {
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
+        if let updated = store.server(id: id) { webViews.updateLabel(updated) }
         reload()
     }
 
@@ -156,6 +158,7 @@ final class AppModel: ObservableObject {
         webViews.discard(id)
         store.remove(id)
         feeds[id] = nil
+        sidebarServers.remove(id)
         pageState[id] = nil
         reload()
         WidgetCenter.shared.reloadAllTimelines()

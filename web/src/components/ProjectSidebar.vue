@@ -4,6 +4,7 @@
       <div class="sidebar-brand-row">
         <template v-if="!collapsed">
           <BrandMark class="sidebar-brand" />
+          <span data-ios-server-slot class="ios-server-slot"></span>
           <!-- Back / forward through in-app navigation, just before the
                collapse control; a hairline keeps the three from reading as
                one group. Collapsed, the pair drops below the header. -->
@@ -2115,6 +2116,8 @@ async function confirmDeleteChat(chatId: string) {
   overflow-y: auto;
   padding: 10px 12px 12px;
 }
+
+.ios-server-slot:empty { display: none; }
 
 .sidebar-brand-row {
   display: flex;

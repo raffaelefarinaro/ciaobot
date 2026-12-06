@@ -2269,6 +2269,14 @@ async function closeDetail(options: { discard?: boolean; internal?: boolean } = 
  */
 const router = inject(routerKey, null)
 const currentRoute = inject(routeLocationKey, null)
+watch(() => currentRoute?.fullPath, () => {
+  const route = currentRoute
+  if (overlay.value || !router || route?.name !== 'tasks' || route.query?.compose !== '1') return
+  if (!createOpen.value) openCreate()
+  const { compose: _consumed, ...query } = route.query
+  void router.replace({ name: 'tasks', query })
+}, { immediate: true })
+
 watch(() => currentRoute?.fullPath, () => drag.cancel())
 const routeTaskId = computed(() => {
   const id = currentRoute?.params.taskId
