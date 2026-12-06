@@ -1662,7 +1662,7 @@ def test_chat_update_refuses_mode_escalation_and_writes_nothing() -> None:
         control_plane.chat_update(_chat_create_principal(), "", title="X", mode="bypass")
 
     assert excinfo.value.code == "mode_escalation_refused"
-    assert "chat needs-action permission_mode" in str(excinfo.value)
+    assert "Ask the user to raise it themselves" in str(excinfo.value)
     assert calls == []
 
 

@@ -1841,8 +1841,7 @@ class CiaoControlPlane:
                 raise ControlPlaneError(
                     "mode_escalation_refused",
                     f"Only the user can raise this chat's permission mode (requested {mode}, "
-                    f"ceiling {clamped}). Ask for it with `ciao chat needs-action permission_mode "
-                    f"--mode {mode}`; nothing was changed.",
+                    f"ceiling {clamped}). Ask the user to raise it themselves; nothing was changed.",
                 )
             mode = clamped
         try:
