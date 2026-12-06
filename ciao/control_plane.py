@@ -258,10 +258,6 @@ class TurnProvenance:
 
 _PERSON_TURN = TurnProvenance()
 
-# The detail an agent's detach leaves on the attempt it stops, so a later agent
-# completion of the same task can tell the run was released without a review.
-_AGENT_DETACH_DETAIL = "detached by the agent"
-
 RELOAD_OWN_NOTE = (
     "The provider restarts when this turn ends and the conversation continues "
     "automatically with the reloaded MCP servers, plugins and skills. End your turn "
@@ -3065,7 +3061,7 @@ class CiaoControlPlane:
             newest = self._attempt_call(
                 workspace, lambda store: store.newest_by_task().get(current.record.id)
             )
-            if newest is not None and newest.detail == _AGENT_DETACH_DETAIL:
+            if newest is not None and newest.agent_released:
                 # An agent released the run; completing now would skip the review.
                 raise ControlPlaneError(
                     "task_completion_requires_user",
@@ -3674,6 +3670,13 @@ class CiaoControlPlane:
                 f"the delegated chat could not be created ({exc})",
                 retryable=True,
             ) from exc
+        # An agent re-delegating a task an agent released keeps the mark, so a
+        # fresh attempt cannot wash it off; only a person's delegation drops it.
+        prior = (
+            self._attempt_call(workspace, lambda store: store.newest_by_task().get(record.id))
+            if actor == "agent" else None
+        )
+        inherited = prior is not None and prior.agent_released
         started = self._attempt_call(
             workspace,
             lambda store: store.start(
@@ -3682,6 +3685,7 @@ class CiaoControlPlane:
                 chat_id=chat.chat_id,
                 attempt_id=attempt_id,
                 state="running",
+                agent_released=inherited,
             ),
         )
         attempt = started.attempt
@@ -4601,6 +4605,12 @@ class CiaoControlPlane:
                 f"attempt {attempt.attempt_id} is already {attempt.state!r}; there is "
                 "nothing running to stop.",
             )
+        if actor == "agent" and attempt.state == "ready_for_review":
+            raise ControlPlaneError(
+                "task_review_requires_user",
+                "this delegated result is waiting for the user's review; ask them to "
+                "approve or release it on the board.",
+            )
         document = self._attempt_task(workspace, attempt)
         if attempt.state == "running":
             await self._stop_turn(attempt.chat_id)
@@ -4610,12 +4620,23 @@ class CiaoControlPlane:
                 attempt.attempt_id, "stopped", detail=f"stopped by the {actor}"
             ),
         )
+        settled = self._mark_release(workspace, settled, actor)
         # The task comes back with the attempt, as it does for detach and resume.
         # A Stop leaves the linkage in place but still moves the record (the attempt
         # is settled), and the board draws the badge, Stop and Detach from that
         # record — so a reply without it would leave a card reading "Running" over
         # a turn the user just ended until they reloaded by hand.
         return _attempt_payload(settled, self._task_with_attempt(workspace, document))
+
+    def _mark_release(self, workspace: str, attempt: TaskAttempt, actor: Actor) -> TaskAttempt:
+        """Record who stopped or released *attempt*: an agent marks it, a person clears it."""
+        released = actor == "agent"
+        if attempt.agent_released == released:
+            return attempt
+        marked: TaskAttempt = self._attempt_call(
+            workspace, lambda store: store.mark_agent_released(attempt.attempt_id, released)
+        )
+        return marked
 
     def _attempt_resume(
         self, workspace: str, attempt: TaskAttempt, *, actor: Actor, turn: TurnProvenance = _PERSON_TURN
@@ -4813,7 +4834,9 @@ class CiaoControlPlane:
                         actor="user",
                     ),
                 )
-        settled = self._attempt_call(workspace, lambda store: store.get(attempt.attempt_id))
+        settled = self._mark_release(
+            workspace, self._attempt_call(workspace, lambda store: store.get(attempt.attempt_id)), actor
+        )
         if settled.is_live:
             # Re-read rather than judged on the attempt passed in: `running` and
             # `needs_you` were just settled to `stopped`, so only a finished result

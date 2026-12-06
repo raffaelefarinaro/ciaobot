@@ -868,3 +868,83 @@ async def test_a_superseded_grant_can_no_longer_act(tmp_path, monkeypatch) -> No
         stale = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "x"})
     assert stale["error"]["code"] == "execution_unverified"
     assert world.started == []
+
+
+# ---- N1: an agent's stop or release keeps the review with the user ----------------
+
+
+async def _agent_complete(session: ClientSession, task: dict[str, Any]) -> dict[str, Any]:
+    current = await _call(session, "task_get", {"task_id": task["id"]})
+    return await _call(session, "task_action", {
+        "action": "complete", "task_id": task["id"],
+        "expected_revision": current["data"]["revision"], "reason": "done",
+    })
+
+
+async def test_an_agent_cannot_stop_a_result_waiting_for_review(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    attempt_id = delegated["attempt"]["attempt_id"]
+    world.plane._attempt_call("personal", lambda store: store.update_state(attempt_id, "ready_for_review"))
+    async with _session(world) as session:
+        stopped = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "stop"})
+        detached = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "detach"})
+        done = await _agent_complete(session, task)
+    assert stopped["error"]["code"] == "task_review_requires_user"
+    assert detached["error"]["code"] == "task_review_requires_user"
+    assert done["ok"] is False
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_an_agent_stop_then_release_cannot_complete_the_task(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    attempt_id = delegated["attempt"]["attempt_id"]
+    async with _session(world) as session:
+        stopped = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "stop"})
+        detached = await _call(session, "task_attempt_action", {"attempt_id": attempt_id, "action": "detach"})
+        done = await _agent_complete(session, task)
+    assert stopped["ok"] is True and detached["ok"] is True, (stopped, detached)
+    assert done["error"]["code"] == "task_completion_requires_user"
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+
+
+async def test_an_agent_retry_does_not_wash_off_its_release(tmp_path, monkeypatch) -> None:
+    """N1: detach -> retry -> stop -> detach -> complete; a person's delegation clears the mark."""
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    first = delegated["attempt"]["attempt_id"]
+    async with _session(world) as session:
+        await _call(session, "task_attempt_action", {"attempt_id": first, "action": "detach"})
+        retried = await _call(session, "task_attempt_action", {"attempt_id": first, "action": "retry"})
+        await _settle()
+        second = retried["data"]["attempt"]["attempt_id"]
+        assert retried["data"]["attempt"]["agent_released"] is True
+        current = await _call(session, "task_get", {"task_id": task["id"]})
+        linked = await _call(session, "task_action", {
+            "action": "complete", "task_id": task["id"],
+            "expected_revision": current["data"]["revision"], "reason": "done",
+        })
+        await _call(session, "task_attempt_action", {"attempt_id": second, "action": "stop"})
+        await _call(session, "task_attempt_action", {"attempt_id": second, "action": "detach"})
+        done = await _agent_complete(session, task)
+    assert linked["ok"] is False
+    assert done["error"]["code"] == "task_completion_requires_user"
+    # The person delegating it again is the action that clears the mark.
+    current_task = world.plane.workspace_task_get("personal", task["id"])
+    again = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=current_task["revision"], actor="user",
+    )
+    assert again["attempt"]["agent_released"] is False
