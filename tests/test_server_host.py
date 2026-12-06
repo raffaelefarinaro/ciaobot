@@ -2083,6 +2083,37 @@ def host_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return binary
 
 
+#: The grace the escalation test compiles into its own host. The shipped 35 s is
+#: pinned against the Swift source and the supervisor's grace in
+#: ``test_server_host_contract.py``; waiting it out made this the slowest test.
+SHORT_STOP_GRACE_SECONDS = 3.0
+
+
+@pytest.fixture(scope="module")
+def short_grace_host_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The host built from the same source with only ``STOP_GRACE_SECONDS`` shortened."""
+    if not HAS_TOOLS:
+        pytest.skip("the native host build requires macOS Command Line Tools")
+    workdir = tmp_path_factory.mktemp("server-host-short-grace")
+    source = HOST_SOURCE.read_text(encoding="utf-8")
+    shipped = "\nlet STOP_GRACE_SECONDS = 35.0\n"
+    assert source.count(shipped) == 1, "the host's stop grace moved; update this fixture"
+    patched = workdir / "ServerHost.swift"
+    patched.write_text(
+        source.replace(shipped, f"\nlet STOP_GRACE_SECONDS = {SHORT_STOP_GRACE_SECONDS}\n"),
+        encoding="utf-8",
+    )
+    binary = workdir / "Ciaobot Server"
+    completed = subprocess.run(
+        ["xcrun", "swiftc", str(patched), "-target", _host_target(), "-O", "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return binary
+
+
 @pytest.fixture(scope="module")
 def child_helper(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Compile the offline C child fixture once per module."""
@@ -2596,10 +2627,10 @@ def test_host_without_stop_preserves_supervisor_codes(
 
 @requires_macos_tools
 def test_host_stop_escalates_stalled_child(
-    host_binary: Path, child_helper: Path, tmp_path: Path
+    short_grace_host_binary: Path, child_helper: Path, tmp_path: Path
 ) -> None:
     # A stalled supervisor ignores TERM. The host escalates to SIGKILL on the
-    # tracked, unreaped child PID after the 35 s grace, reports the failed
+    # tracked, unreaped child PID after the stop grace, reports the failed
     # shutdown, and reaps. It does NOT kill the shared group: launchd's final
     # job-group cleanup is what reaches the descendants.
     record = tmp_path / "child.json"
@@ -2610,7 +2641,7 @@ def test_host_stop_escalates_stalled_child(
         HOST_DESCENDANT_PIDFILE=descendant_file,
     )
     host = subprocess.Popen(
-        [str(host_binary), "serve", "--python", str(child_helper)],
+        [str(short_grace_host_binary), "serve", "--python", str(child_helper)],
         env=env,
         start_new_session=True,
     )
@@ -2620,9 +2651,10 @@ def test_host_stop_escalates_stalled_child(
         descendant_pid, _ = _read_descendant(descendant_file)
         host.send_signal(signal.SIGTERM)
         started = time.time()
-        assert host.wait(timeout=45) == 137
+        assert host.wait(timeout=SHORT_STOP_GRACE_SECONDS + 10) == 137
         # The grace is honoured (no early kill) and the host is the outer bound.
-        assert 34 <= time.time() - started < 40
+        elapsed = time.time() - started
+        assert SHORT_STOP_GRACE_SECONDS - 1 <= elapsed < SHORT_STOP_GRACE_SECONDS + 5
         # The supervisor was SIGKILLed and reaped; a zombie counts as dead.
         assert _await_dead(rec["pid"])
         # The standalone host cannot kill the shared group, so the descendant is
