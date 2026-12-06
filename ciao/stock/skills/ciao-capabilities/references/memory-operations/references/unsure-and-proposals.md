@@ -43,7 +43,7 @@ In Managed MCP Care, apply approved region additions, replacements, removals and
 - Search the list before adding: do not add a line that is already there.
 - Re-read `Unsure.md` immediately before each edit to it, and change only the lines you mean to: the person ticks, unticks and removes lines from the Memory · Unsure page at any time.
 - The person ticks `[x]` to approve an item and deletes a line to reject it. A checked legacy line may still be incomplete; apply it only after the step's eligibility check. Never act on an unticked line. A ticked line you leave in place stays ticked; mention it once per run, not as a new item.
-- Do not use Unsure to collect evidence. Keep genuinely reusable procedures in Learnings through its existing sighting mechanism; weak preference inferences stay in their original sources.
+- Do not use Unsure to collect evidence. Route a genuinely reusable procedure by the guide's lesson rule (a proposal file); weak preference inferences stay in their original sources.
 - For a genuine unresolved conflict, use a **`- Discuss: …` bullet with no checkbox**. State the durable decision, summarize both positions with their sources and affected note, and say why they conflict. Offer no proposed write. The page opens a discussion; care cannot apply it.
 - Count the lines you add in your done line. They are not `needs you` items one by one: the care run lists every open line once, as one item pointing at `Workspace/Unsure.md`.
 - The person approves or rejects from the Memory · Unsure page or by editing the file; both leave the same file. The page ticks `[x]`, unticks, or deletes the one line.
