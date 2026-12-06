@@ -138,6 +138,8 @@ AGENT_RUN_CAP_STATUS = "agent_run_cap"
 # hours, and this many in all until a person re-enables or re-aims it.
 AGENT_WEBHOOK_MAX_RUNS_PER_DAY = 48
 AGENT_WEBHOOK_MAX_RUNS = LOOP_MAX_RUNS
+# Agent-armed triggers per workspace, enabled or not, like agent schedules.
+AGENT_WEBHOOK_MAX_PER_WORKSPACE = AGENT_SCHEDULE_MAX_PER_WORKSPACE
 
 
 class LoopRefused(ValueError):

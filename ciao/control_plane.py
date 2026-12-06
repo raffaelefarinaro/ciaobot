@@ -69,6 +69,7 @@ from ciao.schedules import (
     LOOP_MAX_DURATION_MINUTES,
     LOOP_MAX_RUNS,
     AGENT_SCHEDULE_MAX_PER_WORKSPACE,
+    AGENT_WEBHOOK_MAX_PER_WORKSPACE,
     AGENT_SCHEDULE_MIN_INTERVAL_MINUTES,
     LoopRefused,
     ScheduleConflict,
@@ -5355,15 +5356,31 @@ class CiaoControlPlane:
         project_id: str | None = None,
     ) -> dict[str, Any]:
         """Configure a trigger in the calling chat's workspace; created disabled."""
+        hops = self._automation_hops(principal)
+        if hops:
+            self._check_agent_webhook(self._workspace(principal))
         return _ok(
             self.workspace_webhook_create(
                 self._workspace(principal),
                 name=name,
                 instructions=instructions,
                 project_id=project_id,
-                agent_hops=self._automation_hops(principal),
+                agent_hops=hops,
             )
         )
+
+    def _check_agent_webhook(self, workspace: str, trigger_id: str = "") -> None:
+        """The count bound on triggers agents armed in a workspace, enabled or not."""
+        armed = sum(
+            1 for item in self._webhook_call(lambda store: store.list(workspace))
+            if item.agent_hops > 0 and item.trigger_id != trigger_id
+        )
+        if armed >= AGENT_WEBHOOK_MAX_PER_WORKSPACE:
+            raise ControlPlaneError(
+                "agent_webhook_limit",
+                f"This workspace already has {AGENT_WEBHOOK_MAX_PER_WORKSPACE} webhook triggers set up by agents; "
+                "ask the user to remove one or to create this one themselves.",
+            )
 
     def _require_webhook_mode(self, principal: AgentPrincipal) -> None:
         """Refuse when the caller's mode ranks below the workspace's webhook chat mode."""
@@ -5403,6 +5420,8 @@ class CiaoControlPlane:
             current = self._webhook_of(self._workspace(principal), trigger_id).agent_hops
             # The person's own request resets the depth; an agent's edit deepens it.
             agent_hops = hops and max(hops, current)
+            if agent_hops and not current:
+                self._check_agent_webhook(self._workspace(principal), trigger_id)
         return _ok(
             self.workspace_webhook_update(
                 self._workspace(principal),
@@ -5429,6 +5448,8 @@ class CiaoControlPlane:
         if current.enabled:
             self._require_webhook_mode(principal)
         hops = self._automation_hops(principal)
+        if hops and not current.agent_hops:
+            self._check_agent_webhook(self._workspace(principal), current.trigger_id)
         return _ok(
             self.workspace_webhook_rotate(
                 self._workspace(principal),

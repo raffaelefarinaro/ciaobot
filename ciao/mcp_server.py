@@ -1475,7 +1475,7 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
     created disabled; enable it with webhook_update at its revision. Counts as
     an agent-started turn (3 in a row, 10 per run). Unless the user asked for
     it on a turn they typed, it launches at most 48 chats a day and 288 in all
-    until the user re-enables it.
+    until the user re-enables it, and a workspace holds at most 10 such triggers.
     """
     return await service._invoke(
         "webhook_create",

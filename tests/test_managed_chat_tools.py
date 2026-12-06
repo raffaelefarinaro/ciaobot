@@ -1622,3 +1622,40 @@ async def test_a_chat_cannot_reconfigure_or_stop_a_chat_with_a_higher_mode(tmp_p
     after = world.pcm.get_chat(world.target.chat_id)
     assert (after.model, after.provider, after.project_id) == snapshot
     assert renamed["ok"] is True, renamed  # a title stays open: it changes nothing the chat runs with
+
+
+# ---- reviewer pass 4 -----------------------------------------------------------------
+
+
+async def test_an_agent_has_a_workspace_cap_on_webhook_triggers(tmp_path, monkeypatch) -> None:
+    from ciao.schedules import AGENT_WEBHOOK_MAX_PER_WORKSPACE
+
+    world = _world(tmp_path, monkeypatch)
+    made: list[dict[str, Any]] = []
+    codes: list[str] = []
+    for run in range(3):  # each run may start at most ten
+        async with _session(world, execution="unattended") as session:
+            for i in range(AGENT_WEBHOOK_MAX_PER_WORKSPACE // 2):
+                result = await _call(session, "webhook_create", {"name": f"T{run}{i}", "instructions": "Go."})
+                codes.append(_code(result))
+                if result["ok"]:
+                    made.append(result["data"]["trigger"])
+    cap = AGENT_WEBHOOK_MAX_PER_WORKSPACE
+    assert codes == ["OK"] * cap + ["agent_webhook_limit"] * (len(codes) - cap)
+    # A person's own triggers are not counted, nor capped.
+    world.plane.workspace_webhook_create("personal", name="Mine", instructions="Triage.")
+
+    async def one_more() -> str:
+        async with _session(world, execution="unattended") as session:
+            return _code(await _call(session, "webhook_create", {"name": "Again", "instructions": "Go."}))
+
+    assert await one_more() == "agent_webhook_limit"  # disabled agent triggers count
+    first, second = made[0], made[1]
+    world.plane.workspace_webhook_delete("personal", first["trigger_id"], expected_revision=str(first["revision"]))
+    assert await one_more() == "OK"  # a delete frees a slot
+    assert await one_more() == "agent_webhook_limit"
+    # A person taking a trigger over (depth 0) stops it counting.
+    world.plane.workspace_webhook_update("personal", second["trigger_id"],
+                                         expected_revision=str(second["revision"]), enabled=True, agent_hops=0)
+    assert await one_more() == "OK"
+

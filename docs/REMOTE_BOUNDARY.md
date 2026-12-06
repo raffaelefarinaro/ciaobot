@@ -87,7 +87,7 @@ carried by the session.
   never count as typed by the person; a schedule, loop or webhook an agent
   arms runs at that depth too, and is capped like a loop (agent schedules:
   10 per workspace, 5-minute minimum interval, paused after 288 runs; agent
-  webhook triggers: 48 launches a day, 288 in all) until a person resumes
+  webhook triggers: 10 per workspace, 48 launches a day, 288 in all) until a person resumes
   or re-enables it. A run the person did not type creates at most 20
   chats, tasks and projects (`create_limit`). A `chat_create` model must be
   a configured id (for a provider with its own catalog, a well-formed one),

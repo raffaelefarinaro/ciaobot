@@ -147,7 +147,9 @@ A schedule or webhook trigger at a depth above 0 is bounded like a loop
 (`AGENT_SCHEDULE_*` and `AGENT_WEBHOOK_*` in `ciao/schedules.py`): at most 10
 agent schedules per workspace (`agent_schedule_limit`), intervals of at least
 5 minutes (`agent_interval_too_short`), and 288 runs, after which the schedule
-pauses itself with `last_status: agent_run_cap`. An agent's trigger launches at
+pauses itself with `last_status: agent_run_cap`. A workspace holds at most 10
+agent triggers, enabled or not (`agent_webhook_limit`); deleting one, or a
+person taking it over, frees its slot. An agent's trigger launches at
 most 48 chats in any 24 hours and 288 in all; a delivery past either cap is a
 `failed` receipt that names the cap, and no chat starts. A person resuming the
 schedule or re-enabling the trigger (in the app, or on a turn they typed), or
