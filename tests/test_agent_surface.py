@@ -22,7 +22,7 @@ from starlette.testclient import TestClient
 
 from ciao import agent_cli
 from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
-from ciao.core_prompt import system_prompt_payload
+from ciao.core_prompt import _system_instructions
 from ciao.mcp_server import OPERATIONS
 from ciao.web.routes_agent import agent_dispatch_endpoint
 from tests.test_cli_docs_drift import agent_surface as cli_parser_leaves
@@ -1170,7 +1170,7 @@ def test_cli_help_topic_preserves_missing_reference_fallback(
 def test_cli_surface_prompt_variant_names_ciao_commands() -> None:
     # S5 collapsed the prompt variants: there is one `system_prompt.md` and it
     # is the CLI wording for every surface.
-    append = system_prompt_payload("")["append"]
+    append = _system_instructions()
     assert "ciao help" in append and "memory update" in append and "ciao vault search" in append
     for name in ("memory_update", "vault_search", "vault_expand", "file_surface", "run start", "background_run_start", "MCP tools", "CLAUDE.md`, with"):
         assert name not in append, name
@@ -1192,7 +1192,7 @@ def test_cli_surface_prompt_carries_a_compact_synopsis() -> None:
     prints. The cap stays at 12000; procedure details belong in mandatory
     skills/help rather than another budget increase.
     """
-    cli = system_prompt_payload("")["append"]
+    cli = _system_instructions()
     reference = agent_cli._help_text()
     missing = [" ".join(leaf) for leaf in cli_parser_leaves() if " ".join(leaf) not in reference]
     assert missing == []
@@ -1203,7 +1203,7 @@ def test_cli_surface_prompt_carries_a_compact_synopsis() -> None:
 
 
 def test_cli_surface_prompt_routes_exact_lookups_to_topics() -> None:
-    cli = system_prompt_payload("")["append"]
+    cli = _system_instructions()
     assert "ciao help <topic>" in cli
     assert "ciao help queues" in cli
     assert "examples" in cli

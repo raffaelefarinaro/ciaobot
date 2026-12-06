@@ -125,35 +125,3 @@ def managed_mcp_care_prompt(text: str) -> str:
         .replace("A subagent reply that is not `done:` or `blocked:` is a block. ", "")
         .replace("Re-dispatch a blocked step once", "Retry a blocked step inline once")
     )
-
-
-def system_prompt_payload(
-    memory_block: str,
-    *,
-    base_system_prompt: dict | None = None,
-) -> dict | None:
-    """Build a ``SystemPromptPreset`` dict that appends Ciaobot instructions and ``memory_block``.
-
-    The returned preset appends to Claude Code's default system prompt via the SDK's
-    ``SystemPromptPreset`` ``append`` field. ``exclude_dynamic_sections`` moves
-    per-session cwd / git / OS / auto-memory paths into the first user message so
-    the static preset + append stay cacheable across sessions (Claude SDK ≥0.1.58).
-    """
-    existing_append = ""
-    if isinstance(base_system_prompt, dict):
-        existing_append = str(base_system_prompt.get("append") or "")
-
-    parts = []
-    if existing_append:
-        parts.append(existing_append)
-    parts.append(_system_instructions())
-    if memory_block:
-        parts.append(memory_block.strip())
-
-    combined = "\n\n".join(parts).strip()
-    return {
-        "type": "preset",
-        "preset": "claude_code",
-        "append": combined,
-        "exclude_dynamic_sections": True,
-    }
