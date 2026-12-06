@@ -144,7 +144,10 @@ class AgentSessionRegistry:
         workspace: str,
         provider: str,
         fresh: bool = False,
+        carry_turn_starts: bool = False,
     ) -> tuple[str, AgentPrincipal]:
+        """``carry_turn_starts``: the new grant continues the superseded grant's
+        turn (a self-reload's continuation), so it inherits its spent budget."""
         key = (chat_id, provider)
         now = int(time.time())
         with self._lock:
@@ -159,6 +162,7 @@ class AgentSessionRegistry:
                 self.revoke(token)
             existing_token = self._by_key.get(key)
             existing = self._by_token.get(existing_token or "")
+            spent = existing.turn_starts if carry_turn_starts and existing is not None else 0
             if existing is not None and existing.expires_at > now and not fresh:
                 return existing.token, existing.principal
             elif existing is not None and existing.expires_at <= now:
@@ -180,6 +184,7 @@ class AgentSessionRegistry:
                 principal=principal,
                 token=token,
                 expires_at=now + self._ttl_seconds,
+                turn_starts=spent,
             )
             self._by_token[token] = session
             self._by_key[key] = token
@@ -1672,12 +1677,15 @@ class CiaoMcpService:
     def mcp_url(self) -> str:
         return f"http://127.0.0.1:{int(self.config.pwa_port)}/agent/mcp"
 
-    def attachment_for_chat(self, chat: Any, project: Any) -> ManagedMcpAttachment:
+    def attachment_for_chat(
+        self, chat: Any, project: Any, *, continues_turn: bool = False,
+    ) -> ManagedMcpAttachment:
         workspace = self.config.workspace(project.workspace)
         lifetime = workspace.lifetime_id if workspace is not None and workspace._lifetime_persisted else ""
         token, principal = self.registry.issue(
             chat_id=chat.chat_id, project_id=chat.project_id,
             workspace=project.workspace, provider=chat.provider, fresh=True,
+            carry_turn_starts=continues_turn,
         )
         return ManagedMcpAttachment(
             self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,

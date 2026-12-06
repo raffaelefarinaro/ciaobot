@@ -7095,6 +7095,7 @@ class ProjectChatManager:
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        continues_turn: bool = False,
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7149,7 +7150,9 @@ class ProjectChatManager:
         extra_env = self._build_extra_env(chat)
         managed_mcp = None
         if service is not None and project is not None and require_mcp:
-            managed_mcp = service.attachment_for_chat(chat, project)
+            # A self-reload's continuation is the same turn: it keeps the
+            # turn-start budget the reloading grant had spent.
+            managed_mcp = service.attachment_for_chat(chat, project, continues_turn=continues_turn)
             self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
             managed_mcp = replace(

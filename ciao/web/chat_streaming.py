@@ -213,6 +213,7 @@ class ChatStreamingHost(Protocol):
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
+        continues_turn: bool = False,
     ) -> AgentRequest: ...
 
     def _agent_accepts_images(self, chat: ChatInfo) -> bool: ...
@@ -1882,6 +1883,7 @@ class ChatStreaming:
             resume_session=chat.session_id or None,
             unattended=unattended,
             compact=compact,
+            continues_turn=origin == "reload",
         )
         if active is not None:
             active.managed_mcp = request.managed_mcp
