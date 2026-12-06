@@ -1546,6 +1546,10 @@ async def test_one_unattended_run_creates_at_most_the_create_budget(tmp_path, mo
         assert codes == ["OK"] * MAX_CREATES_PER_RUN
         refused = [_code(await _call(session, name, args(99))) for name, args in creates]
         assert refused == ["create_limit"] * 3
+        # A refused create spends none of the run's turn starts.
+        prompted = _code(await _call(session, "chat_create", {"title": "p", "prompt": "go"}))
+        assert prompted == "create_limit"
+        assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0
     async with _session(world, execution="unattended") as session:
         assert _code(await _call(session, "chat_create", {"title": "next run"})) == "OK"
 

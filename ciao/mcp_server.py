@@ -1954,10 +1954,11 @@ class CiaoMcpService:
                     raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
                 if chat.provider != principal.provider:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
-            if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
-                raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
+            # Creates first: a refused create must not spend a turn start.
             if creates and not self.control_plane.claim_create(principal):
                 raise ControlPlaneError("create_limit", "This run created too many things already.")
+            if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
+                raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)
