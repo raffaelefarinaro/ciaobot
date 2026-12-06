@@ -17,15 +17,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from starlette.applications import Starlette
-from starlette.routing import Route
-from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.schedules import ScheduleEntry, ScheduleManager, ScheduleStore, ScheduleStoreCorrupt
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatTeardownConflict, ProjectChatManager
 from ciao.web.routes_api import _enrich_schedule
 

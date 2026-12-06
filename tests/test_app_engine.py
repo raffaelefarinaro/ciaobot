@@ -43,13 +43,6 @@ def _write_pointer_file(body: str, name: str = "workspace.json") -> Path:
     return state / name
 
 
-def _app_mode(monkeypatch: pytest.MonkeyPatch, bundled: bool = True) -> None:
-    """Act as if this engine runs from Ciaobot.app's Resources/engine."""
-    monkeypatch.setattr(
-        "ciao.package_version.running_from_app_bundle", lambda: bundled
-    )
-
-
 # --- the workspace pointer -----------------------------------------------------
 
 

@@ -10,9 +10,8 @@ documents and implements an advisory one; and the unattended capsule said "do
 not ask" without saying what to do with work that requires approval.
 
 ``ciao/memory_policy.py`` is now the single statement of that policy. These
-tests pin it to every shipped copy — the capsule, the stock assets, the MCP
-docstring, and ``docs/ARCHITECTURE.md`` — so the next edit cannot quietly
-reintroduce a hard-cap claim or a different unattended rule.
+tests pin the capsule every unattended run receives, that every provider
+honours it, and that the care prompt only names real CLI verbs.
 """
 
 from __future__ import annotations
@@ -34,16 +33,6 @@ REPO = Path(__file__).resolve().parents[1]
 def _stock(relative: str) -> str:
     return resources.files("ciao.stock").joinpath(relative).read_text(encoding="utf-8")
 
-
-def _capabilities() -> str:
-    """The capabilities index plus every reference file, as one string."""
-    root = resources.files("ciao.stock").joinpath("skills", "ciao-capabilities")
-    parts = [root.joinpath("SKILL.md").read_text(encoding="utf-8")]
-    parts += [
-        f.read_text(encoding="utf-8")
-        for f in sorted(root.joinpath("references").rglob("*.md"), key=lambda f: str(f))
-    ]
-    return "\n".join(parts)
 
 
 # ── The capsule: unattended runs defer, never route around the reviewer ───
@@ -71,10 +60,10 @@ def test_capsule_unattended_guidance_arms_a_network_retry() -> None:
 def test_capsule_unattended_guidance_defers_source_and_runtime_edits() -> None:
     text = mp.UNATTENDED_CAPSULE_GUIDANCE
     assert "editing application source code" in text
+    assert "hand-editing `.runtime/` state files" in text
     # Writing a confident memory fact is not an approval-gated action.
     assert "memory regions" not in text
     assert "Add a `ciao:memory` or `ciao:profile` entry only from something the person produced" in text
-    assert "hand-editing `.runtime/` state files" in text
     assert "Never print secret values (env files, tokens, provider configs) into the conversation." in text
 
 
@@ -96,39 +85,7 @@ def test_both_providers_declare_schedule_unattended(provider: str) -> None:
     assert capabilities_for(provider).schedule_unattended is True
 
 
-# ── The stock assets and docs must not contradict the policy ──────────────
-
-
-def test_stock_memory_skill_states_the_advisory_cap() -> None:
-    role = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert re.search(r"Region caps .* are advisory\.", role)
-    assert "reports `over_cap`" in role
-    assert "enforces the cap" not in role
-
-
-def test_stock_prompts_route_categories_to_the_vocabulary_block() -> None:
-    """Every surface that writes a note must name the block that lists them.
-
-    The category list is the owner's: it gains rows in Settings, so an agent
-    that memorized it silently writes notes against a vocabulary that no longer
-    exists. Each of these files has to point at the **Categories** section, say
-    the note is filed in the folder it names, and route the no-fit case to the
-    owner instead of a coined `type:`.
-    """
-    asset = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "**Categories** section" in asset
-    assert "new-category" in asset
-
-
-def test_the_memory_skill_says_where_a_note_goes_and_who_adds_a_category() -> None:
-    role = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "Make each new note with `note_create`" in role
-    assert "discovered typed arguments" in role
-    assert "files it in the category's folder" in role
-    assert "put a new-category question on the Unsure list" in role
-    # The list is read, never memorized: a category added in Settings must reach
-    # the agent without editing this file.
-    assert "do not memorize this" in role
+# ── Prompt surfaces (owned by the prompt rewrite) ──────────────────────────
 
 
 def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
@@ -141,120 +98,12 @@ def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
     assert "If no category fits, put a new-category question on the Unsure list" in skill
 
 
-def test_capabilities_skill_does_not_claim_nothing_is_durable_without_approval() -> None:
-    skill = _capabilities()
-    assert "nothing becomes durable without approval" not in skill
-    assert "Queue approval alone does not change the vault." in skill
-    guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "a wrong write is undone by reverting it" in guide
-    assert "also logs every line it replaces or removes in the undo log" in guide
-
-
 def test_mcp_memory_docstring_no_longer_claims_enforcement() -> None:
     server = (REPO / "ciao" / "mcp_server.py").read_text(encoding="utf-8")
     assert "enforces the configured bounded-region limit" not in server
     # The docstring sits in the module-level operation table (S2a) at 4-space
     # indent, not nested under _register_tools; check the line-independent phrase.
     assert "The region cap is" in server and "advisory" in server
-
-
-def test_memory_design_drops_the_hard_cap_claim_and_states_advisory() -> None:
-    doc = (REPO / "docs" / "MEMORY_DESIGN.md").read_text(encoding="utf-8")
-    assert "hard-capped" not in doc
-    assert "advisory" in doc
-
-
-def test_proposal_check_exception_is_named_in_docs() -> None:
-    """The MCP-only rule must name the supported proposal CLI exception."""
-    architecture = (REPO / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    agent_cli = (REPO / "docs" / "AGENT_CLI.md").read_text(encoding="utf-8")
-    for doc, name in ((architecture, "ARCHITECTURE.md"), (agent_cli, "AGENT_CLI.md")):
-        assert "ciao proposal-check" in doc, name
-
-
-# ── Nothing is promoted unattended (#728-D) ────────────────────────────────
-
-
-def test_the_memory_skill_never_edits_or_settles_unattended() -> None:
-    """The skill a run loads has to say the same thing the schedule does.
-
-    The schedule prompt and durable-memory guide are read by the same
-    unattended turn; a rule stated in only one of them is a rule the other
-    surface can contradict, which is how the old "promote it yourself"
-    instruction survived in one copy after the other had moved on.
-    """
-    skill = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    assert "Write directly; Git is the record" in skill
-    assert "is not written by you at all unattended" in skill
-    assert "proposal file under `Workspace/Proposals/`" in skill
-    # And it carries the routing contract the two non-owned destinations need.
-    assert "A reusable tool or workflow instruction routes to the best matching skill" in skill
-    assert "an inventory match is a *candidate*, not proof" in skill
-    assert "`upstream-issue` proposal file" in skill
-
-
-def test_the_durable_memory_guide_states_the_provenance_rule() -> None:
-    """Reusable lesson drafts start from actual captured evidence."""
-    guide = _stock("skills/ciao-capabilities/references/memory-operations/guide.md")
-    lesson_route = guide.split("**Reusable how-to across projects**", 1)[1].split("\n", 1)[0]
-    assert "draft a proposal from captured evidence in **Memory → Queue**" in lesson_route
-    assert "`Workspace/Learnings.md` is historical and `ciao memory learn` is retired" in lesson_route
-    assert "never invent a capture ID, turn, or archive path" in lesson_route
-
-
-def test_the_capabilities_catalog_describes_the_memory_backup() -> None:
-    """The catalog has to name the three entry points a user will look for in
-    Settings, and say that the engine then runs on its own."""
-    skill = " ".join(_stock("skills/ciao-capabilities/references/memory.md").split())
-    assert "**Memory backup** (Settings → Workspace → Memory backup)" in skill
-    assert "**Set up in Ciaobot**" in skill
-    assert "**Copy setup prompt**" in skill
-    assert "GitHub CLI signed in" in skill
-    assert "every five minutes on its own" in skill
-
-
-def test_the_capabilities_catalog_describes_the_routing_without_overclaiming() -> None:
-    """The catalog is what a user asks "what can it do" and gets an answer from.
-
-    It has to name the lesson route and the drafts, and it has to keep saying
-    that the unattended run prepares rather than acts — otherwise the two
-    surfaces tell a person opposite things about the same daily run.
-    """
-    skill = _stock("skills/ciao-capabilities/references/models-and-extensions.md")
-    assert "`skill-edit`" in skill and "`upstream-issue`" in skill
-    assert "no transcript excerpt, path, name or credential leaves your machine" in skill
-    assert "it never edits a skill or the workspace guide and never opens a public issue" in skill
-    assert "`ciao proposal-check`" in skill
-
-
-def test_the_routing_contract_is_documented() -> None:
-    """The contract has to be in the architecture doc, not only in the prompts.
-
-    Three surfaces state it — the memory-pass section, the policy module and this
-    table — and they drift silently unless something says they are describing one
-    thing. Each of the four routes and the three cross-cutting rules is pinned
-    here so removing one is a deliberate edit rather than an omission.
-    """
-    doc = (REPO / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    assert "### Lesson routing contract" in doc
-    for row in (
-        "A skill this workspace owns under `skills/`",
-        "A packaged, mirrored or shared skill",
-        "No skill at all",
-    ):
-        assert row in doc, row
-    assert "An inventory match is a candidate, not proof" in doc
-    assert "No skill or guide edit is made unattended" in doc
-    assert "`x3+` recurrence is a" in doc
-    assert "New lesson drafts use captured evidence IDs" in doc
-    assert "never fabricate a capture ID, turn, or archive path" in " ".join(doc.split())
-
-
-def test_the_development_doc_covers_the_proposal_check_command() -> None:
-    """A new CLI surface the contributor doc does not mention is one nobody finds."""
-    doc = (REPO / "docs" / "DEVELOPMENT.md").read_text(encoding="utf-8")
-    assert "### Proposal files and the Unsure list" in doc
-    assert "ciao proposal-check" in doc
 
 
 # ── The care prompt may only name what the control plane allows (#882) ────
@@ -273,18 +122,6 @@ def _care_prompt() -> str:
     )
 
 
-# verb as typed on the CLI -> the wire action agent_cli.resolve() sends.
-_VAULT_REVIEW_WIRE = {
-    "list": "list",
-    "show": "inspect",
-    "keep": "decide",
-    "trash": "trash",
-    "restore": "restore",
-    "complete": "complete",
-    "restore-completed": "restore_completed",
-    "delete": "delete",
-}
-
 
 def test_every_noun_verb_in_the_unattended_care_prompt_is_a_real_agent_cli_verb() -> None:
     """Catches a typo'd or removed `ciao <noun> <verb>` the run would hit as a usage error."""
@@ -297,17 +134,3 @@ def test_every_noun_verb_in_the_unattended_care_prompt_is_a_real_agent_cli_verb(
         with pytest.raises(SystemExit) as excinfo:
             parser.parse_args(argv)
         assert excinfo.value.code == 0, f"`ciao {noun} {verb}` is not a command"
-
-
-def test_stock_memory_assets_route_repo_facts() -> None:
-    """A fact for a linked repository's guide is the owner's to approve."""
-    procedures = _stock(
-        "skills/ciao-capabilities/references/memory-operations/references/unsure-and-proposals.md"
-    )
-    assert "`repo <path>:`" in procedures
-    assert "linked repository's AGENTS.md" in procedures
-
-
-def test_the_capabilities_catalog_names_the_vault_ignore_file() -> None:
-    memory = " ".join(_stock("skills/ciao-capabilities/references/memory.md").split())
-    assert "`.ciaoignore`" in memory

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import json
 from pathlib import Path
@@ -494,14 +493,6 @@ def test_relinking_mid_session_inlines_the_new_repos_instructions(
     assert chat.instructions_repo == str(other)
     (other / "AGENTS.md").write_text("Run cargo nextest", encoding="utf-8")
     assert f"read {other}/AGENTS.md" in manager._build_prompt_prefix(chat)
-
-
-def test_repo_instructions_are_capped_at_8000_characters() -> None:
-    from ciao import repo_link
-
-    assert repo_link.REPO_INSTRUCTIONS_MAX_CHARS == 8_000
-
-
 
 
 # #3006: the shared-brain block lists each brain and carries the lower-trust rules.

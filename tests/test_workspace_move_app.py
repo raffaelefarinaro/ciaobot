@@ -1276,12 +1276,6 @@ def test_denial_bookkeeping_failure_cannot_skip_the_rollback(
 # ── clock skew on a verifying record ────────────────────────────────
 
 
-def _old() -> str:
-    return (
-        datetime.now(UTC) - timedelta(seconds=workspace_move_app.VERIFY_GRACE_S + 60)
-    ).isoformat(timespec="seconds")
-
-
 @pytest.mark.parametrize(
     "stamp",
     [

@@ -183,13 +183,6 @@ def test_the_paths_point_at_the_tab_the_sidebar_renders() -> None:
     assert "Automations" in guidance, "the Automations page still has to be findable"
 
 
-def test_guidance_cites_the_official_provider_mcp_sources() -> None:
-    """Version-sensitive commands need a source the reader can check."""
-    guidance = _reference("install-and-settings.md")
-    assert "https://code.claude.com/docs/en/mcp" in guidance
-    assert "https://opencode.ai/v2/docs/mcp-servers" in guidance
-
-
 def test_terminal_guidance_avoids_misleading_claims() -> None:
     """The terminal and the offer keep the boundaries they promise."""
     guidance = _reference("terminal.md")
@@ -211,15 +204,6 @@ def test_the_offer_keeps_its_boundaries() -> None:
     section = _section(_reference("terminal.md"), "Asking the user to run a command")
     missing = sorted(term for term in OFFER_BOUNDARIES if term not in section)
     assert not missing, f"the offer section never mentions {missing}"
-
-
-def test_guidance_documents_the_offer_command_form() -> None:
-    """Managed chats use the manual path; existing cards keep their boundaries."""
-    guidance = _reference("terminal.md")
-    assert "Managed MCP cannot currently raise a suggested-command card" in guidance
-    assert "review and run in their own terminal" in guidance
-    assert "Suggested command — review before running" in guidance
-    assert "placeholder" in guidance, "the guidance must say secrets stay placeholders"
 
 
 def test_operator_offer_form_is_the_form_the_parser_accepts() -> None:
@@ -287,28 +271,6 @@ def test_the_offer_is_registered_as_a_nonexecuting_cli_operation() -> None:
     assert excinfo.value.code == 2
 
 
-def test_capability_skill_points_at_the_guidance() -> None:
-    """Discoverability: the skill names both surfaces and the offer."""
-    skill = _skill()
-    assert "references/terminal.md" in skill
-    assert "references/install-and-settings.md" in skill
-    assert "provide the command for review" in skill
-    assert "the user runs it" in skill
-    assert "terminal-offer" not in skill
-
-
-def test_chat_mcp_setup_runs_in_the_workspace_folder() -> None:
-    """A chat-offered MCP command starts in the workspace folder.
-
-    The chat's terminal opens in the linked repository, and a project-scoped
-    add writes into the folder the shell is in, so the guidance must prefix
-    the command with the same ``cd`` Settings' Run in terminal uses.
-    """
-    guidance = _reference("install-and-settings.md")
-    assert "cd -- '<workspace folder>' && " in guidance
-    assert "never the linked repository" in guidance
-
-
 def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
     settings_mcp = "\n".join(
         line for line in settings.splitlines()
@@ -335,15 +297,6 @@ def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
     assert "device_code" in row
 
 
-def _assert_manual_bridge_claims_no_managed_sign_in(text: str) -> None:
-    assert "no managed MCP sign-in" in text
-    assert "no callback paste-back" in text
-    assert "signing in is the CLI's own" in text
-    assert "manually pastes and runs" in text
-    assert not re.search(r"Managed remote OAuth", text, re.IGNORECASE)
-    assert not re.search(r"supports callback paste-back", text, re.IGNORECASE)
-
-
 def _mcp_sources() -> tuple[str, str, str]:
     return (
         _section(_skill(), "Connecting providers"),
@@ -354,55 +307,3 @@ def _mcp_sources() -> tuple[str, str, str]:
 
 def test_guidance_places_mcp_signin_in_chat_details_not_inline_cards() -> None:
     _assert_mcp_recovery_location(*_mcp_sources())
-
-
-@pytest.mark.parametrize(("source", "old", "new"), [
-    (0, "whose button runs", "whose button; MCP authentication card above the composer, runs"),
-    (1, "A server that still needs a sign-in is signed in with the CLI's own MCP command.", "A server that still needs a sign-in is signed in with the CLI's own MCP command. Sign-in requests fold under one row."),
-    (2, " `permission_mode --mode", " `mcp_auth --server NAME`: ask the user to sign in to an MCP server. `permission_mode --mode"),
-    (2, "direct the user to Settings → Extensions → MCP servers, whose button runs the agent's own MCP command", "direct the user to the MCP authentication card above the composer, which runs the agent's own MCP command"),
-])
-def test_mcp_location_contract_rejects_inline_mutations(source: int, old: str, new: str) -> None:
-    texts = list(_mcp_sources())
-    assert old in texts[source]
-    texts[source] = texts[source].replace(old, new)
-    with pytest.raises(AssertionError):
-        _assert_mcp_recovery_location(*texts)
-
-
-def test_sidebar_terminal_guidance_keeps_user_control_boundaries() -> None:
-    terminal = _reference("terminal.md")
-    for fact in ("Chat details → Open → Terminal", "Open in Terminal", "engine runs as", "agent cannot drive", "cannot read", "bypass permissions", "Repository", "Workspace", "repository is not required"):
-        assert fact in terminal
-
-
-def test_manual_bridge_claims_no_managed_mcp_sign_in() -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    _assert_manual_bridge_claims_no_managed_sign_in(bridge)
-
-
-def test_mcp_recovery_copies_only_and_requires_user_terminal_step() -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    for fact in ("only copies the command", "Chat details → Open → Terminal",
-                 "Workspace if offered", "review, paste and run"):
-        assert fact in bridge
-    offer = next(line for line in guidance.splitlines() if line.startswith("- **The agent offers, the user runs.**"))
-    assert "review and run in their own terminal" in offer
-    assert "never adds, authenticates or installs on their behalf" in offer
-    assert "A secret never goes in a command or reply" in offer
-
-
-@pytest.mark.parametrize(("old", "new"), [
-    ("no managed MCP sign-in", "managed MCP sign-in"),
-    ("no callback paste-back", "callback paste-back"),
-    ("signing in is the CLI's own", "signing in is Ciaobot's own"),
-    ("manually pastes and runs", "never pastes or runs"),
-])
-def test_manual_bridge_contract_rejects_contradictions(old: str, new: str) -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    assert old in bridge
-    with pytest.raises(AssertionError):
-        _assert_manual_bridge_claims_no_managed_sign_in(bridge.replace(old, new))

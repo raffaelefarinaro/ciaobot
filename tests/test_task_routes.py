@@ -33,12 +33,14 @@ from ciao.task_board import TaskBoardStore
 from ciao.task_decisions import read_decisions
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
 from ciao.web.routes_tasks import (
+    task_add_update,
     task_attempt_action,
     task_attempts,
     task_complete,
     task_create,
     task_delegate,
     task_delete,
+    task_edit_update,
     task_get,
     task_link_chat,
     task_list,
@@ -209,6 +211,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 methods=["POST"],
             ),
             Route("/api/tasks/{task_id}/chats", task_link_chat, methods=["POST"]),
+            Route("/api/tasks/{task_id}/updates", task_add_update, methods=["POST"]),
+            Route(
+                "/api/tasks/{task_id}/updates/{update_id}", task_edit_update, methods=["PATCH"]
+            ),
             Route("/api/tasks/{task_id}/delegate", task_delegate, methods=["POST"]),
             Route("/api/tasks/{task_id}/attempts", task_attempts, methods=["GET"]),
             Route(
@@ -1634,6 +1640,67 @@ def test_link_chat_route_links_and_unlinks(world) -> None:
     )
     assert unlinked.status_code == 200, unlinked.text
     assert unlinked.json()["task"]["linked_chats"] == []
+
+
+def test_progress_note_routes_add_and_reword_a_note_at_the_read_revision(world) -> None:
+    """`POST .../updates` and `PATCH .../updates/{id}`: a note is not an edit of the task.
+
+    A note needs the revision the board read and must be text; adding or rewording
+    it never changes the task's description or status.
+    """
+    client, cookies, _config, _pcm = world
+    todo = _create(client, cookies, title="Write the runbook")
+    url = f"/api/tasks/{todo['id']}/updates"
+    # Notes are recorded only while a task is in progress or in review.
+    early = client.post(
+        url, json={"workspace": "personal", "expected_revision": todo["revision"], "text": "x"},
+        cookies=cookies,
+    )
+    assert early.status_code == 400 and "in progress" in early.json()["error"]["message"]
+    started = client.patch(
+        f"/api/tasks/{todo['id']}",
+        json={"workspace": "personal", "expected_revision": todo["revision"], "status": "in_progress"},
+        cookies=cookies,
+    )
+    assert started.status_code == 200, started.text
+    created = started.json()["task"]
+
+    assert client.post(url, json={"workspace": "personal", "text": "x"}, cookies=cookies).status_code == 400
+    not_text = client.post(
+        url, json={"workspace": "personal", "expected_revision": created["revision"], "text": 5},
+        cookies=cookies,
+    )
+    assert not_text.status_code == 400
+    stale = client.post(
+        url, json={"workspace": "personal", "expected_revision": "stale", "text": "Drafted steps 1-3."},
+        cookies=cookies,
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["code"] == "task_revision_conflict"
+
+    added = client.post(
+        url,
+        json={"workspace": "personal", "expected_revision": created["revision"], "text": "Drafted steps 1-3."},
+        cookies=cookies,
+    )
+    assert added.status_code == 200, added.text
+    task = added.json()["task"]
+    (note,) = task["updates"]
+    assert note["text"] == "Drafted steps 1-3."
+    assert (task["body"], task["status"]) == (created["body"], created["status"])
+
+    reworded = client.patch(
+        f"{url}/{note['id']}",
+        json={"workspace": "personal", "expected_revision": task["revision"], "text": "Drafted steps 1-4."},
+        cookies=cookies,
+    )
+    assert reworded.status_code == 200, reworded.text
+    task = reworded.json()["task"]
+    assert [(n["id"], n["text"]) for n in task["updates"]] == [(note["id"], "Drafted steps 1-4.")]
+    assert (task["body"], task["status"]) == (created["body"], created["status"])
+    assert client.get(
+        f"/api/tasks/{todo['id']}?workspace=personal", cookies=cookies
+    ).json()["task"]["updates"][0]["text"] == "Drafted steps 1-4."
 
 
 # ── Decision reasons (#1726) ───────────────────────────────────────────

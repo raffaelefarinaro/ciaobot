@@ -8,15 +8,10 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from ciao.schedules import ScheduleManager, ScheduleStore, normalize_days_of_week
-
-
-def _zurich(dt_utc: datetime) -> datetime:
-    return dt_utc.astimezone(ZoneInfo("Europe/Zurich"))
 
 
 @pytest.fixture
@@ -115,27 +110,6 @@ def test_system_schedules_load_from_stock_not_runtime(tmp_path: Path) -> None:
     assert store.get("sched-user").prompt == "user routine"
     assert store.get("system-old-copy") is None
     assert any(item.schedule_id == "system-memory-curation" for item in schedules)
-
-
-def _curation_text(prompt: str) -> str:
-    """The schedule prompt plus the durable-memory curation reference files it points at (#1462)."""
-    from importlib import resources
-
-    refs = resources.files("ciao.stock").joinpath("skills", "ciao-capabilities", "references", "memory-operations", "references")
-    return "\n\n".join([prompt, *(item.read_text(encoding="utf-8") for item in sorted(refs.iterdir(), key=lambda i: i.name) if item.name.endswith(".md"))])
-
-
-def test_stock_memory_curation_schedule_contains_the_procedure(tmp_path: Path) -> None:
-    """The schedule itself carries canonical-doc and memory-pass routing."""
-    store = ScheduleStore(tmp_path, include_system=True)
-    entry = store.get("system-memory-curation")
-    assert entry is not None
-    text = _curation_text(entry.prompt).lower()
-    assert "canonical doc" in text
-    # The post-archive writer is the memory pass; the one-shot insights stage
-    # this used to name was deleted in #627.
-    assert "memory pass" in text
-    assert "session-insights" not in text
 
 
 def test_system_schedule_state_persists_separately(tmp_path: Path) -> None:

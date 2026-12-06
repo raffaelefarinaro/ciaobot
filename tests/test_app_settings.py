@@ -140,27 +140,39 @@ def test_update_persists_and_roundtrips(tmp_path):
     assert AppSettingsStore(path).settings.app_repo == "/src/example"
 
 
-def test_retired_debug_settings_are_ignored_and_dropped_on_next_save(tmp_path):
+_RETIRED_KEYS = {
+    "dev_mode": True,
+    "log_level": "debug",
+    "resume_after_restart": False,
+    "insights_enabled": False,
+    "mid_turn_delivery": "steer",
+    "verify_vault_answers": False,
+    "auto_update_enabled": True,
+    "auto_update_attempt_at": "2026-10-01T00:00:00Z",
+    "auto_update_attempt_id": "abc",
+    "auto_update_error": "",
+    "auto_update_next_check_at": "2026-10-02T00:00:00Z",
+    "auto_update_outcome": "applied",
+    "auto_update_snooze_until": "",
+}
+
+
+@pytest.mark.parametrize("key", sorted(_RETIRED_KEYS))
+def test_a_retired_key_is_ignored_and_dropped_on_the_next_save(tmp_path, key):
+    """A key an older version saved loads as nothing, is not rewritten on load,
+    cannot be set again through update, and is gone after the next save."""
     path = tmp_path / "app_settings.json"
-    path.write_text('{"dev_mode": true, "log_level": "debug"}')
+    original = json.dumps({key: _RETIRED_KEYS[key], "theme": "dark"})
+    path.write_text(original)
 
     store = AppSettingsStore(path)
 
-    assert not hasattr(store.settings, "dev_mode")
-    assert not hasattr(store.settings, "log_level")
-    store.update({"dev_mode": True, "theme": "dark"})
+    assert store.settings.theme == "dark"
+    assert not hasattr(store.settings, key)
+    assert path.read_text() == original
+    store.update({key: _RETIRED_KEYS[key], "theme": "light"})
     saved = json.loads(path.read_text())
-    assert "dev_mode" not in saved
-    assert "log_level" not in saved
-
-
-def test_saved_restart_resume_opt_out_is_ignored_and_dropped_on_save(tmp_path):
-    path = tmp_path / "app_settings.json"
-    path.write_text('{"resume_after_restart": false}')
-    store = AppSettingsStore(path)
-    assert not hasattr(store.settings, "resume_after_restart")
-    store.update({"theme": "dark"})
-    assert "resume_after_restart" not in json.loads(path.read_text())
+    assert key not in saved and saved["theme"] == "light"
 
 
 def test_update_rejects_a_non_string_value(tmp_path):
@@ -210,48 +222,6 @@ def test_a_file_without_the_global_insights_model_is_not_rewritten(tmp_path):
     path.write_text('{"backup_enabled": false}')
     AppSettingsStore(path)
     assert path.read_text() == '{"backup_enabled": false}'
-
-
-def test_a_persisted_insights_enabled_key_is_ignored_and_dropped_on_next_save(tmp_path):
-    path = tmp_path / "app_settings.json"
-    path.write_text('{"insights_enabled": false}')
-
-    store = AppSettingsStore(path)
-
-    assert not hasattr(store.settings, "insights_enabled")
-    assert path.read_text() == '{"insights_enabled": false}'
-    store.update({"theme": "dark"})
-    assert "insights_enabled" not in json.loads(path.read_text())
-
-
-def test_legacy_auto_update_keys_load_and_are_dropped_on_next_save(tmp_path):
-    path = tmp_path / "app_settings.json"
-    legacy = {
-        "auto_update_enabled": True,
-        "auto_update_attempt_at": "2026-10-01T00:00:00Z",
-        "auto_update_attempt_id": "abc",
-        "auto_update_error": "",
-        "auto_update_next_check_at": "2026-10-02T00:00:00Z",
-        "auto_update_outcome": "applied",
-        "auto_update_snooze_until": "",
-    }
-    path.write_text(json.dumps({**legacy, "theme": "dark"}))
-
-    store = AppSettingsStore(path)
-
-    assert store.settings.theme == "dark"
-    assert not any(hasattr(store.settings, key) for key in legacy)
-    store.update({"theme": "light"})
-    saved = json.loads(path.read_text())
-    assert not any(key.startswith("auto_update") for key in saved)
-
-
-def test_update_ignores_insights_enabled(tmp_path):
-    path = tmp_path / "app_settings.json"
-
-    AppSettingsStore(path).update({"insights_enabled": False})
-
-    assert "insights_enabled" not in json.loads(path.read_text())
 
 
 def test_provider_routine_models_persist_and_apply(tmp_path):
@@ -481,15 +451,6 @@ def test_read_app_settings_writes_nothing(tmp_path):
     assert read_app_settings(tmp_path / "missing.json") == AppSettings()
 
 
-def test_a_legacy_mid_turn_delivery_key_on_disk_is_ignored_and_dropped_on_save(tmp_path):
-    path = tmp_path / "app_settings.json"
-    path.write_text(json.dumps({"mid_turn_delivery": "steer"}))
-    store = AppSettingsStore(path)
-    assert not hasattr(store.settings, "mid_turn_delivery")
-    store._save()
-    assert "mid_turn_delivery" not in json.loads(path.read_text())
-
-
 @pytest.mark.parametrize("value", [[], {}, ["enter"], 5, None])
 def test_non_string_composer_preferences_are_a_value_error(tmp_path, value):
     with pytest.raises(ValueError):
@@ -681,14 +642,3 @@ def test_custom_colors_validation(tmp_path):
     assert AppSettingsStore(path).settings.custom_colors is None
     path.write_text(json.dumps({"custom_colors": "nope"}))
     assert AppSettingsStore(path).settings.custom_colors is None
-
-
-def test_a_persisted_verify_vault_answers_key_is_ignored_and_dropped_on_next_save(tmp_path):
-    path = tmp_path / "app_settings.json"
-    path.write_text('{"verify_vault_answers": false}')
-
-    store = AppSettingsStore(path)
-
-    assert not hasattr(store.settings, "verify_vault_answers")
-    store.update({"theme": "dark"})
-    assert "verify_vault_answers" not in json.loads(path.read_text())

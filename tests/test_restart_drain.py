@@ -85,20 +85,6 @@ def test_restart_drain_rejects_new_turns_but_keeps_existing_stream() -> None:
         manager.start_stream("idle", "new work")
 
 
-def _admission_refusal(manager: ProjectChatManager) -> BaseException | None:
-    """Whatever ``start_stream`` raises for a new turn on a bare manager.
-
-    A hand-built manager lacks the collaborators a real stream needs, so a
-    failure *past* the admission check is expected here; what is under test is
-    whether that failure is the drain refusal.
-    """
-    try:
-        manager.start_stream("idle", "new work")
-    except BaseException as exc:  # noqa: BLE001 — its type is the assertion
-        return exc
-    return None
-
-
 # An update whose drain times out cancels it. Without this the running engine
 # would keep refusing turns forever, which is a far worse outcome than the
 # update it was meant to enable, and the PWA's restart overlay would stick on

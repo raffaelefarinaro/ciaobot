@@ -445,10 +445,6 @@ def test_export_refuses_existing_or_unsafe_destination(repo, parent, tmp_path, m
         export(repo, parent)
 
 
-def entries_of(repo: Repo) -> dict:
-    return mod._tree_entries(repo.path, repo.head)
-
-
 def make_tar(members) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as tf:

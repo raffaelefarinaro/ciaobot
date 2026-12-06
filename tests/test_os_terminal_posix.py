@@ -59,14 +59,6 @@ def _drain(term: terminal_posix.PosixTerminalProcess, seconds: float) -> bytes:
     return out
 
 
-def _send_and_drain(
-    term: terminal_posix.PosixTerminalProcess, data: bytes, seconds: float = 2.0
-) -> bytes:
-    """Type ``data`` into the terminal and collect the answer."""
-    term.write(data)
-    return _drain(term, seconds)
-
-
 def _wait_for(term: terminal_posix.PosixTerminalProcess, pattern: bytes, seconds: float) -> bytes:
     """Collect output until ``pattern`` shows up, or the deadline passes."""
     seen = b""
@@ -144,10 +136,12 @@ def test_real_controlling_terminal_and_initial_size(tmp_path: Path) -> None:
         assert os.getsid(term.pid) == term.pid
         assert os.getpgid(term.pid) == term.pid
         # /dev/tty opens inside the shell, and the window is the one asked for.
-        out = _send_and_drain(term, b"stty size < /dev/tty\n", 3.0)
-        assert b"24 80" in out, out
-        tty = _send_and_drain(term, b"tty < /dev/tty\n", 3.0)
-        assert b"/dev/" in tty, tty
+        term.write(b"stty size < /dev/tty\n")
+        _wait_for(term, b"24 80", 15)
+        # The marker is computed, so the echoed command line cannot satisfy the wait.
+        term.write(b"tty < /dev/tty; echo TTY-DONE-$((6*7))\n")
+        tty = _wait_for(term, b"TTY-DONE-42", 15)
+        assert b"/dev/" in tty.split(b"TTY-DONE-$")[-1], tty
         assert b"not found" not in tty, tty
     finally:
         term.close()
@@ -178,17 +172,18 @@ def test_resize_updates_stty_size(tmp_path: Path) -> None:
     """A resize reaches the kernel, so the shell's own stty reports it."""
     term = _spawn(tmp_path, cols=80, rows=24)
     try:
-        assert b"24 80" in _send_and_drain(term, b"stty size < /dev/tty\n", 3.0)
+        term.write(b"stty size < /dev/tty\n")
+        _wait_for(term, b"24 80", 15)
         term.resize(120, 40)
-        out = _send_and_drain(term, b"stty size < /dev/tty\n", 3.0)
-        assert b"40 120" in out, out
+        term.write(b"stty size < /dev/tty\n")
+        _wait_for(term, b"40 120", 15)
     finally:
         term.close()
 
 
 @pytest.mark.parametrize(
     "ready_delay",
-    [pytest.param(0, id="immediate"), pytest.param(9, id="delayed")],
+    [pytest.param(0, id="immediate"), pytest.param(2, id="delayed")],
 )
 def test_ctrl_c_interrupts_foreground_job_not_shell(
     tmp_path: Path, ready_delay: int
@@ -213,7 +208,7 @@ def test_ctrl_c_interrupts_foreground_job_not_shell(
         assert term.poll() is None, "Ctrl-C must not kill the shell"
 
         ready = b"echo READY-$((6*7))\n"
-        term.write(b"sleep 9\n" + ready if ready_delay else ready)
+        term.write(f"sleep {ready_delay}\n".encode() + ready if ready_delay else ready)
         out = _wait_for(term, b"READY-42", 15)
         assert b"READY-42" in out, out
     finally:

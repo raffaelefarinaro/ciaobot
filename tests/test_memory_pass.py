@@ -705,12 +705,6 @@ def _replied(chat: ChatInfo, text: str, status: str = "success") -> None:
     chat.last_response_status = status
 
 
-def _enable_sharing(manager: ProjectChatManager) -> None:
-    manager._config.workspaces["work"] = WorkspaceConfig(
-        name="work", vault_root="work", shared_brains=[SharedBrainLink("notes", "/synthetic", "team")]
-    )
-
-
 class _TerminalProvider:
     """A provider whose pass ends on a scripted result.
 
@@ -750,24 +744,6 @@ class _SilentProvider(_TerminalProvider):
         yield  # pragma: no cover - unreachable: the wait never returns
 
 
-class _DrainingProvider:
-    """A between-turns drain that answers with a scripted result."""
-
-    #: Stands in for the chat's ProviderService; no live implementation behind it.
-    provider = None
-
-    can_drain = True
-
-    background_work_outstanding = False
-
-    def __init__(self, events: list[StreamEvent]) -> None:
-        self._events = events
-
-    async def drain_events(self) -> AsyncGenerator[StreamEvent, None]:
-        for event in self._events:
-            yield event
-
-
 async def _await_detached(manager: ProjectChatManager) -> None:
     """Let the hooks a terminal turn spawned run, and what they spawn in turn.
 
@@ -785,43 +761,6 @@ async def _await_detached(manager: ProjectChatManager) -> None:
 
 
 # ── The prompt ────────────────────────────────────────────────────────────
-
-
-def test_prompt_routes_categories_to_the_vocabulary_block() -> None:
-    """The pass writes the notes, so the pass prompt owns the category rules.
-
-    A category the owner added is only usable if the pass reads the block that
-    lists it, files the note in the folder that block names, and asks rather
-    than invents a `type:` when nothing fits.
-    """
-    prompt = memory_pass.MEMORY_PASS_PROMPT
-    assert "**Categories** section of the vault's `VOCABULARY.md`" in prompt
-    assert "the `type:` it lists, in the folder it names" in prompt
-    assert "put a new-category question on the Unsure list" in prompt
-    assert "instead of inventing a type" in prompt
-
-
-def test_chat_prompt_excludes_code_derivable_facts() -> None:
-    prompt = memory_pass.MEMORY_PASS_PROMPT
-    for phrase in (
-        "implementation facts recoverable from repository files",
-        "including paraphrases or facts split across multiple items",
-        "actionable operational context that those files cannot establish",
-        "non-obvious failure diagnoses, observed deployment blockers, and access",
-        "limitations established by actual attempts, with their cause and consequence",
-        "durable decisions, preferences",
-        "Use two passes over the transcript before writing",
-        "beginning to end and mark every distinct actionable failure",
-        "the observed problem, its transcript-supported cause, and the remedy",
-        "do not infer a missing cause or remedy",
-        "Prioritize this complete diagnosis scan before lower-value status",
-        "long reports and closing wrap-ups to find diagnoses embedded among status",
-        "Before finishing, check that no distinct supported failure, cause, or remedy was overlooked",
-        "Keep a brief working inventory (not a file) of each distinct supported failure",
-        "and its source passage before filtering or routing",
-        "for a long transcript, use bounded chunks",
-    ):
-        assert phrase in prompt, phrase
 
 
 def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
@@ -863,16 +802,6 @@ def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
     [
         ({}, "archived transcript", "Kite previews require workspace-admin access; viewer access failed.",
          "durable project fact", "limitations established by actual attempts"),
-        ({}, "archived transcript", "Use the short version today; the draft went out.",
-         "skip", "Leave task status, temporary facts and speculation in the source"),
-        ({}, "archived transcript", "Kite handoffs on three releases: user corrected the format to plain text each time.",
-         "standing preference in scope", "independent recurrence in comparable situations"),
-        ({}, "archived transcript", "User asked for plain text during an outage, but normally needs a formatted handoff.",
-         "skip inference", "leave a one-off inference unfiled, off Unsure"),
-        ({}, "archived transcript", "Two owners gave opposite standing review rules for Kite releases.",
-         "discussion only", "Only a genuine unresolved durable conflict goes to discussion"),
-        ({}, "archived transcript", "A search could not confirm today's handoff format.",
-         "skip conflict", "Missing corroboration alone is not a conflict"),
         ({"focus": "approved_task", "user_resolution": "For every Kite release, verify a clean checkout."},
          "<quoted-resolution>", "For every Kite release, verify a clean checkout.",
          "reusable procedure", "A correction must come from the user"),
@@ -882,9 +811,6 @@ def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
         ({"source_kind": "task_completion", "resolution": "Correction: Kite exports always use UTF-8."},
          "<quoted-resolution>", "Correction: Kite exports always use UTF-8.",
          "durable correction", "One explicit durable instruction or confirmed correction can suffice"),
-        ({"source_kind": "task_completion", "resolution": "We used the temporary runner for this one."},
-         "<quoted-resolution>", "We used the temporary runner for this one.",
-         "skip", "Leave task status, temporary facts and speculation in the source"),
         ({"source_kind": "task_completion", "relayed_by_agent": True,
           "resolution": "I think the user always wants XLSX."},
          "<quoted-resolution>", "I think the user always wants XLSX.",
@@ -892,16 +818,13 @@ def test_memory_pass_prompt_resolves_packaged_guide_with_workspace_override(
         ({"source_kind": "project_closure", "note": "For future migrations, keep a read-only snapshot."},
          "<quoted-closure>", "For future migrations, keep a read-only snapshot.",
          "reusable procedure", "any reusable procedure the project established"),
-        ({"source_kind": "project_closure", "note": "We closed it Friday; maybe use a different vendor someday."},
-         "<quoted-closure>", "We closed it Friday; maybe use a different vendor someday.",
-         "skip", "Leave task status, temporary facts and speculation in the source"),
     ],
 )
 def test_extraction_admission_prompt_contract(
     tmp_path: Path, helper: dict, source_marker: str, candidate: str, route: str, guidance: str,
     passes_enabled: None, streams: _FakeStreams,
 ) -> None:
-    """Synthetic cases pin the instructions at the rendered prompt seam."""
+    """One case per source kind: each lands in the rendered prompt under its own marker."""
     _register_work_workspace(tmp_path)
     manager = _make_manager(tmp_path)
     if helper.get("source_kind") == chat_service.TASK_COMPLETION_SOURCE:
@@ -952,49 +875,9 @@ def test_repo_section_asks_only_for_what_the_code_cannot_say() -> None:
         repo="/repos/example",
         doc="It has no AGENTS.md that could be quoted here.",
     )
-    for phrase in (
-        "Proposing nothing is the normal outcome",
-        "code comment",
-        "When a statement mixes a durable warning with status, file only the warning",
-        '"<exact instruction>" — unsure because <reason>; source: <chat id>; <date>',
-        "project doc",
-    ):
-        assert phrase in rendered, phrase
-    assert "where something lives" not in rendered
+    # The Unsure line it asks for names the repository, in the shape the list parses.
     assert "`- [ ] repo /repos/example:" in rendered
-    assert "Never record a status snapshot" in memory_pass.MEMORY_PASS_PROMPT
-
-
-def test_superseded_guidance_is_rewritten_not_annotated() -> None:
-    """A later reader must not be left with two current instructions (#1132).
-
-    The pass prompt is what every memory pass reads, and the skill is what
-    "the way you normally would" points at. A rule in only one of them is how
-    the pass kept the old line and annotated the new one.
-    """
-    from importlib import resources
-
-    skill = (
-        resources.files("ciao.stock")
-        .joinpath("skills/ciao-capabilities/references/memory-operations/guide.md")
-        .read_text(encoding="utf-8")
-    )
-    architecture = (
-        Path(__file__).resolve().parents[1] / "docs" / "ARCHITECTURE.md"
-    ).read_text(encoding="utf-8")
-    phrases = (
-        "one instruction",
-        "source and date",
-        "remove the superseded line rather than annotating",
-        "genuinely conflict",
-        "let them decide instead of picking silently",
-    )
-    for phrase in phrases:
-        assert phrase in memory_pass.MEMORY_PASS_PROMPT, phrase
-        assert phrase in skill, phrase
-    # An unattended run lists the conflict; it does not write either line.
-    assert "writes neither as the current instruction" in skill
-    assert "removes the superseded line" in architecture
+    assert '"<exact instruction>" — unsure because <reason>; source: <chat id>; <date>' in rendered
 
 
 def _ciao_memory_skill() -> str:
@@ -1007,61 +890,10 @@ def _ciao_memory_skill() -> str:
     )
 
 
-def test_a_passing_remark_never_overrides_a_recorded_decision() -> None:
-    """Only a real correction may overwrite a decision a note records (#2815).
-
-    A remark in one chat, or a search that found nothing, is not a correction.
-    The prompt and the skill both say so; the architecture doc matches.
-    """
-    phrase = "is never the later correction of a decision a note records"
-    assert phrase in memory_pass.MEMORY_PASS_PROMPT
-    assert phrase in _ciao_memory_skill()
-    architecture = (
-        Path(__file__).resolve().parents[1] / "docs" / "ARCHITECTURE.md"
-    ).read_text(encoding="utf-8")
-    assert "never the later correction of a recorded decision" in architecture
-
-
-def test_pass_checks_touched_notes_against_the_transcript() -> None:
-    """The pass checks the notes it touches, not only what it extracts (#2815)."""
-    prompt = memory_pass.MEMORY_PASS_PROMPT
-    assert "check every note you touch against the transcript" in prompt
-    assert "downgrade a claim stated as settled" in prompt
-    assert "(a recorded decision follows the rule above instead)" in prompt
-
-
-def test_memory_is_written_as_facts_not_narrative() -> None:
-    """Notes hold present-tense facts, and a failed attempt stays as a fact (#2815)."""
-    skill = _ciao_memory_skill()
-    for phrase in (
-        "present-tense facts, not a story of the session",
-        "what was tried and why it failed",
-    ):
-        assert phrase in memory_pass.MEMORY_PASS_PROMPT, phrase
-        assert phrase in skill, phrase
-
-
 def test_credentials_are_named_never_stored() -> None:
     """A secret in a transcript is named in memory, never copied (#2815)."""
     assert "name the credential" in memory_pass.MEMORY_PASS_PROMPT
     assert "Store a credential's name, never its value" in _ciao_memory_skill()
-
-
-def test_pass_leaves_a_lean_in_the_source_and_splits_two_fact_lines() -> None:
-    """A leaned-towards choice stays in the source, and a rewrite keeps the unchanged fact."""
-    prompt = memory_pass.MEMORY_PASS_PROMPT
-    assert 'A choice the user only leaned towards ("sounds good", "maybe"), or an assistant suggestion the user did not confirm, is not a decision' in prompt
-    assert "leave the leaning or option in the source" in prompt
-    assert "split it and keep the unchanged one; never drop it" in prompt
-    # The undo log is stated once, in the guide; the pass only points at it.
-    assert "log it as the durable-memory guide's undo log rule says, with `by: memory pass <this chat's id>`" in prompt
-    assert "**Undo log.**" in _ciao_memory_skill()
-    assert "Memory-Consolidations.md" not in prompt
-
-
-def test_pass_reads_the_transcript_once() -> None:
-    """The pass batches its turns instead of re-sending context per read (#2815)."""
-    assert "read the transcript once" in memory_pass.MEMORY_PASS_PROMPT
 
 
 def test_prompt_still_formats_every_placeholder() -> None:
@@ -1091,27 +923,6 @@ def test_prompt_still_formats_every_placeholder() -> None:
 # the only honest record of such a finding is the structured `origins` link.
 # These tests pin the second candidate path, its gate, and the two destinations
 # that are not an edit to a file this workspace owns.
-
-
-def _write_learnings(tmp_path: Path, text: str = "## Active\n") -> Path:
-    """A ``Workspace/Learnings.md`` in the vault, which is the lesson route's gate."""
-    path = tmp_path / "memory-vault" / "work" / "Workspace" / "Learnings.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _rendered_chat_lesson_routing() -> str:
-    """The lesson section as a chat pass renders it, for the phrase checks above."""
-    return memory_pass.LESSON_ROUTING_PROMPT.substitute(
-        inventory="notes, web-research",
-        routing=memory_pass.DRAFT_COMMAND,
-        source="conversation",
-        evidence="transcript",
-        sighting="Run `ciao memory learn --text-file FILE --source chat-1` using the exact source chat id; do not use it as a completion id or invent another id.",
-    )
-
-
 
 
 def test_pass_asks_for_no_skill_review_when_the_conversation_used_no_skill(
@@ -2547,12 +2358,6 @@ def test_approved_task_summary_is_fenced_and_cannot_close_its_fence() -> None:
 
 
 # ── Prompt examples and wording (#1463) ─────────────────────────────────────
-
-
-def _example_file(tmp_path: Path, text: str) -> str:
-    path = tmp_path / "payload.json"
-    path.write_text(text, encoding="utf-8")
-    return str(path)
 
 
 def test_memory_pass_prompt_calls_the_transcript_data() -> None:

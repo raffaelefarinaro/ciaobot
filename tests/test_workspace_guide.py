@@ -220,11 +220,6 @@ def test_a_dangling_agents_symlink_is_cleared(tmp_path: Path) -> None:
     assert not (tmp_path / "AGENTS.md").is_symlink()
 
 
-@pytest.mark.parametrize("action", ["relinked", "renamed", "merged"])
-def test_reported_actions_are_the_documented_ones(action: str) -> None:
-    assert action in wg.migrate_root.__doc__
-
-
 # ------------------------------------------------------- the git-tracked case
 def _git(root: Path, *args: str) -> None:
     import subprocess

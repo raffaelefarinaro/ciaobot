@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ciao.memory_audit import (
     audit_entries,
     find_event_shaped,
@@ -152,163 +154,51 @@ def test_stale_paths_keeps_leading_dots(tmp_path: Path) -> None:
     }
 
 
-def test_stale_paths_still_trims_trailing_sentence_punctuation(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["Notes moved to personal/memory-vault/Gone.md."],
-        workspace_dir=workspace,
-    )
-
-    assert checked == 1
-    assert findings[0]["path"] == "personal/memory-vault/Gone.md"
-
-
-def test_stale_paths_accepts_existing_file(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["Durable notes live in `personal/memory-vault/MEMORY.md`."],
-        workspace_dir=workspace,
-    )
-
-    assert checked == 1
-    assert findings == []
-
-
-def test_stale_paths_strips_line_number_reference(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["The stale docstring is at personal/memory-vault/absent.py:9 still."],
-        workspace_dir=workspace,
-    )
-
-    assert checked == 1
-    assert findings[0]["path"] == "personal/memory-vault/absent.py:9"
-
-
-def test_stale_paths_flags_missing_absolute_path_inside_workspace(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("folder", "entry", "checked", "unverifiable", "paths"),
+    [
+        pytest.param("", "Notes moved to personal/memory-vault/Gone.md.", 1, 0,
+                     ["personal/memory-vault/Gone.md"], id="trailing-punctuation-trimmed"),
+        pytest.param("", "Durable notes live in `personal/memory-vault/MEMORY.md`.", 1, 0, [],
+                     id="existing-file"),
+        pytest.param("", "The stale docstring is at personal/memory-vault/absent.py:9 still.", 1, 0,
+                     ["personal/memory-vault/absent.py:9"], id="line-number-reference"),
+        pytest.param("", "Config sits at `{ws}/secrets/absent.json` now.", 1, 0,
+                     ["{ws}/secrets/absent.json"], id="absolute-inside-workspace"),
+        # Every "C:\Users\First Last" profile puts a space in the workspace path.
+        pytest.param("First Last", "Config sits at `{ws}/secrets/absent.json` now.", 1, 0,
+                     ["{ws}/secrets/absent.json"], id="workspace-path-with-a-space"),
+        pytest.param("", "Run `cat ~/notes/absent.md --plain` to see it.", 0, 0, [],
+                     id="backticked-command-line"),
+        # A path on another machine is not evidence of rot, so do not claim it is.
+        pytest.param("", "The old box mounted /mnt/nonexistent-xyz/data/notes.md for this.", 0, 1, [],
+                     id="foreign-absolute-path-unverified"),
+        pytest.param("", "Route each fact by scope and/or by owner, 24/7, state/event either way.", 0, 0, [],
+                     id="prose-slashes"),
+        pytest.param("", "Inline comments need `gh api repos/<owner>/<repo>/pulls/<n>/comments`.", 0, 0, [],
+                     id="placeholders"),
+        pytest.param("", "Wrappers live under `some-vault/scripts/*.py` as globs.", 0, 0, [], id="globs"),
+        # The engine lives in a sibling repo: `ciao/cli.py` is a correct reference
+        # from the vault repo, where no `ciao/` directory exists.
+        pytest.param("", "The real implementation lives in `ciao/cli.py` and `ciao/job_runs.py`.", 0, 0, [],
+                     id="cross-repo-reference"),
+        pytest.param("", "Sessions are under `~/.claude/projects/-home-ubuntu-absent-xyz/` there.", 1, 0,
+                     ["~/.claude/projects/-home-ubuntu-absent-xyz/"], id="missing-home-relative-path"),
+        pytest.param("", "Open issues at https://github.com/raffaelefarinaro/ciaobot/issues/new.", 0, 0, [],
+                     id="urls"),
+    ],
+)
+def test_stale_paths_classifies_one_entry(
+    tmp_path: Path, folder: str, entry: str, checked: int, unverifiable: int, paths: list[str]
 ) -> None:
-    workspace = _workspace(tmp_path)
+    workspace = _workspace(tmp_path / folder if folder else tmp_path)
 
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        [f"Config sits at `{workspace}/secrets/absent.json` now."],
-        workspace_dir=workspace,
+    findings, got_checked, got_unverifiable = find_stale_paths(
+        "memory", [entry.format(ws=workspace)], workspace_dir=workspace
     )
 
-    assert checked == 1
-    assert len(findings) == 1
-
-
-def test_stale_paths_checks_a_workspace_path_that_holds_a_space(tmp_path: Path) -> None:
-    # Every "C:\Users\First Last" profile puts a space in the workspace path.
-    workspace = _workspace(tmp_path / "First Last")
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        [f"Config sits at `{workspace}/secrets/absent.json` now."],
-        workspace_dir=workspace,
-    )
-
-    assert checked == 1
-    assert findings[0]["path"] == f"{workspace}/secrets/absent.json"
-
-
-def test_stale_paths_still_skips_a_backticked_command_line(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["Run `cat ~/notes/absent.md --plain` to see it."],
-        workspace_dir=workspace,
-    )
-
-    assert (findings, checked) == ([], 0)
-
-
-def test_stale_paths_leaves_foreign_absolute_path_unverified(tmp_path: Path) -> None:
-    """A path on another machine is not evidence of rot, so do not claim it is."""
-    workspace = _workspace(tmp_path)
-
-    findings, checked, unverifiable = find_stale_paths(
-        "memory",
-        ["The old box mounted /mnt/nonexistent-xyz/data/notes.md for this."],
-        workspace_dir=workspace,
-    )
-
-    assert findings == []
-    assert checked == 0
-    assert unverifiable == 1
-
-
-def test_stale_paths_ignores_prose_and_placeholders(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, unverifiable = find_stale_paths(
-        "memory",
-        [
-            "Route each fact by scope and/or by owner, 24/7, state/event either way.",
-            "Inline comments need `gh api repos/<owner>/<repo>/pulls/<n>/comments`.",
-            "Wrappers live under `some-vault/scripts/*.py` as globs.",
-        ],
-        workspace_dir=workspace,
-    )
-
-    assert findings == []
-    assert checked == 0
-    assert unverifiable == 0
-
-
-def test_stale_paths_ignores_cross_repo_reference(tmp_path: Path) -> None:
-    """Regression: the engine lives in a sibling repo.
-
-    ``ciao/cli.py`` is a correct reference from the vault repo, where no
-    ``ciao/`` directory exists. Flagging it would push curation to rewrite a
-    true entry.
-    """
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["The real implementation lives in `ciao/cli.py` and `ciao/job_runs.py`."],
-        workspace_dir=workspace,
-    )
-
-    assert findings == []
-    assert checked == 0
-
-
-def test_stale_paths_flags_missing_home_relative_path(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, _ = find_stale_paths(
-        "memory",
-        ["Sessions are under `~/.claude/projects/-home-ubuntu-absent-xyz/` there."],
-        workspace_dir=workspace,
-    )
-
-    assert checked == 1
-    assert len(findings) == 1
-
-
-def test_stale_paths_ignores_urls(tmp_path: Path) -> None:
-    workspace = _workspace(tmp_path)
-
-    findings, checked, unverifiable = find_stale_paths(
-        "memory",
-        ["Open issues at https://github.com/raffaelefarinaro/ciaobot/issues/new."],
-        workspace_dir=workspace,
-    )
-
-    assert findings == []
-    assert checked == 0
-    assert unverifiable == 0
+    assert (got_checked, got_unverifiable) == (checked, unverifiable)
+    assert [f["path"] for f in findings] == [path.format(ws=workspace) for path in paths]
 
 
 # --- superseded state -------------------------------------------------------
