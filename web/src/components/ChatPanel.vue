@@ -4174,6 +4174,11 @@ const userMdCache = new Map<string, string>()
 const assistantMdCache = new Map<string, string>()
 let assistantCacheTargets: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
+// Bumped on every cache clear and read by each renderer before its lookup: a
+// cache hit reads nothing else reactive, so without it a component that drew
+// from the cache, and is not re-rendered for some other reason, would keep the
+// stale rendering.
+const mdCacheEpoch = ref(0)
 // Rendered output depends on the known-file-path set (for linkification), so
 // drop the cache whenever that set actually changes — keying on text alone is
 // then safe, and avoids a stale render when paths change without the text.
@@ -4181,15 +4186,18 @@ watch(() => knownFilePaths.value.join('|'), () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
+  mdCacheEpoch.value += 1
 })
 watch(knownChatLinksKey, () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
+  mdCacheEpoch.value += 1
 })
 
 function renderMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = mdCache.get(text)
   if (cached !== undefined) return cached
 
@@ -4205,6 +4213,7 @@ function renderMarkdown(text: string): string {
 
 function renderAssistantMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   // Read before the cache lookup so a confirmed target re-renders the text.
   const targets = fileMentions.targets.value
   if (targets !== assistantCacheTargets) {
@@ -4228,6 +4237,7 @@ function userText(content: string) { return splitAttachmentBlock(content || '').
 
 function renderUserMessage(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = userMdCache.get(text)
   if (cached !== undefined) return cached
 
