@@ -548,6 +548,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                             assert "Linked or delegated tasks require board approval" in item.description
                         elif item.name == "task_delete":
                             assert "does not delete the task" in item.description
+                            assert set(item.inputSchema["properties"]) == {"task_id", "expected_revision"}
                         elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
@@ -1597,7 +1598,7 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
-            deletion = {"task_id": task_id, "expected_revision": revision, "reason": "Test deletion"}
+            deletion = {"task_id": task_id, "expected_revision": revision}
             chat.user_turn_origin = {"0": "schedule"}
             blocked = await personal.call_tool("task_delete", deletion)
             assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
