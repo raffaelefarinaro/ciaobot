@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from ciao.vault_index import (
     CANONICAL_TYPES,

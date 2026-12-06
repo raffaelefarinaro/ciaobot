@@ -16,7 +16,6 @@ import pytest
 from ciao import provider_registry
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.provider_registry import ProviderDescriptor
-from ciao.config import CLAUDE_MODELS
 from ciao.providers.acp import provider as provider_module
 from ciao.providers.acp.provider import AcpProvider
 from ciao.providers.acp.session import AcpSession

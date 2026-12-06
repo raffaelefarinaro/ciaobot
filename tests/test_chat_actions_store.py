@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from ciao.chat_actions import ChatActionError
-from ciao.config import CiaoConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import (

@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from unittest.mock import AsyncMock
 
 from ciao import entity_types
 from ciao.config import CiaoConfig

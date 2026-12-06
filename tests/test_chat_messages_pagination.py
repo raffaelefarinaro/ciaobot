@@ -10,7 +10,6 @@ the full unpruned row stays fetchable from the part endpoint by index.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
