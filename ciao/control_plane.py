@@ -1958,9 +1958,11 @@ class CiaoControlPlane:
         _bounded(title)
         target = self._chat(principal, chat_id)
         chat_id = str(target.chat_id)
-        if any(value is not None for value in (provider, model, thinking_level, project_id)):
-            # What a chat runs with is not a lower-mode chat's to change. A
-            # title and a lowered mode stay open.
+        if (mode or "").strip() or any(value is not None for value in (provider, model, thinking_level, project_id)):
+            # What a chat runs with is not a lower-mode chat's to change, nor
+            # its mode: lowering it first would open the ceiling on every other
+            # verb. The caller's own chat is exempt, so a chat may still lower
+            # itself. A title stays open.
             self._require_mode_ceiling(principal, target)
         if project_id is not None:
             # A name resolves the same way it does on `chat_create`; the
@@ -1976,7 +1978,7 @@ class CiaoControlPlane:
             # A normal/auto caller must not raise its own or another chat's
             # permission mode: that is the user's call (`chat needs-action
             # permission_mode`). Refuse instead of clamping, so the caller cannot
-            # mistake a clamped write for a switch. Lowering is always allowed.
+            # mistake a clamped write for a switch. Lowering is allowed within the ceiling.
             clamped = self._child_mode(principal, mode)
             target_mode = str(getattr(target, "mode", "") or "normal")
             # Nor raise the *target* above its own mode: a bypass caller may

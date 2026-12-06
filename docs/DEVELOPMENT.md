@@ -1327,9 +1327,10 @@ attempt resume/retry, `loop_start`, `schedule` create and run, and
 create calls per run the person did not type (`create_limit`, counted on the
 chat as `agent_creates` and reset with the turn starts), never above the calling chat's mode (rechecked when a
 queued send flushes or an armed retry fires: an entry whose chat was raised
-above its sender waits for the user instead; `chat_update` of a model setting
-or project and `chat_stop` are refused on a higher-mode chat, while a title,
-a lowered mode and `chat_retry stop` stay open), and never counted as typed by
+above its sender waits for the user instead; `chat_update` of a model setting,
+the project or the mode, and `chat_stop`, are refused on a higher-mode chat,
+while a title and `chat_retry stop` stay open and a chat may lower its own
+mode), and never counted as typed by
 the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a

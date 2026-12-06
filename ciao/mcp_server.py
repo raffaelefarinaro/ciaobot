@@ -728,8 +728,8 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
                           project_id: str | None = None) -> dict[str, Any]:
     """Update a chat in this workspace (omit chat_id for this chat): title,
     same-backend model settings, project. `mode` can only be lowered; only the
-    user raises it (`chat_needs_action` permission_mode). Model settings and
-    project cannot change on a chat with a higher mode than this one.
+    user raises it (`chat_needs_action` permission_mode). Model settings,
+    project and mode cannot change on a chat with a higher mode than this one.
     """
     return await service._invoke(
         "chat_update",

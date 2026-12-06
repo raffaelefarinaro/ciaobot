@@ -1659,3 +1659,19 @@ async def test_an_agent_has_a_workspace_cap_on_webhook_triggers(tmp_path, monkey
                                          expected_revision=str(second["revision"]), enabled=True, agent_hops=0)
     assert await one_more() == "OK"
 
+async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    async with _session(world) as session:
+        lowered = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
+        own = await _call(session, "chat_update", {"mode": "plan"})
+    assert _code(lowered) == "mode_ceiling_refused"
+    assert world.pcm.get_chat(world.target.chat_id).mode == "bypass"
+    assert own["ok"] is True, own  # a chat may still lower its own mode
+    world.target.mode = "normal"
+    world.caller.mode = "auto"
+    async with _session(world) as session:
+        peer = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "mode": "plan"})
+    assert _code(peer) == "OK"  # a chat at or below the caller's mode may still be lowered
+
