@@ -170,10 +170,6 @@ class AgentRequest:
     # Provider-native thinking/reasoning level (see THINKING_LEVELS).
     # Empty = provider default, nothing is forwarded.
     thinking_level: str = ""
-    # The bearer capability the turn hands the agent is carried in ``extra_env``
-    # as ``CIAO_AGENT_TOKEN`` (with ``CIAO_AGENT_URL`` as the loopback base);
-    # ``build_agent_request`` always injects both, because every chat is on the
-    # CLI surface since S6. See ``agent_control_token`` / ``provider_reuse_key``.
     # Stable routing context is committed to the chat registry only after the
     # provider reports a native session. Keeping these values on the request
     # lets a pre-session failure retry with the full capsule.
@@ -213,21 +209,6 @@ class AgentRequest:
     def visible_prompt(self) -> str:
         return self.display_prompt if self.exact_display_prompt else self.display_prompt or self.prompt
 
-    @property
-    def control_token(self) -> str:
-        """See :func:`agent_control_token`."""
-        return agent_control_token(self)
-
-
-def agent_control_token(request: object) -> str:
-    """The bearer capability a turn hands the agent.
-
-    Since S6 every chat runs on the CLI surface, so the capability travels as
-    ``CIAO_AGENT_TOKEN`` in ``extra_env`` (the foreground shell's environment).
-    A plain function so provider tests' duck-typed request stubs keep working.
-    """
-    extra_env = getattr(request, "extra_env", None) or {}
-    return str(extra_env.get("CIAO_AGENT_TOKEN", "") or "")
 
 
 def linked_repo_of(request: object) -> str:
@@ -238,13 +219,13 @@ def linked_repo_of(request: object) -> str:
 def provider_reuse_key(request: object) -> str:
     """What must be unchanged for a managed provider process to be reused.
 
-    The control token is fixed when the managed provider process starts, so
-    providers key process reuse on this value: a rotated token (expiry,
+    The managed MCP attachment is fixed when the provider process starts, so
+    providers key process reuse on its generation: a new attachment (expiry,
     ``new_session``, handover) must respawn the process. Empty when the turn
-    carries no capability at all.
+    carries no attachment.
     """
     attachment = getattr(request, "managed_mcp", None)
-    return attachment.generation if attachment is not None else agent_control_token(request)
+    return attachment.generation if attachment is not None else ""
 
 
 @dataclass(slots=True)

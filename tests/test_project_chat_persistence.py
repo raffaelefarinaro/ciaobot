@@ -184,7 +184,6 @@ def test_build_agent_request_attaches_scoped_mcp_not_cli_credentials(tmp_path: P
     request = manager.build_agent_request(chat, prompt="hi")
     assert AGENT_URL_ENV not in request.extra_env
     assert AGENT_TOKEN_ENV not in request.extra_env
-    assert not request.control_token
     assert request.managed_mcp is not None
     assert request.managed_mcp.url.endswith("/agent/mcp")
     principal = manager._mcp_service.registry.principal_for_token(

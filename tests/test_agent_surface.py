@@ -1255,15 +1255,6 @@ def test_dispatch_requires_the_ciaobot_scope(tmp_path: Path, monkeypatch: pytest
     assert response.json()["error"]["code"] == "forbidden"
 
 
-def test_provider_reuse_key_is_the_agent_token() -> None:
-    from ciao.models import agent_control_token, provider_reuse_key
-
-    with_token = SimpleNamespace(extra_env={AGENT_TOKEN_ENV: "tok"})
-    without = SimpleNamespace(extra_env={})
-    assert agent_control_token(with_token) == provider_reuse_key(with_token) == "tok"
-    assert provider_reuse_key(without) == ""
-
-
 def test_json_flag_is_dropped_wherever_it_appears() -> None:
     from ciao.agent_cli import _strip_json_flag
 

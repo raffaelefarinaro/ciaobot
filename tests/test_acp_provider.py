@@ -142,7 +142,7 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
 
 
 @pytest.mark.asyncio
-async def test_acp_reconnects_between_cli_and_managed_with_the_same_reuse_value(
+async def test_acp_reconnects_between_unmanaged_and_managed_turns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
@@ -161,9 +161,9 @@ async def test_acp_reconnects_between_cli_and_managed_with_the_same_reuse_value(
 
     monkeypatch.setattr(AcpSession, "open", classmethod(discover))
     service = ProviderService(config)
-    cli = _request(extra_env={"CIAO_AGENT_TOKEN": principal.token_id})
+    unmanaged = _request()
     try:
-        for request in (cli, _request(managed_mcp=attachment), cli):
+        for request in (unmanaged, _request(managed_mcp=attachment), unmanaged):
             events = await _turn(service, request)
             assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _count(calls, "initialize") == _count(calls, "session/prompt") == 3
@@ -924,17 +924,6 @@ async def test_resume_same_session_reuses_connection(monkeypatch: pytest.MonkeyP
     assert _count(calls, "initialize") == 1
     assert _count(calls, "session/new") == 1
     assert _count(calls, "session/load") == 0
-
-
-@pytest.mark.asyncio
-async def test_rotated_token_respawns_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    config, calls = _install(monkeypatch, tmp_path, sessions=["a"])
-    service = ProviderService(config)  # type: ignore[arg-type]
-
-    await _turn(service, _request(extra_env={"CIAO_AGENT_TOKEN": "first"}))
-    await _turn(service, _request(resume_session="a", extra_env={"CIAO_AGENT_TOKEN": "rotated"}))
-
-    assert _count(calls, "initialize") == 2
 
 
 @pytest.mark.asyncio
