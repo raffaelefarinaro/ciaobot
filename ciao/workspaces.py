@@ -19,7 +19,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, TypeVar, cast
 
 from ciao import provider_registry
 from ciao.claude_trim import coerce_claude_trim
@@ -37,7 +37,7 @@ from ciao import shared_brain
 from ciao.model_tiers import is_tier
 from ciao.provider_service import capabilities_for
 from ciao.os_support.files import open_fd, replace_file
-from ciao.os_support.locks import lock_exclusive, lock_shared, unlock
+from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.os_support.private import is_private_descriptor_strict, make_private_dir
 
 if TYPE_CHECKING:
@@ -494,25 +494,6 @@ def workspace_registry_lock(config: Any) -> threading.RLock:
     key = id(config)
     with _REGISTRY_LOCKS_GUARD:
         return _REGISTRY_LOCKS.setdefault(key, threading.RLock())
-
-
-@contextmanager
-def workspace_registry_file_lock(
-    runtime_root: Path, *, exclusive: bool = True, blocking: bool = True,
-) -> Iterator[None]:
-    """Interprocess barrier for readers and writers of ``workspaces.json``."""
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    lock_root = runtime_root / "locks"
-    lock_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(lock_root, 0o700)
-    lock_path = lock_root / "workspaces-registry.lock"
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        (lock_exclusive if exclusive else lock_shared)(fd, blocking=blocking)
-        yield
-    finally:
-        unlock(fd)
-        os.close(fd)
 
 
 # Every selectable provider is a runtime provider, so the registry is the only
