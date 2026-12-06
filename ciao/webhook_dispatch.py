@@ -70,8 +70,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
+from ciao.schedules import AGENT_WEBHOOK_MAX_RUNS, AGENT_WEBHOOK_MAX_RUNS_PER_DAY
 from ciao.webhooks import (
     ACCEPTED,
     FAILED,
@@ -297,6 +299,30 @@ async def _settle_launched(
         return None
 
 
+async def _agent_cap_refusal(
+    receiver: WebhookReceiver, store: WebhookStore, trigger: WebhookTrigger
+) -> str:
+    """Why an agent-armed trigger launches nothing more, or ''. Counts the launch otherwise.
+
+    An agent holds its own trigger's secret and could fire it in a loop, so a
+    trigger an agent armed launches at most AGENT_WEBHOOK_MAX_RUNS_PER_DAY chats
+    in any 24 hours and AGENT_WEBHOOK_MAX_RUNS in all. A person re-enabling it
+    or changing its instructions takes it over and lifts both.
+    """
+    since = datetime.now(UTC) - timedelta(days=1)
+    if await asyncio.to_thread(receiver.launches_since, trigger.trigger_id, since) >= AGENT_WEBHOOK_MAX_RUNS_PER_DAY:
+        return (
+            f"an agent set this trigger up and it already launched {AGENT_WEBHOOK_MAX_RUNS_PER_DAY} "
+            "chats in the last 24 hours; a person re-enabling it lifts the cap"
+        )
+    if not await asyncio.to_thread(store.count_agent_run, trigger.trigger_id, cap=AGENT_WEBHOOK_MAX_RUNS):
+        return (
+            f"an agent set this trigger up and it has launched its {AGENT_WEBHOOK_MAX_RUNS} chats; "
+            "a person re-enabling it lifts the cap"
+        )
+    return ""
+
+
 async def dispatch_receipt(
     receiver: WebhookReceiver,
     store: WebhookStore,
@@ -398,6 +424,11 @@ async def _dispatch_claimed(
         return await _settle_failed(
             receiver, receipt.id, "the trigger is disabled and launches nothing"
         )
+
+    if trigger.agent_hops:
+        refusal = await _agent_cap_refusal(receiver, store, trigger)
+        if refusal:
+            return await _settle_failed(receiver, receipt.id, refusal)
 
     prompt = build_prompt(trigger, receipt)
     try:

@@ -143,6 +143,17 @@ turn's budget of 10 turn-starting calls and is refused past 3 agent hops
 chain reaches the limit. `loop_list` and `loop_stop` stay available from a
 wake-up, because stopping is the point.
 
+A schedule or webhook trigger at a depth above 0 is bounded like a loop
+(`AGENT_SCHEDULE_*` and `AGENT_WEBHOOK_*` in `ciao/schedules.py`): at most 10
+agent schedules per workspace (`agent_schedule_limit`), intervals of at least
+5 minutes (`agent_interval_too_short`), and 288 runs, after which the schedule
+pauses itself with `last_status: agent_run_cap`. An agent's trigger launches at
+most 48 chats in any 24 hours and 288 in all; a delivery past either cap is a
+`failed` receipt that names the cap, and no chat starts. A person resuming the
+schedule or re-enabling the trigger (in the app, or on a turn they typed), or
+changing what it runs, makes it theirs at depth 0 and lifts the caps. A
+person's routines have none of these bounds.
+
 ## Requests for the user
 
 `chat_needs_action` puts a request in front of the user in the calling chat: a

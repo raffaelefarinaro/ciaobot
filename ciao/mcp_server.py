@@ -994,6 +994,10 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
             `revision` (optional, from schedules_list or the last update)
             refuses the update with schedule_conflict if the schedule changed.
 
+    Unless the user asked for it on a turn they typed, a schedule you create
+    is an agent's: at most 10 per workspace, intervals of 5 minutes or more,
+    and it pauses after 288 runs until the user resumes it.
+
     Fields (preview/create use the defaults below):
         prompt: run each time. Open with the goal in 3-7 words (the chat title
             hint) and keep only schedule-specific logic: a project run already
@@ -1474,7 +1478,9 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
     a sender cannot choose it. The reply carries the secret, shown once: only a
     hash is kept, so hand it to the sender now or rotate later. The trigger is
     created disabled; enable it with webhook_update at its revision. Counts as
-    an agent-started turn (3 in a row, 10 per turn).
+    an agent-started turn (3 in a row, 10 per turn). Unless the user asked for
+    it on a turn they typed, it launches at most 48 chats a day and 288 in all
+    until the user re-enables it.
     """
     return await service._invoke(
         "webhook_create",

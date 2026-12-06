@@ -6256,6 +6256,14 @@ async def schedule_detail(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if "enabled" in body:
         entry.enabled = bool(body["enabled"])
+    if entry.agent_hops and (
+        (entry.enabled and not base.enabled)
+        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider"))
+    ):
+        # The person resumed it or changed what it runs: it is theirs now, at
+        # depth 0, with no agent run cap.
+        entry.agent_hops = 0
+        entry.run_count = 0
     # Never store an automation that cannot run. Shared with the MCP write path
     # (CiaoControlPlane.schedule_update) so the two cannot drift.
     time_error = wall_clock_time_error(entry)

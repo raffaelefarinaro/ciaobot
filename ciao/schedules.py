@@ -125,6 +125,20 @@ LOOP_FAIL_LIMIT = 2
 # Fields that fix a loop's lifetime at creation. They never change afterwards.
 LOOP_LIFETIME_FIELDS = frozenset({"owner_chat_id", "expires_at", "max_runs"})
 
+# Routines an agent armed (``agent_hops > 0``) get the same kind of bounds as
+# loops. A person's routine (depth 0) has none of them. An agent schedule
+# pauses itself after AGENT_SCHEDULE_MAX_RUNS runs; a person resuming it or
+# editing what it runs resets its depth to 0 and lifts the cap.
+AGENT_SCHEDULE_MAX_PER_WORKSPACE = 10
+AGENT_SCHEDULE_MIN_INTERVAL_MINUTES = 5
+AGENT_SCHEDULE_MAX_RUNS = LOOP_MAX_RUNS
+# The ``last_status`` a paused agent schedule carries, which says why.
+AGENT_RUN_CAP_STATUS = "agent_run_cap"
+# An agent-armed webhook trigger launches at most this many chats in any 24
+# hours, and this many in all until a person re-enables or re-aims it.
+AGENT_WEBHOOK_MAX_RUNS_PER_DAY = 48
+AGENT_WEBHOOK_MAX_RUNS = LOOP_MAX_RUNS
+
 
 class LoopRefused(ValueError):
     """A chat-owned loop the engine will not create, keep or edit into.
@@ -925,6 +939,11 @@ def loop_end_reason(entry: "ScheduleEntry", now: datetime) -> str:
     if entry.run_count >= entry.max_runs:
         return "max-runs"
     return ""
+
+
+def is_agent_routine(entry: "ScheduleEntry") -> bool:
+    """A schedule an agent armed: bounded like a loop (see AGENT_SCHEDULE_*)."""
+    return entry.agent_hops > 0 and not is_owned_loop(entry) and entry.scope != "system"
 
 
 def _matches_frequency(entry: "ScheduleEntry", dt_local: datetime) -> bool:
@@ -3316,7 +3335,30 @@ class ScheduleManager:
             )
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
+        if is_agent_routine(entry):
+            # Counted in the dispatch's own write: a run that starts is a run.
+            entry.run_count += 1
         return dispatch_id
+
+    def _agent_run_capped(self, entry: ScheduleEntry, base: ScheduleEntry) -> bool:
+        """Pause an agent schedule that has used its runs, instead of firing it.
+
+        The row stays, paused, with ``last_status`` saying why, so the person
+        sees it in Automations and can resume it (which lifts the cap).
+        """
+        if not is_agent_routine(entry) or entry.run_count < AGENT_SCHEDULE_MAX_RUNS:
+            return False
+        if entry.enabled or entry.last_status != AGENT_RUN_CAP_STATUS:
+            logger.warning(
+                "Schedule %s armed by an agent reached %d runs; pausing it until a person resumes it",
+                entry.schedule_id, AGENT_SCHEDULE_MAX_RUNS,
+            )
+            entry.enabled = False
+            entry.last_status = AGENT_RUN_CAP_STATUS
+            self._persist(entry, base)
+            if self._on_change is not None:
+                self._on_change()
+        return True
 
     async def _dispatch_entry(
         self,
@@ -3474,6 +3516,8 @@ class ScheduleManager:
         # As read, before prepare_chat may re-point the binding: the scoped
         # write persists that re-home and nothing else.
         base = dataclasses.replace(entry)
+        if self._agent_run_capped(entry, base):
+            return None
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
@@ -3694,6 +3738,10 @@ class ScheduleManager:
         entry = self._store.get(schedule_id)
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        if self._agent_run_capped(entry, dataclasses.replace(entry)):
+            return {"schedule_id": entry.schedule_id, "status": "refused",
+                    "error": f"an agent's schedule pauses after {AGENT_SCHEDULE_MAX_RUNS} runs; "
+                             "a person resuming it lifts the cap"}
         # Before `base` is taken, so the per-run depth is never written back.
         entry.agent_hops = max(entry.agent_hops, agent_hops)
         base = dataclasses.replace(entry)
@@ -3840,6 +3888,8 @@ class ScheduleManager:
                     if current_weekday not in entry.days_of_week:
                         continue
             # frequency == "daily" → no filter, always fires
+            if self._agent_run_capped(entry, base):
+                continue
             _, model, mode, provider = (
                 self._resolve_target(entry)
                 if self._resolve_target is not None
@@ -4040,6 +4090,8 @@ class ScheduleManager:
                     continue
                 if was_dispatched_since(entry, last_expected):
                     continue
+            if self._agent_run_capped(entry, base):
+                continue
             _, model, mode, provider = (
                 self._resolve_target(entry)
                 if self._resolve_target is not None

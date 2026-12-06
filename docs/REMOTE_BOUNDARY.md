@@ -83,7 +83,10 @@ carried by the session.
   agent starts are limited to 3 hops in a row from a person, 10
   turn-starting calls per turn, and the calling chat's permission mode, and
   never count as typed by the person; a schedule, loop or webhook an agent
-  arms runs at that depth too. Managed
+  arms runs at that depth too, and is capped like a loop (agent schedules:
+  10 per workspace, 5-minute minimum interval, paused after 288 runs; agent
+  webhook triggers: 48 launches a day, 288 in all) until a person resumes
+  or re-enables it. Managed
   `chat_delete` and `project_action delete` only return the item's address
   for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial

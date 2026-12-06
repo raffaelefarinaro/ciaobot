@@ -68,12 +68,15 @@ from ciao.schedules import (
     LOOP_LIFETIME_FIELDS,
     LOOP_MAX_DURATION_MINUTES,
     LOOP_MAX_RUNS,
+    AGENT_SCHEDULE_MAX_PER_WORKSPACE,
+    AGENT_SCHEDULE_MIN_INTERVAL_MINUTES,
     LoopRefused,
     ScheduleConflict,
     ScheduleEntry,
     ScheduleNotFound,
     ScheduleStoreCorrupt,
     compute_next_run,
+    is_agent_routine,
     is_interval,
     loop_until_minutes,
     normalize_days_of_week,
@@ -5689,6 +5692,11 @@ class CiaoControlPlane:
         self._require_schedule_operator(principal)
         hops = self._automation_hops(principal)
         preview = self.schedule_preview(principal, **values)["data"]
+        if hops:
+            self._check_agent_schedule(
+                preview["workspace"] or principal.workspace,
+                frequency=preview["frequency"], interval_minutes=preview["interval_minutes"],
+            )
         entry = self.schedules.create(
             daily_time_utc=preview["daily_time_utc"],
             prompt=preview["prompt"],
@@ -5753,6 +5761,30 @@ class CiaoControlPlane:
                 raise ControlPlaneError(exc.code, str(exc)) from exc
 
         return translate()
+
+    def _check_agent_schedule(
+        self, workspace: str, *, frequency: str, interval_minutes: int, schedule_id: str = "",
+        count: bool = True,
+    ) -> None:
+        """The bounds on a schedule an agent arms: a minimum interval and a count per workspace."""
+        if frequency == INTERVAL_FREQUENCY and int(interval_minutes or 0) < AGENT_SCHEDULE_MIN_INTERVAL_MINUTES:
+            raise ControlPlaneError(
+                "agent_interval_too_short",
+                f"A schedule an agent sets up runs at most every {AGENT_SCHEDULE_MIN_INTERVAL_MINUTES} "
+                "minutes; use loop_start for a faster, bounded check in this chat.",
+            )
+        if not count:
+            return
+        live = sum(
+            1 for item in self.schedules.list_entries()
+            if is_agent_routine(item) and item.workspace == workspace and item.schedule_id != schedule_id
+        )
+        if live >= AGENT_SCHEDULE_MAX_PER_WORKSPACE:
+            raise ControlPlaneError(
+                "agent_schedule_limit",
+                f"This workspace already has {AGENT_SCHEDULE_MAX_PER_WORKSPACE} schedules set up by agents; "
+                "ask the user to remove one or to create this one themselves.",
+            )
 
     def _schedule(self, principal: AgentPrincipal, schedule_id: str) -> ScheduleEntry:
         entry = next((item for item in self.schedules.list_entries() if item.schedule_id == schedule_id), None)
@@ -5940,6 +5972,16 @@ class CiaoControlPlane:
         # which interval_delta floors to one minute -- far faster than asked.
         if is_interval(updated) and not updated.interval_minutes:
             updated.interval_minutes = DEFAULT_INTERVAL_MINUTES
+        if updated.agent_hops != entry.agent_hops and not (updated.agent_hops and entry.agent_hops):
+            # Becoming an agent's routine, or a person's again, starts the run
+            # count over; deepening an agent's routine keeps what it has spent.
+            updated.run_count = 0
+        if is_agent_routine(updated):
+            self._check_agent_schedule(
+                updated.workspace or principal.workspace, frequency=updated.frequency,
+                interval_minutes=updated.interval_minutes, schedule_id=updated.schedule_id,
+                count=not is_agent_routine(entry),
+            )
         # The mirror of the REST route's guard. Moving an interval entry (or a
         # migrated loop) to a wall-clock cadence leaves daily_time_utc empty,
         # and compute_next_run cannot parse it -- the automation would report

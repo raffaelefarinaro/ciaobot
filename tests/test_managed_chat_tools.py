@@ -1283,3 +1283,183 @@ async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) 
         )
         await _settle()
     assert rotated["error"]["code"] == "turn_start_limit"
+
+
+# ---- P3-2: routines an agent arms are bounded like loops ----------------------------
+
+
+def _interval(minutes: int, name: str = "Check") -> dict[str, Any]:
+    return {
+        "action": "create", "name": name, "prompt": "Check the build.",
+        "frequency": "interval", "interval_minutes": minutes,
+    }
+
+
+async def test_an_agent_schedule_has_a_minimum_interval_and_a_workspace_cap(tmp_path, monkeypatch) -> None:
+    from ciao.schedules import AGENT_SCHEDULE_MAX_PER_WORKSPACE, AGENT_SCHEDULE_MIN_INTERVAL_MINUTES
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        fast = await _call(session, "schedule", _interval(AGENT_SCHEDULE_MIN_INTERVAL_MINUTES - 1))
+    assert fast["error"]["code"] == "agent_interval_too_short"
+    results = []
+    for batch in range(2):  # two runs: each turn may start at most ten
+        async with _session(world, execution="unattended") as session:
+            for i in range(AGENT_SCHEDULE_MAX_PER_WORKSPACE // 2 + 1):
+                results.append(await _call(
+                    session, "schedule", _interval(AGENT_SCHEDULE_MIN_INTERVAL_MINUTES, f"c{batch}{i}"),
+                ))
+    codes = ["OK" if r["ok"] else r["error"]["code"] for r in results]
+    assert codes == ["OK"] * AGENT_SCHEDULE_MAX_PER_WORKSPACE + ["agent_schedule_limit"] * (len(codes) - AGENT_SCHEDULE_MAX_PER_WORKSPACE)
+    # A person's routines keep today's rules: one minute, and no count cap.
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    async with _session(world) as session:
+        mine = await _call(session, "schedule", _interval(1, "mine"))
+    assert mine["ok"] is True, mine
+    assert sum(1 for e in manager.list_entries() if e.agent_hops == 0) == 1
+
+
+async def test_an_agent_schedule_pauses_after_its_runs_until_a_person_resumes_it(tmp_path, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from ciao import schedules
+
+    monkeypatch.setattr(schedules, "AGENT_SCHEDULE_MAX_RUNS", 2)
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "schedule", _interval(5))
+    schedule_id = created["data"]["schedule_id"]
+    async with _session(world, execution="unattended") as session:
+        current = await _call(session, "schedules_list", {})
+        revision = next(r["revision"] for r in current["data"] if r["schedule_id"] == schedule_id)
+        await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "resume", "revision": revision})
+    now = datetime.now(UTC)
+    for step in range(4):
+        await manager.tick(now + timedelta(minutes=6 * (step + 1)))
+        await asyncio.gather(*manager._run_tasks)
+        await _settle()
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.run_count, entry.enabled, entry.last_status) == (2, False, schedules.AGENT_RUN_CAP_STATUS)
+    started = len(world.started)
+    assert started == 2
+    # The person resumes it on a turn they typed: theirs now, depth 0, no cap.
+    world.caller.user_turn_count = 1
+    world.caller.user_turn_unattended.clear()
+    world.caller.user_turn_origin.clear()
+    world.caller.user_turn_hops.clear()
+    async with _session(world) as session:
+        resumed = await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "resume"})
+    assert resumed["ok"] is True, resumed
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.agent_hops, entry.run_count, entry.enabled) == (0, 0, True)
+    for step in range(3):
+        await manager.tick(now + timedelta(minutes=60 + 6 * step))
+        await asyncio.gather(*manager._run_tasks)
+        await _settle()
+    assert len(world.started) == started + 3
+
+
+async def _deliver(world: World, trigger_id: str, secret: str, key: str) -> Any:
+    from ciao import webhook_dispatch
+    from ciao.web.routes_webhooks import webhook_receiver, webhook_store
+
+    store = webhook_store(world.pcm._config)
+    receiver = webhook_receiver(world.pcm._config)
+    trigger = store.authenticate(trigger_id, secret)
+    assert trigger is not None
+    receipt = receiver.receive(trigger, idempotency_key=key, body=b'{"text": "fire"}')
+    settled = await webhook_dispatch.dispatch_receipt(receiver, store, world.pcm, receipt.id)
+    await _settle()
+    return settled
+
+
+async def test_an_agent_webhook_trigger_stops_launching_at_its_caps(tmp_path, monkeypatch) -> None:
+    from ciao import webhook_dispatch
+
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS_PER_DAY", 2)
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS", 3)
+    monkeypatch.setattr("ciao.webhooks._RATE_WINDOW", type("W", (), {"allow": lambda self, _t: True})())
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        made = await _call(session, "webhook_create", {"name": "Own", "instructions": "Fire again."})
+        trigger = made["data"]["trigger"]
+        enabled = await _call(session, "webhook_update", {
+            "trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"]), "enabled": True,
+        })
+    assert enabled["ok"] is True and enabled["data"]["agent_hops"] == 1, enabled
+    secret = made["data"]["secret"]
+    receipts = [await _deliver(world, trigger["trigger_id"], secret, f"k{i}") for i in range(3)]
+    assert [r.status for r in receipts] == ["launched", "launched", "failed"]
+    assert "24 hours" in receipts[-1].detail
+    # A person's trigger keeps launching.
+    person = world.plane.workspace_webhook_create("personal", name="Mine", instructions="Triage.")
+    pid = person["trigger"]["trigger_id"]
+    world.plane.workspace_webhook_update("personal", pid, expected_revision=str(person["trigger"]["revision"]), enabled=True)
+    assert [(await _deliver(world, pid, person["secret"], f"p{i}")).status for i in range(4)] == ["launched"] * 4
+
+
+async def test_an_agent_webhook_trigger_has_a_lifetime_cap_a_person_lifts(tmp_path, monkeypatch) -> None:
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from ciao import webhook_dispatch
+    from ciao.web.routes_webhooks import webhook_store, webhook_update
+
+    monkeypatch.setattr(webhook_dispatch, "AGENT_WEBHOOK_MAX_RUNS", 2)
+    monkeypatch.setattr("ciao.webhooks._RATE_WINDOW", type("W", (), {"allow": lambda self, _t: True})())
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        made = await _call(session, "webhook_create", {"name": "Own", "instructions": "Fire again."})
+        trigger = made["data"]["trigger"]
+        await _call(session, "webhook_update", {
+            "trigger_id": trigger["trigger_id"], "expected_revision": str(trigger["revision"]), "enabled": True,
+        })
+    tid, secret = trigger["trigger_id"], made["data"]["secret"]
+    statuses = [(await _deliver(world, tid, secret, f"k{i}")).status for i in range(3)]
+    assert statuses == ["launched", "launched", "failed"]
+    store = webhook_store(world.pcm._config)
+    # The person re-enables it in the app: theirs now, and the cap is gone.
+    app = Starlette(routes=[Route("/api/webhooks/{trigger_id}", webhook_update, methods=["PATCH"])])
+    app.state.config = world.pcm._config
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        response = await http.patch(
+            f"/api/webhooks/{tid}", json={"expected_revision": store.get(tid).revision, "enabled": True},
+        )
+    assert response.status_code == 200, response.text
+    assert (store.get(tid).agent_hops, store.get(tid).agent_runs) == (0, 0)
+    assert [(await _deliver(world, tid, secret, f"m{i}")).status for i in range(3)] == ["launched"] * 3
+
+
+async def test_a_person_resuming_an_agent_schedule_in_the_app_takes_it_over(tmp_path, monkeypatch) -> None:
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    import dataclasses
+
+    from ciao.schedules import AGENT_RUN_CAP_STATUS, AGENT_SCHEDULE_MAX_RUNS
+    from ciao.web.routes_api import schedule_detail
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        created = await _call(session, "schedule", _interval(5))
+    schedule_id = created["data"]["schedule_id"]
+    stored = manager.get_with_revision(schedule_id)[0]
+    manager._store.replace(
+        dataclasses.replace(stored, enabled=False, run_count=AGENT_SCHEDULE_MAX_RUNS, last_status=AGENT_RUN_CAP_STATUS),
+        base=stored,
+    )
+    app = Starlette(routes=[Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH"])])
+    app.state.schedule_manager = manager
+    app.state.project_chat_manager = world.pcm
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        response = await http.patch(f"/api/schedules/{schedule_id}", json={"enabled": True})
+    assert response.status_code == 200, response.text
+    entry = manager.get_with_revision(schedule_id)[0]
+    assert (entry.agent_hops, entry.run_count, entry.enabled) == (0, 0, True)

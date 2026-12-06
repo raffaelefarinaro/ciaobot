@@ -1326,7 +1326,8 @@ above its sender waits for the user instead), and never counted as typed by
 the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a
-turn they typed, otherwise one more than the asking turn. `chat_delete` and `project_action delete` delete nothing: like
+turn they typed, otherwise one more than the asking turn; at a depth above 0
+it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat_delete` and `project_action delete` delete nothing: like
 `task_delete`, they return the item's address, where the user confirms deletion
 in the app. `chat_needs_action` raises a card on the calling chat on a
 person-typed, attended turn; the card is the request, and only the user raises
