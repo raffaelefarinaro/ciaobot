@@ -73,7 +73,7 @@ def test_both_providers_declare_schedule_unattended(provider: str) -> None:
     assert capabilities_for(provider).schedule_unattended is True
 
 
-# ── The stock assets and docs must not contradict the policy ──────────────
+# ── Prompt surfaces (owned by the prompt rewrite) ──────────────────────────
 
 
 def test_the_core_prompt_routes_categories_through_the_memory_skill() -> None:
@@ -92,9 +92,6 @@ def test_mcp_memory_docstring_no_longer_claims_enforcement() -> None:
     # The docstring sits in the module-level operation table (S2a) at 4-space
     # indent, not nested under _register_tools; check the line-independent phrase.
     assert "The region cap is" in server and "advisory" in server
-
-
-# ── Nothing is promoted unattended (#728-D) ────────────────────────────────
 
 
 # ── The care prompt may only name what the control plane allows (#882) ────
