@@ -1510,12 +1510,9 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
             TypeAdapter(int).validate_python("CALLBACK_VALIDATION_SENTINEL")
         raise RuntimeError("CALLBACK_SECRET_SENTINEL")
     service.operation_table["broken_callback"] = Operation("broken_callback", _READ, "Test", broken_callback)
-    control_plane.memory_learn = CiaoControlPlane.memory_learn.__get__(control_plane)
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
     cli, _ = service.registry.issue(**scope)
     token, _ = service.registry.issue(**scope, audience="mcp")
-    status, cli_result = await AgentDispatcher(service).dispatch(cli, "memory_learn", {"text": "example"})
-    assert status == 422 and cli_result["error"]["code"] == "learnings_retired"
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
@@ -1523,11 +1520,12 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    await session.list_tools()
+                    listed = await session.list_tools()
+                    assert "memory_learn" not in {tool.name for tool in listed.tools}
                     assert service.registry.begin_execution(token, unattended=False)
-                    result = await session.call_tool("memory_learn", {"text": "example"})
-                    assert result.isError
-                    assert result.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    with pytest.raises(McpError) as error:
+                        await session.call_tool("memory_learn", {"text": "example"})
+                    assert error.value.error.code == types.INVALID_PARAMS
                     with pytest.raises(McpError) as error:
                         await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
                     assert error.value.error.code == types.INVALID_PARAMS

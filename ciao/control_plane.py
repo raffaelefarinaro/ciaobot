@@ -1285,20 +1285,6 @@ class CiaoControlPlane:
             raise ControlPlaneError("memory_update_invalid", str(exc)) from exc
         return _ok(result)
 
-    def memory_learn(
-        self,
-        principal: AgentPrincipal,
-        *,
-        text: str,
-        source: str = "",
-        request: str = "",
-    ) -> dict[str, Any]:
-        """Refuse scripted calls to the retired Learnings writer."""
-        raise ControlPlaneError(
-            "learnings_retired",
-            "Learnings.md is history. Open Memory → Queue to draft a proposal from captured evidence.",
-        )
-
     # ---- related notes -------------------------------------------------
 
     async def note_related(

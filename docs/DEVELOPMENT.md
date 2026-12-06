@@ -852,7 +852,7 @@ settle against the tombstone. Staged proposals and their decision/application
 audit are independent records. The archive hook, task completion (including
 delegated-task approval), and project closure no longer enqueue the legacy
 writing pass. Old pass chats remain readable and cannot start new turns.
-`ciao memory learn` and its MCP equivalent return `learnings_retired`.
+The `memory learn` command and its MCP tool are removed.
 `Workspace/Learnings.md` and legacy review records remain history. Packaged
 Care still honors existing Unsure decisions and maintains existing memory;
 it does not drain legacy queues or revisit old tasks or archives for admission.

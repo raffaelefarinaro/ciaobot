@@ -444,25 +444,6 @@ async def _op_memory_status(service: CiaoMcpService) -> dict[str, Any]:
     return await service._invoke("memory_status", lambda cp, p: cp.memory_status(p))
 
 
-async def _op_memory_learn(
-    service: CiaoMcpService,
-    text: str,
-    source: str = "",
-    request: str = "",
-) -> dict[str, Any]:
-    """Retired. Open Memory → Queue to draft a proposal from captured evidence."""
-    return await service._invoke(
-        "memory_learn",
-        lambda cp, p: cp.memory_learn(
-            p,
-            text=text,
-            source=source,
-            request=request,
-        ),
-        mutating=True,
-    )
-
-
 async def _op_memory_update(service: CiaoMcpService, region: str, action: str, entry: str = "", match: str = "") -> dict[str, Any]:
     """Add, replace, or remove one entry in the native guide's memory.
 
@@ -1564,7 +1545,6 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("usage_stats", _READ, _op_usage_stats.__doc__ or "", _op_usage_stats),
     Operation("memory_status", _READ, _op_memory_status.__doc__ or "", _op_memory_status),
     Operation("memory_update", _WRITE, _op_memory_update.__doc__ or "", _op_memory_update),
-    Operation("memory_learn", _WRITE, _op_memory_learn.__doc__ or "", _op_memory_learn),
     Operation("memory_queue_question_ask", _WRITE, _op_memory_queue_question_ask.__doc__ or "",
               _op_memory_queue_question_ask, cli_exposed=False),
     Operation("memory_queue_question_get", _READ, _op_memory_queue_question_get.__doc__ or "",

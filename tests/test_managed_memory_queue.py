@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
-from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.control_plane import CiaoControlPlane
 from ciao import memory_queue_capture, unsure_list
 from ciao.memory_queue_capture import CaptureStore, _partition_name
 from ciao.memory_queue_intake import QUEUE_DRAFT_STARTER, capture_chat_archive, draft_captured_event, registered_queue
@@ -1022,10 +1022,6 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     unsure = history.with_name("Unsure.md")
     prior_decisions = b"# Unsure\r\n\r\n- [x] a prior attributed decision\r\n"
     unsure.write_bytes(prior_decisions)
-    with pytest.raises(ControlPlaneError, match="Learnings.md is history"):
-        plane.memory_learn(AgentPrincipal(
-            token_id="fixture", chat_id="", project_id="", workspace="work", provider="claude",
-        ), text="Do not file this.")
     task = plane.workspace_task_create("work", title="Sign off checklist")
     plane.workspace_task_action(
         "work", "complete", task["id"], expected_revision=task["revision"],
