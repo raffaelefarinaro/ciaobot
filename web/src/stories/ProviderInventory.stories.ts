@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, onBeforeUnmount, onMounted, ref } from '
 import { createPinia } from 'pinia'
 import ProviderInventory from '../components/settings/ProviderInventory.vue'
 import type { ProviderInventoryData } from '../components/settings/ProviderInventory.vue'
+import { settingsScope } from './settingsScope'
 
 // Synthetic provider names only: `storybook-*` ids and no real account data.
 // The inventory reads the terminal store for its browser-terminal action, so
@@ -45,6 +46,7 @@ function renderInventory(seed: InventorySeed) {
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'provider-inventory',
   title: 'Settings general/ProviderInventory',
   component: ProviderInventory,

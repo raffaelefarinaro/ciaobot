@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, fn, waitFor } from 'storybook/test'
 import SettingsServer from '../components/settings/SettingsServer.vue'
 import type { RoutineSettings } from '../lib/types'
+import { settingsScope } from './settingsScope'
 
 /**
  * SettingsServer (the `components-settings-settings-server` inventory row,
@@ -16,6 +17,7 @@ const baseRoutines: RoutineSettings = {
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-server',
   title: 'Settings access and memory/SettingsServer',
   component: SettingsServer,

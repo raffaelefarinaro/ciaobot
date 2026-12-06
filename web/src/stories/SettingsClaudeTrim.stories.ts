@@ -6,6 +6,7 @@ import { WORKSPACE_ADMIN_KEY, type WorkspaceAdminContext } from '../composables/
 import type { ClaudeTrimOption } from '../lib/types'
 import { useProjectStore } from '../stores/projects'
 import { connectedRender } from './settingsGeneralFixture'
+import { settingsScope } from './settingsScope'
 
 // Synthetic catalogue: the design group is flat (two rows) and comes first so
 // the keyboard story reaches a switch first; scheduling has four rows, so it sits
@@ -79,6 +80,7 @@ function trimStory(scenario: () => Scenario): Pick<Story, 'render'> {
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-claude-trim',
   title: 'Settings general/SettingsClaudeTrim',
   component: SettingsClaudeTrim,

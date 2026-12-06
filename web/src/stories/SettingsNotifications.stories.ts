@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import { onUnmounted } from 'vue'
 import SettingsNotifications from '../components/settings/SettingsNotifications.vue'
+import { settingsScope } from './settingsScope'
 
 // The workshop has no service worker and no push subscription, so the owner
 // reads "off on this device" and makes no request. No routes are declared here,
@@ -28,6 +29,7 @@ function withPermission(value: NotificationPermission) {
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-notifications',
   title: 'Settings general/SettingsNotifications',
   component: SettingsNotifications,

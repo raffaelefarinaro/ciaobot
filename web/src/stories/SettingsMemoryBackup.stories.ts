@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import SettingsMemoryBackup from '../components/settings/SettingsMemoryBackup.vue'
 import { firstThenFailing, held, json, ownerPanel, route, settled } from './settingsAccessFixture'
+import { settingsScope } from './settingsScope'
 
 /**
  * SettingsMemoryBackup (the `components-settings-settings-memory-backup`
@@ -11,6 +12,7 @@ import { firstThenFailing, held, json, ownerPanel, route, settled } from './sett
  * The remote is a reserved `.invalid` host; no real repository or token.
  */
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-memory-backup',
   title: 'Settings access and memory/SettingsMemoryBackup',
   component: SettingsMemoryBackup,
