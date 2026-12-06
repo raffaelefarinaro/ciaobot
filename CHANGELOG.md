@@ -1,5 +1,74 @@
 # Changelog
 
+## v2.0.0 - 2026-12-06
+
+**Heads up:**
+- **On an engine older than 1.10.0?** Install [1.10.0](https://github.com/raffaelefarinaro/ciaobot/releases/tag/v1.10.0) first, reopen your workspace, then follow the [2.0 migration guide](https://www.raffaelefarinaro.com/ciaobot/migrate.html#bridge). Windows stays on 1.10.0; new Mac and Linux installs can start directly on 2.0.
+- **Windows is no longer supported.** Ciaobot 2.0 runs on macOS (the Ciaobot app) and on Linux servers (the one-line installer). Windows installs stay on 1.10 and do not update; move your workspace folder to a Mac or Linux machine to keep using it. **Mac:** Ciaobot is now one app download that includes the engine; after this update, Home shows where to get it. **Linux:** `curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh`; existing source installs keep working (docs/LINUX.md).
+- **OpenCode needs 2.3.2 or newer.** Older versions are refused with a message that says so.
+- **Restarts and updates no longer wait for background work.** Programmatic restarts and updates start without waiting for background agents or shells to finish.
+- **The Mac app updates itself** through Sparkle. Installs that stay on 1.x do not get the 2.0.0 hop after 2.0.1: reinstall them by hand to get later releases.
+- **Messages always queue.** A message sent while a reply runs waits and runs as the next turn. There is no Steer and no "While a reply is running" setting.
+- **No background panel.** Subagents show in the chat's activity trace as their dispatch row, with nested tool lines; on OpenCode only the dispatch row shows for now. There is no running list, no Stop for a background shell, no Move to background, no subagent transcript page and no live agent count. Work interrupted by an upgrade restart is not picked up again.
+- **Schedules wait for tracked background subagents** and their follow-up turns for up to 30 minutes before judging and potentially archiving the run. If the wait times out, the run is marked as an error and the chat is kept. A background shell alone does not trigger this wait.
+- **Ciaobot no longer limits what the agent can touch.** "File access: Workspace only" is gone. Every workspace has the same file access as your user account, within the agent's permission mode, and bypass means full access, including for schedules and webhook runs. The agent CLI's own permission settings (Claude Code `permissions`, OpenCode `permission`) are the only limit. Ciaobot no longer blocks agent file tools from `.env`, `.runtime/` and `secrets/`.
+- **MCP is managed in each agent's CLI.** Settings → MCP servers opens `claude mcp` or `opencode mcp`. There are no Ciaobot sign-in cards, on/off toggles or automatic reloads; servers you turned off stay off. A running chat picks up changes after `ciao chat reload` or in a new chat.
+- **Google Workspace is no longer built in.** The Google account card, `ciao gws` and the Google skills are gone. Connect Google through your agent instead: Claude's and Codex's own Google connectors, or the Google Workspace MCP server (see https://www.raffaelefarinaro.com/ciaobot/companions.html#google). Existing `secrets/gws*` folders are left in place.
+- **Mac: install the 2.0 app once by hand.** Download `Ciaobot-2.0.0.dmg` from this release, open it and drag Ciaobot to Applications. A 1.x install does not update itself to the 2.0 app; after this one manual install, the app updates itself.
+- **Moving from 1.x:** https://www.raffaelefarinaro.com/ciaobot/migrate.html
+
+### New features
+- **Ciaobot for Mac:** run the engine inside the app, start it at sign-in, and switch between This Mac and saved servers from the menu bar.
+- **Headless Linux:** install the engine as a service with the one-line installer; run `ciao update` to update it.
+- **Three agent providers:** run chats with Claude Code, Codex or OpenCode using the CLI installed on your machine.
+- **Chat questions and handoffs:** answer scoped questions in a chat card, review a mail draft, or open provider settings when a chat needs your input.
+- **Memory Queue:** review evidence from archived chats and completed work, draft a note, and confirm exactly what goes into your vault. Memory → Changes shows what changed without being asked.
+- **Workspace care:** see the latest care report, unresolved questions and proposed edits under Memory. Open a discussion before applying a change.
+- **Shared brains:** link an existing notes folder or Git checkout for reference. Review a specific note before sharing it outside your workspace.
+- **Conversation import:** ask a chat to import past Claude Code, OpenCode or Codex conversations. It reads them only when you ask.
+- **Separate notes folder:** keep notes in a cloud-synced folder; a temporary disconnection leaves them in place.
+- **Chat search and folder browsing:** search active and archived chats, open a linked folder in a docked tile, and inspect changes in a chat’s worktree.
+
+### Improvements
+- Settings now has six pages. On Mac, General lets you choose whether Ciaobot starts at sign-in or appears in the menu bar. Workspace includes health checks and memory backup.
+- Home can open a draft about recent engine errors on the host computer. Review the draft before sending; debug mode is retired.
+- Change permission mode during a chat and open a browser terminal in the workspace you choose.
+- Use the Usage page to see activity by project, time and model.
+- Inspect a scheduled run that timed out waiting for background work; its chat stays available.
+- Open uploaded images in the in-app viewer and attach other file types from the composer.
+
+### Bug fixes
+- A completed reply stays visible across a hidden continuation ([#2753](https://github.com/raffaelefarinaro/ciaobot/issues/2753)).
+- A failed turn shows its error card once ([#3092](https://github.com/raffaelefarinaro/ciaobot/issues/3092)).
+- Opening a chat no longer takes about 10 seconds or flashes the transcript ([#3091](https://github.com/raffaelefarinaro/ciaobot/issues/3091)).
+- The chat title rail no longer sticks halfway or skips several chats on one swipe ([#3090](https://github.com/raffaelefarinaro/ciaobot/issues/3090)).
+- Stop recovers a chat stuck in the working state ([#3034](https://github.com/raffaelefarinaro/ciaobot/issues/3034)).
+- A chat whose registry save failed no longer stays permanently working ([#2938](https://github.com/raffaelefarinaro/ciaobot/issues/2938)), and chat admission recovers cleanly ([#2946](https://github.com/raffaelefarinaro/ciaobot/issues/2946)).
+- A deferred retry that fails no longer stays pending forever, and a memory pass pinned by a retry no longer blocks the workspace queue ([#2647](https://github.com/raffaelefarinaro/ciaobot/issues/2647)), ([#2646](https://github.com/raffaelefarinaro/ciaobot/issues/2646)).
+- Files with a narrow no-break space in the name, such as macOS screenshots, open ([#2787](https://github.com/raffaelefarinaro/ciaobot/issues/2787)).
+- Folder links in chat open the folder browser instead of a blank window ([#2790](https://github.com/raffaelefarinaro/ciaobot/issues/2790)).
+- A turn no longer fails when the context-usage lookup hits a closed OpenCode client ([#2780](https://github.com/raffaelefarinaro/ciaobot/issues/2780)).
+- Chat tables no longer squeeze columns when the first column holds prose ([#2914](https://github.com/raffaelefarinaro/ciaobot/issues/2914)).
+- The chat column no longer flickers on arrow keys in the slash and mention picker ([#2834](https://github.com/raffaelefarinaro/ciaobot/issues/2834)).
+- Renaming a chat in the header no longer clips a wrapped title ([#2758](https://github.com/raffaelefarinaro/ciaobot/issues/2758)).
+- The model picker can be closed on iPhone ([#3093](https://github.com/raffaelefarinaro/ciaobot/issues/3093)).
+- The mobile decision box shows its submit button ([#2601](https://github.com/raffaelefarinaro/ciaobot/issues/2601)).
+- Chat update no longer reports a refused permission escalation as success ([#2824](https://github.com/raffaelefarinaro/ciaobot/issues/2824)).
+- Backup merges no longer overwrite git-ignored live files such as schedules ([#2764](https://github.com/raffaelefarinaro/ciaobot/issues/2764)).
+- File responses no longer freeze the engine after a request replay ([#2890](https://github.com/raffaelefarinaro/ciaobot/issues/2890)).
+- A provider update check no longer calls an unknown version up to date ([#2904](https://github.com/raffaelefarinaro/ciaobot/issues/2904)).
+- A conversation no longer fails on mixed encrypted provider history ([#2602](https://github.com/raffaelefarinaro/ciaobot/issues/2602)).
+- An invalidated provider sign-in names its provider and the fix ([#2648](https://github.com/raffaelefarinaro/ciaobot/issues/2648)).
+- Chat details lists OpenCode skills loaded by ID ([#2863](https://github.com/raffaelefarinaro/ciaobot/issues/2863)).
+- A note left unverified by an unattended run can be re-verified in an attended chat ([#2848](https://github.com/raffaelefarinaro/ciaobot/issues/2848)), ([#2928](https://github.com/raffaelefarinaro/ciaobot/issues/2928)).
+- Existing vaults adopted per root are not offered relocation ([#2845](https://github.com/raffaelefarinaro/ciaobot/issues/2845)), and onboarding into an existing vault repo registers the right vault ([#2619](https://github.com/raffaelefarinaro/ciaobot/issues/2619)).
+- Task delegation refuses an unknown model before creating a chat ([#2509](https://github.com/raffaelefarinaro/ciaobot/issues/2509)).
+- A stored font scale of 1.2 moves to the new default ([#2715](https://github.com/raffaelefarinaro/ciaobot/issues/2715)).
+- A workspace audit reads only that workspace's MEMORY.md ([#2501](https://github.com/raffaelefarinaro/ciaobot/issues/2501)).
+- Concurrent schedule writers no longer overwrite each other's changes ([#3068](https://github.com/raffaelefarinaro/ciaobot/issues/3068)).
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v1.10.0...v2.0.0)
+
 ## v1.10.0 - 2026-11-06
 
 ### New features

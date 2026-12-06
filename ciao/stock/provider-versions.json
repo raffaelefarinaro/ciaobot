@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "ciaobot": "1.10.0",
-  "recorded": "2026-11-06",
+  "ciaobot": "2.0.0",
+  "recorded": "2026-12-06",
   "providers": {
     "opencode": {
       "status": "tested",
-      "version": "2.2.5",
+      "version": "2.4.5",
       "package": "@opencode/cli"
     },
     "claude": {
       "status": "tested",
-      "version": "2.1.318",
-      "source": "claude-agent-sdk 0.2.178"
+      "version": "2.1.337",
+      "source": "claude 2.1.337"
     }
   }
 }
