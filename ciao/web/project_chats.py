@@ -471,6 +471,9 @@ _RETRY_BUSY_DEFER_SECONDS = 5 * 60
 # guidance). 10, 20, then 40 minutes, at most three retried turns; the cap
 # turns the run's schedule row into "error".
 _NETWORK_RETRY_KIND = "network"
+# A retry an agent armed through MCP. It gets the network cap, and re-arming it
+# keeps the attempts already spent, so an agent cannot replay text forever.
+AGENT_RETRY_KIND = "agent"
 _NETWORK_RETRY_BASE_SECONDS = 10 * 60
 _MAX_NETWORK_RETRIES = 3
 _NETWORK_RETRY_REASON = "network unreachable"
@@ -672,6 +675,8 @@ def _retry_cap(kind: str) -> int | None:
         return _MAX_QUOTA_RETRIES
     if kind in {"connection", "auth"}:
         return _MAX_CONNECTION_DROP_RETRIES
+    if kind == AGENT_RETRY_KIND:
+        return _MAX_NETWORK_RETRIES
     return None
 
 
@@ -8587,6 +8592,7 @@ class ProjectChatManager:
         _network: bool = False,
         _prompt_parts: PromptParts = (),
         _provenance: dict | None = None,
+        _kind: str = "",
         require_empty: bool = False,
     ) -> ChatInfo | None:
         """Mark a chat turn for deferred retry, hourly unless told otherwise.
@@ -8594,7 +8600,9 @@ class ProjectChatManager:
         A manual or MCP retry is always hourly, even when an earlier automatic
         retry on this chat ran on a shorter interval. ``unattended``
         replays the turn as an automation run. ``_provenance`` is who wrote the
-        text (see ``ChatInfo.retry_provenance``).
+        text (see ``ChatInfo.retry_provenance``). ``_kind`` names a capped kind
+        for a retry nobody's failure armed (``AGENT_RETRY_KIND``); re-arming the
+        same kind keeps its spent attempts.
         """
         if require_empty:
             self._reconcile_recovery_claim(chat_id)
@@ -8612,8 +8620,8 @@ class ProjectChatManager:
             if _owner.retry_generation != self._retry_generations.get(chat_id, 0):
                 return None
         else:
-            if not _network:
-                chat.retry_kind = ""
+            if not _network and not (_kind and chat.retry_kind == _kind):
+                chat.retry_kind = _kind
                 chat.retry_attempts = 0
         chat.retry_status = "pending"
         chat.retry_prompt = clean_prompt

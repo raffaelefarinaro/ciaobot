@@ -775,3 +775,58 @@ async def test_an_unattended_run_cannot_write_memory_through_another_chat(tmp_pa
     async with _session(world, execution="unattended", chat=target, project=world.project) as session:
         refused = await _call(session, "memory_update", {"region": "memory", "action": "add", "entry": "x"})
     assert refused["error"]["code"] == "execution_unverified"
+
+
+# ---- F7: bounds on self-amplification --------------------------------------------
+
+
+async def test_agent_started_turns_stop_after_the_hop_limit(tmp_path, monkeypatch) -> None:
+    """F7: A -> B -> A -> B ping-pong ends at MAX_AGENT_HOPS."""
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    sender, receiver = world.caller, world.target
+    projects = {world.caller.chat_id: world.caller_project, world.target.chat_id: world.project}
+    async with _session(world, execution="unattended") as session:
+        first = await _call(session, "chat_send", {"chat_id": receiver.chat_id, "prompt": "ping"})
+    assert first["ok"] is True
+    await _settle()
+    results = []
+    for _ in range(MAX_AGENT_HOPS):
+        sender, receiver = receiver, sender
+        async with _session(world, chat=sender, project=projects[sender.chat_id]) as session:
+            results.append(await _call(session, "chat_send", {"chat_id": receiver.chat_id, "prompt": "pong"}))
+        await _settle()
+    assert [r["ok"] for r in results] == [True] * (MAX_AGENT_HOPS - 1) + [False]
+    assert results[-1]["error"]["code"] == "agent_hop_limit"
+    assert max(_turn(world, c.chat_id)[2] for c in (world.caller, world.target)) == MAX_AGENT_HOPS
+
+
+async def test_one_turn_starts_at_most_the_grant_budget_of_turns(tmp_path, monkeypatch) -> None:
+    """F7: a burst of 40 sends from one turn is cut at MAX_TURN_STARTS_PER_GRANT."""
+    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        results = [
+            await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"burst {i}"})
+            for i in range(40)
+        ]
+        await _settle()
+    assert sum(r["ok"] for r in results) == MAX_TURN_STARTS_PER_GRANT
+    assert {r["error"]["code"] for r in results if not r["ok"]} == {"turn_start_limit"}
+
+
+async def test_rearming_an_agent_retry_keeps_its_spent_attempts(tmp_path, monkeypatch) -> None:
+    """F7: an MCP-armed retry is capped like a network retry, and re-arming does not reset it."""
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
+        target = world.pcm.get_chat(world.target.chat_id)
+        assert target.retry_kind == "agent"
+        target.retry_attempts = 3
+        rearmed = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "job"})
+    assert rearmed["ok"] is True
+    assert target.retry_attempts == 3
+    assert world.pcm.try_chat_retry_now(target.chat_id) is None
+    assert world.started == []

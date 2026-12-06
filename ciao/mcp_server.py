@@ -32,6 +32,7 @@ from ciao.control_plane import (
     CiaoControlPlane,
     ControlPlaneError,
     CONTEXT_LOGS_DEFAULT_LINES,
+    MAX_AGENT_HOPS,
 )
 from ciao.memory_queue_question import QuestionChoice, QuestionId, QuestionSource
 from ciao.models import ManagedMcpAttachment
@@ -89,11 +90,26 @@ _SCHEDULE_CREATE_DEFAULTS: dict[str, Any] = {
 }
 
 
+# Turn-starting calls (chat_send, chat_create with a prompt, task_delegate, an
+# attempt resume or retry, chat_retry set) one execution grant, so one turn, may
+# make. Past it the call is refused with ``turn_start_limit``.
+MAX_TURN_STARTS_PER_GRANT = 10
+
+
 def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
     """Keep the domain code, never exception messages or untrusted details."""
     message = {
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "execution_unverified": "Start an attended chat turn before using this managed MCP operation.",
+        "agent_hop_limit": (
+            f"Agents already started this turn {MAX_AGENT_HOPS} times in a row; "
+            "report back to the user instead of starting another turn."
+        ),
+        "turn_start_limit": (
+            f"This turn already started {MAX_TURN_STARTS_PER_GRANT} turns in other chats or tasks; "
+            "report back to the user instead."
+        ),
+        "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
     }.get(code, "Ciaobot could not complete the operation.")
     return {"code": code, "message": message, "retryable": retryable}
 
@@ -108,6 +124,7 @@ class _Session:
     execution_active: bool = False
     unattended: bool = True
     note_generation: int = 0
+    turn_starts: int = 0
 
 
 class AgentSessionRegistry:
@@ -258,6 +275,15 @@ class AgentSessionRegistry:
                 return False
             item.execution_started = item.execution_active = True
             item.unattended = unattended
+            return True
+
+    def claim_turn_start(self, token: str) -> bool:
+        """Spend one of the grant's ``MAX_TURN_STARTS_PER_GRANT`` turn starts."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if item is None or item.turn_starts >= MAX_TURN_STARTS_PER_GRANT:
+                return False
+            item.turn_starts += 1
             return True
 
     def end_execution(self, token: str) -> None:
@@ -673,7 +699,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
     `project_id` (id or case-insensitive name) defaults to the calling chat's
     project. `provider` and `model` default to the target workspace's
     defaults. `prompt`, if given, starts the first turn now; no chat_send
-    needed.
+    needed. Agent-started turns stop after 3 in a row, and 10 per turn.
     """
     return await service._invoke(
         "chat_create",
@@ -689,6 +715,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
         ),
         mutating=True,
         managed_write=True,
+        starts_turn=bool((prompt or "").strip()),
     )
 
 
@@ -719,11 +746,12 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
 async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> dict[str, Any]:
     """Start or queue a turn in another chat in this workspace, not this one.
     The turn is marked as agent-sent, so it does not count as the user's own
-    request (it cannot complete tasks or archive itself).
+    request (it cannot complete tasks or archive itself). Agent-started turns
+    stop after 3 in a row, and 10 per turn.
     """
     return await service._invoke(
         "chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt),
-        mutating=True, managed_write=True, allow_unattended=True,
+        mutating=True, managed_write=True, allow_unattended=True, starts_turn=True,
     )
 
 
@@ -824,14 +852,15 @@ async def _op_chat_continue(service: CiaoMcpService, chat_id: str) -> dict[str, 
 async def _op_chat_retry(service: CiaoMcpService, chat_id: str = "", action: str = "try_now", prompt: str = "", kind: str = "") -> dict[str, Any]:
     """Manage a chat's deferred retry: set, stop, or (default) try it now.
     kind=network with action=set re-runs this chat's own prompt after a network
-    outage (at most 3 times, 10, 20 then 40 minutes apart).
+    outage (at most 3 times, 10, 20 then 40 minutes apart). A retry set here
+    fires at most 3 times, re-arming included.
     """
     return await service._invoke(
         "chat_retry",
         lambda cp, p: cp.chat_retry_update(
             p, chat_id, action=action, prompt=prompt, kind=kind  # type: ignore[arg-type]
         ),
-        mutating=True, managed_write=True, allow_unattended=True,
+        mutating=True, managed_write=True, allow_unattended=True, starts_turn=action == "set",
     )
 
 
@@ -1261,14 +1290,15 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
     One live attempt per task: calling this twice returns the attempt that is
     already running and creates no second chat (`created: false`). A finished
     turn leaves the task `ready_for_review`; use `task_attempt_action` with
-    `stop`, `resume`, `retry` or `detach` on the attempt it names.
+    `stop`, `resume`, `retry` or `detach` on the attempt it names. Agent-started
+    turns stop after 3 in a row, and 10 per turn.
     """
     return await service._invoke(
         "task_delegate",
         lambda cp, p: cp.task_delegate(
             p, task_id, expected_revision=expected_revision, project_id=project_id
         ),
-        mutating=True, managed_write=True, allow_unattended=True,
+        mutating=True, managed_write=True, allow_unattended=True, starts_turn=True,
     )
 
 
@@ -1362,6 +1392,7 @@ async def _op_task_attempt_action(service: CiaoMcpService, attempt_id: str,
     # operation is ask-class rather than allow-class.
     return await service._invoke(
         "task_attempt_action", op, mutating=True, managed_write=True, allow_unattended=True,
+        starts_turn=action in ("resume", "retry"),
     )
 
 
@@ -1856,6 +1887,8 @@ class CiaoMcpService:
         # delegated turn). Same opt-in rule as ``managed_write``; the source
         # chat must still be the grant's own, live chat.
         allow_unattended: bool = False,
+        # The call starts a turn somewhere: it spends the grant's budget.
+        starts_turn: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1895,6 +1928,8 @@ class CiaoMcpService:
                     raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
                 if chat.provider != principal.provider:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
+            if starts_turn and (access is None or not self.registry.claim_turn_start(access.token)):
+                raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)

@@ -227,6 +227,13 @@ McpPrincipal = AgentPrincipal
 # and the adapter's mode map in ciao.providers.acp.agents.
 _MODE_RANK = MODE_RANK
 
+# How many agent-started turns may chain from one person's message. A person's
+# turn is hop 0; a turn an agent's tool call starts (chat_send, chat_create with
+# a prompt, task_delegate, an attempt resume or retry, an armed retry) is one
+# more than the turn that asked for it. Past this depth the call is refused with
+# ``agent_hop_limit``, which also ends an A -> B -> A ping-pong.
+MAX_AGENT_HOPS = 3
+
 
 @dataclass(frozen=True, slots=True)
 class TurnProvenance:
@@ -1115,13 +1122,19 @@ class CiaoControlPlane:
 
         One hop further from a person than the turn asking, and unattended when
         that turn is: an agent's text is never a person's, and a run nobody is
-        watching cannot start one somebody is.
+        watching cannot start one somebody is. Refused past ``MAX_AGENT_HOPS``.
         """
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         hops = 1
         if chat is not None:
             current_turn = str(max(0, int(chat.user_turn_count) - 1))
             hops += int(chat.user_turn_hops.get(current_turn, 0) or 0)
+        if hops > MAX_AGENT_HOPS:
+            raise ControlPlaneError(
+                "agent_hop_limit",
+                f"This turn was started by agents {hops - 1} times in a row; another "
+                "agent-started turn is refused. Report back to the user instead.",
+            )
         return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
 
     def _require_person_typed_turn(self, principal: AgentPrincipal, what: str) -> None:
@@ -2151,10 +2164,13 @@ class CiaoControlPlane:
             chat = self.pcm.get_chat(chat_id)
             return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
         if action == "set":
-            # The replay is the agent's text, so it is never person-typed. It
-            # runs attended only when the person typed the turn arming it in
-            # that same chat; any other retry (another chat, or a scheduled,
-            # webhook, delegated or agent-sent turn) replays unattended.
+            # The replay is the agent's text, so it is never person-typed, and
+            # it spends the agent kind's capped attempts. It runs attended only
+            # when the person typed the turn arming it in that same chat; any
+            # other retry (another chat, or a scheduled, webhook, delegated or
+            # agent-sent turn) replays unattended.
+            from ciao.web.project_chats import AGENT_RETRY_KIND  # noqa: PLC0415
+
             turn = self._agent_turn(principal)
             unattended = not (
                 chat_id == principal.chat_id
@@ -2163,7 +2179,7 @@ class CiaoControlPlane:
             )
             chat = self.pcm.set_chat_retry(
                 chat_id, prompt, image_refs=[], reason="mcp", unattended=unattended,
-                _provenance={"origin": "agent_send", "hops": turn.hops},
+                _provenance={"origin": "agent_send", "hops": turn.hops}, _kind=AGENT_RETRY_KIND,
             )
             if chat is None:
                 raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
