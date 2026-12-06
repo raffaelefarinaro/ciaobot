@@ -1384,10 +1384,7 @@ def recover_apply(
                 platform.retire_recovery_agent(root)
                 return None
             logger.info(
-                "engine update %s is the one in flight, not %s; leaving the "
-                "recovery net standing",
-                op.id,
-                operation_id,
+                "A different engine update is in flight; leaving its recovery agent in place"
             )
             return None
         if op.phase == "stopping":
