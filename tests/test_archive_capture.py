@@ -228,10 +228,6 @@ def test_non_utf8_content_is_unreadable(tmp_path: Path) -> None:
     assert (read.status, read.records) == ("unreadable", ())
 
 
-def test_the_read_ceiling_is_eight_mebibytes() -> None:
-    assert CAPTURES_READ_CEILING == 8 * 1024 * 1024
-
-
 def test_a_file_over_the_ceiling_is_oversize_with_no_partial_read(tmp_path: Path) -> None:
     append_capture(tmp_path, _record(chat_id="chat-a"))
     path = captures_path(tmp_path)

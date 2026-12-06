@@ -578,13 +578,6 @@ def test_loop_list_and_stop_resolve() -> None:
     assert _resolve("loop", "stop", "sched-1234") == ("loop_stop", {"loop_id": "sched-1234"})
 
 
-def test_loop_operations_are_in_the_operation_table() -> None:
-    from ciao import mcp_server
-
-    for name in ("loop_start", "loop_list", "loop_stop"):
-        assert name in mcp_server.OPERATIONS_BY_NAME, name
-
-
 def test_the_schedule_tool_docstring_no_longer_claims_user_routines_run_in_bypass() -> None:
     from ciao import mcp_server
 

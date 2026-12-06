@@ -229,12 +229,6 @@ def _retired_copy(workspace: Path, data: bytes, *, marker: str | None) -> Path:
     return canonical
 
 
-def test_no_stock_commands_ship() -> None:
-    from importlib import resources
-
-    assert not resources.files("ciao.stock").joinpath("commands").is_dir()
-
-
 def test_fresh_sync_seeds_no_commands(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

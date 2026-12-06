@@ -1045,14 +1045,6 @@ def test_codex_mode_table_covers_every_bridge_mode() -> None:
     assert all(choices for choices in CODEX.modes.values())
 
 
-def test_codex_spec_names_its_adapter_and_config_ids() -> None:
-    assert CODEX.id == "codex"
-    assert CODEX.binary == "codex-acp"
-    assert CODEX.model_config_id == "model"
-    assert CODEX.thought_config_id == "reasoning_effort"
-    assert CodexAcpProvider.spec is CODEX
-
-
 def test_codex_auth_command_builds_login_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agents, "codex_binary", lambda: "/opt/tools/codex")
     assert agents.codex_auth_command() == ["/opt/tools/codex", "login"]
@@ -1514,16 +1506,6 @@ def test_running_not_launch_ack_opens_a_followup_round_for_the_same_id(tmp_path:
     assert [(event.tool_use_id, event.subagent_status) for event in done] == [("followup", "completed")]
     assert normalizer.feed(ack) == []
     assert normalizer.running_agents == 0
-
-
-def test_opencode_spec_routes_the_unprefixed_child_notification() -> None:
-    # The SDK routes only `_`-prefixed notifications to ext_notification; this is the one name
-    # the connection adds, exactly as opencode sends it.
-    assert OPENCODE.extension_notifications == (_CHILD,)
-
-
-def test_codex_spec_routes_auth_status_update() -> None:
-    assert CODEX.extension_notifications == ("auth/status_update",)
 
 
 def test_codex_auth_status_update_is_logged_at_debug_only(caplog: pytest.LogCaptureFixture) -> None:

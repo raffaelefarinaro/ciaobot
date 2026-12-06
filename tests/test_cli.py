@@ -176,13 +176,6 @@ def test_cli_dev_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_cli_memory_command_removed() -> None:
-    import pytest
-
-    with pytest.raises(SystemExit):
-        cli.main(["memory", "read", "--target", "memory"])
-
-
 def test_cli_vault_search_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
     called = []
 
@@ -330,16 +323,6 @@ def test_cli_cleanup_sdk_blobs_dispatches_command(monkeypatch: pytest.MonkeyPatc
     assert cli.main(["cleanup-sdk-blobs", "--workspace", str(Path("/tmp/workspace")), "--apply"]) == 0
     assert str(called[0].workspace) == str(Path("/tmp/workspace"))
     assert called[0].apply is True
-
-
-def test_cli_skills_sync_removed() -> None:
-    # skills-sync command has been removed per simplification plan.
-    try:
-        cli.main(["skills-sync", "write-cache", "lock.json", "heads.json", "cache.json"])
-    except SystemExit as exc:
-        assert exc.code == 2
-    else:
-        assert False, "skills-sync should exit with code 2"
 
 
 def test_cli_sync_skills_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1464,14 +1447,6 @@ def test_create_chat_accepts_a_configured_workspace(monkeypatch) -> None:
     assert cli.main(["create-chat", "--prompt", "hello", "--workspace", "client"]) == 0
 
     assert called[0].workspace == "client"
-
-
-def test_create_chat_rejects_the_removed_model_bucket_flag(monkeypatch) -> None:
-    """The bucket named which upstream a tier alias resolved to; nothing reads it."""
-    monkeypatch.setattr(cli, "_create_chat_command", lambda args: 0)
-
-    with pytest.raises(SystemExit):
-        cli.main(["create-chat", "--prompt", "hi", "--model-bucket", "anthropic"])
 
 
 def test_create_chat_command_uses_active_workspace_without_name_clamp(

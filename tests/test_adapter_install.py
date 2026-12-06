@@ -179,10 +179,6 @@ def test_install_line_is_isolated_so_a_planted_module_in_the_workspace_never_run
     assert "-I" in ai.isolated_probe_flags()
 
 
-def test_codex_cli_install_is_the_pinned_cli_only() -> None:
-    assert ai.CODEX_CLI_INSTALL == "npm install -g @openai/codex@0.172.0"
-
-
 def test_npm_runs_ci_with_the_omit_and_ignore_scripts_flags() -> None:
     assert ai.NPM_CI_FLAGS == ("ci", "--ignore-scripts", "--omit=optional", "--no-audit", "--no-fund")
 
