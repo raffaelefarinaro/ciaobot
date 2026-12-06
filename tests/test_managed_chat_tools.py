@@ -97,10 +97,13 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 @asynccontextmanager
 async def _session(
     world: World, *, execution: str | None = "attended", chat: Any = None, project: Any = None,
+    new_turn: bool = True,
 ) -> AsyncIterator[ClientSession]:
     """An MCP client for ``chat`` (default: the caller); ``execution`` is attended, unattended or None."""
     chat = chat or world.caller
     project = project or world.caller_project
+    if new_turn:
+        chat.agent_turn_starts = 0  # each session stands for a new run of the chat
     service = world.pcm._mcp_service
     token = service.attachment_for_chat(chat, project).bearer
     app = create_app(world.pcm._config, mcp_service=service)
@@ -805,8 +808,8 @@ async def test_agent_started_turns_stop_after_the_hop_limit(tmp_path, monkeypatc
 
 
 async def test_one_turn_starts_at_most_the_grant_budget_of_turns(tmp_path, monkeypatch) -> None:
-    """F7: a burst of 40 sends from one turn is cut at MAX_TURN_STARTS_PER_GRANT."""
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    """F7: a burst of 40 sends from one turn is cut at MAX_TURN_STARTS_PER_RUN."""
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     async with _session(world, execution="unattended") as session:
@@ -815,7 +818,7 @@ async def test_one_turn_starts_at_most_the_grant_budget_of_turns(tmp_path, monke
             for i in range(40)
         ]
         await _settle()
-    assert sum(r["ok"] for r in results) == MAX_TURN_STARTS_PER_GRANT
+    assert sum(r["ok"] for r in results) == MAX_TURN_STARTS_PER_RUN
     assert {r["error"]["code"] for r in results if not r["ok"]} == {"turn_start_limit"}
 
 
@@ -1001,12 +1004,12 @@ async def test_an_agent_at_the_hop_limit_cannot_arm_a_routine(tmp_path, monkeypa
 
 @pytest.mark.parametrize("tool", sorted(_ROUTINES))
 async def test_a_routine_counts_against_the_turn_budget(tmp_path, monkeypatch, tool) -> None:
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     _with_schedules(world, tmp_path)
     async with _session(world, execution="unattended") as session:
-        for i in range(MAX_TURN_STARTS_PER_GRANT):
+        for i in range(MAX_TURN_STARTS_PER_RUN):
             assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
         armed = await _call(session, tool, _ROUTINES[tool])
         await _settle()
@@ -1267,7 +1270,7 @@ async def test_an_agent_rotating_a_trigger_cannot_reset_its_depth(tmp_path, monk
 
 
 async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) -> None:
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
 
     world = _world(tmp_path, monkeypatch)
     _with_schedules(world, tmp_path)
@@ -1275,7 +1278,7 @@ async def test_a_rotation_counts_against_the_turn_budget(tmp_path, monkeypatch) 
         "personal", name="Deploys", instructions="Report the deploy."
     )["trigger"]
     async with _session(world, execution="unattended") as session:
-        for i in range(MAX_TURN_STARTS_PER_GRANT):
+        for i in range(MAX_TURN_STARTS_PER_RUN):
             assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
         rotated = await _call(
             session, "webhook_rotate",
@@ -1463,3 +1466,57 @@ async def test_a_person_resuming_an_agent_schedule_in_the_app_takes_it_over(tmp_
     assert response.status_code == 200, response.text
     entry = manager.get_with_revision(schedule_id)[0]
     assert (entry.agent_hops, entry.run_count, entry.enabled) == (0, 0, True)
+
+
+# ---- P3-3: an engine continuation keeps the run's turn-start budget -----------------
+
+
+async def _spend_budget(world: World, chat: Any, project: Any) -> None:
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
+
+    async with _session(world, chat=chat, project=project) as session:
+        for i in range(MAX_TURN_STARTS_PER_RUN):
+            sent = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": f"{i}"})
+            assert sent["ok"] is True, sent
+
+
+async def _next_start(world: World, chat: Any, project: Any) -> str:
+    async with _session(world, chat=chat, project=project, new_turn=False) as session:
+        sent = await _call(session, "chat_retry", {"chat_id": world.target.chat_id, "action": "set", "prompt": "more"})
+    return "OK" if sent["ok"] else sent["error"]["code"]
+
+
+@pytest.mark.parametrize("continuation", ["shell_wake", "restart_resume", "self_retry"])
+async def test_an_engine_continuation_does_not_refill_the_turn_budget(tmp_path, monkeypatch, continuation) -> None:
+    world = _world(tmp_path, monkeypatch)
+    chat, project = world.caller, world.caller_project
+    # An agent-sent turn (restart resume skips an unattended one).
+    chat.user_turn_count = 1
+    chat.user_turn_origin = {"0": "agent_send"}
+    chat.user_turn_hops = {"0": 1}
+    await _spend_budget(world, chat, project)
+    if continuation == "shell_wake":
+        world.pcm._deliver_wake(chat, "The shell finished.", count=1, origin="background_run")
+    elif continuation == "restart_resume":
+        from ciao.web import restart_resume
+
+        monkeypatch.setattr(restart_resume, "RESUME_DELAY_SECONDS", 0)
+        await world.pcm._deferred_restart_resume(chat.chat_id, chat.user_turn_count, world.pcm._restart_resume_scope(chat))
+    else:
+        world.pcm.set_chat_retry(chat.chat_id, "Try again.",
+                                 _provenance={"origin": "agent_send", "hops": 1}, _kind="agent")
+        assert world.pcm.try_chat_retry_now(chat.chat_id) is not None
+    for _ in range(5):
+        await _settle()
+    assert world.pcm.get_chat(chat.chat_id).user_turn_count == 2
+    assert await _next_start(world, chat, project) == "turn_start_limit"
+
+
+async def test_a_turn_the_person_types_starts_the_budget_over(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    chat, project = world.caller, world.caller_project
+    await _spend_budget(world, chat, project)
+    world.pcm.start_stream(chat.chat_id, "Carry on, please.")
+    for _ in range(5):
+        await _settle()
+    assert await _next_start(world, chat, project) == "OK"

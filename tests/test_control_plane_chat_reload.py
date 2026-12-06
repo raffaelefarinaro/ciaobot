@@ -208,7 +208,7 @@ async def test_mcp_reload_uses_existing_foreground_lifecycle(tmp_path: Path) -> 
 
 async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path: Path, monkeypatch) -> None:
     """The hidden continuation after a self-reload gets a new grant but the same turn's budget."""
-    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+    from ciao.control_plane import MAX_TURN_STARTS_PER_RUN
     from ciao.models import ResultEvent
     from tests.test_chat_stop_force_close import _RealPathProviderService
 
@@ -240,7 +240,7 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
 
         arm = {"chat_id": target.chat_id, "action": "set", "prompt": "job"}
         if not observed:
-            codes = [await call("chat_retry", arm) for _ in range(MAX_TURN_STARTS_PER_GRANT)]
+            codes = [await call("chat_retry", arm) for _ in range(MAX_TURN_STARTS_PER_RUN)]
             codes.append(await call("chat_reload", {}))
         else:
             codes = [await call("chat_retry", arm)]
@@ -253,5 +253,5 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
         if len(observed) >= 2 and stream.done:
             break
         await asyncio.sleep(0.01)
-    assert observed[0] == ["OK"] * MAX_TURN_STARTS_PER_GRANT + ["OK"], observed
+    assert observed[0] == ["OK"] * MAX_TURN_STARTS_PER_RUN + ["OK"], observed
     assert observed[1] == ["turn_start_limit"], observed

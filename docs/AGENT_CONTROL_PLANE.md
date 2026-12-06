@@ -138,7 +138,7 @@ Loops exist as a separate door because they carry their own bounds. A loop,
 schedule or webhook trigger an agent creates records the depth its runs
 start at (`agent_hops`): 0 when the person asked for it on a turn they typed,
 otherwise one more than the asking turn. Creating one counts against the
-turn's budget of 10 turn-starting calls and is refused past 3 agent hops
+run's budget of 10 turn-starting calls and is refused past 3 agent hops
 (`agent_hop_limit`), so a wake-up can start another loop only until that
 chain reaches the limit. `loop_list` and `loop_stop` stay available from a
 wake-up, because stopping is the point.

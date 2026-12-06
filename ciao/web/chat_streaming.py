@@ -70,6 +70,7 @@ from ciao.web.chat_broker import (
     ExecutionIdentity,
     apply_file_touches_to_payload,
     entry_hops,
+    CONTINUATION_ORIGINS,
     event_to_json,
     excludes_queue_evidence,
     transcript_input_origin,
@@ -213,7 +214,6 @@ class ChatStreamingHost(Protocol):
         unattended: bool = False,
         require_mcp: bool = True,
         compact: bool = False,
-        continues_turn: bool = False,
     ) -> AgentRequest: ...
 
     def _agent_accepts_images(self, chat: ChatInfo) -> bool: ...
@@ -1363,6 +1363,8 @@ class ChatStreaming:
                             chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
                         elif not (turn_origin or turn_unattended):
                             chat_meta2.agent_retries = 0  # a queued message the person typed
+                        if turn_origin not in CONTINUATION_ORIGINS:
+                            chat_meta2.agent_turn_starts = 0  # a new run
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
@@ -1883,7 +1885,6 @@ class ChatStreaming:
             resume_session=chat.session_id or None,
             unattended=unattended,
             compact=compact,
-            continues_turn=origin == "reload",
         )
         if active is not None:
             active.managed_mcp = request.managed_mcp

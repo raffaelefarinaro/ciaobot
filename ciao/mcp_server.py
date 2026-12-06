@@ -33,6 +33,7 @@ from ciao.control_plane import (
     ControlPlaneError,
     CONTEXT_LOGS_DEFAULT_LINES,
     MAX_AGENT_HOPS,
+    MAX_TURN_STARTS_PER_RUN,
 )
 from ciao.memory_queue_question import QuestionChoice, QuestionId, QuestionSource
 from ciao.models import ManagedMcpAttachment
@@ -90,11 +91,6 @@ _SCHEDULE_CREATE_DEFAULTS: dict[str, Any] = {
 }
 
 
-# Turn-starting calls (chat_send, chat_create with a prompt, task_delegate, an
-# attempt resume or retry, chat_retry set) one execution grant, so one turn, may
-# make. Past it the call is refused with ``turn_start_limit``.
-MAX_TURN_STARTS_PER_GRANT = 10
-
 
 def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
     """Keep the domain code, never exception messages or untrusted details."""
@@ -106,7 +102,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
             "report back to the user instead of starting another turn."
         ),
         "turn_start_limit": (
-            f"This turn already started {MAX_TURN_STARTS_PER_GRANT} turns in other chats or tasks; "
+            f"This run already started {MAX_TURN_STARTS_PER_RUN} turns in other chats or tasks; "
             "report back to the user instead."
         ),
         "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
@@ -124,7 +120,6 @@ class _Session:
     execution_active: bool = False
     unattended: bool = True
     note_generation: int = 0
-    turn_starts: int = 0
 
 
 class AgentSessionRegistry:
@@ -144,10 +139,7 @@ class AgentSessionRegistry:
         workspace: str,
         provider: str,
         fresh: bool = False,
-        carry_turn_starts: bool = False,
     ) -> tuple[str, AgentPrincipal]:
-        """``carry_turn_starts``: the new grant continues the superseded grant's
-        turn (a self-reload's continuation), so it inherits its spent budget."""
         key = (chat_id, provider)
         now = int(time.time())
         with self._lock:
@@ -162,7 +154,6 @@ class AgentSessionRegistry:
                 self.revoke(token)
             existing_token = self._by_key.get(key)
             existing = self._by_token.get(existing_token or "")
-            spent = existing.turn_starts if carry_turn_starts and existing is not None else 0
             if existing is not None and existing.expires_at > now and not fresh:
                 return existing.token, existing.principal
             elif existing is not None and existing.expires_at <= now:
@@ -184,7 +175,6 @@ class AgentSessionRegistry:
                 principal=principal,
                 token=token,
                 expires_at=now + self._ttl_seconds,
-                turn_starts=spent,
             )
             self._by_token[token] = session
             self._by_key[key] = token
@@ -285,15 +275,6 @@ class AgentSessionRegistry:
                 return False
             item.execution_started = item.execution_active = True
             item.unattended = unattended
-            return True
-
-    def claim_turn_start(self, token: str) -> bool:
-        """Spend one of the grant's ``MAX_TURN_STARTS_PER_GRANT`` turn starts."""
-        with self._lock:
-            item = self._by_token.get(token)
-            if item is None or item.turn_starts >= MAX_TURN_STARTS_PER_GRANT:
-                return False
-            item.turn_starts += 1
             return True
 
     def end_execution(self, token: str) -> None:
@@ -710,7 +691,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
     `project_id` (id or case-insensitive name) defaults to the calling chat's
     project. `provider` and `model` default to the target workspace's
     defaults. `prompt`, if given, starts the first turn now; no chat_send
-    needed. Agent-started turns stop after 3 in a row, and 10 per turn.
+    needed. Agent-started turns stop after 3 in a row, and 10 per run.
     """
     return await service._invoke(
         "chat_create",
@@ -759,7 +740,7 @@ async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> d
     """Start or queue a turn in another chat in this workspace, not this one.
     The turn is marked as agent-sent, so it does not count as the user's own
     request (it cannot complete tasks or archive itself). Agent-started turns
-    stop after 3 in a row, and 10 per turn.
+    stop after 3 in a row, and 10 per run.
     """
     return await service._invoke(
         "chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt),
@@ -1118,7 +1099,7 @@ async def _op_loop_start(
 
     At most three loops per chat and twenty per engine. A loop belongs to this
     chat and is listed in Automations. Plan-mode chats cannot start loops.
-    Counts as an agent-started turn (3 in a row, 10 per turn); its wake-ups
+    Counts as an agent-started turn (3 in a row, 10 per run); its wake-ups
     run one hop deeper than this turn unless the user asked for it.
     """
     return await service._invoke(
@@ -1311,7 +1292,7 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
     already running and creates no second chat (`created: false`). A finished
     turn leaves the task `ready_for_review`; use `task_attempt_action` with
     `stop`, `resume`, `retry` or `detach` on the attempt it names. Agent-started
-    turns stop after 3 in a row, and 10 per turn.
+    turns stop after 3 in a row, and 10 per run.
     """
     return await service._invoke(
         "task_delegate",
@@ -1478,7 +1459,7 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
     a sender cannot choose it. The reply carries the secret, shown once: only a
     hash is kept, so hand it to the sender now or rotate later. The trigger is
     created disabled; enable it with webhook_update at its revision. Counts as
-    an agent-started turn (3 in a row, 10 per turn). Unless the user asked for
+    an agent-started turn (3 in a row, 10 per run). Unless the user asked for
     it on a turn they typed, it launches at most 48 chats a day and 288 in all
     until the user re-enables it.
     """
@@ -1686,14 +1667,13 @@ class CiaoMcpService:
         return f"http://127.0.0.1:{int(self.config.pwa_port)}/agent/mcp"
 
     def attachment_for_chat(
-        self, chat: Any, project: Any, *, continues_turn: bool = False,
+        self, chat: Any, project: Any,
     ) -> ManagedMcpAttachment:
         workspace = self.config.workspace(project.workspace)
         lifetime = workspace.lifetime_id if workspace is not None and workspace._lifetime_persisted else ""
         token, principal = self.registry.issue(
             chat_id=chat.chat_id, project_id=chat.project_id,
             workspace=project.workspace, provider=chat.provider, fresh=True,
-            carry_turn_starts=continues_turn,
         )
         return ManagedMcpAttachment(
             self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
@@ -1958,7 +1938,7 @@ class CiaoMcpService:
                     raise ControlPlaneError("chat_not_found", "The source chat is no longer available.")
                 if chat.provider != principal.provider:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
-            if starts_turn and (access is None or not self.registry.claim_turn_start(access.token)):
+            if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             if care_memory_write:
                 assert access is not None

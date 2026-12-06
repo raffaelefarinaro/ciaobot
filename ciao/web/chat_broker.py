@@ -119,6 +119,10 @@ TURN_ORIGINS = frozenset({
     "agent_send", "background_run", "chat_action", "cli_task_wake", "loop", "loop_stop", "retry",
     "restart_resume", "schedule", "task_delegation", "task_resume", "webhook",
 })
+# Origins of a turn the engine starts to carry on the chat's current run (a
+# shell or task wake, a resume after a restart). Such a turn keeps the run's
+# spent turn-start budget; any other turn starts it over.
+CONTINUATION_ORIGINS = frozenset({"background_run", "cli_task_wake", "restart_resume"})
 def _flushed_entry(entry: dict) -> dict:
     """A drained entry as it flushes or parks."""
     flushed = {

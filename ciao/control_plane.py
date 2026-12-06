@@ -237,6 +237,13 @@ _MODE_RANK = MODE_RANK
 # more than the turn that asked for it. Past this depth the call is refused with
 # ``agent_hop_limit``, which also ends an A -> B -> A ping-pong.
 MAX_AGENT_HOPS = 3
+# Turn-starting calls (chat_send, chat_create with a prompt, task_delegate, an
+# attempt resume or retry, chat_retry set, loop_start, schedule create and run,
+# webhook_create and rotate) one run may make. A run is a turn plus the engine
+# continuations that carry it on (a self-reload, a wake, a restart resume, an
+# agent's or unattended retry): the count lives on the chat, so a new grant does
+# not refill it. Past it the call is refused with ``turn_start_limit``.
+MAX_TURN_STARTS_PER_RUN = 10
 # Bounds on what an agent may write into a chat: a title as long as a note's,
 # and a prompt far past any brief but short of filling a context window.
 AGENT_TITLE_MAX_CHARS = MAX_TITLE_CHARS
@@ -1148,6 +1155,10 @@ class CiaoControlPlane:
                 "agent-started turn is refused. Report back to the user instead.",
             )
         return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
+
+    def claim_turn_start(self, principal: AgentPrincipal) -> bool:
+        """Spend one of the calling chat's run budget of turn starts."""
+        return bool(self.pcm.claim_agent_turn_start(principal.chat_id, MAX_TURN_STARTS_PER_RUN))
 
     def _automation_hops(self, principal: AgentPrincipal) -> int:
         """The agent hops the runs of a routine this caller creates or re-aims start at.
