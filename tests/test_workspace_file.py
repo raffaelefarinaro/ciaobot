@@ -254,62 +254,24 @@ def test_symlink_to_outside_is_served(workspace: Path, tmp_path: Path) -> None:
     assert resp.text == "now allowed"
 
 
-def test_fuzzy_suffix_match(workspace: Path) -> None:
-    """A suffix path match resolves to the correct nested file."""
+@pytest.mark.parametrize(
+    "requested",
+    [
+        pytest.param("docs/target.md", id="suffix"),
+        pytest.param("docs/target.nd", id="suffix-wrong-extension"),
+        pytest.param("target.md", id="filename"),
+        pytest.param("target.nd", id="filename-wrong-extension"),
+        pytest.param("target", id="filename-no-extension"),
+    ],
+)
+def test_fuzzy_path_resolves_to_the_nested_file(workspace: Path, requested: str) -> None:
+    """A suffix or bare filename, even with a typo'd or missing extension, finds the file."""
     nested_dir = workspace / "subdir" / "docs"
     nested_dir.mkdir(parents=True)
     (nested_dir / "target.md").write_text("fuzzy target content", encoding="utf-8", newline="")
 
     client = _make_client(workspace)
-    resp = client.get("/api/workspace-file", params={"path": "docs/target.md"})
-    assert resp.status_code == 200
-    assert resp.text == "fuzzy target content"
-
-
-def test_fuzzy_suffix_match_wrong_extension(workspace: Path) -> None:
-    """A suffix path match with typo extension still resolves to the correct file."""
-    nested_dir = workspace / "subdir" / "docs"
-    nested_dir.mkdir(parents=True)
-    (nested_dir / "target.md").write_text("fuzzy target content", encoding="utf-8", newline="")
-
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-file", params={"path": "docs/target.nd"})
-    assert resp.status_code == 200
-    assert resp.text == "fuzzy target content"
-
-
-def test_fuzzy_filename_match(workspace: Path) -> None:
-    """A bare filename match resolves to the correct nested file."""
-    nested_dir = workspace / "subdir" / "docs"
-    nested_dir.mkdir(parents=True)
-    (nested_dir / "target.md").write_text("fuzzy target content", encoding="utf-8", newline="")
-
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-file", params={"path": "target.md"})
-    assert resp.status_code == 200
-    assert resp.text == "fuzzy target content"
-
-
-def test_fuzzy_filename_match_wrong_extension(workspace: Path) -> None:
-    """A bare filename match with wrong extension still resolves to the correct file."""
-    nested_dir = workspace / "subdir" / "docs"
-    nested_dir.mkdir(parents=True)
-    (nested_dir / "target.md").write_text("fuzzy target content", encoding="utf-8", newline="")
-
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-file", params={"path": "target.nd"})
-    assert resp.status_code == 200
-    assert resp.text == "fuzzy target content"
-
-
-def test_fuzzy_filename_match_no_extension(workspace: Path) -> None:
-    """A bare filename match without any extension still resolves to the correct file."""
-    nested_dir = workspace / "subdir" / "docs"
-    nested_dir.mkdir(parents=True)
-    (nested_dir / "target.md").write_text("fuzzy target content", encoding="utf-8", newline="")
-
-    client = _make_client(workspace)
-    resp = client.get("/api/workspace-file", params={"path": "target"})
+    resp = client.get("/api/workspace-file", params={"path": requested})
     assert resp.status_code == 200
     assert resp.text == "fuzzy target content"
 
