@@ -2262,3 +2262,43 @@ def test_setup_cli_does_not_recreate_disappeared_notes(tmp_path, monkeypatch, re
         "--app-dir", str(tmp_path / "apps")]) == 0
     assert not (workspace / ".runtime" / "external-setup-pending.json").exists()
     assert (notes / "existing.md").read_text(encoding="utf-8") == "private"
+
+
+def test_cli_skills_list_prints_the_workspace_inventory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`ciao skills list` reports a workspace's own skill with its description and path."""
+    skill = tmp_path / "skills" / "my-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: my-skill\ndescription: Use when testing.\n---\n# x\n", encoding="utf-8")
+
+    assert cli.main(["skills", "list", "--workspace", str(tmp_path)]) == 0
+
+    inventory = json.loads(capsys.readouterr().out)
+    assert inventory["counts"]["custom"] == 1
+    (row,) = [entry for entry in inventory["skills"] if entry["name"] == "my-skill"]
+    assert (row["label"], row["description"], row["path"]) == (
+        "custom", "Use when testing.", "skills/my-skill/SKILL.md"
+    )
+
+
+def test_cli_scaffold_subagent_creates_a_package_and_refuses_a_path_name(tmp_path: Path) -> None:
+    """`ciao scaffold subagent` writes one package under subagents/, never outside it."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    assert cli.main(["scaffold", "subagent", "reviewer", "--workspace", str(workspace)]) == 0
+    package = workspace / "subagents" / "reviewer"
+    assert (package / "SKILL.md").read_text(encoding="utf-8").startswith("---\nname: reviewer\n")
+    assert (package / "scripts").is_dir() and (package / "resources").is_dir()
+
+    # A re-run keeps an edited role file.
+    (package / "SKILL.md").write_text("edited\n", encoding="utf-8")
+    assert cli.main(["scaffold", "subagent", "reviewer", "--workspace", str(workspace)]) == 0
+    assert (package / "SKILL.md").read_text(encoding="utf-8") == "edited\n"
+
+    for name in ("../escape", "a/b", ""):
+        with pytest.raises(ValueError):
+            cli.main(["scaffold", "subagent", name, "--workspace", str(workspace)])
+    assert not (workspace / "escape").exists() and not (tmp_path / "escape").exists()
+    assert [p.name for p in (workspace / "subagents").iterdir()] == ["reviewer"]
